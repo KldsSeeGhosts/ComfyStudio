@@ -1,0 +1,494 @@
+use base64::{engine::general_purpose::STANDARD, Engine};
+use futures_util::{SinkExt, StreamExt};
+use reqwest::{multipart, Client, Method};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{sync::Mutex, time::Duration};
+use tauri::async_runtime::JoinHandle;
+use tauri::{Emitter, Manager, State};
+use tauri_plugin_dialog::DialogExt;
+use tokio_tungstenite::{connect_async, tungstenite::Message};
+use url::Url;
+
+struct Bridge {
+    client: Client,
+    socket: Mutex<Option<(String, JoinHandle<()>)>>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ServerEvent {
+    server_url: String,
+    subscription_id: String,
+    event: Value,
+}
+
+#[derive(Deserialize)]
+struct Asset {
+    filename: String,
+    #[serde(default)]
+    subfolder: String,
+    #[serde(default = "output_type", rename = "type")]
+    kind: String,
+}
+
+fn output_type() -> String {
+    "output".into()
+}
+
+fn server_url(value: &str) -> Result<Url, String> {
+    let mut url =
+        Url::parse(value.trim()).map_err(|_| "Enter a complete http:// or https:// server URL.")?;
+    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+        return Err("The server must use HTTP or HTTPS.".into());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("Do not put credentials in the server URL.".into());
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err("The server URL must not contain a query or fragment.".into());
+    }
+    url.set_path(&format!("{}/", url.path().trim_end_matches('/')));
+    Ok(url)
+}
+
+fn endpoint(base: &str, path: &str, method: &str) -> Result<Url, String> {
+    let base = server_url(base)?;
+    if !path.starts_with('/') || path.starts_with("//") || path.contains('\\') || path.contains('#')
+    {
+        return Err("Invalid ComfyUI endpoint.".into());
+    }
+    let route = path.split('?').next().unwrap_or("");
+    let allowed = match method {
+        "GET" => {
+            matches!(
+                route,
+                "/system_stats"
+                    | "/object_info"
+                    | "/history"
+                    | "/queue"
+                    | "/models"
+                    | "/view"
+                    | "/userdata"
+            ) || route.strip_prefix("/userdata/").is_some_and(|file| {
+                let decoded = url::form_urlencoded::parse(format!("file={file}").as_bytes())
+                    .next()
+                    .map(|(_, value)| value.into_owned())
+                    .unwrap_or_default();
+                decoded.starts_with("workflows/")
+                    && decoded.ends_with(".json")
+                    && !decoded.contains("..")
+                    && !decoded.contains('\\')
+            }) || route.strip_prefix("/models/").is_some_and(|name| {
+                !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            }) || route.strip_prefix("/history/").is_some_and(|id| {
+                !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            })
+        }
+        "POST" => matches!(route, "/prompt" | "/queue" | "/interrupt" | "/upload/image"),
+        _ => false,
+    };
+    if !allowed {
+        return Err("This operation is not supported by the studio.".into());
+    }
+    base.join(path.trim_start_matches('/'))
+        .map_err(|e| e.to_string())
+}
+
+async fn json_response(response: reqwest::Response) -> Result<Value, String> {
+    let status = response.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+        return Err(format!(
+            "Authentication denied ({status}). Check your server's access policy; the studio will not retry."
+        ));
+    }
+    let text = response.text().await.map_err(|e| e.to_string())?;
+    let value = serde_json::from_str::<Value>(&text).unwrap_or_else(|_| json!({ "message": text }));
+    if !status.is_success() {
+        return Err(
+            serde_json::to_string(&value).unwrap_or_else(|_| format!("ComfyUI returned {status}"))
+        );
+    }
+    Ok(value)
+}
+
+#[tauri::command]
+async fn comfy_request(
+    bridge: State<'_, Bridge>,
+    server: String,
+    path: String,
+    method: String,
+    body: Option<Value>,
+) -> Result<Value, String> {
+    let url = endpoint(&server, &path, &method)?;
+    let mut request = bridge.client.request(
+        Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?,
+        url,
+    );
+    if let Some(body) = body {
+        request = request.json(&body);
+    }
+    let response = request.send().await.map_err(|_| {
+        "Cannot reach ComfyUI. Check that the server is running and this device is connected to Tailscale."
+            .to_string()
+    })?;
+    json_response(response).await
+}
+
+#[tauri::command]
+async fn upload_image(
+    bridge: State<'_, Bridge>,
+    server: String,
+    filename: String,
+    mime: String,
+    bytes: Vec<u8>,
+) -> Result<Value, String> {
+    let part = multipart::Part::bytes(bytes)
+        .file_name(filename)
+        .mime_str(&mime)
+        .map_err(|e| e.to_string())?;
+    let form = multipart::Form::new()
+        .part("image", part)
+        .text("type", "input");
+    let response = bridge
+        .client
+        .post(endpoint(&server, "/upload/image", "POST")?)
+        .multipart(form)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    json_response(response).await
+}
+
+fn asset_url(server: &str, asset: &Asset) -> Result<Url, String> {
+    let mut url = endpoint(server, "/view", "GET")?;
+    url.query_pairs_mut()
+        .append_pair("filename", &asset.filename)
+        .append_pair("subfolder", &asset.subfolder)
+        .append_pair("type", &asset.kind);
+    Ok(url)
+}
+
+async fn asset_bytes(client: &Client, server: &str, asset: &Asset) -> Result<Vec<u8>, String> {
+    let response = client
+        .get(asset_url(server, asset)?)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?
+        .error_for_status()
+        .map_err(|e| e.to_string())?;
+    Ok(response.bytes().await.map_err(|e| e.to_string())?.to_vec())
+}
+
+#[tauri::command]
+async fn fetch_asset(
+    bridge: State<'_, Bridge>,
+    server: String,
+    asset: Asset,
+) -> Result<tauri::ipc::Response, String> {
+    let bytes = asset_bytes(&bridge.client, &server, &asset).await?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
+async fn download_asset(
+    app: tauri::AppHandle,
+    bridge: State<'_, Bridge>,
+    server: String,
+    asset: Asset,
+) -> Result<bool, String> {
+    let filename = std::path::Path::new(&asset.filename)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("comfy-output.png")
+        .to_string();
+    let selected = tokio::task::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_file_name(filename)
+            .blocking_save_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(selected) = selected else {
+        return Ok(false);
+    };
+    let bytes = asset_bytes(&bridge.client, &server, &asset).await?;
+    let path = selected.into_path().map_err(|e| e.to_string())?;
+    tokio::fs::write(path, bytes)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+fn preview_event(bytes: &[u8]) -> Option<Value> {
+    if bytes.len() < 8 {
+        return None;
+    }
+    let event = u32::from_be_bytes(bytes[..4].try_into().ok()?);
+    let (mime, offset) = if event == 1 {
+        let format = u32::from_be_bytes(bytes[4..8].try_into().ok()?);
+        (
+            match format {
+                1 => "image/jpeg",
+                2 => "image/png",
+                _ => return None,
+            }
+            .to_string(),
+            8,
+        )
+    } else if event == 4 {
+        let length = u32::from_be_bytes(bytes[4..8].try_into().ok()?) as usize;
+        if length > bytes.len() - 8 {
+            return None;
+        }
+        let metadata = serde_json::from_slice::<Value>(&bytes[8..8 + length]).ok()?;
+        let mime = metadata.get("image_type")?.as_str()?;
+        if !matches!(mime, "image/png" | "image/jpeg" | "image/webp") {
+            return None;
+        }
+        (mime.to_string(), 8 + length)
+    } else {
+        return None;
+    };
+    Some(json!({
+        "type": "preview",
+        "data": { "url": format!("data:{mime};base64,{}", STANDARD.encode(&bytes[offset..])) }
+    }))
+}
+
+#[tauri::command]
+async fn check_port(server: String) -> Result<bool, String> {
+    let url = server_url(&server)?;
+    let host = url.host_str().ok_or("Missing server hostname.")?;
+    let port = url.port_or_known_default().ok_or("Missing server port.")?;
+    Ok(matches!(
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            tokio::net::TcpStream::connect((host, port))
+        )
+        .await,
+        Ok(Ok(_))
+    ))
+}
+
+#[tauri::command]
+async fn save_bytes(
+    app: tauri::AppHandle,
+    filename: String,
+    bytes: Vec<u8>,
+) -> Result<bool, String> {
+    let filename = std::path::Path::new(&filename)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("comfy-output.png")
+        .to_string();
+    let selected = tokio::task::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_file_name(filename)
+            .blocking_save_file()
+    })
+    .await
+    .map_err(|error| error.to_string())?;
+    let Some(selected) = selected else {
+        return Ok(false);
+    };
+    tokio::fs::write(
+        selected.into_path().map_err(|error| error.to_string())?,
+        bytes,
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    Ok(true)
+}
+
+#[tauri::command]
+fn disconnect_socket(bridge: State<'_, Bridge>, subscription_id: String) -> Result<(), String> {
+    let mut socket = bridge.socket.lock().map_err(|e| e.to_string())?;
+    if socket
+        .as_ref()
+        .is_some_and(|(id, _)| id == &subscription_id)
+    {
+        if let Some((_, task)) = socket.take() {
+            task.abort();
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn connect_socket(
+    app: tauri::AppHandle,
+    bridge: State<'_, Bridge>,
+    server: String,
+    client_id: String,
+    subscription_id: String,
+) -> Result<(), String> {
+    let mut url = server_url(&server)?.join("ws").map_err(|e| e.to_string())?;
+    let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
+    url.set_scheme(scheme)
+        .map_err(|_| "Invalid WebSocket URL.")?;
+    url.query_pairs_mut().append_pair("clientId", &client_id);
+    let mut socket = bridge.socket.lock().map_err(|e| e.to_string())?;
+    if let Some((_, task)) = socket.take() {
+        task.abort();
+    }
+    let stream_id = subscription_id.clone();
+    *socket = Some((
+        subscription_id,
+        tauri::async_runtime::spawn(async move {
+            let emit = |event: Value| {
+                let _ = app.emit(
+                    "comfy-event",
+                    ServerEvent {
+                        server_url: server.clone(),
+                        subscription_id: stream_id.clone(),
+                        event,
+                    },
+                );
+            };
+            let mut delay = 1u64;
+            loop {
+                match connect_async(url.as_str()).await {
+                    Ok((mut stream, _)) => {
+                        delay = 1;
+                        emit(json!({ "type": "connection", "data": { "state": "connected" } }));
+                        while let Some(message) = stream.next().await {
+                            match message {
+                                Ok(Message::Text(text)) => {
+                                    if let Ok(event) = serde_json::from_str::<Value>(&text) {
+                                        emit(event);
+                                    }
+                                }
+                                Ok(Message::Binary(bytes)) => {
+                                    if let Some(event) = preview_event(&bytes) {
+                                        emit(event);
+                                    }
+                                }
+                                Ok(Message::Ping(data)) => {
+                                    if stream.send(Message::Pong(data)).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                Ok(Message::Close(_)) | Err(_) => break,
+                                _ => {}
+                            }
+                        }
+                    }
+                    Err(tokio_tungstenite::tungstenite::Error::Http(response))
+                        if response.status() == 401 || response.status() == 403 =>
+                    {
+                        emit(json!({
+                            "type": "connection",
+                            "data": { "state": "denied", "message": "Authentication denied. Check the server access policy." }
+                        }));
+                        break;
+                    }
+                    Err(_) => {}
+                }
+                emit(json!({ "type": "connection", "data": { "state": "reconnecting" } }));
+                tokio::time::sleep(Duration::from_secs(delay)).await;
+                delay = (delay * 2).min(15);
+            }
+        }),
+    ));
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            app.manage(Bridge {
+                client: Client::builder()
+                    .connect_timeout(Duration::from_secs(5))
+                    .timeout(Duration::from_secs(60))
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()?,
+                socket: Mutex::new(None),
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            comfy_request,
+            upload_image,
+            fetch_asset,
+            download_asset,
+            connect_socket,
+            disconnect_socket,
+            check_port,
+            save_bytes
+        ])
+        .run(tauri::generate_context!())
+        .expect("could not start Comfy Studio");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn endpoints_preserve_reverse_proxy_prefix() {
+        assert_eq!(
+            endpoint(
+                "https://desktop.example/comfy",
+                "/history?max_items=50",
+                "GET"
+            )
+            .unwrap()
+            .as_str(),
+            "https://desktop.example/comfy/history?max_items=50"
+        );
+    }
+
+    #[test]
+    fn bridge_rejects_credentials_and_unrelated_routes() {
+        assert!(server_url("https://user:secret@example.com").is_err());
+        assert!(server_url("file:///tmp/server").is_err());
+        assert!(endpoint("http://localhost:8188", "//evil.example", "GET").is_err());
+        assert!(endpoint("http://localhost:8188", "/../admin", "GET").is_err());
+        assert!(endpoint("http://localhost:8188", "/free", "POST").is_err());
+        assert!(endpoint(
+            "http://localhost:8188",
+            "/userdata/workflows%2FAnima.json",
+            "GET"
+        )
+        .is_ok());
+        assert!(endpoint(
+            "http://localhost:8188",
+            "/userdata/workflows%2F..%2Fsecret.json",
+            "GET"
+        )
+        .is_err());
+        assert!(endpoint("http://localhost:8188", "/userdata/private.json", "GET").is_err());
+    }
+
+    #[test]
+    fn preview_decodes_protocol_header() {
+        let data = [0, 0, 0, 1, 0, 0, 0, 2, 1, 2, 3];
+        let event = preview_event(&data).unwrap();
+        assert_eq!(event["data"]["url"], "data:image/png;base64,AQID");
+        assert!(preview_event(&[0, 0, 0, 4, 0, 0, 0, 2]).is_none());
+    }
+
+    #[test]
+    fn preview_decodes_metadata_without_trusting_its_mime_or_length() {
+        let metadata = br#"{"image_type":"image/png","prompt_id":"test"}"#;
+        let mut frame = 4u32.to_be_bytes().to_vec();
+        frame.extend((metadata.len() as u32).to_be_bytes());
+        frame.extend(metadata);
+        frame.extend([1, 2, 3]);
+        assert_eq!(
+            preview_event(&frame).unwrap()["data"]["url"],
+            "data:image/png;base64,AQID"
+        );
+        assert!(preview_event(&[0, 0, 0, 4, 255, 255, 255, 255]).is_none());
+        let metadata = br#"{"image_type":"text/html"}"#;
+        let mut frame = 4u32.to_be_bytes().to_vec();
+        frame.extend((metadata.len() as u32).to_be_bytes());
+        frame.extend(metadata);
+        assert!(preview_event(&frame).is_none());
+    }
+}

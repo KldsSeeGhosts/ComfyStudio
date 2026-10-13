@@ -1,0 +1,126 @@
+export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
+export type Link = [string, number];
+export interface PromptNode {
+  class_type: string;
+  inputs: Record<string, Json>;
+  _meta?: { title?: string };
+}
+export type Prompt = Record<string, PromptNode>;
+export interface NodeDefinition {
+  display_name?: string;
+  category?: string;
+  input: {
+    required?: Record<string, [string | Json[], Record<string, Json>?]>;
+    optional?: Record<string, [string | Json[], Record<string, Json>?]>;
+  };
+  input_order?: { required?: string[]; optional?: string[] };
+  output_node?: boolean;
+}
+export type NodeDefinitions = Record<string, NodeDefinition>;
+export interface Workflow {
+  id: string;
+  name: string;
+  source: 'server' | 'imported' | 'preset' | 'result' | 'starter';
+  prompt: Prompt;
+  original?: Json;
+  issues: string[];
+  pinned: string[];
+  updated: number;
+  server?: string;
+}
+export interface Control {
+  id: string;
+  nodeId: string;
+  key: string;
+  label: string;
+  nodeTitle: string;
+  kind: 'text' | 'number' | 'select' | 'boolean' | 'image' | 'json';
+  value: Json;
+  options?: Json[];
+  min?: number;
+  max?: number;
+  step?: number;
+  group: 'Prompt' | 'Reference images' | 'Image' | 'Sampling' | 'Other';
+}
+export interface Asset {
+  filename: string;
+  subfolder: string;
+  type: string;
+}
+export type QueueItem = [number, string, Prompt, Record<string, Json>, string[]];
+export interface Queue {
+  queue_running: QueueItem[];
+  queue_pending: QueueItem[];
+}
+export interface HistoryItem {
+  prompt: QueueItem;
+  outputs: Record<string, Record<string, Json>>;
+  status?: { status_str?: string; completed?: boolean; messages?: [string, Record<string, Json>][] };
+}
+export type History = Record<string, HistoryItem>;
+export interface Result {
+  id: string;
+  promptId: string;
+  nodeId: string;
+  asset: Asset;
+  prompt: Prompt;
+  title: string;
+  workflow: string;
+  created: number;
+  duration: number | null;
+  media: 'image' | 'video' | 'audio';
+  server: string;
+}
+export interface RunRecord {
+  id: string;
+  prompt: Prompt;
+  workflow: string;
+  created: number;
+  status: 'pending' | 'running' | 'succeeded' | 'failed' | 'interrupted' | 'cancelled' | 'lost';
+}
+export interface ServerStats {
+  system?: {
+    os?: string;
+    python_version?: string;
+    comfyui_version?: string;
+    ram_total?: number;
+    ram_free?: number;
+  };
+  devices?: { name: string; type: string; vram_total: number; vram_free: number; torch_vram_total?: number }[];
+}
+export interface ServerProfile {
+  id: string;
+  name: string;
+  url: string;
+}
+export interface Settings {
+  profiles: ServerProfile[];
+  activeProfile: string;
+  surround: 'grey' | 'dark' | 'light';
+  cacheMb: number;
+  demo: boolean;
+}
+export interface ComfyEvent {
+  type: string;
+  data: Record<string, Json>;
+}
+export interface Progress {
+  promptId: string | null;
+  nodeId: string | null;
+  value: number;
+  max: number;
+  state: 'idle' | 'running' | 'done' | 'error' | 'interrupted' | 'lost';
+  started: number | null;
+  duration: number | null;
+  frames: { step: number; url: string }[];
+}
+export type Page = 'studio' | 'workflows' | 'gallery' | 'server' | 'settings';
+export const EMPTY_QUEUE: Queue = { queue_running: [], queue_pending: [] };
+export const EMPTY_PROGRESS: Progress = {
+  promptId: null, nodeId: null, value: 0, max: 0,
+  state: 'idle', started: null, duration: null, frames: [],
+};
+export const DEFAULT_SETTINGS: Settings = {
+  profiles: [{ id: 'desktop', name: 'kidsseeghosts', url: 'http://<your-comfyui-host>:8188' }],
+  activeProfile: 'desktop', surround: 'grey', cacheMb: 256, demo: false,
+};

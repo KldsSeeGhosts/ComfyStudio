@@ -1,0 +1,457 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Archived ComfyStudio design reference (demo content)</title>
+<!-- Reference only. The app must bundle these fonts locally (@fontsource), never load from a CDN. -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wdth,wght@75..100,400..700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{
+  /* Surfaces: blue-ink chrome around a hue-free stage so images are judged on neutral grey */
+  --ink-0:#0F1218;   /* window base, rail */
+  --ink-1:#151A22;   /* panels */
+  --ink-2:#1C222C;   /* raised: inputs, popovers */
+  --ink-3:#252C38;   /* hover, selected rows */
+  --rule:#2C3442;    /* hairlines */
+  --stage:#2A2A2A;   /* neutral 16% grey, zero hue */
+  --stage-dark:#141414; --stage-light:#BDBDBD;
+
+  --paper:#ECE8E1;   /* primary text */
+  --paper-2:#A9AFBC; /* secondary text */
+  --paper-3:#6F7787; /* tertiary, placeholders (only on ink-1 or darker) */
+
+  --cyan:#6CB4EE;    /* cyanotype: interactive, selection, focus */
+  --cyan-ink:#0B2236;
+  --amber:#F0B13C;   /* developer amber: ONLY live work (running, previews, progress) */
+  --amber-dim:#5A4215;
+  --ok:#5CC395; --err:#EE6A5F; --warn:#E7C35A;
+
+  --r-1:4px; --r-2:8px; --r-3:14px;
+  --s-1:4px; --s-2:8px; --s-3:12px; --s-4:16px; --s-5:24px; --s-6:32px; --s-7:48px;
+
+  --f-ui:"Instrument Sans",ui-sans-serif,system-ui,sans-serif;
+  --f-code:"JetBrains Mono",ui-monospace,monospace;
+
+  --t-11:11px; --t-12:12px; --t-13:13px; --t-15:15px; --t-19:19px; --t-24:24px; --t-32:32px;
+  --ease:cubic-bezier(.2,.7,.2,1);
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+html{color-scheme:dark}
+body{background:var(--ink-0);color:var(--paper);font:400 var(--t-13)/1.45 var(--f-ui);font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
+button,input,select,textarea{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--cyan);outline-offset:2px;border-radius:var(--r-1)}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+
+/* ---------- Reference page frame (not part of the app) ---------- */
+.ref-bar{display:flex;gap:var(--s-3);align-items:center;padding:var(--s-3) var(--s-5);border-bottom:1px solid var(--rule);color:var(--paper-2);flex-wrap:wrap}
+.ref-bar strong{color:var(--paper)}
+.ref-bar .seg{margin-left:auto}
+.seg{display:inline-flex;border:1px solid var(--rule);border-radius:var(--r-2);overflow:hidden}
+.seg button{background:none;border:0;padding:6px 12px;cursor:pointer;color:var(--paper-2)}
+.seg button[aria-pressed=true]{background:var(--ink-3);color:var(--paper)}
+
+/* ---------- App window ---------- */
+.app{display:grid;grid-template-columns:56px 344px minmax(0,1fr) 288px;grid-template-rows:44px minmax(0,1fr);height:calc(100vh - 49px);min-height:640px}
+.titlebar{grid-column:1/-1;display:flex;align-items:center;gap:var(--s-4);padding:0 var(--s-4) 0 76px;border-bottom:1px solid var(--rule);background:var(--ink-0)}
+.wordmark{font-weight:650;font-stretch:80%;font-size:var(--t-15);letter-spacing:-.01em}
+.wordmark span{color:var(--paper-3);font-weight:450}
+.crumb{color:var(--paper-2)}
+.crumb b{color:var(--paper);font-weight:550}
+.host{margin-left:auto;display:flex;align-items:center;border:1px solid var(--rule);border-radius:999px;height:28px;background:var(--ink-1)}
+.host>*{padding:0 10px;display:flex;align-items:center;gap:6px;height:100%;color:var(--paper-2);font-size:var(--t-12)}
+.host>*+*{border-left:1px solid var(--rule)}
+.host b{color:var(--paper);font-weight:550}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 3px rgba(92,195,149,.15)}
+.dot.off{background:var(--err);box-shadow:0 0 0 3px rgba(238,106,95,.15)}
+.dot.retry{background:var(--warn);box-shadow:0 0 0 3px rgba(231,195,90,.15)}
+.vram{width:56px;height:4px;background:var(--ink-3);border-radius:2px;overflow:hidden}
+.vram i{display:block;height:100%;width:62%;background:var(--paper-2)}
+.kbd{font:500 11px var(--f-ui);border:1px solid var(--rule);border-bottom-width:2px;border-radius:5px;padding:1px 5px;color:var(--paper-2)}
+.cmdk{background:var(--ink-1);border:1px solid var(--rule);border-radius:var(--r-2);height:28px;padding:0 10px;color:var(--paper-3);display:flex;gap:24px;align-items:center;cursor:pointer}
+
+/* Rail */
+.rail{background:var(--ink-0);border-right:1px solid var(--rule);display:flex;flex-direction:column;align-items:center;padding:var(--s-3) 0;gap:var(--s-1)}
+.rail button{width:40px;height:40px;border-radius:var(--r-2);border:0;background:none;color:var(--paper-3);display:grid;place-items:center;cursor:pointer;position:relative}
+.rail button:hover{background:var(--ink-2);color:var(--paper)}
+.rail button[aria-current=page]{color:var(--paper);background:var(--ink-2)}
+.rail button[aria-current=page]::before{content:"";position:absolute;left:-8px;top:10px;bottom:10px;width:3px;border-radius:2px;background:var(--cyan)}
+.rail .badge{position:absolute;top:5px;right:4px;min-width:16px;height:16px;border-radius:8px;background:var(--amber);color:#1a1205;font-size:10px;font-weight:700;display:grid;place-items:center;padding:0 4px}
+.rail .grow{flex:1}
+.rail svg{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+
+/* Recipe panel */
+.recipe{background:var(--ink-1);border-right:1px solid var(--rule);display:flex;flex-direction:column;min-height:0}
+.recipe-head{padding:var(--s-4) var(--s-4) var(--s-3);border-bottom:1px solid var(--rule)}
+.wf-switch{display:flex;align-items:center;gap:var(--s-3);width:100%;background:none;border:0;padding:0;cursor:pointer;text-align:left}
+.wf-thumb{width:36px;height:36px;border-radius:var(--r-2);background:var(--ink-3);display:grid;place-items:center;flex:none}
+.wf-thumb svg{width:22px;height:22px;stroke:var(--paper-2);fill:none;stroke-width:1.4}
+.wf-name{font-size:var(--t-19);font-weight:620;font-stretch:85%;letter-spacing:-.01em;line-height:1.15}
+.wf-sub{color:var(--paper-3);font-size:var(--t-12)}
+.recipe-body{overflow:auto;padding:var(--s-2) 0 var(--s-4);flex:1}
+.group{padding:var(--s-3) var(--s-4)}
+.group+.group{border-top:1px solid var(--rule)}
+.group>header{display:flex;align-items:baseline;gap:var(--s-2);margin-bottom:var(--s-3)}
+.group>header h3{margin:0;font-size:var(--t-13);font-weight:620}
+.group>header small{color:var(--paper-3);font-size:var(--t-11)}
+.group>header .act{margin-left:auto;color:var(--paper-3);background:none;border:0;cursor:pointer;font-size:var(--t-12)}
+.group>header .act:hover{color:var(--cyan)}
+.prompt{width:100%;min-height:112px;resize:vertical;background:var(--ink-2);border:1px solid var(--rule);border-radius:var(--r-2);padding:var(--s-3);line-height:1.5;font-size:var(--t-15)}
+.prompt.neg{min-height:56px;font-size:var(--t-13);color:var(--paper-2)}
+.prompt:focus{outline:none;border-color:var(--cyan);box-shadow:0 0 0 3px rgba(108,180,238,.18)}
+.field{display:grid;grid-template-columns:96px 1fr;align-items:center;gap:var(--s-3);margin:var(--s-2) 0}
+.field label{color:var(--paper-2);font-size:var(--t-12)}
+.field .src{grid-column:2;color:var(--paper-3);font-size:var(--t-11);margin-top:-6px}
+.input,.select{height:30px;background:var(--ink-2);border:1px solid var(--rule);border-radius:var(--r-1);padding:0 var(--s-2);width:100%}
+.slider{display:grid;grid-template-columns:1fr 56px;gap:var(--s-2);align-items:center}
+.slider .track{height:30px;position:relative;background:var(--ink-2);border:1px solid var(--rule);border-radius:var(--r-1);overflow:hidden;cursor:ew-resize}
+.slider .track i{position:absolute;inset:0 auto 0 0;background:var(--ink-3);border-right:2px solid var(--cyan)}
+.slider .track span{position:relative;padding-left:8px;line-height:28px;color:var(--paper-2);font-size:var(--t-12)}
+.seed{display:grid;gap:6px}
+.seed .seg{width:100%}.seed .seg button{flex:1}
+.seed .seg button{padding:0 9px;height:28px;font-size:var(--t-12)}
+.aspect{display:grid;grid-template-columns:repeat(5,1fr);gap:6px}
+.aspect button{height:44px;background:var(--ink-2);border:1px solid var(--rule);border-radius:var(--r-1);display:grid;place-items:center;cursor:pointer;color:var(--paper-3);font-size:var(--t-11);padding:4px}
+.aspect button i{display:block;border:1.5px solid currentColor;border-radius:2px}
+.aspect button[aria-pressed=true]{border-color:var(--cyan);color:var(--paper)}
+.refs{display:grid;grid-template-columns:repeat(3,1fr);gap:var(--s-2)}
+.ref.wide{grid-column:1/-1;aspect-ratio:auto;padding:var(--s-3)}
+.ref{aspect-ratio:1;border-radius:var(--r-2);border:1px dashed var(--rule);display:grid;place-items:center;color:var(--paper-3);font-size:var(--t-12);text-align:center;padding:var(--s-2)}
+.ref.filled{border:0;background:conic-gradient(from 210deg at 30% 60%,#3c4a5a,#7d6a58,#2f3b33,#3c4a5a)}
+.chip{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;border:1px solid var(--rule);border-radius:999px;color:var(--paper-2);font-size:var(--t-12);background:none}
+.chip b{font-weight:550;color:var(--paper)}
+.more{display:flex;align-items:center;gap:var(--s-2);width:100%;background:none;border:0;color:var(--paper-2);cursor:pointer;padding:0;font-size:var(--t-12)}
+
+.dock{border-top:1px solid var(--rule);padding:var(--s-3) var(--s-4) var(--s-4);background:var(--ink-1)}
+.dock-row{display:flex;gap:var(--s-2);align-items:stretch}
+.btn-gen{flex:1;height:44px;border:0;border-radius:var(--r-2);background:var(--cyan);color:var(--cyan-ink);font-weight:650;font-size:var(--t-15);display:flex;align-items:center;justify-content:center;gap:var(--s-3);cursor:pointer}
+.btn-gen .kbd{border-color:rgba(11,34,54,.35);color:var(--cyan-ink)}
+.btn-gen:disabled{background:var(--ink-3);color:var(--paper-3);cursor:not-allowed}
+.count{width:64px;display:grid;grid-template-rows:1fr 1fr;border:1px solid var(--rule);border-radius:var(--r-2);overflow:hidden}
+.count div{display:grid;place-items:center;font-weight:600}
+.count small{display:grid;place-items:center;color:var(--paper-3);font-size:var(--t-11);border-top:1px solid var(--rule)}
+.dock-note{margin-top:var(--s-2);color:var(--paper-3);font-size:var(--t-12);display:flex;justify-content:space-between}
+
+/* Stage */
+.stage{background:var(--stage);display:grid;grid-template-rows:minmax(0,1fr) auto;min-width:0;min-height:0;position:relative}
+.stage[data-surround=dark]{background:var(--stage-dark)}
+.stage-tools{position:absolute;top:var(--s-3);left:var(--s-3);right:var(--s-3);display:flex;gap:var(--s-2);z-index:2;pointer-events:none}
+.stage-tools>*{pointer-events:auto}
+.pill{height:30px;display:flex;align-items:center;gap:6px;padding:0 10px;border-radius:var(--r-2);background:rgba(15,18,24,.72);backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,.06);color:var(--paper-2);font-size:var(--t-12)}
+.pill button{background:none;border:0;cursor:pointer;color:inherit;padding:0 4px;height:100%}
+.pill button:hover{color:var(--paper)}
+.stage-tools .right{margin-left:auto;display:flex;gap:var(--s-2)}
+.frame{display:grid;place-items:center;padding:56px var(--s-6) var(--s-4);min-height:0}
+.plate{height:100%;max-height:100%;aspect-ratio:832/1216;border-radius:3px;position:relative;overflow:hidden;box-shadow:0 30px 60px -30px rgba(0,0,0,.6)}
+.plate .img{position:absolute;inset:0;background:
+  radial-gradient(60% 40% at 50% 30%,#d9c6a8 0,#9c7f63 30%,transparent 60%),
+  radial-gradient(80% 50% at 40% 85%,#3a4d5c 0,#1f2a33 60%),
+  linear-gradient(#5e6d78,#22282d)}
+.plate .noise{position:absolute;inset:0;opacity:.0;transition:opacity .4s var(--ease);
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence baseFrequency='.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.9'/%3E%3C/svg%3E")}
+.plate.developing .noise{opacity:.35;mix-blend-mode:overlay}
+.plate.developing .img{filter:blur(6px) saturate(.7)}
+.plate .tag{position:absolute;left:10px;bottom:10px;font-size:var(--t-11);color:rgba(255,255,255,.7);background:rgba(0,0,0,.45);padding:2px 6px;border-radius:3px}
+
+/* The signature element: the developing strip */
+.strip{background:var(--ink-0);border-top:1px solid var(--rule);padding:var(--s-3) var(--s-4);display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:var(--s-4);align-items:center}
+.strip-status{min-width:168px}
+.strip-status .t{font-weight:620;color:var(--amber);display:flex;align-items:center;gap:8px}
+.strip-status .t::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--amber);animation:pulse 1.6s infinite}
+.strip-status .s{color:var(--paper-3);font-size:var(--t-12)}
+.frames{display:flex;gap:3px;align-items:flex-end;height:64px;overflow:hidden}
+.fr{flex:1 1 0;min-width:10px;max-width:44px;height:100%;border-radius:2px;background:var(--ink-2);position:relative;overflow:hidden}
+.fr.done{background:linear-gradient(#6c7a85,#2a3238)}
+.fr.done::after{content:"";position:absolute;inset:0;backdrop-filter:blur(var(--b,4px))}
+.fr.now{outline:2px solid var(--amber);outline-offset:1px}
+.progress{height:3px;background:var(--ink-3);border-radius:2px;margin-top:6px;overflow:hidden}
+.progress i{display:block;height:100%;width:62%;background:var(--amber)}
+.node-now{font-size:var(--t-12);color:var(--paper-2);white-space:nowrap}
+.btn-ghost{height:32px;padding:0 12px;border:1px solid var(--rule);background:var(--ink-1);border-radius:var(--r-2);color:var(--paper);cursor:pointer;display:inline-flex;align-items:center;gap:8px}
+.btn-ghost:hover{border-color:var(--paper-3)}
+@keyframes pulse{50%{opacity:.35}}
+
+/* Shelf: queue + session results */
+.shelf{background:var(--ink-1);border-left:1px solid var(--rule);display:flex;flex-direction:column;min-height:0}
+.shelf h2{font-size:var(--t-13);font-weight:620;margin:0;display:flex;align-items:center;gap:8px}
+.shelf h2 small{color:var(--paper-3);font-weight:450}
+.queue{padding:var(--s-4);border-bottom:1px solid var(--rule)}
+.qrow{display:grid;grid-template-columns:36px 1fr auto;gap:var(--s-3);align-items:center;padding:var(--s-2) 0}
+.qthumb{width:36px;height:36px;border-radius:var(--r-1);background:var(--ink-3);display:grid;place-items:center;color:var(--paper-3);font-size:var(--t-11)}
+.qthumb.live{background:var(--amber-dim);color:var(--amber)}
+.qrow p{margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.qrow small{color:var(--paper-3);font-size:var(--t-11)}
+.x{background:none;border:0;color:var(--paper-3);cursor:pointer;width:24px;height:24px;border-radius:var(--r-1)}
+.x:hover{background:var(--ink-3);color:var(--paper)}
+.session{padding:var(--s-4);overflow:auto;flex:1}
+.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:6px;margin-top:var(--s-3)}
+.tile{aspect-ratio:832/1216;border-radius:var(--r-1);position:relative;overflow:hidden;cursor:pointer;border:0;padding:0}
+.tile[aria-selected=true]{outline:2px solid var(--cyan);outline-offset:2px}
+.tile .fav{position:absolute;top:5px;right:5px;width:20px;height:20px;border-radius:50%;background:rgba(0,0,0,.5);display:grid;place-items:center;color:var(--warn);font-size:11px}
+.tile .vid{position:absolute;left:5px;bottom:5px;font-size:10px;background:rgba(0,0,0,.55);color:#fff;padding:1px 5px;border-radius:3px}
+
+/* Overlay states */
+.overlay{position:absolute;inset:0;display:none;place-items:center;z-index:5}
+.overlay .card{max-width:440px;text-align:left;padding:var(--s-6)}
+.overlay h2{font-size:var(--t-24);font-weight:620;font-stretch:85%;letter-spacing:-.015em;margin:0 0 var(--s-2);line-height:1.15}
+.overlay p{color:var(--paper-2);margin:0 0 var(--s-4);max-width:56ch}
+.checks{list-style:none;padding:0;margin:0 0 var(--s-5);border:1px solid var(--rule);border-radius:var(--r-2);background:var(--ink-1)}
+.checks li{display:grid;grid-template-columns:20px 1fr auto;gap:var(--s-3);padding:10px var(--s-3);align-items:center}
+.checks li+li{border-top:1px solid var(--rule)}
+.checks .ok{color:var(--ok)} .checks .bad{color:var(--err)} .checks .na{color:var(--paper-3)}
+.checks small{color:var(--paper-3)}
+.actions{display:flex;gap:var(--s-2);flex-wrap:wrap}
+.btn-primary{height:36px;padding:0 16px;border:0;border-radius:var(--r-2);background:var(--cyan);color:var(--cyan-ink);font-weight:620;cursor:pointer}
+
+body[data-state=empty] .overlay.empty,
+body[data-state=offline] .overlay.offline{display:grid}
+body[data-state=empty] .frame,body[data-state=offline] .frame{visibility:hidden}
+body[data-state=empty] .stage-tools,body[data-state=offline] .stage-tools,body[data-state=empty] .strip,body[data-state=offline] .strip{display:none}
+body[data-state=empty] .queue,body[data-state=offline] .queue .live-row{display:none}
+body[data-state=empty] .session .grid{display:none}
+body[data-state=empty] .session .none{display:block}
+.session .none{display:none;color:var(--paper-3);margin-top:var(--s-3)}
+body[data-state=offline] .host .dot{background:var(--err)}
+body[data-state=offline] .btn-gen{background:var(--ink-3);color:var(--paper-3);cursor:not-allowed}
+body[data-state=offline] .gen-label::after{content:" (server offline)"}
+body[data-state=offline] .host-live{display:none}
+.host-off{display:none!important}
+body[data-state=offline] .host-off{display:flex!important}
+body[data-state=idle] .plate{filter:none}
+body[data-state=idle] .strip-status .t{color:var(--paper)}
+body[data-state=idle] .strip-status .t::before{background:var(--ok);animation:none}
+body[data-state=idle] .fr.now{outline-color:var(--paper-3)}
+body[data-state=idle] .progress i{width:100%;background:var(--paper-3)}
+body[data-state=idle] .stop{display:none}
+
+/* Token sheet */
+.tokens{padding:var(--s-6) var(--s-5);border-top:1px solid var(--rule);display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:var(--s-6)}
+.tokens h2{font-size:var(--t-15);margin:0 0 var(--s-3)}
+.sw{display:grid;grid-template-columns:36px 1fr;gap:var(--s-3);align-items:center;margin-bottom:var(--s-2)}
+.sw i{width:36px;height:36px;border-radius:var(--r-1);border:1px solid var(--rule)}
+.sw small{color:var(--paper-3);display:block}
+.type-sample p{margin:0 0 var(--s-2)}
+
+/* Responsive (reference of the rules in the spec) */
+@media (max-width:1439px){ .app{grid-template-columns:56px 320px minmax(0,1fr)} .shelf{display:none} }
+@media (max-width:1099px){ .app{grid-template-columns:56px minmax(0,1fr)} .recipe{display:none} }
+@media (max-width:759px){
+  .app{grid-template-columns:1fr;grid-template-rows:44px minmax(0,1fr) 56px}
+  .rail{grid-row:3;flex-direction:row;justify-content:space-around;border-right:0;border-top:1px solid var(--rule)}
+  .rail .grow{display:none}
+  .rail button[aria-current=page]::before{left:10px;right:10px;top:-8px;bottom:auto;width:auto;height:3px}
+  .titlebar{padding-left:var(--s-4)} .cmdk,.crumb,.host .host-live:not(:first-child){display:none}
+  .strip{grid-template-columns:1fr auto} .frames{display:none}
+}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body data-state="running">
+
+<div class="ref-bar" role="region" aria-label="Reference controls">
+  <strong>Archived ComfyStudio design reference</strong>
+  <span>Superseded by the Prism interface in src/. Demo images are placeholders, not user data.</span>
+  <div class="seg" role="group" aria-label="Studio state">
+    <button aria-pressed="true" data-s="running">Running</button>
+    <button aria-pressed="false" data-s="idle">Result</button>
+    <button aria-pressed="false" data-s="empty">First run</button>
+    <button aria-pressed="false" data-s="offline">Offline</button>
+  </div>
+</div>
+
+<div class="app">
+  <header class="titlebar">
+    <div class="wordmark">ComfyStudio</div>
+    <div class="crumb">Studio / <b>SDXL</b></div>
+    <button class="cmdk" aria-label="Open command palette">Search or run a command <span class="kbd">⌘K</span></button>
+    <div class="host" aria-label="Server status">
+      <div class="host-live"><span class="dot" aria-hidden="true"></span><b>kidsseeghosts</b></div>
+      <div class="host-live">GPU <span class="vram" aria-hidden="true"><i></i></span> 14.9 / 24 GB</div>
+      <div class="host-live">Queue <b>2</b></div>
+      <div class="host-off"><span class="dot off" aria-hidden="true"></span><b>kidsseeghosts</b> unreachable, retry in 8s</div>
+    </div>
+  </header>
+
+  <nav class="rail" aria-label="Sections">
+    <button aria-current="page" aria-label="Studio (⌘1)" title="Studio ⌘1"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M3 15l5-5 4 4 3-3 6 6"/></svg><span class="badge">2</span></button>
+    <button aria-label="Workflows (⌘2)" title="Workflows ⌘2"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="7" height="6" rx="1.5"/><rect x="14" y="14" width="7" height="6" rx="1.5"/><path d="M10 7h3a2 2 0 012 2v5"/></svg></button>
+    <button aria-label="Gallery (⌘3)" title="Gallery ⌘3"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="13" y="13" width="8" height="8" rx="1.5"/></svg></button>
+    <button aria-label="Server (⌘4)" title="Server ⌘4"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="7" rx="1.5"/><rect x="4" y="13" width="16" height="7" rx="1.5"/><path d="M8 7.5h.01M8 16.5h.01"/></svg></button>
+    <div class="grow"></div>
+    <button aria-label="Settings (⌘,)" title="Settings ⌘,"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg></button>
+  </nav>
+
+  <aside class="recipe" aria-label="Recipe">
+    <div class="recipe-head">
+      <button class="wf-switch" aria-label="Switch workflow (⌘O)">
+        <span class="wf-thumb"><svg viewBox="0 0 24 24"><circle cx="6" cy="7" r="2"/><circle cx="18" cy="7" r="2"/><circle cx="12" cy="17" r="2"/><path d="M8 7h8M7 9l4 6M17 9l-4 6"/></svg></span>
+        <span><span class="wf-name">SDXL</span><br><span class="wf-sub">From server library, 9 nodes, 11 controls</span></span>
+      </button>
+    </div>
+    <div class="recipe-body">
+      <section class="group">
+        <header><h3>Prompt</h3><small>CLIPTextEncode #6</small><button class="act">History</button></header>
+        <label class="sr" for="pos">Positive prompt</label>
+        <textarea id="pos" class="prompt">a lighthouse keeper's kitchen at dawn, steam rising from a kettle, salt-stained window, soft window light, 35mm film grain</textarea>
+        <header style="margin:var(--s-3) 0 var(--s-2)"><h3 style="font-size:12px;color:var(--paper-2)">Negative</h3><small>CLIPTextEncode #7</small></header>
+        <label class="sr" for="neg">Negative prompt</label>
+        <textarea id="neg" class="prompt neg">lowres, watermark, text, extra fingers</textarea>
+      </section>
+
+      <section class="group">
+        <header><h3>Reference images</h3><small>None in this workflow</small></header>
+        <div class="refs">
+          <div class="ref wide">This workflow has no image input</div>
+        </div>
+      </section>
+
+      <section class="group">
+        <header><h3>Image</h3><small>EmptyLatentImage #5</small></header>
+        <div class="aspect" role="group" aria-label="Aspect ratio">
+          <button aria-pressed="false"><i style="width:18px;height:18px"></i>1:1</button>
+          <button aria-pressed="true"><i style="width:13px;height:19px"></i>2:3</button>
+          <button aria-pressed="false"><i style="width:19px;height:13px"></i>3:2</button>
+          <button aria-pressed="false"><i style="width:11px;height:20px"></i>9:16</button>
+          <button aria-pressed="false"><i style="width:20px;height:11px"></i>16:9</button>
+        </div>
+        <div class="field"><label for="w">Size</label><input id="w" class="input" value="832 × 1216"></div>
+        <div class="field"><label>Batch size</label><input class="input" value="1"></div>
+      </section>
+
+      <section class="group">
+        <header><h3>Sampling</h3><small>KSampler #3</small><button class="act">Reset</button></header>
+        <div class="field"><label>Model</label><select class="select"><option>oneObsession_v24</option></select></div>
+        <div class="field"><label>Seed</label>
+          <div class="seed"><input class="input" value="883 104 572 219" aria-label="Seed"><div class="seg" role="group" aria-label="Seed mode"><button aria-pressed="true">Random</button><button aria-pressed="false">Fixed</button><button aria-pressed="false">+1</button></div></div>
+        </div>
+        <div class="field"><label>Steps</label><div class="slider"><div class="track" role="slider" aria-valuenow="28" aria-valuemin="1" aria-valuemax="150" aria-label="Steps" tabindex="0"><i style="width:28%"></i><span>Steps</span></div><input class="input" value="28" aria-label="Steps value"></div></div>
+        <div class="field"><label>CFG</label><div class="slider"><div class="track" role="slider" aria-valuenow="5.5" aria-label="CFG" tabindex="0"><i style="width:37%"></i><span>Guidance</span></div><input class="input" value="5.5" aria-label="CFG value"></div></div>
+        <div class="field"><label>Sampler</label><select class="select"><option>dpmpp_2m</option></select></div>
+        <div class="field"><label>Scheduler</label><select class="select"><option>karras</option></select></div>
+      </section>
+
+      <section class="group">
+        <button class="more" aria-expanded="false">All inputs by node <span class="chip" style="margin-left:auto"><b>23</b> more</span></button>
+      </section>
+    </div>
+    <div class="dock">
+      <div class="dock-row">
+        <button class="btn-gen"><span class="gen-label">Generate</span> <span class="kbd">⌘↵</span></button>
+        <div class="count" aria-label="Runs to queue: 1"><div>×1</div><small>runs</small></div>
+      </div>
+      <div class="dock-note"><span>Adds to queue behind 1 running job</span><span>Changed since last run: 2</span></div>
+    </div>
+  </aside>
+
+  <main class="stage" aria-label="Stage">
+    <div class="stage-tools">
+      <div class="pill"><button aria-label="Compare with previous (C)">Compare</button><button aria-label="Fit (0)">Fit</button><button aria-label="Actual size (1)">100%</button></div>
+      <div class="right">
+        <div class="pill" role="group" aria-label="Surround"><button aria-label="Neutral surround">Grey</button><button aria-label="Dark surround">Dark</button></div>
+        <div class="pill"><button>Reuse settings</button><button>Download</button><button aria-label="Favorite (F)">★</button></div>
+      </div>
+    </div>
+
+    <div class="frame">
+      <div class="plate developing" id="plate"><div class="img"></div><div class="noise"></div><span class="tag">Live preview, step 18 of 28</span></div>
+    </div>
+
+    <div class="strip" aria-label="Developing">
+      <div class="strip-status" aria-live="polite">
+        <div class="t" id="st">Developing</div>
+        <div class="s" id="ss">Step 18 of 28, 2.3 it/s, about 4s left</div>
+      </div>
+      <div>
+        <div class="frames" id="frames" aria-hidden="true"></div>
+        <div class="progress"><i></i></div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center">
+        <span class="node-now">KSampler #3</span>
+        <button class="btn-ghost stop">Stop <span class="kbd">Esc</span></button>
+      </div>
+    </div>
+
+    <div class="overlay empty">
+      <div class="card">
+        <h2>Connected to kidsseeghosts</h2>
+        <p>Pick a workflow to start. ComfyStudio found 6 saved workflows on the server and can load any API-format JSON you export from ComfyUI.</p>
+        <div class="actions"><button class="btn-primary">Open server workflows</button><button class="btn-ghost">Import JSON file</button></div>
+      </div>
+    </div>
+
+    <div class="overlay offline">
+      <div class="card">
+        <h2>Can't reach kidsseeghosts</h2>
+        <p>Your recipe and gallery are still here. Generate is paused until ComfyUI answers on <your-comfyui-host>:8188.</p>
+        <ul class="checks">
+          <li><span class="ok">✓</span><span>This device is online</span><small></small></li>
+          <li><span class="bad">✕</span><span>Port 8188 answers</span><small>timed out after 4s</small></li>
+          <li><span class="na">–</span><span>ComfyUI API responds</span><small>not checked</small></li>
+        </ul>
+        <p style="font-size:12px">If the desktop is asleep or ComfyUI is stopped, start it on the host, then retry.</p>
+        <div class="actions"><button class="btn-primary">Retry now</button><button class="btn-ghost">Connection settings</button></div>
+      </div>
+    </div>
+  </main>
+
+  <aside class="shelf" aria-label="Queue and session">
+    <section class="queue">
+      <h2>Queue <small>2 jobs</small></h2>
+      <div class="qrow live-row"><div class="qthumb live">62%</div><div><p>a lighthouse keeper's kitchen…</p><small>Running, seed 883104572219</small></div><button class="x" aria-label="Stop job">✕</button></div>
+      <div class="qrow"><div class="qthumb">2</div><div><p>same prompt, CFG 7</p><small>Waiting</small></div><button class="x" aria-label="Remove job">✕</button></div>
+    </section>
+    <section class="session">
+      <h2>This session <small>6 results</small></h2>
+      <p class="none">Results from this session collect here. Older runs live in the Gallery.</p>
+      <div class="grid" id="grid"></div>
+    </section>
+  </aside>
+</div>
+
+<section class="tokens" aria-label="Design tokens">
+  <div>
+    <h2>Surfaces</h2>
+    <div class="sw"><i style="background:#0F1218"></i><div>Ink 0 #0F1218<small>window, rail, strip</small></div></div>
+    <div class="sw"><i style="background:#151A22"></i><div>Ink 1 #151A22<small>panels</small></div></div>
+    <div class="sw"><i style="background:#1C222C"></i><div>Ink 2 #1C222C<small>inputs, popovers</small></div></div>
+    <div class="sw"><i style="background:#2A2A2A"></i><div>Stage #2A2A2A<small>neutral grey, zero hue</small></div></div>
+  </div>
+  <div>
+    <h2>Signals</h2>
+    <div class="sw"><i style="background:#ECE8E1"></i><div>Paper #ECE8E1<small>text</small></div></div>
+    <div class="sw"><i style="background:#6CB4EE"></i><div>Cyanotype #6CB4EE<small>action, selection, focus</small></div></div>
+    <div class="sw"><i style="background:#F0B13C"></i><div>Developer amber #F0B13C<small>live work only</small></div></div>
+    <div class="sw"><i style="background:#EE6A5F"></i><div>Fault #EE6A5F<small>errors, offline</small></div></div>
+  </div>
+  <div class="type-sample">
+    <h2>Type</h2>
+    <p style="font-size:32px;font-weight:620;font-stretch:80%;letter-spacing:-.02em;line-height:1.05">Instrument Sans, condensed for names</p>
+    <p style="font-size:15px">Prompt text sits at 15/22 so it reads like writing, not form input.</p>
+    <p style="font-size:12px;color:var(--paper-2)">Controls and metadata at 12 to 13 with tabular figures: 832 × 1216, 28 steps</p>
+    <p style="font:12px var(--f-code);color:var(--paper-2)">{"3": {"class_type": "KSampler"}} JetBrains Mono, JSON and graph only</p>
+  </div>
+</section>
+
+<script>
+// Reference-only behaviour: state switcher and placeholder tiles.
+const frames=document.getElementById('frames');
+for(let i=0;i<28;i++){const d=document.createElement('div');d.className='fr'+(i<18?' done':'')+(i===17?' now':'');if(i<18)d.style.setProperty('--b',(18-i)*.5+'px');frames.appendChild(d)}
+const grid=document.getElementById('grid');
+const hues=[[210,30],[28,40],[160,20],[260,25],[12,35],[195,25]];
+hues.forEach(([h,s],i)=>{const b=document.createElement('button');b.className='tile';b.setAttribute('aria-label','Result '+(i+1)+' (placeholder)');if(i===0)b.setAttribute('aria-selected','true');
+b.style.background=`radial-gradient(60% 40% at 50% 30%,hsl(${h+20} ${s}% 70%),transparent 60%),linear-gradient(hsl(${h} ${s}% 40%),hsl(${h} ${s}% 14%))`;
+if(i===1||i===4)b.innerHTML='<span class="fav">★</span>';if(i===3)b.innerHTML='<span class="vid">Video 5s</span>';grid.appendChild(b)});
+document.querySelectorAll('[data-s]').forEach(b=>b.addEventListener('click',()=>{
+  document.body.dataset.state=b.dataset.s;
+  document.querySelectorAll('[data-s]').forEach(x=>x.setAttribute('aria-pressed',x===b));
+  const dev=b.dataset.s==='running';document.getElementById('plate').classList.toggle('developing',dev);
+  document.getElementById('st').textContent=dev?'Developing':'Done in 12.4s';
+  document.getElementById('ss').textContent=dev?'Step 18 of 28, 2.3 it/s, about 4s left':'Seed 883104572219, 832 × 1216';
+  document.querySelector('.plate .tag').textContent=dev?'Live preview, step 18 of 28':'Placeholder image';
+}));
+document.querySelectorAll('.stage-tools [aria-label$="surround"]').forEach(b=>b.addEventListener('click',()=>{document.querySelector('.stage').dataset.surround=b.textContent==='Dark'?'dark':''}));
+</script>
+</body>
+</html>

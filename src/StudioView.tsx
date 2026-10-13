@@ -1,0 +1,318 @@
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import {
+  ArrowDownToLine, Check, ChevronDown, Columns2, Expand, ImageIcon, RotateCcw,
+  SlidersHorizontal, Sparkles, Square, Star, WifiOff, Workflow as WorkflowIcon, X,
+} from 'lucide-react';
+import { Button, ControlInput, IconButton, Media, shortcut } from './components';
+import { controlsFor, promptText } from './workflows';
+import { DEMO_SERVER } from './demo';
+import type { Studio } from './useStudio';
+import type { Control, Result } from './types';
+
+export function ResultTile({ result, studio, onClick, selected = false }: {
+  result: Result; studio: Studio; onClick: () => void; selected?: boolean;
+}) {
+  return <button type="button" className={`result-tile ${selected ? 'selected' : ''}`} onClick={onClick}
+    draggable onDragStart={event => event.dataTransfer.setData('application/x-comfy-result', result.id)}
+    aria-label={`View ${result.title}`} aria-current={selected ? 'true' : undefined} title={result.title}>
+    <Media result={result} cacheMb={studio.settings.cacheMb} thumbnail />
+    {studio.favorites.includes(result.id) && <span className="tile-star"><Star size={11} fill="currentColor" /></span>}
+    {result.media !== 'image' && <span className="media-tag">{result.media}</span>}
+    <span className="tile-caption">{result.workflow}</span>
+  </button>;
+}
+
+export function QueuePanel({ studio }: { studio: Studio }) {
+  const rows = [
+    ...studio.queue.queue_running.map(item => ({ item, running: true })),
+    ...studio.queue.queue_pending.map(item => ({ item, running: false })),
+  ];
+  const percent = studio.progress.max ? Math.min(100, Math.round(studio.progress.value / studio.progress.max * 100)) : 0;
+  return <section className="queue-section" aria-label="Run queue"><header><h2>Queue</h2>
+    <span>{rows.length ? `${rows.length} run${rows.length > 1 ? 's' : ''}` : <><Check size={13} /> Clear</>}</span></header>
+    {rows.length > 0 && <div className="queue-list">{rows.map(({ item, running }, index) =>
+      <div className="queue-row" key={item[1]}>
+        <div className={`queue-number ${running ? 'live' : ''}`}>{running ? `${percent}%` : index + 1}</div>
+        <div><p title={promptText(item[2])}>{promptText(item[2]) || 'Untitled run'}</p>
+          <small>{running ? 'Running' : 'Waiting'}{studio.settings.demo ? ' (simulated)' : ''}</small></div>
+        <IconButton title={running ? 'Stop this run' : 'Remove pending run'}
+          onClick={() => void studio.cancelRun(item[1], running)}><X size={14} /></IconButton>
+      </div>)}</div>}
+    {studio.lostRuns.map(run => <div className="lost-run" key={run.id}><strong>Run no longer on server</strong>
+      <p>{run.workflow}. The server may have restarted.</p><div className="actions">
+        <button type="button" onClick={() => studio.recallLostRun(run)}>Recall recipe</button>
+        <button type="button" onClick={() => studio.dismissLostRun(run.id)}>Dismiss</button>
+      </div></div>)}
+  </section>;
+}
+
+const isModel = (control: Control) => control.group === 'Sampling' && /(ckpt|unet|clip|vae|lora|model)_name/.test(control.key);
+const runLabel = (studio: Studio) => studio.submitting ? 'Queuing…' : studio.progress.state === 'running'
+  ? studio.settings.demo ? 'Queue demo run' : 'Queue another' : studio.settings.demo ? 'Simulate run' : 'Generate';
+const cannotGenerate = (studio: Studio) =>
+  studio.connection !== 'connected' || studio.submitting || !studio.active || studio.problems.length > 0;
+
+function Recipe({ studio, onClose }: { studio: Studio; onClose: () => void }) {
+  const controls = controlsFor(studio.active?.prompt ?? {}, studio.definitions);
+  const grouped = (group: Control['group']) => controls.filter(control => control.group === group);
+  const models = controls.filter(isModel);
+  const sampling = grouped('Sampling').filter(control => !isModel(control));
+  const pinned = controls.filter(control => control.group === 'Other' && studio.active?.pinned.includes(control.id));
+  const width = controls.find(control => control.key === 'width');
+  const height = controls.find(control => control.key === 'height');
+  const steps = sampling.find(control => control.key === 'steps');
+  const sampler = sampling.find(control => control.key === 'sampler_name');
+  const changes = studio.lastRecipe ? controls.filter(control =>
+    JSON.stringify(studio.lastRecipe?.[control.nodeId]?.inputs[control.key]) !== JSON.stringify(control.value)) : [];
+  const [showChanges, setShowChanges] = useState(false);
+  const running = studio.progress.state === 'running';
+  const percent = studio.progress.max ? Math.min(100, Math.round(studio.progress.value / studio.progress.max * 100)) : 0;
+  const aspect = (ratio: number) => {
+    if (!width || !height) return;
+    const area = Number(width.value) * Number(height.value);
+    studio.changeInput(width.nodeId, width.key, Math.max(64, Math.round(Math.sqrt(area * ratio) / 64) * 64));
+    studio.changeInput(height.nodeId, height.key, Math.max(64, Math.round(Math.sqrt(area / ratio) / 64) * 64));
+  };
+  return <aside className="recipe" aria-label="Generation controls">
+    <header className="inspector-head"><h2>Generation controls</h2>
+      <IconButton title="Close generation controls" onClick={onClose}><X size={17} /></IconButton></header>
+    <div className="recipe-body" onPaste={event => {
+      const image = grouped('Reference images')[0];
+      const file = Array.from(event.clipboardData.files).find(file => file.type.startsWith('image/'));
+      if (file && image) { event.preventDefault(); void studio.uploadReference(file, image.nodeId); }
+    }}>
+      {grouped('Prompt').length > 0 && <section className="control-group prompt-group">
+        <header><h3>Prompt</h3><small title={grouped('Prompt')[0].nodeTitle}>
+          Text prompt #{grouped('Prompt')[0].nodeId}</small></header>
+        {grouped('Prompt').map(control => <ControlInput key={control.id} control={control} studio={studio} />)}
+      </section>}
+      {grouped('Reference images').length > 0 && <section className="control-group"><header><h3>Reference images</h3></header>
+        {grouped('Reference images').map(control => <ControlInput key={control.id} control={control} studio={studio} />)}
+      </section>}
+      {models.length > 0 && <section className="control-group model-group"><header><h3>Model</h3></header>
+        {models.map(control => <ControlInput key={control.id} control={control} studio={studio} />)}
+      </section>}
+      {grouped('Image').length > 0 && <details className="control-group" open><summary>
+        <h3>Image</h3>{width && height && <small>{String(width.value)} × {String(height.value)}</small>}<ChevronDown size={14} /></summary>
+        {width && height && <>
+          <div className="aspect-options" role="group" aria-label="Image aspect ratio">{[
+            ['1:1', 1, 10, 10], ['4:3', 4 / 3, 12, 9], ['3:4', 3 / 4, 9, 12],
+            ['2:3', 2 / 3, 8, 12], ['16:9', 16 / 9, 14, 8], ['9:16', 9 / 16, 8, 14],
+          ].map(([label, ratio, w, h]) => <button key={label} type="button" onClick={() => aspect(Number(ratio))}
+            aria-pressed={Math.abs(Number(width.value) / Number(height.value) - Number(ratio)) < .04}>
+            <i aria-hidden="true" style={{ width: Number(w), height: Number(h) }} /><span>{label}</span></button>)}</div>
+          <div className="dimension-pair">
+            <ControlInput control={width} studio={studio} dimension />
+            <ControlInput control={height} studio={studio} dimension />
+          </div>
+        </>}
+        {grouped('Image').filter(control => !(width && height) || control.id !== width.id && control.id !== height.id)
+          .map(control => <ControlInput key={control.id} control={control} studio={studio} />)}
+      </details>}
+      {sampling.length > 0 && <details className="control-group" open><summary><h3>Sampling</h3>
+        <small>{steps ? `${steps.value} steps` : ''}{steps && sampler ? ', ' : ''}{sampler ? String(sampler.value) : ''}</small><ChevronDown size={14} /></summary>
+        {sampling.map(control => <div key={control.id}>
+          <ControlInput control={control} studio={studio} />
+          {/^(seed|noise_seed)$/.test(control.key) && <div className="seed-modes" role="group" aria-label="Seed behavior">
+            {(['random', 'fixed', 'increment'] as const).map(mode => <button type="button" key={mode} aria-pressed={studio.seedMode === mode}
+              onClick={() => studio.setSeedMode(mode)}>{mode === 'increment' ? '+1 each run' : mode === 'random' ? 'Random' : 'Fixed'}</button>)}
+          </div>}
+        </div>)}
+      </details>}
+      {pinned.length > 0 && <section className="control-group"><header><h3>Pinned controls</h3></header>
+        {pinned.map(control => <ControlInput control={control} key={control.id} studio={studio} compact pinnable />)}</section>}
+      <details className="control-group all-inputs"><summary><h3>All inputs by node</h3><small>{controls.length}</small><ChevronDown size={14} /></summary>
+        {Object.entries(studio.active?.prompt ?? {}).map(([id, node]) => <details className="node-inputs" key={id}>
+          <summary><span>{node._meta?.title ?? node.class_type}</span><small>#{id}</small></summary>
+          {controls.filter(control => control.nodeId === id).map(control => <ControlInput control={control} key={control.id} studio={studio} compact pinnable />)}
+        </details>)}
+      </details>
+      {studio.problems.length > 0 && <button type="button" className="recipe-warning" onClick={() => studio.setPage('workflows')}>
+        {studio.problems.length} thing{studio.problems.length === 1 ? '' : 's'} to review before running</button>}
+    </div>
+    <footer className="generate-dock"><div className="generate-row">
+      <Button className={`generate ${running ? 'is-running' : ''}`} disabled={cannotGenerate(studio)}
+        style={{ '--run': `${percent}%` } as CSSProperties} onClick={() => void studio.generate()}>
+        <Sparkles size={17} /><span className="generate-lines"><strong>{runLabel(studio)}</strong>
+          {running && <small>Adds behind the running job</small>}</span><kbd>{shortcut('⌘ ↵')}</kbd></Button>
+      <select className="run-count" aria-label="Number of runs" title="Number of runs" value={studio.count}
+        onChange={event => studio.setCount(Number(event.target.value))}>
+        {[1, 2, 4, 8, 16].map(value => <option key={value} value={value}>×{value}</option>)}</select>
+    </div>
+      <div className="dock-note"><span>{studio.connection !== 'connected' ? 'Recipe stays editable while offline' :
+        studio.settings.demo ? 'Simulated, no GPU job' : 'Runs on your server'}</span>
+        {changes.length > 0 && <button type="button" onClick={() => setShowChanges(!showChanges)} aria-expanded={showChanges}>{changes.length} changed</button>}</div>
+      {showChanges && <div className="changes">{changes.map(control => <p key={control.id}>{control.label}: {String(studio.lastRecipe?.[control.nodeId]?.inputs[control.key])} → {String(control.value)}</p>)}</div>}
+    </footer>
+  </aside>;
+}
+
+function StatusBar({ studio }: { studio: Studio }) {
+  const { progress } = studio;
+  const running = progress.state === 'running';
+  const offline = studio.connection !== 'connected';
+  const percent = progress.max ? Math.min(100, Math.round(progress.value / progress.max * 100)) : 0;
+  const current = studio.queue.queue_running[0]?.[2][progress.nodeId ?? ''] ?? studio.active?.prompt[progress.nodeId ?? ''];
+  const text = offline ? studio.connection === 'connecting' ? 'Connecting' : 'Not connected' : running ? 'Developing'
+    : progress.state === 'done' ? 'Run complete' : progress.state === 'error' ? 'Run failed'
+    : progress.state === 'interrupted' ? 'Run stopped' : progress.state === 'lost' ? 'Run no longer on server' : 'Ready';
+  const detail = running ? `Step ${progress.value} of ${progress.max || '…'}, ${percent}%` : offline ? 'Workflows stay editable'
+    : progress.duration ? `${progress.duration.toFixed(1)}s ${studio.settings.demo ? 'simulated' : 'on the server'}`
+    : 'Preview frames appear as the image develops';
+  return <footer className={`status-bar state-${progress.state}`} aria-label="Generation status">
+    <div className="status-summary" role="status" aria-live="polite">
+      <strong><span className={`status-dot ${offline ? 'offline' : running ? 'live' : progress.state === 'error' ? 'offline' : 'connected'}`} />{text}</strong>
+      <span className="status-detail">{detail}</span>
+    </div>
+    {running && <div className="progress-track" role="progressbar" aria-label="Run progress" aria-valuemin={0} aria-valuemax={100}
+      aria-valuenow={percent}><span style={{ width: `${percent}%` }} /></div>}
+    <span className="status-node">{current && running ? `${current._meta?.title ?? current.class_type} #${progress.nodeId}` :
+      studio.settings.demo ? 'Demo, no GPU used' : ''}</span>
+    {running && <Button className="stop-button" onClick={() => {
+      const id = studio.queue.queue_running[0]?.[1] ?? progress.promptId;
+      if (id) void studio.cancelRun(id, true);
+    }}><Square size={10} fill="currentColor" /> Stop <kbd>Esc</kbd></Button>}
+  </footer>;
+}
+
+export function StudioView({ studio, onDetail, recipeOpen, shelfOpen, onRecipe, onShelf }: {
+  studio: Studio; onDetail: (result: Result) => void; recipeOpen: boolean; shelfOpen: boolean;
+  onRecipe: () => void; onShelf: () => void;
+}) {
+  const [zoom, setZoom] = useState<'fit' | 'actual'>('fit');
+  const [compare, setCompare] = useState(false);
+  const [view, setView] = useState<'session' | 'all' | 'favorites'>('session');
+  const mainRef = useRef<HTMLElement>(null);
+  const selectedIndex = studio.results.findIndex(result => result.id === studio.selected?.id);
+  const previous = selectedIndex >= 0 ? studio.results[selectedIndex + 1] : null;
+  const lastPreview = studio.progress.frames.at(-1)?.url;
+  const running = studio.progress.state === 'running';
+  const session = studio.results.filter(result => studio.sessionIds.includes(result.promptId));
+  const visibleSession = studio.settings.demo ? studio.results.slice(0, 12) : session;
+  const visibleResults = view === 'all' ? studio.results : view === 'favorites'
+    ? studio.results.filter(result => studio.favorites.includes(result.id)) : visibleSession;
+  const hasResult = Boolean(studio.selected);
+  const controls = controlsFor(studio.active?.prompt ?? {}, studio.definitions);
+  const dimension = (key: string, fallback: number) => {
+    const value = Number(controls.find(control => control.key === key)?.value);
+    return Number.isFinite(value) && value > 0 ? value : fallback;
+  };
+  const canvas = { width: dimension('width', 1024), height: dimension('height', 1024) };
+  const recorded = studio.selected ? controlsFor(studio.selected.prompt) : [];
+  const metadata = [
+    recorded.some(control => control.key === 'width') && recorded.some(control => control.key === 'height')
+      ? `${recorded.find(control => control.key === 'width')?.value} × ${recorded.find(control => control.key === 'height')?.value}` : '',
+    recorded.some(control => /^(seed|noise_seed)$/.test(control.key))
+      ? `seed ${recorded.find(control => /^(seed|noise_seed)$/.test(control.key))?.value}` : '',
+    studio.selected?.duration != null ? `${studio.selected.duration.toFixed(1)}s ${studio.settings.demo ? 'simulated' : 'on the server'}` : '',
+  ].filter(Boolean).join(', ');
+  const batch = studio.results.filter(result => result.promptId === studio.selected?.promptId);
+  const percent = studio.progress.max ? Math.min(100, Math.round(studio.progress.value / studio.progress.max * 100)) : 0;
+
+  useEffect(() => {
+    const selector = recipeOpen && matchMedia('(max-width: 899px)').matches ? '.recipe'
+      : shelfOpen && matchMedia('(max-width: 1199px)').matches ? '.shelf' : null;
+    const panel = selector ? mainRef.current?.querySelector<HTMLElement>(selector) : null;
+    if (!panel) return;
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const focusable = () => Array.from(panel.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex="0"]'))
+      .filter(element => element.getClientRects().length > 0);
+    focusable()[0]?.focus();
+    const trap = (event: KeyboardEvent) => {
+      if (event.key !== 'Tab' || document.querySelector('dialog[open]')) return;
+      const items = focusable();
+      if (!items.length) return;
+      if (event.shiftKey && (document.activeElement === items[0] || !panel.contains(document.activeElement))) {
+        event.preventDefault(); items.at(-1)?.focus();
+      } else if (!event.shiftKey && (document.activeElement === items.at(-1) || !panel.contains(document.activeElement))) {
+        event.preventDefault(); items[0].focus();
+      }
+    };
+    window.addEventListener('keydown', trap);
+    return () => { window.removeEventListener('keydown', trap); if (previousFocus?.isConnected) previousFocus.focus(); };
+  }, [recipeOpen, shelfOpen]);
+
+  return <main ref={mainRef} className={`studio-view ${recipeOpen ? 'recipe-open' : ''} ${shelfOpen ? 'shelf-open' : ''}`}>
+    {(recipeOpen || shelfOpen) && <button type="button" tabIndex={-1} className="drawer-scrim"
+      aria-label="Close side panel" onClick={recipeOpen ? onRecipe : onShelf} />}
+    <Recipe studio={studio} onClose={onRecipe} />
+    <section className="stage-col" aria-label="Image viewer">
+      <div className="stagebar">
+        <div className="zoom-options" role="group" aria-label="Image zoom">
+          <button type="button" aria-pressed={zoom === 'fit'} onClick={() => setZoom('fit')}>Fit</button>
+          <button type="button" aria-pressed={zoom === 'actual'} onClick={() => setZoom('actual')}>100%</button></div>
+        <Button className="ghost compare-button" disabled={!hasResult || !previous || running} aria-pressed={compare}
+          onClick={() => setCompare(!compare)}><Columns2 size={14} /> Compare</Button>
+        <button type="button" className="stage-title" disabled={!hasResult || running} onClick={() => studio.selected && onDetail(studio.selected)}
+          title={metadata || 'Result details'}>{!running && studio.selected && <>
+            <strong>{studio.selected.workflow}</strong><span>{metadata}</span></>}</button>
+        <div className="stage-actions">
+          <IconButton title="Reuse exact settings (R)" disabled={!hasResult || running} onClick={() => studio.selected && studio.reuse(studio.selected)}><RotateCcw size={15} /></IconButton>
+          <IconButton title="Download original" disabled={!hasResult || running} onClick={() => studio.selected && void studio.download(studio.selected)}><ArrowDownToLine size={15} /></IconButton>
+          <IconButton title="Favorite result (F)" disabled={!hasResult || running} aria-pressed={hasResult && studio.favorites.includes(studio.selected!.id)}
+            onClick={() => studio.selected && studio.toggleFavorite(studio.selected.id)}><Star size={15} fill={hasResult && studio.favorites.includes(studio.selected!.id) ? 'currentColor' : 'none'} /></IconButton>
+          <IconButton title="Open result details" disabled={!hasResult || running} onClick={() => studio.selected && onDetail(studio.selected)}><Expand size={15} /></IconButton>
+        </div>
+        <div className="surround-picker" role="group" aria-label="Stage surround color">{(['grey', 'dark', 'light'] as const).map(surround =>
+          <button type="button" key={surround} className={`surround-${surround}`}
+            title={`${surround} image surround`} aria-label={`${surround} image surround`} aria-pressed={studio.settings.surround === surround}
+            onClick={() => studio.setSettings(current => ({ ...current, surround }))} />)}</div>
+      </div>
+      <div className={`stage surround-${studio.settings.surround}`}>
+        {running && <span className="progress-edge" style={{ width: `${percent}%` }} />}
+        <div className={`image-stage ${zoom} ${compare && previous && !running ? 'compare' : ''}`}>
+          {running && lastPreview ? <div className="image-plate"><img src={lastPreview} alt="Live preview from the running workflow" />
+            <span className="image-label">Live preview, step {studio.progress.value}{studio.settings.demo ? ' (simulated)' : ''}</span></div>
+            : running ? <div className="stage-empty"><div className="print-frame" style={{ aspectRatio: `${canvas.width} / ${canvas.height}` }}>
+              <div className="print-copy"><h2>Waiting for the first preview</h2><p>Step {studio.progress.value} of {studio.progress.max || '…'}. Your workflow is running{studio.settings.demo ? ' in the demo' : ' on the server'}.</p></div>
+              <span className="frame-size">{canvas.width} × {canvas.height}</span></div></div>
+            : studio.selected ? <>
+              {compare && previous && <div className="image-plate"><Media result={previous} cacheMb={studio.settings.cacheMb} /><span className="image-label">Previous result</span></div>}
+              <div className="image-plate"><Media result={studio.selected} cacheMb={studio.settings.cacheMb} />
+                {studio.selected.server === DEMO_SERVER && <span className="image-label">Demo illustration</span>}</div>
+            </> : studio.connection !== 'connected' ? <div className="stage-offline">
+              <WifiOff size={26} /><h2>{studio.connection === 'connecting' ? 'Finding your studio' :
+                studio.connection === 'denied' ? 'Access needs your attention' : `Can’t reach ${studio.profile.name}`}</h2>
+              <p>{studio.connection === 'connecting' ? 'Checking your ComfyUI server over the tailnet.' :
+                studio.connection === 'denied' ? 'Check the server’s access policy. Automatic retries are stopped.' :
+                'Your workflows are still here. Start ComfyUI on the desktop and make sure this device is connected to Tailscale.'}</p>
+              <div className="connection-checks"><div><span className={`status-dot ${navigator.onLine ? 'connected' : 'offline'}`} />Device network<span>{navigator.onLine ? 'Online' : 'Offline'}</span></div>
+                <div><span className="status-dot neutral" />ComfyUI API<span>{studio.connection === 'connecting' ? 'Checking' : studio.connection === 'denied' ? 'Access denied' : 'Unavailable'}</span></div></div>
+              <div className="actions"><Button className="primary" onClick={() => void studio.testConnection()}><RotateCcw size={14} /> Retry now</Button>
+                <Button onClick={() => studio.setPage('server')}>Connection settings</Button></div>
+              <small>Your images and models stay on your server.</small>
+            </div> : <div className="stage-empty"><div className="print-frame" style={{ aspectRatio: `${canvas.width} / ${canvas.height}` }}>
+              <div className="print-copy"><h2>Your next image appears here</h2>
+                <p>Write a prompt, choose your settings, and press Generate. Every result keeps the recipe that made it.</p>
+                <div className="actions">{studio.results.length > 0 && <Button className="primary" onClick={() => studio.setSelected(studio.results[0])}><ImageIcon size={15} /> View latest result</Button>}
+                  <Button className={studio.results.length ? '' : 'primary'} onClick={() => void studio.loadServerWorkflows()} disabled={studio.importing}><WorkflowIcon size={15} /> {studio.importing ? 'Loading…' : 'Open server workflows'}</Button></div>
+              </div><span className="frame-size">{canvas.width} × {canvas.height}</span>
+            </div></div>}
+        </div>
+        {!running && hasResult && batch.length > 1 && <div className="batch-strip" aria-label="Outputs from this run">{batch.map(result =>
+          <ResultTile key={result.id} result={result} studio={studio} selected={result.id === studio.selected!.id} onClick={() => studio.setSelected(result)} />)}</div>}
+      </div>
+      <StatusBar studio={studio} />
+      <div className="mobile-generate-bar"><Button onClick={onRecipe}><SlidersHorizontal size={16} /> Edit</Button>
+        <Button className="generate" disabled={cannotGenerate(studio)} onClick={() => void studio.generate()}><Sparkles size={15} />{runLabel(studio)}</Button>
+        <select aria-label="Mobile run count" value={studio.count} onChange={event => studio.setCount(Number(event.target.value))}>
+          {[1, 2, 4, 8, 16].map(count => <option key={count} value={count}>×{count}</option>)}</select>
+      </div>
+    </section>
+    <aside className="shelf" aria-label="Gallery and queue">
+      <header className="shelf-mobile-head"><h2>Gallery and queue</h2><IconButton title="Close gallery and queue" onClick={onShelf}><X size={17} /></IconButton></header>
+      <QueuePanel studio={studio} />
+      <div className="gallery-panel-tabs" role="group" aria-label="Gallery view">{(['session', 'all', 'favorites'] as const).map(tab =>
+        <button type="button" key={tab} aria-pressed={view === tab} onClick={() => setView(tab)}>
+          {tab === 'session' ? `Session ${visibleSession.length}` : tab === 'all' ? 'All' : 'Favorites'}</button>)}</div>
+      <section className="session-section" aria-label={`${view} results`}>
+        {visibleResults.length ? <div className="session-grid">{visibleResults.slice(0, 24).map(result =>
+          <ResultTile key={result.id} result={result} studio={studio} selected={result.id === studio.selected?.id} onClick={() => studio.setSelected(result)} />)}</div>
+          : <div className="session-empty"><ImageIcon size={23} /><p>{view === 'favorites' ? 'Your favorites collect here.' :
+            view === 'all' ? 'No results yet.' : 'New results collect here.'}</p>
+            <small>{view === 'favorites' ? 'Star an image to save it to this view.' : 'Older runs are in the Gallery.'}</small></div>}
+      </section>
+      <footer className="gallery-panel-footer"><Button className="ghost gallery-link" onClick={() => studio.setPage('gallery')}><span>Open gallery</span><span>{studio.results.length}</span></Button></footer>
+    </aside>
+  </main>;
+}

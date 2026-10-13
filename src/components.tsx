@@ -1,0 +1,150 @@
+import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type ReactNode } from 'react';
+import { AlertCircle, ImageIcon, LoaderCircle, Pin, Upload, Video, X } from 'lucide-react';
+import type { Control, Json, Result } from './types';
+import { getAsset } from './client';
+import { humanize } from './workflows';
+import type { Studio } from './useStudio';
+
+export const modKey = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl';
+export const shortcut = (text: string) => text.replace(/⌘/g, modKey);
+
+export function Button({ children, className = '', ...props }: ButtonHTMLAttributes<HTMLButtonElement>) {
+  return <button type="button" className={`button ${className}`} {...props}>{children}</button>;
+}
+export function IconButton({ children, title, className = '', ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { title: string }) {
+  return <button type="button" className={`icon-button ${className}`} title={title} aria-label={title} {...props}>{children}</button>;
+}
+export function Dialog({ title, children, onClose, wide = false }: {
+  title: string; children: ReactNode; onClose: () => void; wide?: boolean;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const previous = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    previous.current = document.activeElement as HTMLElement;
+    ref.current?.showModal();
+    return () => { ref.current?.close(); previous.current?.focus(); };
+  }, []);
+  return <dialog ref={ref} className={`dialog ${wide ? 'wide' : ''}`} onCancel={event => { event.preventDefault(); onClose(); }}
+    onClick={event => { if (event.target === ref.current) onClose(); }} aria-label={title}>
+    <header><h2>{title}</h2><IconButton title={`Close ${title}`} onClick={onClose}><X size={18} /></IconButton></header>
+    {children}
+  </dialog>;
+}
+export function EmptyState({ icon, title, children, action }: { icon: ReactNode; title: string; children: ReactNode; action?: ReactNode }) {
+  return <div className="empty-state"><div className="empty-icon">{icon}</div><h2>{title}</h2><p>{children}</p>{action && <div className="actions">{action}</div>}</div>;
+}
+export function useAsset(result: Result | null, cacheMb: number) {
+  const [url, setUrl] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    setUrl(null); setError(null);
+    if (!result) return;
+    let disposed = false;
+    let objectUrl: string | undefined;
+    void getAsset(result.server, result.asset, cacheMb).then(blob => {
+      if (disposed) return;
+      objectUrl = URL.createObjectURL(blob);
+      setUrl(objectUrl);
+    }).catch(() => { if (!disposed) setError('Original unavailable. Start the server to load this file.'); });
+    return () => { disposed = true; if (objectUrl) URL.revokeObjectURL(objectUrl); };
+  }, [result?.id, cacheMb]);
+  return { url, error };
+}
+export function Media({ result, cacheMb, thumbnail = false }: { result: Result; cacheMb: number; thumbnail?: boolean }) {
+  const { url, error } = useAsset(result, cacheMb);
+  if (error) return <div className="media-placeholder" title={error}><AlertCircle size={24} /><span>Not cached</span></div>;
+  if (!url) return <div className="media-placeholder"><LoaderCircle className="spin" size={22} /><span>Loading original</span></div>;
+  if (result.media === 'video') return <video src={url} controls={!thumbnail} muted loop playsInline preload="metadata" aria-label={result.title} />;
+  if (result.media === 'audio') return thumbnail ? <div className="media-placeholder"><Video /><span>Audio</span></div> : <audio controls src={url} />;
+  return <img src={url} alt={result.title} loading={thumbnail ? 'lazy' : 'eager'} draggable={false} />;
+}
+
+export function ControlInput({ control, studio, compact = false, pinnable = false, dimension = false }: {
+  control: Control; studio: Studio; compact?: boolean; pinnable?: boolean; dimension?: boolean;
+}) {
+  const uniqueId = useId();
+  const id = `control-${control.id}-${uniqueId}`;
+  const error = studio.nodeErrors[control.nodeId];
+  const update = (value: Json) => studio.changeInput(control.nodeId, control.key, value);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [uploading, setUploading] = useState(false);
+  const [jsonDraft, setJsonDraft] = useState(JSON.stringify(control.value));
+  const [jsonError, setJsonError] = useState(false);
+  useEffect(() => { setJsonDraft(JSON.stringify(control.value)); setJsonError(false); }, [control.value]);
+  const upload = async (file?: File) => {
+    if (!file) return;
+    setUploading(true);
+    await studio.uploadReference(file, control.nodeId);
+    setUploading(false);
+  };
+  let input: ReactNode;
+  let ranged = false;
+  if (control.kind === 'image') input = <div className="image-input" onDragOver={event => event.preventDefault()}
+    onDrop={event => {
+      event.preventDefault();
+      const resultId = event.dataTransfer.getData('application/x-comfy-result');
+      const result = studio.results.find(item => item.id === resultId);
+      if (result) void studio.referenceFromResult(result);
+      else void upload(event.dataTransfer.files[0]);
+    }}>
+    <input ref={fileRef} type="file" accept="image/*" hidden onChange={event => { void upload(event.target.files?.[0]); event.target.value = ''; }} />
+    <button type="button" id={id} onClick={() => fileRef.current?.click()} disabled={uploading || studio.connection !== 'connected' || studio.settings.demo}>
+      <span className="image-input-icon">{uploading ? <LoaderCircle className="spin" size={20} /> : control.value ? <ImageIcon size={20} /> : <Upload size={20} />}</span>
+      <span className="image-input-name">{uploading ? 'Uploading…' : control.value ? String(control.value) : 'Drop an image or choose a file'}</span>
+      <small>Original is uploaded to your ComfyUI server</small>
+    </button>
+  </div>;
+  else if (control.kind === 'select') input = <select id={id} value={JSON.stringify(control.value)}
+    onChange={event => update(JSON.parse(event.target.value))} aria-invalid={Boolean(error)}>
+    {!control.options?.some(option => JSON.stringify(option) === JSON.stringify(control.value)) &&
+      <option value={JSON.stringify(control.value)}>{String(control.value || 'Choose a model')}</option>}
+    {control.options?.map(option => <option key={JSON.stringify(option)} value={JSON.stringify(option)}>{String(option)}</option>)}
+  </select>;
+  else if (control.kind === 'boolean') input = <button type="button" id={id} className="switch"
+    role="switch" aria-checked={Boolean(control.value)} onClick={() => update(!control.value)}><span /><small>{control.value ? 'On' : 'Off'}</small></button>;
+  else if (control.kind === 'number') {
+    const range = !dimension && control.max != null && control.min != null && control.max <= 8192 && !/seed/.test(control.key);
+    ranged = range;
+    const fill = range && control.max! > control.min! ? Math.min(100, Math.max(0, (Number(control.value) - control.min!) / (control.max! - control.min!) * 100)) : 0;
+    input = <div className={`number-field ${range ? 'with-range' : ''}`}>
+      {dimension && <span className="dimension-prefix" aria-hidden="true">{control.key === 'width' ? 'W' : 'H'}</span>}
+      {range && <input className="range" type="range" min={control.min} max={control.max} style={{ '--fill': `${fill}%` } as CSSProperties}
+        step={control.step ?? (control.key === 'cfg' || control.key === 'denoise' ? 0.05 : 1)}
+        value={Number(control.value)} aria-label={`${control.label} slider`}
+        onChange={event => update(Number(event.target.value))} />}
+      <input type="number" id={id} value={Number(control.value)}
+        step={control.step ?? (Number.isInteger(control.value) ? 1 : 0.1)}
+        aria-invalid={Boolean(error)} onChange={event => {
+          if (event.target.value !== '' && Number.isFinite(event.target.valueAsNumber)) update(event.target.valueAsNumber);
+        }} />
+    </div>;
+  } else if (control.kind === 'json') input = <textarea id={id} className="code-input" value={jsonDraft}
+    aria-invalid={jsonError} onChange={event => setJsonDraft(event.target.value)}
+    onBlur={() => {
+      try { update(JSON.parse(jsonDraft)); setJsonError(false); }
+      catch { setJsonError(true); }
+    }} />;
+  else if (control.group === 'Prompt') input = <textarea id={id} className={`prompt-input ${control.label === 'Negative prompt' ? 'negative' : ''}`}
+    value={String(control.value ?? '')} placeholder={control.label === 'Negative prompt' ? 'What should be left out?' : 'Describe what you want to make…'}
+    onChange={event => update(event.target.value)} aria-invalid={Boolean(error)} spellCheck />;
+  else input = <input id={id} type="text" value={String(control.value ?? '')} onChange={event => update(event.target.value)}
+    aria-invalid={Boolean(error)} />;
+  return <div className={`control ${compact ? 'compact' : ''} ${dimension ? 'dimension-control' : ''} ${ranged ? 'ranged' : ''} ${control.group === 'Prompt' || control.kind === 'image' || control.kind === 'json' ? 'stacked' : 'row'} ${control.group === 'Prompt' ? 'prompt-control' : ''} ${control.label === 'Prompt' ? 'positive-prompt' : ''}`} data-control={control.id}>
+    <div className="control-label"><label htmlFor={id}>{control.label}</label>
+      {pinnable && <IconButton title={studio.active?.pinned.includes(control.id) ? 'Unpin from recipe' : 'Pin to recipe'}
+        className={studio.active?.pinned.includes(control.id) ? 'pinned' : ''} onClick={() => studio.togglePin(control.id)}><Pin size={12} /></IconButton>}
+    </div>
+    {input}
+    {error && <small className="field-error">This node has a validation error. Review its inputs.</small>}
+    {jsonError && <small className="field-error">Enter valid JSON.</small>}
+    {compact && <small className="control-source">{control.nodeTitle} #{control.nodeId}</small>}
+  </div>;
+}
+export function bytesLabel(value: number) {
+  return value >= 2 ** 30 ? `${(value / 2 ** 30).toFixed(1)} GB` : `${(value / 2 ** 20).toFixed(0)} MB`;
+}
+export function dateLabel(value: number) {
+  if (!value) return 'Date unavailable';
+  return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(value);
+}
+export const pageTitle = (page: string) => humanize(page);

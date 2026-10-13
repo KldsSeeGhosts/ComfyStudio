@@ -1,0 +1,42 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Comfy Studio",
+  "version": "0.1.0",
+  "identifier": "com.kidsseeghosts.comfy-studio",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1426",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Comfy Studio",
+        "width": 1440,
+        "height": 920,
+        "minWidth": 860,
+        "minHeight": 640,
+        "backgroundColor": "#f2efe7"
+      }
+    ],
+    "security": {
+      "csp": {
+        "default-src": "'self'",
+        "script-src": "'self'",
+        "style-src": "'self' 'unsafe-inline'",
+        "img-src": "'self' blob: data:",
+        "font-src": "'self'",
+        "connect-src": "'self' ipc: http://ipc.localhost"
+      }
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["deb", "appimage"],
+    "icon": ["icons/128x128.png"],
+    "shortDescription": "Your ComfyUI server, a considered creative workspace",
+    "category": "GraphicsAndDesign"
+  }
+}

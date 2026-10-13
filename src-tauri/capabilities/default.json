@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "The locally bundled studio interface. No remote pages receive native access.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

@@ -1,0 +1,713 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ComfyStudio reference: parchment studio (demo content only)</title>
+<!--
+  Design reference for design/invoke-anthropic-spec.md. Not shipped.
+  Fonts load from the project's own node_modules (@fontsource-variable), never a CDN.
+  Every image here is the app's own SVG demo artwork (src/demo.ts demoArt), labeled "Demo study N".
+  The floating "Reference states" switcher is mockup-only and must not be implemented.
+-->
+<style>
+@font-face { font-family: 'Mona Sans Variable'; font-style: normal; font-display: swap; font-weight: 200 900; font-stretch: 75% 125%;
+  src: url('../node_modules/@fontsource-variable/mona-sans/files/mona-sans-latin-standard-normal.woff2') format('woff2-variations'); }
+@font-face { font-family: 'Newsreader Variable'; font-style: normal; font-display: swap; font-weight: 200 800;
+  src: url('../node_modules/@fontsource-variable/newsreader/files/newsreader-latin-opsz-normal.woff2') format('woff2-variations'); }
+@font-face { font-family: 'Newsreader Variable'; font-style: italic; font-display: swap; font-weight: 200 800;
+  src: url('../node_modules/@fontsource-variable/newsreader/files/newsreader-latin-opsz-italic.woff2') format('woff2-variations'); }
+
+/* ============ Tokens (copy into src/styles.css :root) ============ */
+:root {
+  color-scheme: light;
+  /* Base palette */
+  --parchment: #F2EFE7;   /* chrome ground: toolbar, panels */
+  --linen: #E9E5DA;       /* rail, segmented tracks, hover wash */
+  --vellum: #FBFAF6;      /* fields, raised controls, dialogs */
+  --ink: #1B1A17;         /* text, primary buttons, focus */
+  --clay: #B5583A;        /* make + live only: Generate, progress, running */
+  --darkroom: #2C2C2C;    /* default neutral image surround, zero hue */
+
+  /* Derived */
+  --ink-2: #4F4B43;       /* secondary text, 7.6:1 on parchment */
+  --ink-3: #6E6959;       /* meta text, 4.7:1 on parchment; never below 12px */
+  --rule: #DCD6C8;        /* hairlines between regions */
+  --rule-strong: #C3BBA9; /* field and button borders */
+  --hover: #E4DFD2;
+  --clay-hover: #A04B30;
+  --clay-text: #9A4529;   /* clay as text on parchment, 5.6:1 */
+  --clay-wash: rgba(181, 88, 58, .12);
+  --ok: #3E7B52; --warn: #8F5E10; --fault: #A82E2A;
+  --warn-wash: #F3E6C8;
+  --surround-dark: #141414; --surround-light: #BDBDBD;
+
+  /* Type */
+  --sans: 'Mona Sans Variable', ui-sans-serif, system-ui, sans-serif;
+  --serif: 'Newsreader Variable', ui-serif, Georgia, serif;
+  --mono: 'JetBrains Mono', ui-monospace, monospace; /* JSON view only */
+
+  /* Space, 4px base */
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 20px; --s6: 24px; --s8: 32px;
+  /* Radii by role, not one radius everywhere */
+  --r-xs: 3px; /* kbd, thumbnails, chips */
+  --r-sm: 6px; /* fields, buttons, segmented */
+  --r-md: 8px; /* rail items, dropzones, popovers, Generate */
+  --r-lg: 12px; /* dialogs, drawers */
+
+  /* Layout */
+  --rail-w: 72px; --toolbar-h: 48px; --band-h: 32px;
+  --inspector-w: 344px; --gallery-w: 304px; --stagebar-h: 40px; --status-h: 36px;
+
+  --shadow-pop: 0 1px 2px rgba(27, 26, 23, .08), 0 12px 32px -8px rgba(27, 26, 23, .22);
+  --ease: cubic-bezier(.2, .7, .2, 1);
+
+  font-family: var(--sans); font-size: 13px; line-height: 18px; font-weight: 450;
+  font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased;
+  color: var(--ink); background: var(--parchment);
+}
+
+/* ============ Base ============ */
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { min-width: 360px; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+h1, h2, h3, p { margin: 0; }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.stage :focus-visible { outline-color: var(--parchment); }
+::selection { background: rgba(181, 88, 58, .22); }
+kbd { font: 500 11px/16px var(--sans); color: var(--ink-3); padding: 0 5px; border: 1px solid var(--rule-strong); border-bottom-width: 2px; border-radius: var(--r-xs); background: var(--vellum); white-space: nowrap; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+* { scrollbar-width: thin; scrollbar-color: var(--rule-strong) transparent; }
+
+/* Fields */
+.field, select.field, textarea.field {
+  width: 100%; min-width: 0; height: 32px; padding: 0 10px; border: 1px solid var(--rule-strong); border-radius: var(--r-sm);
+  background: var(--vellum); color: var(--ink); transition: border-color .12s, box-shadow .12s;
+}
+.field:hover { border-color: #A79E8A; }
+.field:focus-visible { outline: none; border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink); }
+.field[aria-invalid='true'] { border-color: var(--fault); box-shadow: 0 0 0 1px var(--fault); }
+select.field { appearance: none; padding-right: 28px; text-overflow: ellipsis;
+  background: var(--vellum) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' fill='none' stroke='%234F4B43' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m2 3.5 3 3 3-3'/%3E%3C/svg%3E") no-repeat right 10px center; }
+input[type='number'].field { text-align: right; -moz-appearance: textfield; }
+input[type='number']::-webkit-inner-spin-button { -webkit-appearance: none; }
+textarea.field { height: auto; padding: 9px 11px; resize: vertical; line-height: 21px; }
+.prompt-input { font-size: 14px; font-weight: 430; min-height: 116px; max-height: 320px; }
+.prompt-input.negative { min-height: 60px; font-size: 13px; line-height: 19px; color: var(--ink-2); }
+input[type='range'] { -webkit-appearance: none; appearance: none; width: 100%; height: 20px; margin: 0; background: transparent; --fill: 50%; }
+input[type='range']::-webkit-slider-runnable-track { height: 3px; border-radius: 2px; background: linear-gradient(90deg, var(--ink) 0 var(--fill), var(--rule-strong) var(--fill)); }
+input[type='range']::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; margin-top: -5.5px; border-radius: 50%; background: var(--vellum); border: 1.5px solid var(--ink); }
+input[type='range']::-moz-range-track { height: 3px; background: var(--rule-strong); border-radius: 2px; }
+input[type='range']::-moz-range-progress { height: 3px; background: var(--ink); border-radius: 2px; }
+input[type='range']::-moz-range-thumb { width: 12px; height: 12px; border-radius: 50%; background: var(--vellum); border: 1.5px solid var(--ink); }
+
+/* Buttons */
+.btn { height: 32px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0 12px; white-space: nowrap;
+  border: 1px solid var(--rule-strong); border-radius: var(--r-sm); background: var(--vellum); color: var(--ink); font-weight: 540;
+  transition: background-color .12s, border-color .12s, color .12s; }
+.btn:hover:not(:disabled) { background: #fff; border-color: #A79E8A; }
+.btn:active:not(:disabled) { background: var(--linen); }
+.btn:disabled { color: var(--ink-3); background: transparent; border-color: var(--rule); cursor: not-allowed; }
+.btn.primary { background: var(--ink); border-color: var(--ink); color: var(--parchment); }
+.btn.primary:hover:not(:disabled) { background: #34322D; border-color: #34322D; }
+.btn.ghost { border-color: transparent; background: transparent; color: var(--ink-2); }
+.btn.ghost:hover:not(:disabled) { background: var(--hover); color: var(--ink); border-color: transparent; }
+.btn svg, .icon-btn svg { width: 15px; height: 15px; flex: none; }
+.icon-btn { width: 32px; height: 32px; display: inline-grid; place-items: center; padding: 0; border: 0; border-radius: var(--r-sm); background: none; color: var(--ink-2); }
+.icon-btn:hover:not(:disabled) { background: var(--hover); color: var(--ink); }
+.icon-btn[aria-pressed='true'] { color: var(--ink); }
+.icon-btn:disabled { color: #B3AC9C; cursor: not-allowed; }
+
+/* Segmented control: linen track, vellum selected */
+.seg { display: inline-flex; padding: 2px; gap: 2px; background: var(--linen); border-radius: var(--r-sm); }
+.seg button { height: 26px; padding: 0 10px; border: 1px solid transparent; border-radius: 4px; background: none; color: var(--ink-2); font-weight: 520; font-size: 12px; display: inline-flex; align-items: center; gap: 6px; }
+.seg button:hover { color: var(--ink); }
+.seg button[aria-pressed='true'] { background: var(--vellum); border-color: var(--rule-strong); color: var(--ink); box-shadow: 0 1px 0 rgba(27, 26, 23, .06); }
+.seg.fill { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; width: 100%; }
+
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ink-3); flex: none; display: inline-block; }
+.dot.ok { background: var(--ok); } .dot.live { background: var(--clay); } .dot.fault { background: var(--fault); } .dot.warn { background: #C48A1E; }
+
+/* ============ App frame ============ */
+.app { display: grid; grid-template-columns: var(--rail-w) minmax(0, 1fr); height: 100dvh; overflow: hidden; }
+.workspace { display: grid; grid-template-rows: auto var(--toolbar-h) minmax(0, 1fr); min-width: 0; min-height: 0; }
+
+/* Rail: labeled vertical navigation */
+.rail { background: var(--linen); border-right: 1px solid var(--rule); display: flex; flex-direction: column; align-items: stretch; padding: 0 8px 10px; gap: 2px; }
+.monogram { height: var(--toolbar-h); display: grid; place-items: center; margin-bottom: 6px; text-decoration: none; color: var(--ink); }
+.monogram span { width: 30px; height: 30px; border-radius: var(--r-sm); background: var(--ink); color: var(--parchment); display: grid; place-items: center;
+  font: 500 19px/1 var(--serif); font-optical-sizing: auto; letter-spacing: -.02em; }
+.rail a.nav { position: relative; display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 8px 0 7px; border-radius: var(--r-md); color: var(--ink-2); text-decoration: none; font-size: 11px; line-height: 14px; font-weight: 540; }
+.rail a.nav svg { width: 19px; height: 19px; }
+.rail a.nav:hover { background: var(--hover); color: var(--ink); }
+.rail a.nav[aria-current='page'] { background: var(--vellum); color: var(--ink); box-shadow: inset 0 0 0 1px var(--rule-strong); }
+.rail a.nav[aria-current='page']::before { content: ''; position: absolute; left: -8px; top: 10px; bottom: 10px; width: 3px; border-radius: 0 2px 2px 0; background: var(--ink); }
+.rail .badge { position: absolute; top: 4px; right: 8px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--clay); color: #fff; font-size: 10px; line-height: 16px; font-weight: 650; text-align: center; }
+.rail .spacer { flex: 1; }
+
+/* Demo band */
+.demo-band { display: none; height: var(--band-h); align-items: center; gap: 10px; padding: 0 12px 0 16px; background: var(--warn-wash); border-bottom: 1px solid #DCC78F; color: #4A3608; font-size: 12px; }
+.demo-band strong { font-weight: 640; }
+.demo-band button { white-space: nowrap; flex: none; margin-left: auto; height: 24px; padding: 0 8px; border: 1px solid #C9AE66; border-radius: 4px; background: #FBF4E2; color: #4A3608; font-size: 12px; font-weight: 560; }
+.demo-band button:hover { background: #fff; }
+[data-demo='true'] .demo-band { display: flex; }
+.demo-short { display: none; }
+
+/* Toolbar */
+.toolbar { display: flex; align-items: center; gap: 8px; padding: 0 10px 0 8px; border-bottom: 1px solid var(--rule); background: var(--parchment); min-width: 0; }
+.toolbar .page-title { font: 500 21px/1 var(--serif); font-optical-sizing: auto; letter-spacing: -.01em; padding-left: 8px; }
+.wf-switch { display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 10px 0 8px; border: 1px solid transparent; border-radius: var(--r-sm); background: none; text-align: left; min-width: 0; max-width: 340px; }
+.wf-switch:hover { background: var(--hover); }
+.wf-switch .glyph { width: 26px; height: 26px; border-radius: var(--r-xs); background: var(--vellum); border: 1px solid var(--rule-strong); display: grid; place-items: center; color: var(--ink-2); flex: none; }
+.wf-switch strong { display: block; font-weight: 620; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wf-switch small { display: block; font-size: 11px; line-height: 13px; color: var(--ink-3); white-space: nowrap; }
+.toolbar .divider { width: 1px; height: 20px; background: var(--rule); margin: 0 2px; }
+.toolbar .right { margin-left: auto; display: flex; align-items: center; gap: 6px; min-width: 0; }
+.cmd { display: flex; align-items: center; gap: 8px; width: 280px; height: 32px; padding: 0 6px 0 10px; border: 1px solid var(--rule-strong); border-radius: var(--r-sm); background: var(--vellum); color: var(--ink-3); text-align: left; }
+.cmd:hover { border-color: #A79E8A; color: var(--ink-2); }
+.cmd span { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chip { display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 10px; border: 1px solid transparent; border-radius: var(--r-sm); background: none; color: var(--ink-2); font-weight: 520; white-space: nowrap; }
+.chip:hover { background: var(--hover); color: var(--ink); }
+.chip strong { color: var(--ink); font-weight: 620; }
+.chip.live { color: var(--clay-text); }
+.meter { width: 44px; height: 4px; border-radius: 2px; background: var(--rule-strong); overflow: hidden; display: inline-block; }
+.meter i { display: block; height: 100%; background: var(--ink-2); }
+
+/* ============ Studio ============ */
+.studio { display: grid; grid-template-columns: var(--inspector-w) minmax(0, 1fr) var(--gallery-w); min-height: 0; }
+.page { display: none; min-height: 0; overflow: auto; }
+[data-page='gallery'] .studio, [data-page='settings'] .studio { display: none; }
+[data-page='gallery'] .page.gallery, [data-page='settings'] .page.settings { display: block; }
+
+/* Inspector */
+.inspector { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--rule); background: var(--parchment); }
+.inspector-scroll { flex: 1; overflow: auto; padding: 4px 0 16px; }
+.sect { border-bottom: 1px solid var(--rule); padding: 0 16px 14px; }
+.sect > summary, .sect > .sect-head { list-style: none; display: flex; align-items: center; gap: 8px; height: 40px; cursor: pointer; }
+.sect > .sect-head { cursor: default; }
+.sect > summary::-webkit-details-marker { display: none; }
+.sect h3 { font-size: 13px; font-weight: 640; }
+.sect .sum { margin-left: auto; font-size: 12px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sect .chev { width: 14px; height: 14px; color: var(--ink-3); transition: transform .16s var(--ease); flex: none; }
+.sect[open] > summary .chev { transform: rotate(180deg); }
+details.sect:not([open]) { padding-bottom: 0; }
+.ctl { display: grid; gap: 6px; margin-bottom: 12px; }
+.ctl:last-child { margin-bottom: 0; }
+.ctl > label, .ctl .lab { font-size: 12px; line-height: 16px; font-weight: 560; color: var(--ink-2); display: flex; align-items: center; gap: 6px; }
+.ctl .hint { font-size: 12px; color: var(--ink-3); }
+.row { display: grid; grid-template-columns: 92px minmax(0, 1fr); align-items: center; gap: 10px; margin-bottom: 8px; }
+.row > label { font-size: 12px; font-weight: 560; color: var(--ink-2); }
+.row .ranged { display: grid; grid-template-columns: minmax(0, 1fr) 64px; gap: 10px; align-items: center; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.pair .field { padding-left: 26px; }
+.pair label { position: relative; display: block; }
+.pair label span { position: absolute; left: 10px; top: 8px; font-size: 11px; font-weight: 600; color: var(--ink-3); pointer-events: none; }
+.aspect { margin-bottom: 10px; }
+.aspect button i { display: inline-block; border: 1.4px solid currentColor; border-radius: 1.5px; }
+.seed-modes { margin: -2px 0 10px 102px; }
+.all-inputs .node { display: flex; justify-content: space-between; height: 30px; align-items: center; border-top: 1px solid var(--rule); font-size: 12px; color: var(--ink-2); }
+.all-inputs .node small { color: var(--ink-3); font-size: 11px; }
+
+/* Generate dock */
+.dock { border-top: 1px solid var(--rule); padding: 12px 16px 14px; background: var(--parchment); }
+.dock-row { display: grid; grid-template-columns: minmax(0, 1fr) 72px; gap: 8px; }
+.generate { position: relative; overflow: hidden; height: 44px; display: flex; align-items: center; justify-content: center; gap: 10px; border: 0; border-radius: var(--r-md);
+  background: var(--clay); color: #fff; font-size: 14px; font-weight: 640; letter-spacing: -.005em; isolation: isolate; }
+.generate:hover:not(:disabled) { background: var(--clay-hover); }
+.generate:disabled { background: var(--linen); color: var(--ink-3); cursor: not-allowed; }
+.generate kbd { background: rgba(255, 255, 255, .14); border-color: rgba(255, 255, 255, .28); color: #fff; }
+.generate .fill { position: absolute; inset: 0 auto 0 0; width: 0; background: rgba(27, 26, 23, .2); z-index: -1; transition: width .2s linear; }
+.generate .lines { display: grid; text-align: left; line-height: 16px; }
+.generate .lines small { font-size: 11px; font-weight: 520; opacity: .9; }
+.runs { height: 44px; text-align: center; padding: 0 22px 0 10px; font-weight: 600; background-position: right 8px center; }
+.dock-note { display: flex; justify-content: space-between; gap: 8px; margin-top: 8px; font-size: 12px; color: var(--ink-3); }
+.dock-note button { border: 0; background: none; padding: 0; color: var(--ink-2); font-weight: 560; text-decoration: underline; text-underline-offset: 2px; }
+
+/* Stage column */
+.stage-col { display: grid; grid-template-rows: var(--stagebar-h) minmax(0, 1fr) var(--status-h); min-width: 0; min-height: 0; }
+.stagebar { display: flex; align-items: center; gap: 8px; padding: 0 8px; border-bottom: 1px solid var(--rule); background: var(--parchment); min-width: 0; }
+.stagebar .title { min-width: 0; flex: 1; text-align: center; font-size: 12px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stagebar .title strong { color: var(--ink); font-weight: 600; margin-right: 6px; }
+.swatches { display: inline-flex; gap: 4px; padding: 0 6px; }
+.swatches button { width: 18px; height: 18px; border-radius: var(--r-xs); border: 1px solid rgba(27, 26, 23, .35); padding: 0; }
+.swatches button[aria-pressed='true'] { box-shadow: 0 0 0 2px var(--parchment), 0 0 0 3.5px var(--ink); }
+
+.stage { position: relative; display: grid; place-items: center; padding: 24px; min-height: 0; overflow: hidden; background: var(--darkroom); color: #E6E6E6; }
+.stage.surround-dark { background: var(--surround-dark); }
+.stage.surround-light { background: var(--surround-light); color: #1E1E1E; }
+.stage .progress-edge { position: absolute; top: 0; left: 0; height: 2px; background: var(--clay); width: 0; transition: width .2s linear; }
+.plate { position: relative; height: 100%; max-height: 100%; display: grid; place-items: center; min-height: 0; }
+.plate img { display: block; max-width: 100%; max-height: calc(100dvh - var(--toolbar-h) - var(--stagebar-h) - var(--status-h) - 48px - var(--band-pad, 0px)); object-fit: contain; outline: 1px solid rgba(0, 0, 0, .3); }
+[data-demo='true'] { --band-pad: var(--band-h); }
+.plate.live img { filter: blur(5px) saturate(.9); }
+.tag { position: absolute; right: 10px; top: 10px; padding: 3px 7px; border-radius: var(--r-xs); background: rgba(20, 20, 20, .78); color: #F0F0F0; font-size: 11px; font-weight: 560; }
+.batch { display: flex; gap: 6px; justify-content: center; }
+.plate.result { grid-template-rows: minmax(0, 1fr) auto; gap: 12px; }
+.plate.result img { max-height: calc(100dvh - var(--toolbar-h) - var(--stagebar-h) - var(--status-h) - 48px - 64px - var(--band-pad, 0px)); }
+.batch button { width: 40px; height: 52px; padding: 0; border: 0; border-radius: var(--r-xs); overflow: hidden; opacity: .72; }
+.batch button:hover { opacity: 1; }
+.batch button[aria-current='true'] { opacity: 1; box-shadow: 0 0 0 2px var(--darkroom), 0 0 0 3.5px #F0F0F0; }
+.batch img { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+/* Stage states (text sits on the neutral surround, so it uses surround-aware greys) */
+.state { display: none; text-align: center; max-width: 400px; }
+.state h2 { font: 500 22px/28px var(--serif); font-optical-sizing: auto; letter-spacing: -.01em; color: #F2F2F2; }
+.state p { margin: 8px auto 18px; font-size: 13px; line-height: 20px; color: #BDBDBD; max-width: 46ch; }
+.state .actions { display: flex; gap: 8px; justify-content: center; }
+.state .btn { background: #3A3A3A; border-color: #545454; color: #F2F2F2; }
+.state .btn:hover { background: #444; border-color: #6A6A6A; }
+.state .btn.primary { background: #F2EFE7; border-color: #F2EFE7; color: var(--ink); }
+.frame { position: relative; display: grid; place-items: center; width: min(360px, 70%); aspect-ratio: 832 / 1216; max-height: 80%; border: 1px dashed #6A6A6A; border-radius: 2px; }
+.frame .size { position: absolute; bottom: -24px; left: 0; right: 0; font-size: 11px; color: #9C9C9C; }
+.checks { display: grid; gap: 0; margin: 0 auto 18px; width: 300px; text-align: left; border-top: 1px solid #444; }
+.checks div { display: flex; align-items: center; gap: 8px; height: 34px; border-bottom: 1px solid #444; font-size: 12.5px; color: #D8D8D8; }
+.checks div span:last-child { margin-left: auto; color: #A8A8A8; }
+.stage.surround-light .state h2 { color: #1E1E1E; }
+.stage.surround-light .state p, .stage.surround-light .checks div { color: #3A3A3A; }
+
+[data-state='result'] .plate.result, [data-state='running'] .plate.live,
+[data-state='empty'] .state.empty, [data-state='offline'] .state.offline { display: grid; }
+.plate { display: none; }
+[data-state='offline'] .stage, [data-state='empty'] .stage { place-items: center; }
+[data-state='empty'] .state.empty { display: grid; justify-items: center; gap: 0; }
+
+/* Status bar */
+.status { display: flex; align-items: center; gap: 12px; padding: 0 8px 0 14px; border-top: 1px solid var(--rule); background: var(--parchment); font-size: 12px; color: var(--ink-2); min-width: 0; }
+.status strong { color: var(--ink); font-weight: 600; display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+.status .track { flex: 1; max-width: 360px; height: 4px; border-radius: 2px; background: var(--rule-strong); overflow: hidden; }
+.status .track i { display: block; height: 100%; width: 0; background: var(--clay); transition: width .2s linear; }
+.status .node { margin-left: auto; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.status .stop { height: 26px; font-size: 12px; padding: 0 8px; }
+[data-state='running'] .status .idle-only, [data-state='result'] .status .run-only, [data-state='empty'] .status .run-only, [data-state='offline'] .status .run-only { display: none; }
+
+/* Gallery panel (right) */
+.gpanel { display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--rule); background: var(--parchment); }
+.queue { border-bottom: 1px solid var(--rule); padding: 0 12px; }
+.queue-head { display: flex; align-items: center; gap: 8px; height: 40px; font-size: 12px; color: var(--ink-2); }
+.queue-head h3 { font-size: 13px; font-weight: 640; color: var(--ink); }
+.queue-head .count { margin-left: auto; }
+.qrow { display: grid; grid-template-columns: 34px minmax(0, 1fr) 28px; gap: 8px; align-items: center; padding: 6px 0; border-top: 1px solid var(--rule); }
+.qrow .pct { height: 34px; border-radius: var(--r-xs); background: var(--linen); display: grid; place-items: center; font-size: 11px; font-weight: 620; color: var(--ink-2); }
+.qrow.running .pct { background: var(--clay-wash); color: var(--clay-text); }
+.qrow p { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.qrow small { font-size: 11px; color: var(--ink-3); }
+.qrow .icon-btn { width: 28px; height: 28px; }
+[data-state='running'] .queue .idle-only, [data-state='result'] .queue .run-only, [data-state='empty'] .queue .run-only, [data-state='offline'] .queue .run-only { display: none; }
+.gallery-head { padding: 10px 12px 8px; }
+.grid { flex: 1; overflow: auto; padding: 0 12px 12px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; align-content: start; }
+.tile { position: relative; padding: 0; border: 0; border-radius: var(--r-xs); overflow: hidden; aspect-ratio: 832 / 1216; background: var(--darkroom); }
+.tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.tile:hover img { filter: brightness(1.06); }
+.tile[aria-current='true'] { box-shadow: 0 0 0 2px var(--parchment), 0 0 0 4px var(--ink); }
+.tile .fav { position: absolute; right: 4px; top: 4px; width: 18px; height: 18px; border-radius: 50%; background: rgba(20, 20, 20, .7); color: #F2EFE7; display: grid; place-items: center; }
+.tile .fav svg { width: 10px; height: 10px; }
+.gfoot { border-top: 1px solid var(--rule); padding: 8px 12px; }
+.gfoot .btn { width: 100%; justify-content: space-between; }
+.gfoot .btn span:last-child { color: var(--ink-3); font-weight: 500; }
+
+/* ============ Secondary pages ============ */
+.page-inner { max-width: 1280px; padding: 16px 24px 32px; }
+.filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-bottom: 14px; border-bottom: 1px solid var(--rule); }
+.search { position: relative; flex: 1 1 260px; max-width: 360px; }
+.search svg { position: absolute; left: 10px; top: 9px; width: 14px; height: 14px; color: var(--ink-3); }
+.search .field { padding-left: 30px; }
+.filters select.field { width: auto; }
+.count-line { margin: 14px 0 12px; font-size: 12px; color: var(--ink-3); }
+.contact { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 20px 14px; }
+.card { display: grid; gap: 8px; }
+.card .tile { aspect-ratio: 832 / 1216; width: 100%; }
+.card-meta { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 6px; align-items: start; }
+.card-meta p { font-size: 13px; line-height: 18px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.card-meta small { grid-column: 1; font-size: 12px; color: var(--ink-3); }
+.card-meta .icon-btn { width: 28px; height: 28px; grid-row: 1 / 3; grid-column: 2; }
+
+.settings-list { max-width: 920px; }
+.set { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 32px; padding: 22px 0; border-bottom: 1px solid var(--rule); }
+.set h2 { font-size: 14px; font-weight: 640; margin-bottom: 4px; }
+.set p { font-size: 12.5px; line-height: 19px; color: var(--ink-2); max-width: 40ch; }
+.profiles { border: 1px solid var(--rule-strong); border-radius: var(--r-md); background: var(--vellum); overflow: hidden; margin-bottom: 10px; }
+.profile { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto 32px; gap: 10px; align-items: center; padding: 10px 8px 10px 12px; border-bottom: 1px solid var(--rule); }
+.profile:last-child { border-bottom: 0; }
+.profile strong { display: block; font-weight: 600; }
+.profile small { font-size: 12px; color: var(--ink-3); }
+.surrounds { display: flex; gap: 10px; }
+.surrounds button { display: grid; gap: 6px; padding: 6px; border: 1px solid var(--rule-strong); border-radius: var(--r-md); background: var(--vellum); font-size: 12px; font-weight: 560; color: var(--ink-2); }
+.surrounds button i { width: 96px; height: 56px; border-radius: var(--r-xs); display: block; }
+.surrounds button[aria-pressed='true'] { border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink); color: var(--ink); }
+
+/* Toast and error */
+.toast { position: fixed; left: 50%; bottom: 52px; transform: translateX(-50%); display: none; align-items: center; gap: 8px; padding: 8px 12px; border-radius: var(--r-md); background: var(--ink); color: var(--parchment); font-size: 12.5px; box-shadow: var(--shadow-pop); }
+
+/* Mockup-only switcher */
+.ref { position: fixed; right: 8px; bottom: 48px; z-index: 50; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; max-width: calc(100vw - 100px); padding: 6px 8px; border-radius: var(--r-md); background: #fff; border: 1px dashed #8A8270; box-shadow: var(--shadow-pop); font-size: 11px; color: var(--ink-3); }
+.ref button { height: 24px; padding: 0 8px; font-size: 11px; border: 1px solid var(--rule-strong); border-radius: 4px; background: var(--vellum); color: var(--ink-2); }
+.ref button[aria-pressed='true'] { background: var(--ink); color: var(--parchment); border-color: var(--ink); }
+
+/* Mobile-only pieces */
+.mobile-bar, .drawer-toggle { display: none; }
+
+/* ============ Responsive ============ */
+@media (max-width: 1439px) {
+  :root { --inspector-w: 320px; --gallery-w: 252px; }
+  .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cmd { width: 220px; }
+}
+@media (max-width: 1199px) {
+  .studio { grid-template-columns: var(--inspector-w) minmax(0, 1fr); position: relative; }
+  .gpanel { display: none; position: absolute; top: 0; right: 0; bottom: 0; width: 304px; z-index: 12; box-shadow: var(--shadow-pop); }
+  .gpanel .grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  [data-gallery-open='true'] .gpanel { display: flex; }
+  .drawer-toggle.gallery { display: inline-flex; }
+  .cmd span { display: none; } .cmd { width: auto; }
+  .chip .vram { display: none; }
+}
+@media (max-width: 899px) {
+  :root { --rail-w: 56px; }
+  .rail a.nav span.label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .rail a.nav { padding: 10px 0; }
+  .studio { grid-template-columns: minmax(0, 1fr); }
+  .inspector { display: none; position: absolute; top: 0; left: 0; bottom: 0; width: 360px; max-width: 100%; z-index: 13; box-shadow: var(--shadow-pop); }
+  [data-inspector-open='true'] .inspector { display: flex; }
+  .drawer-toggle.inspector-t { display: inline-flex; }
+  .toolbar .ghost-label { display: none; }
+  .chip .chip-label { display: none; }
+}
+@media (max-width: 599px) {
+  .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) calc(60px + env(safe-area-inset-bottom)); }
+  .rail { grid-row: 2; flex-direction: row; justify-content: space-around; padding: 4px 6px env(safe-area-inset-bottom); border-right: 0; border-top: 1px solid var(--rule); }
+  .rail .monogram, .rail .spacer { display: none; }
+  .rail a.nav { flex: 1; padding: 6px 0; }
+  .rail a.nav span.label { position: static; width: auto; height: auto; clip-path: none; }
+  .rail a.nav[aria-current='page']::before { left: 14px; right: 14px; top: -4px; bottom: auto; width: auto; height: 2px; border-radius: 0 0 2px 2px; }
+  .toolbar .right .cmd, .toolbar .right .kbd-help, .wf-switch small, .toolbar .divider, .toolbar .ghost { display: none; }
+  .stage-col { grid-template-rows: var(--stagebar-h) minmax(0, 1fr) var(--status-h) auto; }
+  .stage { padding: 12px; }
+  .stagebar .title, .swatches, .stagebar .seg-zoom { display: none; }
+  .plate img, .plate.result img { max-height: calc(100dvh - 330px - var(--band-pad, 0px)); }
+  .demo-long { display: none; } .demo-short { display: inline; }
+  .demo-band > svg { display: none; }
+  .demo-band { height: auto; min-height: var(--band-h); padding: 4px 8px 4px 12px; line-height: 16px; }
+  .mobile-bar .btn { height: 40px; }
+  .inspector { width: 100%; top: auto; height: 82dvh; border-radius: var(--r-lg) var(--r-lg) 0 0; border-right: 0; }
+  .mobile-bar { display: grid; grid-template-columns: auto minmax(0, 1fr) 64px; gap: 8px; padding: 8px 10px; border-top: 1px solid var(--rule); background: var(--parchment); }
+  .mobile-bar .generate { height: 40px; font-size: 13px; }
+  .mobile-bar .runs { height: 40px; }
+  .status .track { display: none; }
+  .ref { right: 8px; bottom: 160px; }
+  .page-inner { padding: 12px 14px 24px; }
+  .set { grid-template-columns: 1fr; gap: 12px; }
+  .contact { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 10px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0s !important; animation-duration: 0s !important; }
+}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-sliders" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></symbol>
+    <symbol id="i-workflow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><path d="M6.5 10v4a3 3 0 0 0 3 3H14"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3.5" y="3.5" width="7" height="7" rx="1"/><rect x="13.5" y="3.5" width="7" height="7" rx="1"/><rect x="3.5" y="13.5" width="7" height="7" rx="1"/><rect x="13.5" y="13.5" width="7" height="7" rx="1"/></symbol>
+    <symbol id="i-server" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="3.5" y="4" width="17" height="7" rx="1.5"/><rect x="3.5" y="13" width="17" height="7" rx="1.5"/><path d="M7 7.5h.01M7 16.5h.01"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-2.7 1.2V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-2.7-1.1l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.6 1.6 0 0 0 3.6 14H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.1-2.7l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.6 1.6 0 0 0 9.7 3.6V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 2.7 1.1l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0 1.2 2.7H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1.3Z"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
+    <symbol id="i-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 13 9 5 9-5"/></symbol>
+    <symbol id="i-bookmark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M6 3.5h12v17l-6-4-6 4v-17Z"/></symbol>
+    <symbol id="i-keyboard" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="2.5" y="5.5" width="19" height="13" rx="2"/><path d="M6 9.5h.01M10 9.5h.01M14 9.5h.01M18 9.5h.01M7 14.5h10"/></symbol>
+    <symbol id="i-reuse" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/></symbol>
+    <symbol id="i-star" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="m12 3.5 2.6 5.4 5.9.8-4.3 4.1 1 5.8-5.2-2.8-5.2 2.8 1-5.8-4.3-4.1 5.9-.8Z"/></symbol>
+    <symbol id="i-expand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></symbol>
+    <symbol id="i-columns" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M12 4v16"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+    <symbol id="i-wifioff" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M2 8.8a15 15 0 0 1 4.2-2.7M10.7 5.1A15 15 0 0 1 22 8.8M5 12.9a10 10 0 0 1 5.2-2.7M16.8 11.1A10 10 0 0 1 19 12.9M8.5 16.4a5 5 0 0 1 7 0M12 20h.01M3 3l18 18"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="3" y="3.5" width="18" height="17" rx="2"/><circle cx="9" cy="9.5" r="1.8"/><path d="m21 15.5-5-5-11 10"/></symbol>
+    <symbol id="i-square" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5" fill="currentColor"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></symbol>
+  </defs>
+</svg>
+
+<div class="app" id="app" data-page="studio" data-state="result" data-demo="true" data-gallery-open="false" data-inspector-open="false">
+  <nav class="rail" aria-label="Main navigation">
+    <a class="monogram" href="#" aria-label="ComfyStudio, open Studio"><span aria-hidden="true">C</span></a>
+    <a class="nav" href="#" data-go="studio" aria-current="page" title="Studio (Ctrl 1)"><svg><use href="#i-sliders"/></svg><span class="label">Studio</span><span class="badge" id="badge" hidden>2</span></a>
+    <a class="nav" href="#" data-go="workflows" title="Workflows (Ctrl 2)"><svg><use href="#i-workflow"/></svg><span class="label">Workflows</span></a>
+    <a class="nav" href="#" data-go="gallery" title="Gallery (Ctrl 3)"><svg><use href="#i-grid"/></svg><span class="label">Gallery</span></a>
+    <a class="nav" href="#" data-go="server" title="Server (Ctrl 4)"><svg><use href="#i-server"/></svg><span class="label">Server</span></a>
+    <span class="spacer"></span>
+    <a class="nav" href="#" data-go="settings" title="Settings (Ctrl ,)"><svg><use href="#i-gear"/></svg><span class="label">Settings</span></a>
+  </nav>
+
+  <div class="workspace">
+    <div class="demo-band" role="note"><svg width="14" height="14"><use href="#i-image"/></svg>
+      <span><strong>Demo workspace.</strong> <span class="demo-long">Results are labeled SVG illustrations, not generations. No server requests or GPU jobs.</span><span class="demo-short">Illustrations only, no GPU jobs.</span></span>
+      <button type="button" data-demo-off><span class="demo-long">Return to your server</span><span class="demo-short">Exit demo</span></button></div>
+
+    <header class="toolbar">
+      <span id="ctx-studio" style="display:contents">
+        <button type="button" class="drawer-toggle inspector-t icon-btn" title="Show generation controls (Ctrl E)" data-toggle="inspector"><svg><use href="#i-sliders"/></svg></button>
+        <button type="button" class="wf-switch" title="Switch workflow (Ctrl O)"><span class="glyph"><svg width="15" height="15"><use href="#i-workflow"/></svg></span>
+          <span style="min-width:0"><strong>Light studies (demo)</strong><small>7 nodes, 14 controls</small></span><svg width="14" height="14" style="color:var(--ink-3)"><use href="#i-chev"/></svg></button>
+        <span class="divider"></span>
+        <button type="button" class="btn ghost" title="Read-only node graph and JSON"><svg><use href="#i-layers"/></svg><span class="ghost-label">Graph</span></button>
+        <button type="button" class="btn ghost" title="Save recipe (Ctrl S)"><svg><use href="#i-bookmark"/></svg><span class="ghost-label">Save recipe</span></button>
+      </span>
+      <h1 class="page-title" id="ctx-page" hidden>Gallery</h1>
+      <div class="right">
+        <button type="button" class="cmd" aria-label="Search or run a command"><svg width="14" height="14"><use href="#i-search"/></svg><span>Search workflows, controls, commands</span><kbd>Ctrl K</kbd></button>
+        <button type="button" class="chip" id="queue-chip" title="Queue (Ctrl J)"><span class="chip-label">Queue</span> <strong id="queue-count">0</strong></button>
+        <button type="button" class="chip" id="conn-chip" title="Open server"><span class="dot ok" id="conn-dot"></span><span class="chip-label" id="conn-label">Demo workspace</span>
+          <span class="vram"><span class="meter"><i style="width:34%"></i></span> 8.0 / 24 GB</span></button>
+        <button type="button" class="drawer-toggle gallery icon-btn" title="Show gallery and queue (Ctrl J)" data-toggle="gallery"><svg><use href="#i-grid"/></svg></button>
+        <button type="button" class="icon-btn kbd-help" title="Keyboard shortcuts (?)"><svg><use href="#i-keyboard"/></svg></button>
+      </div>
+    </header>
+
+    <main class="studio" aria-label="Studio">
+      <!-- Inspector (left) -->
+      <aside class="inspector" aria-label="Generation controls">
+        <div class="inspector-scroll">
+          <section class="sect"><div class="sect-head"><h3>Prompt</h3><span class="sum">Text prompt #2</span></div>
+            <div class="ctl"><label for="p" class="sr-only">Prompt</label>
+              <textarea id="p" class="field prompt-input" spellcheck="true" placeholder="Describe what you want to make">Demo study: sculptural light, quiet architecture, cyanotype shadows</textarea></div>
+            <div class="ctl"><label for="n">Negative prompt</label>
+              <textarea id="n" class="field prompt-input negative" placeholder="What should be left out?">Demo negative prompt</textarea></div>
+          </section>
+
+          <section class="sect"><div class="sect-head"><h3>Model</h3></div>
+            <div class="row"><label for="ck">Checkpoint</label><select id="ck" class="field"><option>demo-model.safetensors</option></select></div>
+          </section>
+
+          <details class="sect" open><summary><h3>Image</h3><span class="sum">832 × 1216</span><svg class="chev"><use href="#i-chev"/></svg></summary>
+            <div class="seg fill aspect" role="group" aria-label="Aspect ratio">
+              <button type="button" aria-pressed="false"><i style="width:10px;height:10px"></i>1:1</button>
+              <button type="button" aria-pressed="false"><i style="width:12px;height:9px"></i>4:3</button>
+              <button type="button" aria-pressed="false"><i style="width:9px;height:12px"></i>3:4</button>
+              <button type="button" aria-pressed="true"><i style="width:8px;height:11px"></i>2:3</button>
+              <button type="button" aria-pressed="false"><i style="width:13px;height:8px"></i>16:9</button>
+              <button type="button" aria-pressed="false"><i style="width:7px;height:12px"></i>9:16</button>
+            </div>
+            <div class="pair" style="margin-bottom:8px"><label><span>W</span><input class="field" type="number" value="832" aria-label="Width"></label><label><span>H</span><input class="field" type="number" value="1216" aria-label="Height"></label></div>
+            <div class="row"><label for="bs">Batch size</label><input id="bs" class="field" type="number" value="1"></div>
+          </details>
+
+          <details class="sect" open><summary><h3>Sampling</h3><span class="sum">30 steps, euler</span><svg class="chev"><use href="#i-chev"/></svg></summary>
+            <div class="row"><label for="st">Steps</label><div class="ranged"><input type="range" min="1" max="100" value="30" style="--fill:29%" aria-label="Steps slider"><input id="st" class="field" type="number" value="30"></div></div>
+            <div class="row"><label for="cfg">CFG</label><div class="ranged"><input type="range" min="0" max="30" value="7" style="--fill:23%" aria-label="CFG slider"><input id="cfg" class="field" type="number" value="7.0"></div></div>
+            <div class="row"><label for="sa">Sampler</label><select id="sa" class="field"><option>euler</option><option>dpmpp_2m</option></select></div>
+            <div class="row"><label for="sc">Scheduler</label><select id="sc" class="field"><option>normal</option><option>karras</option></select></div>
+            <div class="row"><label for="de">Denoise</label><div class="ranged"><input type="range" min="0" max="1" step=".05" value="1" style="--fill:100%" aria-label="Denoise slider"><input id="de" class="field" type="number" value="1.00"></div></div>
+            <div class="row"><label for="sd">Seed</label><input id="sd" class="field" type="number" value="301"></div>
+            <div class="seg fill seed-modes" role="group" aria-label="Seed behavior" style="width:auto">
+              <button type="button" aria-pressed="true">Random</button><button type="button" aria-pressed="false">Fixed</button><button type="button" aria-pressed="false">+1 each run</button></div>
+          </details>
+
+          <details class="sect all-inputs"><summary><h3>All inputs by node</h3><span class="sum">14</span><svg class="chev"><use href="#i-chev"/></svg></summary>
+            <div class="node"><span>Load checkpoint</span><small>#1</small></div>
+            <div class="node"><span>Text prompt</span><small>#2</small></div>
+            <div class="node"><span>Sampler</span><small>#5</small></div>
+            <div class="node"><span>Save image</span><small>#7</small></div>
+          </details>
+        </div>
+        <footer class="dock">
+          <div class="dock-row">
+            <button type="button" class="generate" id="gen"><span class="fill" id="gen-fill"></span>
+              <span class="lines"><span id="gen-label">Simulate run</span><small id="gen-sub" hidden>Adds behind the running job</small></span><kbd>Ctrl ↵</kbd></button>
+            <select class="field runs" aria-label="Number of runs"><option>×1</option><option>×2</option><option>×4</option><option>×8</option><option>×16</option></select>
+          </div>
+          <div class="dock-note"><span id="dock-note">Simulated, no GPU job</span><button type="button">2 changed</button></div>
+        </footer>
+      </aside>
+
+      <!-- Stage (center) -->
+      <section class="stage-col" aria-label="Image viewer">
+        <div class="stagebar">
+          <div class="seg seg-zoom" role="group" aria-label="Zoom"><button type="button" aria-pressed="true">Fit</button><button type="button" aria-pressed="false">100%</button></div>
+          <button type="button" class="btn ghost" title="Compare with previous result"><svg><use href="#i-columns"/></svg><span class="ghost-label">Compare</span></button>
+          <span class="title" id="stage-title"><strong>Demo study 2</strong>832 × 1216, seed 301, 4.2 s simulated</span>
+          <button type="button" class="icon-btn" title="Reuse exact settings (R)"><svg><use href="#i-reuse"/></svg></button>
+          <button type="button" class="icon-btn" title="Download original"><svg><use href="#i-download"/></svg></button>
+          <button type="button" class="icon-btn" title="Favorite result (F)" aria-pressed="true"><svg fill="currentColor"><use href="#i-star"/></svg></button>
+          <button type="button" class="icon-btn" title="Open result details"><svg><use href="#i-expand"/></svg></button>
+          <span class="swatches" role="group" aria-label="Image surround">
+            <button type="button" title="Neutral grey surround" aria-pressed="true" data-surround="grey" style="background:#2C2C2C"></button>
+            <button type="button" title="Dark surround" aria-pressed="false" data-surround="dark" style="background:#141414"></button>
+            <button type="button" title="Light surround" aria-pressed="false" data-surround="light" style="background:#BDBDBD"></button>
+          </span>
+        </div>
+
+        <div class="stage" id="stage">
+          <span class="progress-edge" id="edge"></span>
+          <div class="plate result"><div style="position:relative;min-height:0;display:grid;place-items:center"><img id="main-img" alt="Demo study 2, a labeled SVG illustration"><span class="tag">Demo illustration</span></div>
+            <div class="batch" aria-label="Images from this run"><button type="button" aria-current="true"><img id="b1" alt="Demo study 2"></button><button type="button"><img id="b2" alt="Demo study 3"></button></div></div>
+          <div class="plate live"><div style="position:relative"><img id="live-img" alt="Live preview from the running demo"><span class="tag">Live preview, step <span class="step">12</span> (simulated)</span></div></div>
+          <div class="state empty">
+            <div class="frame"><div><h2>Your next image appears here</h2><p>Write a prompt, set the canvas and press Generate. Each result keeps the exact recipe that made it.</p>
+              <div class="actions"><button type="button" class="btn">Open server workflows</button></div></div><span class="size">832 × 1216</span></div>
+          </div>
+          <div class="state offline"><svg width="28" height="28" style="color:#BDBDBD;margin:0 auto 12px;display:block"><use href="#i-wifioff"/></svg>
+            <h2>Can’t reach kidsseeghosts</h2>
+            <p>Your workflows and cached results are still here. Start ComfyUI on the desktop and check that this device is on the tailnet.</p>
+            <div class="checks"><div><span class="dot ok"></span>Device network<span>Online</span></div><div><span class="dot fault"></span>ComfyUI API<span>Unavailable</span></div></div>
+            <div class="actions"><button type="button" class="btn primary">Retry now</button><button type="button" class="btn">Connection settings</button></div>
+          </div>
+        </div>
+
+        <footer class="status" role="status" aria-live="polite">
+          <strong class="idle-only"><span class="dot ok"></span><span id="idle-text">Run complete</span></strong><span class="idle-only" id="idle-sub">4.2 s simulated</span>
+          <strong class="run-only"><span class="dot live"></span>Developing</strong><span class="run-only">Step <span class="step">12</span> of 30</span>
+          <span class="track run-only" role="progressbar" aria-label="Run progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="40"><i id="track"></i></span>
+          <span class="node"><span class="run-only">Sampler #5</span><span class="idle-only">Demo, no GPU used</span></span>
+          <button type="button" class="btn stop run-only"><svg width="10" height="10"><use href="#i-square"/></svg>Stop <kbd>Esc</kbd></button>
+        </footer>
+        <div class="mobile-bar"><button type="button" class="btn" data-toggle="inspector"><svg><use href="#i-sliders"/></svg>Edit</button>
+          <button type="button" class="generate"><span>Simulate run</span></button>
+          <select class="field runs" aria-label="Number of runs"><option>×1</option><option>×4</option></select></div>
+      </section>
+
+      <!-- Gallery and queue (right) -->
+      <aside class="gpanel" aria-label="Queue and recent results">
+        <section class="queue">
+          <div class="queue-head"><h3>Queue</h3><span class="count idle-only"><svg width="12" height="12" style="vertical-align:-2px;color:var(--ok)"><use href="#i-check"/></svg> Clear</span><span class="count run-only">2 runs</span></div>
+          <div class="run-only">
+            <div class="qrow running"><span class="pct">40%</span><div style="min-width:0"><p>Demo study: sculptural light, quiet architecture</p><small>Running (simulated)</small></div><button type="button" class="icon-btn" title="Stop this run"><svg><use href="#i-x"/></svg></button></div>
+            <div class="qrow"><span class="pct">2</span><div style="min-width:0"><p>Demo study: sculptural light, quiet architecture</p><small>Waiting</small></div><button type="button" class="icon-btn" title="Remove pending run"><svg><use href="#i-x"/></svg></button></div>
+          </div>
+        </section>
+        <div class="gallery-head"><div class="seg fill" role="group" aria-label="Show results">
+          <button type="button" aria-pressed="true">Session <span style="color:var(--ink-3)">12</span></button><button type="button" aria-pressed="false">All</button><button type="button" aria-pressed="false">Favorites</button></div></div>
+        <div class="grid" id="grid"></div>
+        <div class="gfoot"><button type="button" class="btn ghost" data-go="gallery"><span>Open gallery</span><span>12</span></button></div>
+      </aside>
+    </main>
+
+    <!-- Secondary page: Gallery -->
+    <main class="page gallery" aria-label="Gallery"><div class="page-inner">
+      <div class="filters">
+        <label class="search"><svg><use href="#i-search"/></svg><input class="field" aria-label="Search gallery" placeholder="Search prompts, workflows or filenames"></label>
+        <button type="button" class="btn" aria-pressed="false"><svg><use href="#i-star"/></svg>Favorites</button>
+        <select class="field" aria-label="Filter by workflow"><option>All workflows</option></select>
+        <select class="field" aria-label="Filter by media"><option>All media</option></select>
+        <select class="field" aria-label="Filter by date"><option>All time</option></select>
+        <span style="flex:1"></span>
+        <button type="button" class="btn"><svg><use href="#i-reuse"/></svg>Import server history</button>
+      </div>
+      <p class="count-line">12 simulated demo results. Each keeps its recipe.</p>
+      <div class="contact" id="contact"></div>
+    </div></main>
+
+    <!-- Secondary page: Settings -->
+    <main class="page settings" aria-label="Settings"><div class="page-inner settings-list">
+      <section class="set"><div><h2>Connections</h2><p>Saved on this device. Credentials are never stored in URLs.</p></div>
+        <div><div class="profiles">
+          <div class="profile"><input type="radio" name="pr" checked aria-label="Use kidsseeghosts"><span><strong>kidsseeghosts</strong><small>http://<your-comfyui-host>:8188</small></span><button type="button" class="btn">Edit</button><button type="button" class="icon-btn" title="Remove connection" disabled><svg><use href="#i-trash"/></svg></button></div>
+        </div><button type="button" class="btn">Add connection</button></div></section>
+      <section class="set"><div><h2>Image surround</h2><p>A hue-free background keeps the warm interface from tinting how you judge color.</p></div>
+        <div class="surrounds"><button type="button" aria-pressed="true"><i style="background:#2C2C2C"></i>Neutral grey</button><button type="button" aria-pressed="false"><i style="background:#141414"></i>Dark</button><button type="button" aria-pressed="false"><i style="background:#BDBDBD"></i>Light</button></div></section>
+      <section class="set"><div><h2>Offline originals</h2><p>Images you view are cached on this device. Recipes and run records stay available offline.</p></div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><select class="field" style="width:120px" aria-label="Cache limit"><option>256 MB</option></select><span style="color:var(--ink-3);font-size:12px">41 MB cached</span><button type="button" class="btn">Clear cached originals</button></div></section>
+      <section class="set"><div><h2>Demo workspace</h2><p>Explore with labeled illustrations and simulated runs. Nothing is sent to a server.</p></div>
+        <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" checked> Enable demo workspace</label></section>
+    </div></main>
+  </div>
+</div>
+
+<div class="ref" aria-label="Reference states (mockup only)">Reference states:
+  <button type="button" data-st="result" aria-pressed="true">Result</button>
+  <button type="button" data-st="running">Running</button>
+  <button type="button" data-st="empty">Empty, connected</button>
+  <button type="button" data-st="offline">Offline</button>
+  <button type="button" data-demo-toggle aria-pressed="true">Demo band</button>
+</div>
+
+<script>
+// Ported verbatim (minus types) from src/demo.ts demoArt so imagery is the app's own labeled demo artwork.
+function demoArt(index) {
+  const palettes = [
+    { sky: ['#f3c9a6', '#7b8fa6', '#22303f'], sun: '#fff1da', arch: ['#f6e3c8', '#b98d6c'], shade: '#2a3442', floor: '#1b2430', glow: '#ffcf9a' },
+    { sky: ['#c9d8e0', '#6f8fa3', '#1d2c38'], sun: '#f4fbff', arch: ['#e3edf0', '#8fa9b6'], shade: '#24384a', floor: '#152331', glow: '#bfe6ff' },
+    { sky: ['#e8c3cf', '#8e7aa6', '#2a2440'], sun: '#fff0f3', arch: ['#f3dbe1', '#a9879d'], shade: '#352d4a', floor: '#1f1a2e', glow: '#ffc1d6' },
+    { sky: ['#dfe0c4', '#8e9f86', '#25322b'], sun: '#fbfbe8', arch: ['#efe7cf', '#a8a07e'], shade: '#2f3d33', floor: '#1b2620', glow: '#f3eaa8' },
+    { sky: ['#bcd3f2', '#4f6ea8', '#151f3d'], sun: '#eef5ff', arch: ['#d9e5f7', '#7d93c2'], shade: '#1f2b52', floor: '#111833', glow: '#a9c6ff' },
+    { sky: ['#f1d3a1', '#c27e5a', '#3a1f25'], sun: '#fff4dc', arch: ['#f7e0bb', '#c48d64'], shade: '#4a2a2c', floor: '#2a161b', glow: '#ffb27a' },
+  ];
+  const c = palettes[Math.abs(index) % palettes.length];
+  const variant = Math.abs(index) % 3;
+  const sunX = [560, 300, 470][variant], sunY = [300, 250, 360][variant], archX = [0, -70, 60][variant];
+  const arch = variant === 1
+    ? 'M150 1216V560C150 330 682 330 682 560V1216H560V600C560 470 272 470 272 600V1216Z'
+    : 'M120 1216V500C120 270 712 250 712 500V1216H586V560C586 400 246 400 246 560V1216Z';
+  const shafts = Array.from({ length: 5 }, (_, s) => { const x = 300 + s * 52 + archX;
+    return `<path d="M${sunX} ${sunY}L${x} 1216H${x + 22 + s * 6}Z" fill="${c.glow}" opacity="${.05 + s * .012}"/>`; }).join('');
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="832" height="1216" viewBox="0 0 832 1216"><defs>
+    <linearGradient id="sky" x2="0" y2="1"><stop stop-color="${c.sky[0]}"/><stop offset=".55" stop-color="${c.sky[1]}"/><stop offset="1" stop-color="${c.sky[2]}"/></linearGradient>
+    <radialGradient id="sun" cx="${sunX}" cy="${sunY}" r="520" gradientUnits="userSpaceOnUse"><stop stop-color="${c.glow}" stop-opacity=".85"/><stop offset=".35" stop-color="${c.glow}" stop-opacity=".25"/><stop offset="1" stop-color="${c.glow}" stop-opacity="0"/></radialGradient>
+    <linearGradient id="arch" x1="0" x2="1"><stop stop-color="${c.arch[1]}"/><stop offset=".45" stop-color="${c.arch[0]}"/><stop offset="1" stop-color="${c.arch[1]}"/></linearGradient>
+    <linearGradient id="floor" x2="0" y2="1"><stop stop-color="${c.shade}"/><stop offset="1" stop-color="${c.floor}"/></linearGradient>
+    <filter id="soft"><feGaussianBlur stdDeviation="18"/></filter></defs>
+    <rect width="832" height="1216" fill="url(#sky)"/><rect width="832" height="1216" fill="url(#sun)"/>
+    <circle cx="${sunX}" cy="${sunY}" r="86" fill="${c.sun}"/><path d="M0 860C220 820 600 820 832 870V1216H0Z" fill="url(#floor)"/>
+    <g filter="url(#soft)">${shafts}</g><g transform="translate(${archX} 0)">
+    <path d="${arch}" fill="${c.shade}" opacity=".55" transform="translate(26 18)" filter="url(#soft)"/><path d="${arch}" fill="url(#arch)"/>
+    <path d="M246 1216V840L586 980V1216Z" fill="${c.floor}" opacity=".55"/></g>
+    <rect x="28" y="28" width="196" height="40" rx="20" fill="#141317" opacity=".72"/><circle cx="50" cy="48" r="6" fill="#ffd97a"/>
+    <text x="66" y="54" font-size="17" font-weight="600" font-family="system-ui, sans-serif" fill="#f4f1ec">Demo study ${index + 1}</text></svg>`;
+}
+const art = i => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(demoArt(i))}`;
+const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
+const app = $('#app');
+$('#main-img').src = art(1); $('#b1').src = art(1); $('#b2').src = art(2); $('#live-img').src = art(4);
+const favs = new Set([1, 4, 7]);
+$('#grid').innerHTML = Array.from({ length: 12 }, (_, i) =>
+  `<button type="button" class="tile" ${i === 1 ? 'aria-current="true"' : ''} aria-label="View demo study ${i + 1}"><img src="${art(i)}" alt="" loading="lazy">${favs.has(i) ? '<span class="fav"><svg fill="currentColor"><use href="#i-star"/></svg></span>' : ''}</button>`).join('');
+$('#contact').innerHTML = Array.from({ length: 12 }, (_, i) =>
+  `<article class="card"><button type="button" class="tile" aria-label="Open demo study ${i + 1}"><img src="${art(i)}" alt="" loading="lazy"></button>
+   <div class="card-meta"><p>Demo study: sculptural light, quiet architecture, cyanotype shadows</p><small>Light studies (demo), ${i + 1} min ago</small>
+   <button type="button" class="icon-btn" title="Favorite result" aria-pressed="${favs.has(i)}"><svg fill="${favs.has(i) ? 'currentColor' : 'none'}"><use href="#i-star"/></svg></button></div></article>`).join('');
+
+let timer;
+function setState(st) {
+  app.dataset.state = st;
+  $$('[data-st]').forEach(b => b.setAttribute('aria-pressed', b.dataset.st === st));
+  const running = st === 'running', offline = st === 'offline';
+  $('#badge').hidden = !running; $('#queue-count').textContent = running ? '2' : '0';
+  $('#queue-chip').classList.toggle('live', running);
+  $('#gen-sub').hidden = !running; $('#gen-label').textContent = running ? 'Queue another' : app.dataset.demo === 'true' ? 'Simulate run' : 'Generate';
+  $('#gen').disabled = offline;
+  $('#dock-note').textContent = offline ? 'Recipe stays editable while offline' : running ? '2 runs in queue' : app.dataset.demo === 'true' ? 'Simulated, no GPU job' : 'Runs on your server';
+  $('#conn-dot').className = 'dot ' + (offline ? 'fault' : 'ok');
+  $('#conn-label').textContent = offline ? 'kidsseeghosts, offline' : app.dataset.demo === 'true' ? 'Demo workspace' : 'kidsseeghosts';
+  $('#stage-title').style.visibility = st === 'result' ? 'visible' : 'hidden';
+  $('#idle-text').textContent = st === 'result' ? 'Run complete' : offline ? 'Not connected' : 'Ready';
+  $('#idle-sub').textContent = st === 'result' ? '4.2 s simulated' : offline ? 'Retry from the stage or open Server' : 'Preview frames appear as the image develops';
+  clearInterval(timer);
+  const p = running ? 40 : 0;
+  $('#edge').style.width = $('#track').style.width = $('#gen-fill').style.width = p + '%';
+}
+$$('[data-st]').forEach(b => b.onclick = () => setState(b.dataset.st));
+$('[data-demo-toggle]').onclick = e => { const on = app.dataset.demo !== 'true'; app.dataset.demo = on; e.currentTarget.setAttribute('aria-pressed', on); setState(app.dataset.state); };
+$('[data-demo-off]').onclick = () => $('[data-demo-toggle]').click();
+$$('[data-surround]').forEach(b => b.onclick = () => {
+  $$('[data-surround]').forEach(x => x.setAttribute('aria-pressed', x === b));
+  $('#stage').className = 'stage' + (b.dataset.surround === 'grey' ? '' : ' surround-' + b.dataset.surround);
+});
+$$('[data-go]').forEach(a => a.onclick = e => { e.preventDefault();
+  const go = ['gallery', 'settings'].includes(a.dataset.go) ? a.dataset.go : 'studio';
+  app.dataset.page = go;
+  $$('.rail a.nav').forEach(n => n.toggleAttribute('aria-current', n.dataset.go === go) || n.removeAttribute('aria-current'));
+  $$('.rail a.nav').forEach(n => n.dataset.go === go ? n.setAttribute('aria-current', 'page') : n.removeAttribute('aria-current'));
+  $('#ctx-studio').style.display = go === 'studio' ? 'contents' : 'none';
+  $('#ctx-page').hidden = go === 'studio'; $('#ctx-page').textContent = go[0].toUpperCase() + go.slice(1);
+});
+$$('[data-toggle]').forEach(b => b.onclick = () => { const k = b.dataset.toggle === 'gallery' ? 'galleryOpen' : 'inspectorOpen'; app.dataset[k] = app.dataset[k] !== 'true'; });
+$$('.seg').forEach(g => g.addEventListener('click', e => { const b = e.target.closest('button'); if (!b || g.closest('.ref')) return;
+  g.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b)); }));
+setState('result');
+</script>
+</body>
+</html>
