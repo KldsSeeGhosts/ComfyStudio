@@ -6,15 +6,18 @@ import {
   type Prompt, type Queue, type Result, type RunRecord, type ServerStats, type Settings, type Workflow,
 } from './types';
 import {
-  errorMessage, hasUnsavedEdits, hashPrompt, importWorkflow, patchEditorGraph, resultsFromHistory, runPrompt,
+  applyOutputMode, errorMessage, hasUnsavedEdits, hashPrompt, importWorkflow, patchEditorGraph, resultsFromHistory, runPrompt,
   starterWorkflow, withInput, workflowProblems,
 } from './workflows';
 import {
   backupPath, listServerFiles, readServerFile, recipeFile, RECIPE_DIR, safeName, workflowFromRecipe,
   WORKFLOW_DIR, writeServerFile,
 } from './serverFiles';
-import { downloadAsset, fetchTagCsv, getAsset, native, normalizeServer, request, subscribe, uploadImage } from './client';
-import { readHistory, writeHistory } from './cache';
+import {
+  assetKey, deleteServerFile, downloadAsset, fetchHelperStatus, fetchTagCsv, getAsset, native, normalizeServer,
+  request, subscribe, uploadImage,
+} from './client';
+import { readHistory, removeAsset, writeHistory } from './cache';
 import {
   addDemoRun, demoDefinitions, demoHistory, demoPreview, demoPrompt, demoQueue, demoStats,
   DEMO_SERVER, finishDemoRun, interruptDemoRun, removeDemoRun, startDemoRun,
@@ -39,6 +42,7 @@ export function useStudio() {
   const [activeId, setActiveId] = usePersisted<string>('active-workflow', 'starter-sdxl');
   const [favorites, setFavorites] = usePersisted<string[]>('favorites', []);
   const [hidden, setHidden] = usePersisted<string[]>('hidden-results', []);
+  const [deleted, setDeleted] = usePersisted<string[]>('deleted-results', []);
   const [runJournal, setRunJournal] = usePersisted<Record<string, RunRecord[]>>('runs', {});
   const journalRef = useRef(runJournal);
   journalRef.current = runJournal;
@@ -63,6 +67,7 @@ export function useStudio() {
   const [retry, setRetry] = useState(0);
   const [tagRetry, setTagRetry] = useState(0);
   const [tagState, setTagState] = useState<{ status: 'off' | 'loading' | 'ready' | 'missing' | 'error'; tags: Tag[]; message?: string }>({ status: 'off', tags: [] });
+  const [helper, setHelper] = useState<'unknown' | 'ready' | 'missing'>('unknown');
   const tagCache = useRef(new Map<string, Tag[]>());
   const clientId = useRef(crypto.randomUUID());
   const epoch = useRef(0);
@@ -77,7 +82,7 @@ export function useStudio() {
     } } : active;
   const currentServer = useRef(server);
   currentServer.current = server;
-  const results = resultsFromHistory(history, server).filter(result => !hidden.includes(result.id));
+  const results = resultsFromHistory(history, server).filter(result => !hidden.includes(result.id) && !deleted.includes(result.id));
   const problems = effective ? workflowProblems(effective, definitions) : [];
   const lostRuns = (runJournal[server] ?? []).filter(run => run.status === 'lost');
 
@@ -108,6 +113,15 @@ export function useStudio() {
     }).catch(cause => { if (!cancelled) setTagState({ status: 'error', tags: [], message: errorMessage(cause) }); });
     return () => { cancelled = true; };
   }, [tagsEnabled, online, server, tagRetry]);
+
+  // Deleting files needs the helper node on the server. Check for it on connect and on Test connection.
+  useEffect(() => {
+    if (settings.demo || !online) { setHelper('unknown'); return; }
+    let cancelled = false;
+    fetchHelperStatus(server).then(ready => { if (!cancelled) setHelper(ready ? 'ready' : 'missing'); })
+      .catch(() => { if (!cancelled) setHelper('unknown'); });
+    return () => { cancelled = true; };
+  }, [online, server, settings.demo, retry]);
 
   const refresh = useCallback(async (full = false) => {
     const token = epoch.current;
@@ -406,7 +420,9 @@ export function useStudio() {
     const amount = overrideCount ?? count;
     try {
       for (let iteration = 0; iteration < amount; iteration++) {
-        const prompt = runPrompt(effective.prompt, seedMode, iteration);
+        const recipe = runPrompt(effective.prompt, seedMode, iteration);
+        // The output mode only changes what is submitted, never the workflow or the recorded recipe.
+        const prompt = settings.demo ? recipe : applyOutputMode(recipe, settings.outputMode ?? 'workflow', effective.name);
         const id = crypto.randomUUID();
         const extra = { studio_workflow: effective.name, create_time: Date.now(), preview_method: settings.previewMethod ?? 'auto' };
         let returned: { prompt_id: string };
@@ -419,11 +435,11 @@ export function useStudio() {
         if (!settings.demo) setRunJournal(current => ({
           ...current, [server]: [
             ...(current[server] ?? []).slice(-99),
-            { id: returned.prompt_id, prompt, workflow: effective.name, created: Date.now(), status: 'pending' },
+            { id: returned.prompt_id, prompt: recipe, workflow: effective.name, created: Date.now(), status: 'pending' },
           ],
         }));
         setSessionIds(items => [...items, returned.prompt_id]);
-        setLastRecipe(prompt);
+        setLastRecipe(recipe);
       }
       if (settings.demo) setQueue(demoQueue());
       else void refreshRef.current();
@@ -514,6 +530,17 @@ export function useStudio() {
   const hideResult = (id: string) => {
     setHidden(items => [...items, id]); setSelected(null); notify('Removed from this device’s gallery. The server file is unchanged.');
   };
+  /** Deletes a file this app generated from the server, then forgets it here. Throws if the server refuses. */
+  const deleteResult = async (result: Result) => {
+    if (result.server !== DEMO_SERVER) await deleteServerFile(result.server, result.asset, result.promptId);
+    await removeAsset(assetKey(result.server, result.asset)).catch(() => undefined);
+    setDeleted(items => [...items, result.id]);
+    setFavorites(items => items.filter(item => item !== result.id));
+    setSelected(current => current?.id === result.id ? null : current);
+    notify(result.server === DEMO_SERVER ? 'Demo image removed.' : `Deleted ${result.asset.filename} from ${profile.name}.`);
+  };
+  const canDelete = (result: Result) => result.byStudio && ['output', 'temp'].includes(result.asset.type)
+    && (result.server === DEMO_SERVER || connection === 'connected' && helper === 'ready');
   const clearError = () => setError(null);
   const recallLostRun = (run: RunRecord) => {
     const workflow: Workflow = {
@@ -534,7 +561,7 @@ export function useStudio() {
     submitting, importing, problems, nodeErrors, portOpen, lastRecipe, sessionIds, lostRuns, recallLostRun, dismissLostRun,
     changeInput, togglePin, importFile, importRaw, loadServerWorkflows, generate, cancelRun,
     reuse, saveRecipe, saveToServer, unsaved: hasUnsavedEdits(active), download, uploadReference, referenceFromResult, testConnection, saveProfile,
-    removeWorkflow, hideResult, refresh: () => refreshRef.current(true),
+    removeWorkflow, hideResult, deleteResult, canDelete, helper, refresh: () => refreshRef.current(true),
     tags: tagState, reloadTags: () => setTagRetry(value => value + 1),
   };
 }

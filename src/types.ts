@@ -33,6 +33,8 @@ export interface Workflow {
   syncedHash?: string;
 }
 export type PreviewMethod = 'auto' | 'latent2rgb' | 'taesd' | 'none';
+/** `workflow` runs each workflow as written; `save` and `preview` override its image output nodes for runs started here. */
+export type OutputMode = 'workflow' | 'save' | 'preview';
 export interface Control {
   id: string;
   nodeId: string;
@@ -75,6 +77,8 @@ export interface Result {
   duration: number | null;
   media: 'image' | 'video' | 'audio';
   server: string;
+  /** True when the run was started by this app, so its files may be deleted from here. */
+  byStudio: boolean;
 }
 export interface RunRecord {
   id: string;
@@ -106,6 +110,8 @@ export interface Settings {
   demo: boolean;
   /** Sent with each run so the server streams preview frames without a launch flag. */
   previewMethod?: PreviewMethod;
+  /** Whether runs save images on the server or only preview them. `workflow` leaves each workflow as written. */
+  outputMode?: OutputMode;
   /** Suggest Danbooru tags in prompt fields. On unless set to false. */
   tagSuggestions?: boolean;
   /** How inserted tags are written: `long hair` or `long_hair`. */
@@ -133,6 +139,6 @@ export const EMPTY_PROGRESS: Progress = {
 };
 export const DEFAULT_SETTINGS: Settings = {
   profiles: [{ id: 'desktop', name: 'kidsseeghosts', url: 'http://<your-comfyui-host>:8188' }],
-  activeProfile: 'desktop', surround: 'grey', cacheMb: 256, demo: false, previewMethod: 'auto',
+  activeProfile: 'desktop', surround: 'grey', cacheMb: 256, demo: false, previewMethod: 'auto', outputMode: 'workflow',
   tagSuggestions: true, tagStyle: 'spaces',
 };

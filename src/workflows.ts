@@ -1,4 +1,4 @@
-import type { Control, History, Json, NodeDefinitions, Prompt, PromptNode, Result, Workflow } from './types';
+import type { Control, History, Json, NodeDefinitions, OutputMode, Prompt, PromptNode, Result, Workflow } from './types';
 
 interface UiInput {
   name: string;
@@ -314,6 +314,36 @@ export function runPrompt(prompt: Prompt, seedMode: 'random' | 'fixed' | 'increm
   return result;
 }
 
+/**
+ * The prompt to submit for a run. `save` turns image preview nodes into SaveImage and `preview` turns
+ * SaveImage into PreviewImage. The workflow itself is never changed, so write-back to the server is unaffected.
+ */
+export function applyOutputMode(prompt: Prompt, mode: OutputMode, workflowName = 'Studio'): Prompt {
+  if (mode === 'workflow') return prompt;
+  const from = mode === 'save' ? 'PreviewImage' : 'SaveImage';
+  if (!Object.values(prompt).some(node => node.class_type === from)) return prompt;
+  const result = structuredClone(prompt);
+  for (const node of Object.values(result)) {
+    if (node.class_type !== from) continue;
+    if (mode === 'save') {
+      node.class_type = 'SaveImage';
+      node.inputs.filename_prefix = `ComfyStudio/${workflowName.replace(/[^\w.-]+/g, '_').replace(/^[._]+|[._]+$/g, '') || 'Studio'}`;
+    } else {
+      node.class_type = 'PreviewImage';
+      delete node.inputs.filename_prefix;
+    }
+  }
+  return result;
+}
+
+/** Whether a run of this prompt keeps its images (any Save node) or only previews them (temp files). */
+export function outputKind(prompt: Prompt): 'saved' | 'temporary' | 'mixed' | 'unknown' {
+  const classes = Object.values(prompt).map(node => node.class_type);
+  const saves = classes.some(name => /^Save/.test(name));
+  const previews = classes.includes('PreviewImage');
+  return saves && previews ? 'mixed' : saves ? 'saved' : previews ? 'temporary' : 'unknown';
+}
+
 export function workflowProblems(workflow: Workflow, definitions: NodeDefinitions): string[] {
   const problems = [...workflow.issues];
   if (!Object.keys(definitions).length) return problems;
@@ -364,6 +394,7 @@ export function resultsFromHistory(history: History, server: string): Result[] {
             media: ['mp4', 'webm', 'mov', 'mkv'].includes(extension) ? 'video'
               : ['wav', 'mp3', 'flac', 'ogg'].includes(extension) ? 'audio' : 'image',
             server,
+            byStudio: typeof extra.studio_workflow === 'string',
           });
         }
       }

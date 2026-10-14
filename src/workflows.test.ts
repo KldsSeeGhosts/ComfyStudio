@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { controlsFor, importWorkflow, resultsFromHistory, runPrompt, starterWorkflow, withInput } from './workflows';
+import {
+  applyOutputMode, controlsFor, importWorkflow, outputKind, resultsFromHistory, runPrompt, starterWorkflow, withInput,
+} from './workflows';
 import { normalizeServer } from './client';
-import type { History } from './types';
+import type { History, Prompt } from './types';
 
 describe('workflow execution snapshots', () => {
   it('discovers positive and negative prompts by their graph connections', () => {
@@ -83,6 +85,74 @@ it('uses original result paths and the recorded recipe, including video', () => 
   expect(result.workflow).toBe('My workflow');
   expect(result.duration).toBe(2);
   expect(result.prompt).toEqual(prompt);
+});
+
+it('marks results by whether this app started the run, so only those can be deleted', () => {
+  const prompt = starterWorkflow().prompt;
+  const entry = (extra: Record<string, unknown>) => ({
+    prompt: [0, 'x', prompt, extra, []] as unknown as History[string]['prompt'],
+    outputs: { '7': { images: [{ filename: 'a.png', subfolder: '', type: 'temp' }] } },
+  });
+  const results = resultsFromHistory({
+    studio: entry({ studio_workflow: 'Anima2', create_time: 2 }),
+    comfy: entry({ create_time: 1 }),
+  }, 'http://test');
+  expect(results.map(result => [result.promptId, result.byStudio, result.asset.type])).toEqual([
+    ['studio', true, 'temp'], ['comfy', false, 'temp'],
+  ]);
+});
+
+describe('image output mode', () => {
+  const withNode = (classType: string, inputs: Record<string, unknown> = {}): Prompt => ({
+    ...starterWorkflow().prompt,
+    '7': { class_type: classType, inputs: { images: ['6', 0], ...inputs } as Prompt[string]['inputs'], _meta: { title: 'Output' } },
+  });
+  it('leaves the prompt alone in workflow mode and when there is nothing to convert', () => {
+    const preview = withNode('PreviewImage');
+    expect(applyOutputMode(preview, 'workflow')).toBe(preview);
+    const starter = starterWorkflow().prompt;
+    expect(applyOutputMode(starter, 'save')).toBe(starter);
+    const saved = withNode('SaveImage', { filename_prefix: 'X' });
+    expect(applyOutputMode(saved, 'save')).toBe(saved);
+    expect(applyOutputMode(preview, 'preview')).toBe(preview);
+  });
+  it('turns preview nodes into saves under a ComfyStudio folder named for the workflow', () => {
+    const preview = withNode('PreviewImage');
+    const run = applyOutputMode(preview, 'save', 'Anima 2 / draft');
+    expect(run['7']).toEqual({ class_type: 'SaveImage', inputs: { images: ['6', 0], filename_prefix: 'ComfyStudio/Anima_2_draft' },
+      _meta: { title: 'Output' } });
+    expect(applyOutputMode(preview, 'save', '///')['7'].inputs.filename_prefix).toBe('ComfyStudio/Studio');
+    expect(preview['7'].class_type).toBe('PreviewImage');
+    expect(preview['7'].inputs).toEqual({ images: ['6', 0] });
+    expect(run['5']).toEqual(preview['5']);
+  });
+  it('turns saves into previews without the filename prefix and never edits the original', () => {
+    const saved = withNode('SaveImage', { filename_prefix: 'Keep' });
+    const run = applyOutputMode(saved, 'preview');
+    expect(run['7'].class_type).toBe('PreviewImage');
+    expect(run['7'].inputs).toEqual({ images: ['6', 0] });
+    expect(saved['7'].class_type).toBe('SaveImage');
+    expect(saved['7'].inputs.filename_prefix).toBe('Keep');
+  });
+  it('converts every matching node and leaves video and other outputs alone', () => {
+    const prompt: Prompt = {
+      ...withNode('SaveImage', { filename_prefix: 'a' }),
+      '8': { class_type: 'SaveImage', inputs: { images: ['6', 0], filename_prefix: 'b' } },
+      '9': { class_type: 'SaveVideo', inputs: { video: ['6', 0], filename_prefix: 'video/x' } },
+    };
+    const run = applyOutputMode(prompt, 'preview');
+    expect([run['7'], run['8'], run['9']].map(node => node.class_type)).toEqual(['PreviewImage', 'PreviewImage', 'SaveVideo']);
+    expect(run['9'].inputs.filename_prefix).toBe('video/x');
+  });
+  it('says whether a prompt saves or only previews', () => {
+    expect(outputKind(withNode('SaveImage'))).toBe('saved');
+    expect(outputKind(withNode('SaveVideo'))).toBe('saved');
+    expect(outputKind(withNode('PreviewImage'))).toBe('temporary');
+    expect(outputKind({ ...withNode('PreviewImage'), '8': { class_type: 'SaveImage', inputs: {} } })).toBe('mixed');
+    expect(outputKind({ '1': { class_type: 'KSampler', inputs: {} } })).toBe('unknown');
+    expect(outputKind(applyOutputMode(withNode('PreviewImage'), 'save'))).toBe('saved');
+    expect(outputKind(applyOutputMode(withNode('SaveImage'), 'preview'))).toBe('temporary');
+  });
 });
 
 it('normalizes reverse-proxy URLs and keeps credentials out of profiles', () => {

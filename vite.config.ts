@@ -22,6 +22,21 @@ function userListing(search: URLSearchParams) {
 const userWriteQuery = (search: URLSearchParams) =>
   [...search].every(([key, value]) => ['overwrite', 'full_info'].includes(key) && ['true', 'false'].includes(value));
 const TAG_CSV_ROUTE = '/autocomplete-plus/csv/danbooru/tags/base';
+const HELPER_STATUS_ROUTE = '/comfy-studio/status';
+const HELPER_DELETE_ROUTE = '/comfy-studio/delete';
+/** A helper delete names one output or temp file. */
+function helperDeleteBody(body: unknown) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
+  const map = body as Record<string, unknown>;
+  const subfolder = map.subfolder ?? '';
+  const id = map.prompt_id;
+  return Object.keys(map).every(key => ['filename', 'subfolder', 'type', 'prompt_id'].includes(key))
+    && (map.type === 'output' || map.type === 'temp')
+    && typeof map.filename === 'string' && !map.filename.includes('/') && safeSegment(map.filename)
+    && typeof subfolder === 'string' && !subfolder.startsWith('/')
+    && subfolder.split('/').filter(Boolean).every(safeSegment)
+    && (id === undefined || typeof id === 'string' && /^[0-9A-Za-z-]{1,64}$/.test(id));
+}
 
 function comfyBridge(): Plugin {
   return {
@@ -38,8 +53,10 @@ function comfyBridge(): Plugin {
         const route = path.split('?')[0];
         const search = new URLSearchParams(path.split('?')[1] ?? '');
         const allowed = method === 'POST' ? ['/prompt', '/queue', '/interrupt', '/upload/image'].includes(route)
+            || path === HELPER_DELETE_ROUTE
             || (userFile(route) !== null && userWriteQuery(search))
           : ['/system_stats', '/object_info', '/history', '/queue', '/view', '/models', TAG_CSV_ROUTE].includes(route)
+            || path === HELPER_STATUS_ROUTE
             || (route === '/userdata' && userListing(search))
             || /^\/models\/[\w]+$/.test(route) || /^\/history\/[\w-]+$/.test(route)
             || userFile(route) !== null;
@@ -66,6 +83,8 @@ function comfyBridge(): Plugin {
           if (target.pathname === '/__comfy/request') {
             if (req.method !== 'POST') throw new Error('Use POST.');
             const input = JSON.parse((await body(req)).toString());
+            if (input.method === 'POST' && input.path === HELPER_DELETE_ROUTE && !helperDeleteBody(input.body))
+              throw new Error('The studio can only delete one output or temp file at a time.');
             upstream = await fetch(endpoint(input.server, input.path, input.method), {
               method: input.method, headers: { 'Content-Type': 'application/json' },
               body: input.method === 'POST' ? JSON.stringify(input.body ?? {}) : undefined,

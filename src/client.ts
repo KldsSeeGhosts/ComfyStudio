@@ -37,6 +37,37 @@ export function httpStatus(error: unknown): number | undefined {
   } catch { return undefined; }
 }
 
+/** The error code a server reported in a failed request, such as the helper's `missing`. */
+export function errorCode(error: unknown): string | undefined {
+  try {
+    const code = JSON.parse(error instanceof Error ? error.message : String(error)).code;
+    return typeof code === 'string' ? code : undefined;
+  } catch { return undefined; }
+}
+
+/** Whether the server has the Comfy Studio helper node, which can delete files the studio generated. */
+export async function fetchHelperStatus(server: string): Promise<boolean> {
+  try {
+    const status = await request<{ delete?: boolean }>(server, '/comfy-studio/status');
+    return status.delete === true;
+  } catch (cause) {
+    if (httpStatus(cause) === 404) return false;
+    throw cause;
+  }
+}
+
+/** Deletes one generated file on the server. A file that is already gone counts as deleted. */
+export async function deleteServerFile(server: string, asset: Asset, promptId: string): Promise<void> {
+  try {
+    await request(server, '/comfy-studio/delete', 'POST', {
+      filename: asset.filename, subfolder: asset.subfolder, type: asset.type, prompt_id: promptId,
+    });
+  } catch (cause) {
+    if (httpStatus(cause) === 404 && errorCode(cause) === 'missing') return;
+    throw cause;
+  }
+}
+
 /** The Danbooru tag list from the server's Autocomplete-Plus node, or null when that node is not installed. */
 export async function fetchTagCsv(server: string): Promise<string | null> {
   try {

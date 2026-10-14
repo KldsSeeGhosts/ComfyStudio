@@ -58,6 +58,10 @@ const USER_DIRS: [&str; 2] = ["workflows", "comfy-studio"];
 const MAX_USERDATA_BYTES: usize = 8 * 1024 * 1024;
 /// The Danbooru tag list served by the Autocomplete-Plus node on the server. Read-only.
 const TAG_CSV_ROUTE: &str = "/autocomplete-plus/csv/danbooru/tags/base";
+/// The optional Comfy Studio helper node on the server. ComfyUI cannot delete files, so the helper
+/// deletes media files the studio generated, from the output and temp folders only.
+const HELPER_STATUS_ROUTE: &str = "/comfy-studio/status";
+const HELPER_DELETE_ROUTE: &str = "/comfy-studio/delete";
 
 fn percent_decode(value: &str) -> Option<String> {
     let bytes = value.as_bytes();
@@ -137,6 +141,43 @@ fn user_write_query(path: &str) -> bool {
     })
 }
 
+/// A helper delete names one output or temp file. The server checks the path again; this keeps the
+/// studio from ever sending anything else.
+fn helper_delete_body(body: Option<&Value>) -> bool {
+    let Some(map) = body.and_then(Value::as_object) else {
+        return false;
+    };
+    let subfolder = match map.get("subfolder") {
+        None => "",
+        Some(Value::String(value)) => value.as_str(),
+        Some(_) => return false,
+    };
+    map.keys().all(|key| {
+        matches!(
+            key.as_str(),
+            "filename" | "subfolder" | "type" | "prompt_id"
+        )
+    }) && matches!(
+        map.get("type").and_then(Value::as_str),
+        Some("output" | "temp")
+    ) && map
+        .get("filename")
+        .and_then(Value::as_str)
+        .is_some_and(|name| !name.contains('/') && safe_segment(name))
+        && !subfolder.starts_with('/')
+        && subfolder
+            .split('/')
+            .filter(|part| !part.is_empty())
+            .all(safe_segment)
+        && map.get("prompt_id").is_none_or(|id| {
+            id.as_str().is_some_and(|id| {
+                !id.is_empty()
+                    && id.len() <= 64
+                    && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            })
+        })
+}
+
 fn endpoint(base: &str, path: &str, method: &str) -> Result<Url, String> {
     let base = server_url(base)?;
     if !path.starts_with('/') || path.starts_with("//") || path.contains('\\') || path.contains('#')
@@ -155,7 +196,8 @@ fn endpoint(base: &str, path: &str, method: &str) -> Result<Url, String> {
                     | "/models"
                     | "/view"
                     | TAG_CSV_ROUTE
-            ) || (route == "/userdata" && user_directory_listing(path))
+            ) || path == HELPER_STATUS_ROUTE
+                || (route == "/userdata" && user_directory_listing(path))
                 || user_file(route).is_some()
                 || route.strip_prefix("/models/").is_some_and(|name| {
                     !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
@@ -166,6 +208,7 @@ fn endpoint(base: &str, path: &str, method: &str) -> Result<Url, String> {
         }
         "POST" => {
             matches!(route, "/prompt" | "/queue" | "/interrupt" | "/upload/image")
+                || path == HELPER_DELETE_ROUTE
                 || (user_file(route).is_some() && user_write_query(path))
         }
         _ => false,
@@ -207,6 +250,9 @@ async fn comfy_request(
     body: Option<Value>,
 ) -> Result<Value, String> {
     let url = endpoint(&server, &path, &method)?;
+    if method == "POST" && path == HELPER_DELETE_ROUTE && !helper_delete_body(body.as_ref()) {
+        return Err("The studio can only delete one output or temp file at a time.".into());
+    }
     if method == "POST" && path.starts_with("/userdata/") {
         let size = serde_json::to_vec(body.as_ref().unwrap_or(&Value::Null))
             .map_or(usize::MAX, |bytes| bytes.len());
@@ -632,6 +678,56 @@ mod tests {
         assert!(endpoint(base, "/autocomplete-plus/csv/force-check-updates", "POST").is_err());
         assert!(endpoint(base, "/autocomplete-plus/csv/e621/tags/base", "GET").is_err());
         assert!(endpoint(base, "/autocomplete-plus/csv", "GET").is_err());
+    }
+
+    #[test]
+    fn helper_routes_are_exact_and_only_delete_generated_files() {
+        let base = "http://localhost:8188";
+        assert!(endpoint(base, "/comfy-studio/status", "GET").is_ok());
+        assert!(endpoint(base, "/comfy-studio/delete", "POST").is_ok());
+        // The delete route is write-only and neither route takes a query or a sibling path.
+        assert!(endpoint(base, "/comfy-studio/delete", "GET").is_err());
+        assert!(endpoint(base, "/comfy-studio/status", "POST").is_err());
+        assert!(endpoint(base, "/comfy-studio/delete", "DELETE").is_err());
+        assert!(endpoint(base, "/comfy-studio/delete?filename=a.png", "POST").is_err());
+        assert!(endpoint(base, "/comfy-studio/status?x=1", "GET").is_err());
+        assert!(endpoint(base, "/comfy-studio/delete/", "POST").is_err());
+        assert!(endpoint(base, "/comfy-studio/other", "GET").is_err());
+        assert!(endpoint(base, "/comfy-studio", "GET").is_err());
+    }
+
+    #[test]
+    fn helper_delete_bodies_name_one_output_or_temp_file() {
+        let ok = |body: Value| helper_delete_body(Some(&body));
+        assert!(ok(
+            json!({ "filename": "a_00001_.png", "subfolder": "ComfyStudio/Anima2", "type": "output", "prompt_id": "5b3c-9f" })
+        ));
+        assert!(ok(json!({ "filename": "a.png", "type": "temp" })));
+        assert!(ok(
+            json!({ "filename": "a.png", "subfolder": "", "type": "temp" })
+        ));
+        for body in [
+            json!({ "filename": "a.png", "type": "input" }),
+            json!({ "filename": "a.png", "type": "models" }),
+            json!({ "filename": "a.png" }),
+            json!({ "type": "output" }),
+            json!({ "filename": "../a.png", "type": "output" }),
+            json!({ "filename": "sub/a.png", "type": "output" }),
+            json!({ "filename": ".hidden.png", "type": "output" }),
+            json!({ "filename": "a\\b.png", "type": "output" }),
+            json!({ "filename": "a.png", "subfolder": "..", "type": "output" }),
+            json!({ "filename": "a.png", "subfolder": "a/../b", "type": "output" }),
+            json!({ "filename": "a.png", "subfolder": "/etc", "type": "output" }),
+            json!({ "filename": "a.png", "subfolder": 7, "type": "output" }),
+            json!({ "filename": "a.png", "type": "output", "prompt_id": "x/../y" }),
+            json!({ "filename": "a.png", "type": "output", "prompt_id": 3 }),
+            json!({ "filename": "a.png", "type": "output", "extra": true }),
+            json!(["a.png"]),
+            Value::Null,
+        ] {
+            assert!(!helper_delete_body(Some(&body)), "{body}");
+        }
+        assert!(!helper_delete_body(None));
     }
 
     #[test]

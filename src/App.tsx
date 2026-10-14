@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownToLine, Bookmark, Check, ChevronDown, ChevronRight, ImageIcon, Layers3, LayoutGrid, ListOrdered,
-  Monitor, Search, Server, Settings, SlidersHorizontal, Workflow as WorkflowIcon, X,
+  Monitor, Search, Server, Settings, SlidersHorizontal, Trash2, Workflow as WorkflowIcon, X,
 } from 'lucide-react';
 import { BrandMark, Button, bytesLabel, Dialog, IconButton, shortcut } from './components';
 import { StudioView } from './StudioView';
@@ -143,11 +143,32 @@ function SaveDialog({ studio, onClose }: { studio: Studio; onClose: () => void }
   </form></Dialog>;
 }
 
+function DeleteDialog({ studio, result, onClose, onDeleted }: { studio: Studio; result: Result; onClose: () => void; onDeleted: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const others = studio.results.filter(item => item.promptId === result.promptId && item.id !== result.id).length;
+  const where = result.server === DEMO_SERVER ? 'the demo' : `the ${result.asset.type === 'temp' ? 'temp' : 'output'} folder on ${studio.profile.name}`;
+  const submit = async () => {
+    setBusy(true); setProblem(null);
+    try { await studio.deleteResult(result); onDeleted(); }
+    catch (cause) { setProblem(errorMessage(cause)); }
+    finally { setBusy(false); }
+  };
+  return <Dialog title="Delete this image?" onClose={onClose}><div className="dialog-content">
+    <p><strong>{result.asset.filename}</strong> will be permanently deleted from {where}. This can’t be undone.</p>
+    {others > 0 && <p className="form-help">The other {others === 1 ? 'image' : `${others} images`} from this run {others === 1 ? 'stays' : 'stay'}.</p>}
+    {problem && <p className="field-error" role="alert">{problem}</p>}
+    <div className="actions"><Button onClick={onClose}>Keep it</Button>
+      <Button className="danger" disabled={busy} onClick={() => void submit()}><Trash2 size={14} /> {busy ? 'Deleting…' : 'Delete'}</Button></div>
+  </div></Dialog>;
+}
+
 export default function App() {
   const studio = useStudio();
   const [modal, setModal] = useState<'palette' | 'workflow' | 'save' | 'shortcuts' | null>(null);
   const [graph, setGraph] = useState<Workflow | null>(null);
   const [detail, setDetail] = useState<Result | null>(null);
+  const [deleting, setDeleting] = useState<Result | null>(null);
   const [recipeOpen, setRecipeOpen] = useState(false);
   const [shelfOpen, setShelfOpen] = useState(false);
   const previousDemo = useRef(false);
@@ -178,7 +199,7 @@ export default function App() {
       const modifier = event.metaKey || event.ctrlKey;
       if (modifier && event.key.toLowerCase() === 'k') { event.preventDefault(); setModal('palette'); return; }
       if (modifier && event.key.toLowerCase() === 'o') { event.preventDefault(); setModal('workflow'); return; }
-      if (modal || graph || detail) return;
+      if (modal || graph || detail || deleting) return;
       if (event.key === 'Escape' && (recipeOpen || shelfOpen)) {
         event.preventDefault(); setRecipeOpen(false); setShelfOpen(false); return;
       }
@@ -208,7 +229,7 @@ export default function App() {
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [studio, modal, graph, detail, recipeOpen, shelfOpen]);
+  }, [studio, modal, graph, detail, deleting, recipeOpen, shelfOpen]);
 
   return <div className={`app ${studio.settings.demo ? 'demo-workspace' : ''}`}>
     <nav className="rail" aria-label="Main navigation">
@@ -252,7 +273,7 @@ export default function App() {
       </div>
     </header>
     <div className="main-content">
-      {studio.page === 'studio' && <StudioView studio={studio} onDetail={setDetail} recipeOpen={recipeOpen} shelfOpen={shelfOpen}
+      {studio.page === 'studio' && <StudioView studio={studio} onDetail={setDetail} onDelete={setDeleting} recipeOpen={recipeOpen} shelfOpen={shelfOpen}
         onRecipe={() => { setRecipeOpen(value => !value); setShelfOpen(false); }}
         onShelf={() => { setShelfOpen(value => !value); setRecipeOpen(false); }} />}
       {studio.page === 'workflows' && <WorkflowsView studio={studio} onGraph={setGraph} />}
@@ -277,7 +298,11 @@ export default function App() {
       <div className="actions"><Button onClick={() => { setModal(null); fileRef.current?.click(); }}><ArrowDownToLine size={14} /> Import a workflow</Button>
         <Button className="primary" onClick={() => setModal(null)}>Got it</Button></div></div></Dialog>}
     {graph && <GraphView studio={studio} workflow={graph} onClose={() => setGraph(null)} />}
-    {detail && <ResultDetail studio={studio} result={detail} onClose={() => setDetail(null)} onChange={setDetail} onGraph={setGraph} />}
+    {detail && <ResultDetail studio={studio} result={detail} onClose={() => setDetail(null)} onChange={setDetail} onGraph={setGraph} onDelete={setDeleting} />}
+    {deleting && <DeleteDialog studio={studio} result={deleting} onClose={() => setDeleting(null)} onDeleted={() => {
+      if (detail?.id === deleting.id) setDetail(null);
+      setDeleting(null);
+    }} />}
     {studio.error && <section className="error-notice" role="alert"><header><strong>Something needs your attention</strong><IconButton title="Dismiss error" onClick={studio.clearError}><X size={16} /></IconButton></header>
       <p>{studio.error}</p>{Object.keys(studio.nodeErrors).length > 0 && <Button onClick={() => { if (studio.active) setGraph(studio.active); studio.clearError(); }}>Inspect graph</Button>}</section>}
     {studio.notice && <div className="toast" role="status"><Check size={16} />{studio.notice}</div>}

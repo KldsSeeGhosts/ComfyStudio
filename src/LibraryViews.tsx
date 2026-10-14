@@ -155,8 +155,9 @@ export function GalleryView({ studio, onDetail }: { studio: Studio; onDetail: (r
   </main>;
 }
 
-export function ResultDetail({ studio, result, onClose, onChange, onGraph }: {
+export function ResultDetail({ studio, result, onClose, onChange, onGraph, onDelete }: {
   studio: Studio; result: Result; onClose: () => void; onChange: (result: Result) => void; onGraph: (workflow: Workflow) => void;
+  onDelete: (result: Result) => void;
 }) {
   const index = studio.results.findIndex(item => item.id === result.id);
   const controls = controlsFor(result.prompt, studio.definitions);
@@ -173,17 +174,22 @@ export function ResultDetail({ studio, result, onClose, onChange, onGraph }: {
     <aside className="result-metadata"><header><h2>{result.workflow}</h2><small><span>{dateLabel(result.created)}</span>{result.duration != null && <span>{result.duration.toFixed(1)}s{result.server === DEMO_SERVER ? ' simulated' : ' on the server'}</span>}</small></header>
       <div className="detail-prompt"><header><h3>Prompt</h3><IconButton title="Copy prompt" onClick={() => void copyPrompt()}><Copy size={14} /></IconButton></header><p>{promptText(result.prompt) || 'No text prompt in this workflow.'}</p></div>
       <div className="metadata-facts"><div><span>Seed</span><strong>{seeds.map(control => String(control.value)).join(', ') || 'Not recorded'}</strong></div>
-        <div><span>Output</span><strong>{result.asset.filename}</strong></div><div><span>Server</span><strong>{result.server}</strong></div></div>
+        <div><span>Output</span><strong>{result.asset.filename}</strong></div>
+        <div><span>Storage</span><strong>{result.asset.type === 'temp' ? 'Temporary preview' : result.asset.type === 'output' ? 'Saved in output folder' : result.asset.type}</strong></div>
+        <div><span>Server</span><strong>{result.server}</strong></div></div>
       <div className="result-actions"><Button className="primary" onClick={() => { studio.reuse(result); onClose(); }}><RotateCcw size={15} /> Reuse exact settings</Button>
         <Button onClick={() => { studio.reuse(result, true); onClose(); }}>Reuse with a new seed</Button>
         <Button onClick={() => { void studio.referenceFromResult(result); onClose(); }}><ImageIcon size={14} /> Use as reference</Button>
         <div className="actions"><Button onClick={() => void studio.download(result)}><ArrowDownToLine size={14} /> Download</Button>
           <Button aria-pressed={studio.favorites.includes(result.id)} onClick={() => studio.toggleFavorite(result.id)}><Star size={14} fill={studio.favorites.includes(result.id) ? 'currentColor' : 'none'} /> Favorite</Button></div>
         <Button onClick={() => { onClose(); onGraph({ id: `result-${result.id}`, name: result.workflow, source: 'result', prompt: result.prompt, issues: [], pinned: [], updated: result.created }); }}><Layers3 size={14} /> Inspect recorded graph</Button>
+        {studio.canDelete(result) && <Button className="danger" onClick={() => onDelete(result)}><Trash2 size={14} /> Delete from server</Button>}
       </div>
       <details className="recorded-inputs"><summary>All recorded inputs <span>{controls.length}</span></summary>{controls.map(control => <div key={control.id}><span>{control.label}<small>#{control.nodeId}</small></span><p>{String(control.value)}</p></div>)}</details>
       <button type="button" className="remove-result" onClick={() => { studio.hideResult(result.id); onClose(); }}><Trash2 size={13} /> Remove from this device’s gallery</button>
-      <small className="local-note">Never deletes the original on your server.</small>
+      <small className="local-note">{studio.canDelete(result) ? 'Remove hides this image on this device only. Delete removes the file from the server.'
+        : result.byStudio && studio.helper === 'missing' ? 'To delete files from here, install the Comfy Studio helper on the server. See Settings, Image outputs.'
+        : 'Never deletes the original on your server.'}</small>
     </aside>
   </div></Dialog>;
 }

@@ -72,6 +72,16 @@ export async function trimCache(limitMb: number): Promise<number> {
   return size;
 }
 
+export async function removeAsset(key: string) {
+  const db = await openDb();
+  return new Promise<void>((resolve, reject) => {
+    const tx = db.transaction('assets', 'readwrite');
+    tx.objectStore('assets').delete(key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
 export async function clearAssetCache() {
   const db = await openDb();
   return new Promise<void>((resolve, reject) => {

@@ -4,7 +4,7 @@ import { Button, bytesLabel, Dialog, IconButton, shortcut } from './components';
 import { request } from './client';
 import { clearAssetCache, trimCache } from './cache';
 import type { Studio } from './useStudio';
-import type { PreviewMethod } from './types';
+import type { OutputMode, PreviewMethod } from './types';
 
 export function ServerView({ studio }: { studio: Studio }) {
   const [name, setName] = useState(studio.profile.name);
@@ -74,6 +74,12 @@ export function ServerView({ studio }: { studio: Studio }) {
   </main>;
 }
 
+const OUTPUT_OPTIONS: { mode: OutputMode; title: string; note: string }[] = [
+  { mode: 'workflow', title: 'Follow each workflow', note: 'Use the workflow’s own Save Image and Preview Image nodes.' },
+  { mode: 'save', title: 'Always save', note: 'Preview Image nodes become Save Image. Files go to ComfyUI’s output folder, under ComfyStudio.' },
+  { mode: 'preview', title: 'Preview only', note: 'Save Image nodes become Preview Image. Images are temporary and cleared when ComfyUI restarts.' },
+];
+
 export function SettingsView({ studio }: { studio: Studio }) {
   const [clear, setClear] = useState(false);
   const [size, setSize] = useState<number | null>(null);
@@ -114,6 +120,20 @@ export function SettingsView({ studio }: { studio: Studio }) {
           : studio.tags.status === 'error' ? `Tags could not be loaded: ${studio.tags.message}`
           : 'Connect to your server to load tags.'}</p>
         {(studio.tags.status === 'missing' || studio.tags.status === 'error') && <Button onClick={studio.reloadTags}>Check again</Button>}
+      </div>
+    </section>
+    <section className="settings-section"><header><h2>Image outputs</h2><p>Choose whether runs started here keep their images on the server or only preview them. This changes the run, not your workflow files.</p></header>
+      <div className="output-settings">
+        <div className="profiles" role="radiogroup" aria-label="Image outputs">{OUTPUT_OPTIONS.map(option => <div className="profile-row" key={option.mode}>
+          <label><input type="radio" name="output-mode" checked={(studio.settings.outputMode ?? 'workflow') === option.mode}
+            onChange={() => studio.setSettings(current => ({ ...current, outputMode: option.mode }))} />
+            <span><strong>{option.title}</strong><small>{option.note}</small></span></label></div>)}</div>
+        <p className="form-help">{studio.settings.demo ? 'The demo workspace simulates its own results, so this setting does not apply there.'
+          : studio.connection !== 'connected' ? 'Connect to your server to check whether it can delete generated images.'
+          : studio.helper === 'ready' ? `You can delete images this app generated. The Comfy Studio helper is installed on ${studio.profile.name}.`
+          : studio.helper === 'missing' ? 'To delete generated images from this app, install the Comfy Studio helper on the server: copy the comfy-studio-files folder from the app’s server folder into ComfyUI’s custom_nodes folder, then restart ComfyUI.'
+          : 'Checking whether the server can delete generated images…'}</p>
+        {studio.helper === 'missing' && <Button onClick={() => void studio.testConnection()}>Check again</Button>}
       </div>
     </section>
     <section className="settings-section"><header><h2>Live previews</h2><p>Asks the server to stream frames while an image develops. This applies to runs started here and does not change the server’s own settings.</p></header>

@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import {
   ArrowDownToLine, Check, ChevronDown, Columns2, Expand, ImageIcon, RotateCcw,
-  SlidersHorizontal, Square, Star, WifiOff, Workflow as WorkflowIcon, X,
+  SlidersHorizontal, Square, Star, Trash2, WifiOff, Workflow as WorkflowIcon, X,
 } from 'lucide-react';
 import { Button, ControlInput, IconButton, Media, shortcut, SparkMark } from './components';
-import { controlsFor, promptText } from './workflows';
+import { applyOutputMode, controlsFor, outputKind, promptText } from './workflows';
 import { DEMO_SERVER } from './demo';
 import type { Studio } from './useStudio';
-import type { Control, Result } from './types';
+import type { Control, OutputMode, Result } from './types';
 
 export function ResultTile({ result, studio, onClick, selected = false }: {
   result: Result; studio: Studio; onClick: () => void; selected?: boolean;
@@ -17,7 +17,8 @@ export function ResultTile({ result, studio, onClick, selected = false }: {
     aria-label={`View ${result.title}`} aria-current={selected ? 'true' : undefined} title={result.title}>
     <Media result={result} cacheMb={studio.settings.cacheMb} thumbnail />
     {studio.favorites.includes(result.id) && <span className="tile-star"><Star size={11} fill="currentColor" /></span>}
-    {result.media !== 'image' && <span className="media-tag">{result.media}</span>}
+    {result.media !== 'image' ? <span className="media-tag">{result.media}</span>
+      : result.asset.type === 'temp' && <span className="media-tag" title="Temporary preview, cleared when ComfyUI restarts">Temp</span>}
     <span className="tile-caption">{result.workflow}</span>
   </button>;
 }
@@ -49,6 +50,15 @@ export function QueuePanel({ studio }: { studio: Studio }) {
 const isModel = (control: Control) => control.group === 'Sampling' && /(ckpt|unet|clip|vae|lora|model)_name/.test(control.key);
 const runLabel = (studio: Studio) => studio.submitting ? 'Queuing…' : studio.progress.state === 'running'
   ? studio.settings.demo ? 'Queue demo run' : 'Queue another' : studio.settings.demo ? 'Simulate run' : 'Generate';
+const OUTPUT_MODES: { mode: OutputMode; label: string; title: string }[] = [
+  { mode: 'workflow', label: 'Workflow', title: 'Use each workflow’s own Save Image and Preview Image nodes' },
+  { mode: 'save', label: 'Save', title: 'Keep every image in ComfyUI’s output folder' },
+  { mode: 'preview', label: 'Preview only', title: 'Temporary images, cleared when ComfyUI restarts' },
+];
+const OUTPUT_NOTES = {
+  saved: 'Images are saved on your server', temporary: 'Preview only, not saved',
+  mixed: 'Saves some images, previews others', unknown: 'Runs on your server',
+};
 const cannotGenerate = (studio: Studio) =>
   studio.connection !== 'connected' || studio.submitting || !studio.active || studio.problems.length > 0;
 
@@ -65,6 +75,8 @@ function Recipe({ studio, onClose }: { studio: Studio; onClose: () => void }) {
   const changes = studio.lastRecipe ? controls.filter(control =>
     JSON.stringify(studio.lastRecipe?.[control.nodeId]?.inputs[control.key]) !== JSON.stringify(control.value)) : [];
   const [showChanges, setShowChanges] = useState(false);
+  const outputMode = studio.settings.outputMode ?? 'workflow';
+  const outputNote = OUTPUT_NOTES[outputKind(applyOutputMode(studio.active?.prompt ?? {}, outputMode, studio.active?.name))];
   const running = studio.progress.state === 'running';
   const percent = studio.progress.max ? Math.min(100, Math.round(studio.progress.value / studio.progress.max * 100)) : 0;
   const aspect = (ratio: number) => {
@@ -138,8 +150,11 @@ function Recipe({ studio, onClose }: { studio: Studio; onClose: () => void }) {
         onChange={event => studio.setCount(Number(event.target.value))}>
         {[1, 2, 4, 8, 16].map(value => <option key={value} value={value}>×{value}</option>)}</select>
     </div>
+      {!studio.settings.demo && <div className="seed-modes output-modes" role="group" aria-label="Image outputs">
+        {OUTPUT_MODES.map(({ mode, label, title }) => <button type="button" key={mode} title={title} aria-pressed={outputMode === mode}
+          onClick={() => studio.setSettings(current => ({ ...current, outputMode: mode }))}>{label}</button>)}</div>}
       <div className="dock-note"><span>{studio.connection !== 'connected' ? 'Recipe stays editable while offline' :
-        studio.settings.demo ? 'Simulated, no GPU job' : 'Runs on your server'}</span>
+        studio.settings.demo ? 'Simulated, no GPU job' : outputNote}</span>
         {changes.length > 0 && <button type="button" onClick={() => setShowChanges(!showChanges)} aria-expanded={showChanges}>{changes.length} changed</button>}</div>
       {showChanges && <div className="changes">{changes.map(control => <p key={control.id}>{control.label}: {String(studio.lastRecipe?.[control.nodeId]?.inputs[control.key])} → {String(control.value)}</p>)}</div>}
     </footer>
@@ -174,8 +189,8 @@ function StatusBar({ studio }: { studio: Studio }) {
   </footer>;
 }
 
-export function StudioView({ studio, onDetail, recipeOpen, shelfOpen, onRecipe, onShelf }: {
-  studio: Studio; onDetail: (result: Result) => void; recipeOpen: boolean; shelfOpen: boolean;
+export function StudioView({ studio, onDetail, onDelete, recipeOpen, shelfOpen, onRecipe, onShelf }: {
+  studio: Studio; onDetail: (result: Result) => void; onDelete: (result: Result) => void; recipeOpen: boolean; shelfOpen: boolean;
   onRecipe: () => void; onShelf: () => void;
 }) {
   const [zoom, setZoom] = useState<'fit' | 'actual'>('fit');
@@ -264,6 +279,8 @@ export function StudioView({ studio, onDetail, recipeOpen, shelfOpen, onRecipe, 
           <IconButton title="Favorite result (F)" disabled={!hasResult || running} aria-pressed={hasResult && studio.favorites.includes(studio.selected!.id)}
             onClick={() => studio.selected && studio.toggleFavorite(studio.selected.id)}><Star size={15} fill={hasResult && studio.favorites.includes(studio.selected!.id) ? 'currentColor' : 'none'} /></IconButton>
           <IconButton title="Open result details" disabled={!hasResult || running} onClick={() => studio.selected && onDetail(studio.selected)}><Expand size={15} /></IconButton>
+          {studio.selected && studio.canDelete(studio.selected) && <IconButton title="Delete from server" disabled={running}
+            onClick={() => studio.selected && onDelete(studio.selected)}><Trash2 size={15} /></IconButton>}
         </div>}
         <div className="surround-picker" role="group" aria-label="Stage surround color">{(['grey', 'dark', 'light'] as const).map(surround =>
           <button type="button" key={surround} className={`surround-${surround}`}

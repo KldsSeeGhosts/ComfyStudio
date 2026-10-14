@@ -79,11 +79,20 @@ function next() {
     }
     if (step >= 28) {
       clearInterval(timer);
-      const filename = `test-${item[1]}.svg`;
-      files.set(filename, Buffer.from(art(item[2]['5']?.inputs.seed ?? 'unknown')));
+      // Like ComfyUI: Save Image keeps its files, Preview Image writes temp files.
+      const output = Object.values(item[2]).find(node => ['SaveImage', 'PreviewImage'].includes(node.class_type));
+      const type = output?.class_type === 'PreviewImage' ? 'temp' : 'output';
+      const prefix = String(output?.inputs.filename_prefix ?? 'ComfyUI');
+      const subfolder = prefix.includes('/') ? prefix.slice(0, prefix.lastIndexOf('/')) : '';
+      const batch = Math.max(1, Number(item[2]['4']?.inputs.batch_size ?? 1));
+      const images = Array.from({ length: batch }, (_, index) => {
+        const filename = `test-${item[1]}-${index}.svg`;
+        files.set(`${type}|${subfolder}|${filename}`, Buffer.from(art(item[2]['5']?.inputs.seed ?? 'unknown')));
+        return { filename, subfolder, type };
+      });
       history[item[1]] = {
         prompt: item,
-        outputs: { '7': { images: [{ filename, subfolder: '', type: 'output' }] } },
+        outputs: { '7': { images } },
         status: { status_str: 'success', completed: true,
           messages: [['execution_start', { timestamp: start }], ['execution_success', { timestamp: Date.now() }]] },
       };
@@ -133,8 +142,24 @@ const server = createServer(async (req, res) => {
       const raw = await readFile(resolve(workflowDirectory, name), 'utf8');
       res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(raw); return;
     }
+    if (url.pathname === '/comfy-studio/status' && req.method === 'GET') {
+      // COMFY_STUDIO_TEST_HELPER=0 behaves like a server without the helper node installed.
+      if (process.env.COMFY_STUDIO_TEST_HELPER === '0') return json({ error: '404: Not Found' }, 404);
+      return json({ version: 1, delete: true });
+    }
+    if (url.pathname === '/comfy-studio/delete' && req.method === 'POST') {
+      const data = await body(req);
+      if (!['output', 'temp'].includes(data.type)) return json({ code: 'invalid', error: 'Only output and temp files can be deleted.' }, 400);
+      const key = `${data.type}|${data.subfolder ?? ''}|${data.filename}`;
+      if (!files.delete(key)) return json({ code: 'missing', error: 'That file is already gone.' }, 404);
+      const entry = history[data.prompt_id];
+      const cleared = Boolean(entry) && !Object.values(entry.outputs).flatMap(output => output.images)
+        .some(image => files.has(`${image.type}|${image.subfolder}|${image.filename}`));
+      if (cleared) delete history[data.prompt_id];
+      return json({ deleted: true, history_cleared: cleared });
+    }
     if (url.pathname === '/view') {
-      const file = files.get(url.searchParams.get('filename'));
+      const file = files.get(`${url.searchParams.get('type')}|${url.searchParams.get('subfolder') ?? ''}|${url.searchParams.get('filename')}`);
       if (!file) return json({ error: 'Missing test output' }, 404);
       res.writeHead(200, { 'Content-Type': 'image/svg+xml' }); res.end(file); return;
     }
