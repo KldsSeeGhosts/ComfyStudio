@@ -34,6 +34,11 @@ function Palette({ studio, onClose, onSave, onShortcuts, onRevealControl, onThea
     { label: studio.auto ? 'Turn off Auto' : 'Turn on Auto', group: 'Actions', key: '', run: () => studio.setAuto(!studio.auto), disabled: !studio.auto && studio.connection !== 'connected' },
     { label: 'Full screen image', group: 'Actions', key: '⌘ ⇧ F', run: onTheater },
     { label: 'Retry connection', group: 'Actions', key: '', run: () => void studio.testConnection() },
+    ...studio.serviceReady ? [
+      { label: 'Start ComfyUI', group: 'Server', key: '', run: () => studio.requestService('start'), disabled: Boolean(studio.service.busy) || studio.service.state === 'active' },
+      { label: 'Restart ComfyUI', group: 'Server', key: '', run: () => studio.requestService('restart'), disabled: Boolean(studio.service.busy) },
+      { label: 'Stop ComfyUI', group: 'Server', key: '', run: () => studio.requestService('stop'), disabled: Boolean(studio.service.busy) || studio.service.state === 'inactive' },
+    ] : [],
     { label: 'Save workflow or recipe', group: 'Actions', key: '⌘ S', run: onSave },
     { label: 'Keyboard shortcuts', group: 'Actions', key: '?', run: onShortcuts },
     { label: 'Load server workflows', group: 'Actions', key: '', run: () => void studio.loadServerWorkflows(), disabled: studio.connection !== 'connected' },
@@ -354,6 +359,11 @@ export default function App() {
       if (detail?.id === deleting.id) setDetail(null);
       setDeleting(null);
     }} />}
+    {studio.serviceConfirm && <Dialog title={studio.serviceConfirm === 'stop' ? 'Stop ComfyUI?' : 'Restart ComfyUI?'} onClose={() => studio.setServiceConfirm(null)}>
+      <div className="dialog-content"><p>{activeRuns} run{activeRuns === 1 ? ' is' : 's are'} in the queue on {studio.profile.name}. {studio.serviceConfirm === 'stop' ? 'Stopping' : 'Restarting'} ComfyUI cancels {activeRuns === 1 ? 'it' : 'them'}.</p>
+        <div className="actions"><Button onClick={() => studio.setServiceConfirm(null)}>Keep running</Button>
+          <Button className="primary" onClick={() => { const action = studio.serviceConfirm!; studio.setServiceConfirm(null); void studio.controlService(action); }}>
+            {studio.serviceConfirm === 'stop' ? 'Stop ComfyUI' : 'Restart ComfyUI'}</Button></div></div></Dialog>}
     {studio.error && <section className="error-notice" role="alert"><header><strong>Something needs your attention</strong><IconButton title="Dismiss error" onClick={studio.clearError}><X size={16} /></IconButton></header>
       <p>{studio.error}</p>{Object.keys(studio.nodeErrors).length > 0 && <Button onClick={() => { if (studio.active) setGraph(studio.active); studio.clearError(); }}>Inspect graph</Button>}</section>}
     {studio.notice && <div className="toast" role="status"><Check size={16} />{studio.notice}</div>}

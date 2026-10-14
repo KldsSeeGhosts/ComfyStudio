@@ -1,6 +1,6 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import type { Asset, ComfyEvent, Json } from './types';
+import type { Asset, ComfyEvent, Json, ServiceAction } from './types';
 import { cacheAsset, readAsset } from './cache';
 import { DEMO_SERVER, demoBlob } from './demo';
 
@@ -66,6 +66,19 @@ export async function deleteServerFile(server: string, asset: Asset, promptId: s
     if (httpStatus(cause) === 404 && errorCode(cause) === 'missing') return;
     throw cause;
   }
+}
+
+/** Runs one systemctl action for the server's ComfyUI service over SSH. `status` resolves to the service state. */
+export async function serviceControl(ssh: string, service: string, action: ServiceAction): Promise<string> {
+  if (native) return invoke<string>('server_service', { ssh, service, action });
+  if (!import.meta.env.DEV) throw new Error('Run the installed desktop application to control the server.');
+  const response = await fetch('/__comfy/service', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ssh, service, action }), signal: AbortSignal.timeout(125000),
+  });
+  const value = await response.json() as { state?: string; error?: string };
+  if (!response.ok) throw new Error(value.error ?? 'The service action failed.');
+  return value.state ?? action;
 }
 
 /** The Danbooru tag list from the server's Autocomplete-Plus node, or null when that node is not installed. */

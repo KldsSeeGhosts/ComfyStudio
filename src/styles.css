@@ -524,7 +524,7 @@ input[type='range']:focus-visible { outline: 2px solid var(--ink); outline-offse
 .panel > header > h2 { font-size: 14px; }
 .panel > :not(header) { grid-column: 2; min-width: 0; }
 .panel > header > span { font-size: 11px; color: var(--ink-3); }
-.server-connection form label, .dialog-content label { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; font-size: 12px; color: var(--ink-2); }
+.server-connection form label, .server-service form label, .dialog-content label { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; font-size: 12px; color: var(--ink-2); }
 .form-help { color: var(--ink-3); font-size: 12px; line-height: 19px; max-width: 65ch; }
 form .form-help { margin: 10px 0 14px; }
 .panel .connection-checks { margin: 0; }
@@ -807,3 +807,9 @@ form .form-help { margin: 10px 0 14px; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
+.service-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.service-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 12px; }
+.server-service form .form-help { margin-top: 0; }
+.server-service code { font-size: 11px; }
+.connection-label.live { color: var(--clay); }
+@media (max-width: 720px) { .service-fields { grid-template-columns: minmax(0, 1fr); } }

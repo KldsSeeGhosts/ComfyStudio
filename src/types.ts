@@ -104,7 +104,14 @@ export interface ServerProfile {
   id: string;
   name: string;
   url: string;
+  /** SSH destination for starting and stopping ComfyUI, from the user's own SSH config, e.g. `myserver` or `me@myserver`. */
+  ssh?: string;
+  /** The systemd user service that runs ComfyUI on that host, e.g. `comfyui.service`. */
+  service?: string;
 }
+export type ServiceAction = 'status' | 'start' | 'stop' | 'restart';
+/** What `systemctl is-active` reported, or `unset` when the connection has no SSH host and service. */
+export type ServiceState = 'unset' | 'unknown' | 'active' | 'inactive' | 'activating' | 'deactivating' | 'failed' | 'error';
 export interface Settings {
   profiles: ServerProfile[];
   activeProfile: string;

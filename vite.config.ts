@@ -2,6 +2,7 @@ import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { IncomingMessage } from 'node:http';
+import { execFile } from 'node:child_process';
 
 // Mirrors the native bridge's rules for the server's user data (see src-tauri/src/lib.rs).
 const USER_DIRS = ['workflows', 'comfy-studio'];
@@ -36,6 +37,38 @@ function helperDeleteBody(body: unknown) {
     && typeof subfolder === 'string' && !subfolder.startsWith('/')
     && subfolder.split('/').filter(Boolean).every(safeSegment)
     && (id === undefined || typeof id === 'string' && /^[0-9A-Za-z-]{1,64}$/.test(id));
+}
+
+// Mirrors `server_service` in lib.rs: fixed systemctl commands over the user's own SSH, never prompting.
+const sshPart = (part: string) => /^[A-Za-z0-9._-]+$/.test(part) && !part.startsWith('-');
+function sshTarget(value: string) {
+  const target = value.trim();
+  const parts = target.split('@');
+  return target.length <= 253 && parts.length <= 2 && parts.every(sshPart) ? target : null;
+}
+const serviceUnit = (value: string) => /^[A-Za-z0-9][A-Za-z0-9@._:-]{0,127}$/.test(value.trim()) ? value.trim() : null;
+function serviceCommand(action: string, unit: string) {
+  if (action === 'status') return `systemctl --user is-active ${unit}`;
+  return ['start', 'stop', 'restart'].includes(action) ? `systemctl --user ${action} ${unit}` : null;
+}
+function runService(input: { ssh?: string; service?: string; action?: string }) {
+  const target = sshTarget(String(input.ssh ?? ''));
+  const unit = serviceUnit(String(input.service ?? ''));
+  const action = String(input.action ?? '');
+  const command = unit && serviceCommand(action, unit);
+  if (!target || !command) return Promise.reject(new Error('Enter a valid SSH host, service name and action.'));
+  return new Promise<string>((resolve, reject) => {
+    execFile('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', target, command], { timeout: 120000 }, (error, stdout, stderr) => {
+      const code = error && typeof error.code === 'number' ? error.code : 0;
+      if (code === 255) reject(new Error(/Host key verification failed/.test(stderr)
+        ? `SSH could not verify ${target}'s host key. The studio will not bypass it.`
+        : /Permission denied/.test(stderr) ? `SSH login to ${target} was refused. The studio will not retry.`
+        : `Cannot reach ${target} over SSH. ${stderr.trim()}`));
+      else if (action === 'status' && stdout.trim()) resolve(stdout.trim().split('\n')[0]);
+      else if (error) reject(new Error(stderr.trim() || `systemctl ${action} failed.`));
+      else resolve(action);
+    });
+  });
 }
 
 function comfyBridge(): Plugin {
@@ -80,6 +113,13 @@ function comfyBridge(): Plugin {
         const target = new URL(req.url, 'http://localhost');
         try {
           let upstream: Response;
+          if (target.pathname === '/__comfy/service') {
+            if (req.method !== 'POST') throw new Error('Use POST.');
+            const state = await runService(JSON.parse((await body(req)).toString()));
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ state }));
+            return;
+          }
           if (target.pathname === '/__comfy/request') {
             if (req.method !== 'POST') throw new Error('Use POST.');
             const input = JSON.parse((await body(req)).toString());

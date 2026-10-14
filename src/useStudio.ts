@@ -3,7 +3,8 @@ import { invoke } from '@tauri-apps/api/core';
 import {
   DEFAULT_SETTINGS, EMPTY_PROGRESS, EMPTY_QUEUE,
   type ComfyEvent, type History, type Json, type NodeDefinitions, type Page, type Progress,
-  type Prompt, type Queue, type Result, type RunRecord, type ServerStats, type Settings, type Workflow,
+  type Prompt, type Queue, type Result, type RunRecord, type ServerStats, type ServiceAction, type ServiceState,
+  type Settings, type Workflow,
 } from './types';
 import {
   applyOutputMode, bypassNodes, errorMessage, hasUnsavedEdits, hashPrompt, importWorkflow, patchEditorGraph, resultsFromHistory, runPrompt,
@@ -15,7 +16,7 @@ import {
 } from './serverFiles';
 import {
   assetKey, deleteServerFile, downloadAsset, fetchHelperStatus, fetchTagCsv, getAsset, native, normalizeServer,
-  request, subscribe, uploadImage,
+  request, serviceControl, subscribe, uploadImage,
 } from './client';
 import { readHistory, removeAsset, writeHistory } from './cache';
 import {
@@ -69,6 +70,8 @@ export function useStudio() {
   const [tagRetry, setTagRetry] = useState(0);
   const [tagState, setTagState] = useState<{ status: 'off' | 'loading' | 'ready' | 'missing' | 'error'; tags: Tag[]; message?: string }>({ status: 'off', tags: [] });
   const [helper, setHelper] = useState<'unknown' | 'ready' | 'missing'>('unknown');
+  const [service, setService] = useState<{ state: ServiceState; busy: ServiceAction | null; message?: string }>({ state: 'unset', busy: null });
+  const serviceDenied = useRef(false);
   const tagCache = useRef(new Map<string, Tag[]>());
   const clientId = useRef(crypto.randomUUID());
   const epoch = useRef(0);
@@ -123,6 +126,29 @@ export function useStudio() {
       .catch(() => { if (!cancelled) setHelper('unknown'); });
     return () => { cancelled = true; };
   }, [online, server, settings.demo, retry]);
+
+  // ComfyUI cannot start itself, so its service is checked and controlled over the user's SSH.
+  const serviceReady = !settings.demo && Boolean(profile.ssh && profile.service);
+  const checkService = useCallback(async (manual = false) => {
+    if (!serviceReady || (serviceDenied.current && !manual)) return;
+    try {
+      const state = await serviceControl(profile.ssh!, profile.service!, 'status');
+      serviceDenied.current = false;
+      setService(current => ({ ...current, state: (['active', 'inactive', 'activating', 'deactivating', 'failed'].includes(state) ? state : 'unknown') as ServiceState, message: undefined }));
+    } catch (cause) {
+      const message = errorMessage(cause);
+      // A refused login or unverified host key stops automatic checks until the user asks again.
+      if (/refused|host key/i.test(message)) serviceDenied.current = true;
+      setService(current => ({ ...current, state: 'error', message }));
+    }
+  }, [serviceReady, profile.ssh, profile.service]);
+  useEffect(() => {
+    serviceDenied.current = false;
+    setService({ state: serviceReady ? 'unknown' : 'unset', busy: null });
+  }, [serviceReady, profile.ssh, profile.service]);
+  useEffect(() => {
+    if (connection !== 'connecting') void checkService();
+  }, [checkService, connection]);
 
   const refresh = useCallback(async (full = false) => {
     const token = epoch.current;
@@ -567,6 +593,41 @@ export function useStudio() {
     await refreshRef.current(true);
     setRetry(value => value + 1);
   };
+  /** Starts, stops or restarts ComfyUI, then follows the server until it answers or goes quiet. */
+  const controlService = async (action: Exclude<ServiceAction, 'status'>) => {
+    if (!serviceReady || service.busy) return;
+    setService(current => ({ ...current, busy: action, message: undefined }));
+    try {
+      await serviceControl(profile.ssh!, profile.service!, action);
+      if (action === 'stop') {
+        notify(`ComfyUI stopped on ${profile.name}.`);
+      } else {
+        // ComfyUI takes a while to load its nodes, so wait for its API before reconnecting.
+        const target = server;
+        for (let attempt = 0; attempt < 60 && currentServer.current === target; attempt++) {
+          await new Promise(resolve => setTimeout(resolve, 2000));
+          try { await request(target, '/system_stats'); break; } catch { /* Still starting. */ }
+        }
+        notify(action === 'start' ? `ComfyUI started on ${profile.name}.` : `ComfyUI restarted on ${profile.name}.`);
+      }
+      void testConnection();
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setService(current => ({ ...current, busy: null }));
+      void checkService(true);
+    }
+  };
+  // Stopping or restarting drops queued runs, so ask first when there are any.
+  const [serviceConfirm, setServiceConfirm] = useState<'stop' | 'restart' | null>(null);
+  const requestService = (action: Exclude<ServiceAction, 'status'>) => {
+    if (action !== 'start' && connection === 'connected' && queue.queue_running.length + queue.queue_pending.length > 0) setServiceConfirm(action);
+    else void controlService(action);
+  };
+  const saveService = (ssh: string, unit: string) => setSettings(current => ({
+    ...current, profiles: current.profiles.map(item => item.id === profile.id
+      ? { ...item, ssh: ssh.trim() || undefined, service: unit.trim() || undefined } : item),
+  }));
   const saveProfile = (name: string, url: string) => {
     try {
       const normalized = normalizeServer(url);
@@ -614,6 +675,8 @@ export function useStudio() {
     reuse, saveRecipe, saveToServer, unsaved: hasUnsavedEdits(active), download, uploadReference, referenceFromResult, testConnection, saveProfile,
     removeWorkflow, hideResult, deleteResult, canDelete, helper, refresh: () => refreshRef.current(true),
     tags: tagState, reloadTags: () => setTagRetry(value => value + 1),
+    service, serviceReady, requestService, controlService, serviceConfirm, setServiceConfirm, saveService,
+    checkService: () => void checkService(true),
   };
 }
 export type Studio = ReturnType<typeof useStudio>;

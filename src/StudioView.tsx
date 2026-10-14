@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import {
   ArrowDownToLine, ChevronDown, Columns2, Expand, Eye, EyeOff, ImageIcon, LayoutGrid, Maximize2, Minimize2, Repeat, RotateCcw,
-  SlidersHorizontal, Square, Star, Trash2, WifiOff, Workflow as WorkflowIcon, X,
+  Play, SlidersHorizontal, Square, Star, Trash2, WifiOff, Workflow as WorkflowIcon, X,
 } from 'lucide-react';
 import { Button, ControlInput, IconButton, Media, shortcut, SparkMark } from './components';
 import { controlsFor, promptText } from './workflows';
 import { DEMO_SERVER } from './demo';
 import { usePersisted, type Studio } from './useStudio';
+import { serviceStatus } from './ServerViews';
 import type { Control, Json, Result } from './types';
 
 export function ResultTile({ result, studio, onClick, selected = false }: {
@@ -314,6 +315,10 @@ export function StudioView({ studio, onDetail, onDelete, recipeOpen, shelfOpen, 
     return Number.isFinite(value) && value > 0 ? value : fallback;
   };
   const canvas = { width: dimension('width', 1024), height: dimension('height', 1024) };
+  const service = serviceStatus(studio);
+  // Start helps only when the service is known to be down, not when the network is.
+  const canStart = studio.serviceReady && studio.connection === 'offline'
+    && (Boolean(studio.service.busy) || ['inactive', 'failed', 'unknown'].includes(studio.service.state));
   const recorded = studio.selected ? controlsFor(studio.selected.prompt) : [];
   const metadata = [
     recorded.some(control => control.key === 'width') && recorded.some(control => control.key === 'height')
@@ -438,10 +443,15 @@ export function StudioView({ studio, onDetail, onDelete, recipeOpen, shelfOpen, 
                 studio.connection === 'denied' ? 'Access needs your attention' : `Can’t reach ${studio.profile.name}`}</h2>
               <p>{studio.connection === 'connecting' ? 'Checking your ComfyUI server over the tailnet.' :
                 studio.connection === 'denied' ? 'Check the server’s access policy. Automatic retries are stopped.' :
-                'Your workflows are still here. Start ComfyUI on the desktop and make sure this device is connected to Tailscale.'}</p>
+                studio.serviceReady ? 'Your workflows are still here. Start ComfyUI, or check that this device is connected to Tailscale.'
+                : 'Your workflows are still here. Start ComfyUI on the server and make sure this device is connected to Tailscale.'}</p>
               <div className="connection-checks"><div><span className={`status-dot ${navigator.onLine ? 'connected' : 'offline'}`} />Device network<span>{navigator.onLine ? 'Online' : 'Offline'}</span></div>
+                {studio.serviceReady && <div><span className={`status-dot ${service.tone}`} />ComfyUI service<span>{service.label}</span></div>}
                 <div><span className="status-dot neutral" />ComfyUI API<span>{studio.connection === 'connecting' ? 'Checking' : studio.connection === 'denied' ? 'Access denied' : 'Unavailable'}</span></div></div>
-              <div className="actions"><Button className="primary" onClick={() => void studio.testConnection()}><RotateCcw size={14} /> Retry now</Button>
+              <div className="actions">{canStart
+                ? <Button className="primary" disabled={Boolean(studio.service.busy)} onClick={() => studio.requestService('start')}><Play size={14} /> {studio.service.busy ? `${service.label}…` : 'Start ComfyUI'}</Button>
+                : null}
+                <Button className={canStart ? '' : 'primary'} onClick={() => void studio.testConnection()}><RotateCcw size={14} /> Retry now</Button>
                 <Button onClick={() => studio.setPage('server')}>Connection settings</Button></div>
             </div> : <div className="stage-empty"><div className="stage-ready">
               <span className="ready-canvas" style={{ width: 84 * canvas.width / Math.max(canvas.width, canvas.height), height: 84 * canvas.height / Math.max(canvas.width, canvas.height) }}><SparkMark size={22} /></span>

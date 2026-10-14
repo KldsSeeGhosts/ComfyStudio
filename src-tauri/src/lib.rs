@@ -411,6 +411,100 @@ async fn check_port(server: String) -> Result<bool, String> {
     ))
 }
 
+/// An SSH destination from the user's own SSH setup: `host` or `user@host`. It cannot start with
+/// `-`, so it is never read as an ssh option.
+fn ssh_target(value: &str) -> Option<&str> {
+    let value = value.trim();
+    let part = |part: &str| {
+        !part.is_empty()
+            && !part.starts_with('-')
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+    };
+    let valid = match value.split_once('@') {
+        Some((user, host)) => part(user) && part(host),
+        None => part(value),
+    };
+    (valid && value.len() <= 253).then_some(value)
+}
+
+/// A systemd unit name. Only these characters reach the remote shell, so nothing in it is special there.
+fn service_unit(value: &str) -> Option<&str> {
+    let value = value.trim();
+    (!value.is_empty()
+        && value.len() <= 128
+        && value
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric())
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "@._:-".contains(c)))
+    .then_some(value)
+}
+
+/// The remote command for a service action. The studio runs nothing else over SSH.
+fn service_command(action: &str, unit: &str) -> Option<String> {
+    match action {
+        "status" => Some(format!("systemctl --user is-active {unit}")),
+        "start" | "stop" | "restart" => Some(format!("systemctl --user {action} {unit}")),
+        _ => None,
+    }
+}
+
+/// Starts, stops or checks ComfyUI's systemd user service on the server over SSH. ComfyUI cannot
+/// start itself, so this uses the user's own SSH keys and config. BatchMode means SSH never prompts
+/// and never accepts an unknown host key.
+#[tauri::command]
+async fn server_service(ssh: String, service: String, action: String) -> Result<String, String> {
+    let target = ssh_target(&ssh).ok_or("Enter an SSH host such as myserver or user@myserver.")?;
+    let unit =
+        service_unit(&service).ok_or("Enter a systemd service name such as comfyui.service.")?;
+    let command = service_command(&action, unit).ok_or("This service action is not supported.")?;
+    let mut child = tokio::process::Command::new("ssh");
+    child
+        .args([
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=8",
+            target,
+            &command,
+        ])
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(Duration::from_secs(120), child.output())
+        .await
+        .map_err(|_| "The server did not answer in time.".to_string())?
+        .map_err(|_| "Could not run ssh on this Mac.".to_string())?;
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    if output.status.code() == Some(255) {
+        return Err(if stderr.contains("Host key verification failed") {
+            format!("SSH could not verify {target}'s host key. Connect once with ssh {target} in Terminal and check the key. The studio will not bypass it.")
+        } else if stderr.contains("Permission denied") {
+            format!("SSH login to {target} was refused. The studio uses your SSH keys and will not retry. Check that ssh {target} works in Terminal without a password.")
+        } else {
+            format!("Cannot reach {target} over SSH. {stderr}")
+                .trim()
+                .to_string()
+        });
+    }
+    // `is-active` exits non-zero for a stopped service and still prints its state.
+    if action == "status" && !stdout.is_empty() {
+        return Ok(stdout.lines().next().unwrap_or("unknown").to_string());
+    }
+    if !output.status.success() {
+        return Err(if stderr.is_empty() {
+            format!("systemctl {action} failed.")
+        } else {
+            stderr
+        });
+    }
+    Ok(action)
+}
+
 #[tauri::command]
 async fn save_bytes(
     app: tauri::AppHandle,
@@ -558,6 +652,7 @@ pub fn run() {
             connect_socket,
             disconnect_socket,
             check_port,
+            server_service,
             save_bytes
         ])
         .run(tauri::generate_context!())
@@ -728,6 +823,54 @@ mod tests {
             assert!(!helper_delete_body(Some(&body)), "{body}");
         }
         assert!(!helper_delete_body(None));
+    }
+
+    #[test]
+    fn service_control_runs_only_fixed_systemctl_commands() {
+        assert_eq!(ssh_target(" kidsseeghosts "), Some("kidsseeghosts"));
+        assert_eq!(
+            ssh_target("me@gpu-box.tail.ts.net"),
+            Some("me@gpu-box.tail.ts.net")
+        );
+        for target in [
+            "",
+            "-oProxyCommand=x",
+            "me@-oProxyCommand=x",
+            "a b",
+            "a;b",
+            "a@b@c",
+            "a$(x)",
+            "host:22",
+            "a/b",
+            "@host",
+            "me@",
+        ] {
+            assert!(ssh_target(target).is_none(), "{target}");
+        }
+        assert_eq!(service_unit("comfyui.service"), Some("comfyui.service"));
+        assert_eq!(
+            service_unit("comfy@gpu0.service"),
+            Some("comfy@gpu0.service")
+        );
+        for unit in [
+            "", "-x", "a b", "a;b", "a|b", "a$x", "a`x`", "a\nb", "../a", "a&&b",
+        ] {
+            assert!(service_unit(unit).is_none(), "{unit:?}");
+        }
+        assert_eq!(
+            service_command("status", "comfyui.service").unwrap(),
+            "systemctl --user is-active comfyui.service"
+        );
+        assert_eq!(
+            service_command("restart", "comfyui.service").unwrap(),
+            "systemctl --user restart comfyui.service"
+        );
+        for action in ["enable", "disable", "kill", "mask", "start; rm", ""] {
+            assert!(
+                service_command(action, "comfyui.service").is_none(),
+                "{action}"
+            );
+        }
     }
 
     #[test]

@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
-import { Check, Database, FolderOpen, HardDrive, Network, Plus, RotateCcw, Search, Server, ShieldCheck, Trash2 } from 'lucide-react';
+import { Check, Database, FolderOpen, HardDrive, Network, Play, Plus, Power, RotateCcw, Search, Server, ShieldCheck, Square, Trash2 } from 'lucide-react';
 import { Button, bytesLabel, Dialog, IconButton, shortcut } from './components';
 import { request } from './client';
 import { clearAssetCache, trimCache } from './cache';
 import type { Studio } from './useStudio';
-import type { OutputMode, PreviewMethod } from './types';
+import type { OutputMode, PreviewMethod, ServiceState } from './types';
 
 export function ServerView({ studio }: { studio: Studio }) {
   const [name, setName] = useState(studio.profile.name);
@@ -50,6 +50,7 @@ export function ServerView({ studio }: { studio: Studio }) {
         <div><span className={`status-dot ${studio.connection}`} />ComfyUI API<span>{studio.connection === 'connected' ? 'Responding' : studio.connection === 'denied' ? 'Access denied' : 'Unavailable'}</span></div></div>
       <div className="privacy-note"><ShieldCheck size={17} /><p>No cloud account. No model uploads. Your connection stays on the tailnet when you use a tailnet-only server.</p></div>
     </section>
+    {!studio.settings.demo && <ServicePanel studio={studio} />}
     <section className="server-hardware panel"><header><HardDrive size={19} /><h2>{studio.stats ? 'Server hardware' : 'Waiting for the server'}</h2></header>
       {device ? <><strong className="device-name">{device.name}</strong><span className="last-reported">{studio.settings.demo ? 'Simulated, no actual GPU is used' : studio.connection === 'connected' ? 'Reported by ComfyUI' : 'Last reported before disconnect'}</span>
         <div className="hardware-memory"><span>GPU memory</span><strong>{bytesLabel(used)} <small>/ {bytesLabel(device.vram_total)}</small></strong></div>
@@ -58,7 +59,7 @@ export function ServerView({ studio }: { studio: Studio }) {
           <div><dt>ComfyUI</dt><dd>{studio.stats?.system?.comfyui_version ?? 'Version not reported'}</dd></div>
           <div><dt>Python</dt><dd>{studio.stats?.system?.python_version?.split(' ')[0] ?? 'Not reported'}</dd></div>
           <div><dt>Node types</dt><dd>{Object.keys(studio.definitions).length}</dd></div></dl></>
-        : <div className="hardware-empty"><Server size={30} /><p>Connect to see the GPU, memory and installed node types.</p><small>Nothing is installed or started by this client.</small></div>}
+        : <div className="hardware-empty"><Server size={30} /><p>Connect to see the GPU, memory and installed node types.</p><small>Nothing is installed by this client.</small></div>}
       <div className="server-tools"><Button disabled={studio.connection !== 'connected'} onClick={() => void studio.loadServerWorkflows()}><FolderOpen size={15} /> Load saved workflows</Button>
         <Button disabled={studio.connection !== 'connected'} onClick={() => void studio.refresh()}><Database size={15} /> Import server history</Button></div>
     </section>
@@ -72,6 +73,47 @@ export function ServerView({ studio }: { studio: Studio }) {
       <p className="form-help">These files stay on the desktop. ComfyStudio does not download, install or modify models.</p>
     </section></div>
   </main>;
+}
+
+const SERVICE_LABELS: Record<ServiceState, string> = {
+  unset: 'Not set up', unknown: 'Checking', active: 'Running', inactive: 'Stopped', activating: 'Starting',
+  deactivating: 'Stopping', failed: 'Failed', error: 'Unreachable',
+};
+const BUSY_LABELS = { start: 'Starting', stop: 'Stopping', restart: 'Restarting', status: 'Checking' };
+
+/** The dot class and label for the server's ComfyUI service. */
+export function serviceStatus(studio: Studio) {
+  const { state, busy } = studio.service;
+  const tone = busy || state === 'activating' || state === 'deactivating' ? 'live'
+    : state === 'active' ? 'connected' : state === 'failed' || state === 'error' ? 'offline' : 'neutral';
+  return { tone, label: busy ? BUSY_LABELS[busy] : SERVICE_LABELS[state] };
+}
+
+function ServicePanel({ studio }: { studio: Studio }) {
+  const [ssh, setSsh] = useState(studio.profile.ssh ?? '');
+  const [unit, setUnit] = useState(studio.profile.service ?? 'comfyui.service');
+  useEffect(() => { setSsh(studio.profile.ssh ?? ''); setUnit(studio.profile.service ?? 'comfyui.service'); }, [studio.profile]);
+  const { state, busy, message } = studio.service;
+  const status = serviceStatus(studio);
+  const changed = ssh.trim() !== (studio.profile.ssh ?? '') || unit.trim() !== (studio.profile.service ?? '');
+  return <section className="server-service panel"><header><Power size={19} /><h2>ComfyUI service</h2>
+    <span className={`connection-label ${status.tone}`}>{status.label}</span></header>
+    {studio.serviceReady && <div className="service-actions">
+      {state !== 'active' && <Button className="primary" disabled={Boolean(busy)} onClick={() => studio.requestService('start')}><Play size={14} /> Start</Button>}
+      <Button disabled={Boolean(busy)} onClick={() => studio.requestService('restart')}><RotateCcw size={14} /> Restart</Button>
+      {state !== 'inactive' && <Button disabled={Boolean(busy)} onClick={() => studio.requestService('stop')}><Square size={13} /> Stop</Button>}
+      {state === 'error' && <Button disabled={Boolean(busy)} onClick={studio.checkService}>Check again</Button>}
+    </div>}
+    {message && <p className="inline-notice warning">{message}</p>}
+    <form onSubmit={event => { event.preventDefault(); studio.saveService(ssh, unit); }}>
+      <div className="service-fields"><label>SSH host<input value={ssh} onChange={event => setSsh(event.target.value)} placeholder="myserver or me@myserver"
+        autoCapitalize="off" autoCorrect="off" spellCheck={false} /></label>
+        <label>Service<input value={unit} onChange={event => setUnit(event.target.value)} placeholder="comfyui.service"
+          autoCapitalize="off" autoCorrect="off" spellCheck={false} /></label></div>
+      <p className="form-help">Runs <code>systemctl --user</code> on the server with your SSH keys and config. Nothing else is run, and no password is stored.</p>
+      <Button type="submit" disabled={!changed}><Check size={15} /> Save</Button>
+    </form>
+  </section>;
 }
 
 const OUTPUT_OPTIONS: { mode: OutputMode; title: string; note: string }[] = [
