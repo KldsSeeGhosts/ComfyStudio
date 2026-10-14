@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import {
-  ArrowDownToLine, Check, ChevronDown, Columns2, Expand, Eye, EyeOff, ImageIcon, Maximize2, Minimize2, Repeat, RotateCcw,
+  ArrowDownToLine, ChevronDown, Columns2, Expand, Eye, EyeOff, ImageIcon, LayoutGrid, Maximize2, Minimize2, Repeat, RotateCcw,
   SlidersHorizontal, Square, Star, Trash2, WifiOff, Workflow as WorkflowIcon, X,
 } from 'lucide-react';
 import { Button, ControlInput, IconButton, Media, shortcut, SparkMark } from './components';
-import { applyOutputMode, controlsFor, outputKind, promptText } from './workflows';
+import { controlsFor, promptText } from './workflows';
 import { DEMO_SERVER } from './demo';
 import { usePersisted, type Studio } from './useStudio';
-import type { Control, Json, OutputMode, Result } from './types';
+import type { Control, Json, Result } from './types';
 
 export function ResultTile({ result, studio, onClick, selected = false }: {
   result: Result; studio: Studio; onClick: () => void; selected?: boolean;
@@ -23,22 +23,23 @@ export function ResultTile({ result, studio, onClick, selected = false }: {
   </button>;
 }
 
+/** Runs on the server for this app: only shown while there is something to show. */
 export function QueuePanel({ studio }: { studio: Studio }) {
   const rows = [
     ...studio.queue.queue_running.map(item => ({ item, running: true })),
     ...studio.queue.queue_pending.map(item => ({ item, running: false })),
   ];
   const percent = studio.progress.max ? Math.min(100, Math.round(studio.progress.value / studio.progress.max * 100)) : 0;
-  return <section className="queue-section" aria-label="Run queue"><header><h2>Queue</h2>
-    <span>{rows.length ? `${rows.length} run${rows.length > 1 ? 's' : ''}` : <><Check size={13} /> Clear</>}</span></header>
-    {rows.length > 0 && <div className="queue-list">{rows.map(({ item, running }, index) =>
-      <div className="queue-row" key={item[1]}>
-        <div className={`queue-number ${running ? 'live' : ''}`}>{running ? `${percent}%` : index + 1}</div>
-        <div><p title={promptText(item[2])}>{promptText(item[2]) || 'Untitled run'}</p>
-          <small>{running ? 'Running' : 'Waiting'}{studio.settings.demo ? ' (simulated)' : ''}</small></div>
-        <IconButton title={running ? 'Stop this run' : 'Remove pending run'}
-          onClick={() => void studio.cancelRun(item[1], running)}><X size={14} /></IconButton>
-      </div>)}</div>}
+  if (!rows.length && !studio.lostRuns.length) return null;
+  return <section className="queue-section" aria-label="Run queue">
+    {rows.length > 0 && <><header><h2>Queue</h2><span>{rows.length} run{rows.length > 1 ? 's' : ''}</span></header>
+      <div className="queue-list">{rows.map(({ item, running }, index) =>
+        <div className={`queue-row ${running ? 'live' : ''}`} key={item[1]} style={running ? { '--run': `${percent}%` } as CSSProperties : undefined}>
+          <span className="queue-number">{running ? `${percent}%` : index + 1}</span>
+          <p title={promptText(item[2])}>{promptText(item[2]) || 'Untitled run'}</p>
+          <IconButton title={running ? 'Stop this run' : 'Remove pending run'}
+            onClick={() => void studio.cancelRun(item[1], running)}><X size={13} /></IconButton>
+        </div>)}</div></>}
     {studio.lostRuns.map(run => <div className="lost-run" key={run.id}><strong>Run no longer on server</strong>
       <p>{run.workflow}. The server may have restarted.</p><div className="actions">
         <button type="button" onClick={() => studio.recallLostRun(run)}>Recall recipe</button>
@@ -65,15 +66,6 @@ function RunButton({ studio, className = '', size = 16, detail = false }: { stud
     onClick={() => void studio.generate()}><SparkMark size={size} />{detail ? <span className="generate-lines"><strong>{runLabel(studio)}</strong>
       {studio.auto && <small>Auto repeats this</small>}</span> : runLabel(studio)}</Button>;
 }
-const OUTPUT_MODES: { mode: OutputMode; label: string }[] = [
-  { mode: 'workflow', label: 'As the workflow says' },
-  { mode: 'save', label: 'Always save' },
-  { mode: 'preview', label: 'Preview only' },
-];
-const OUTPUT_NOTES = {
-  saved: 'Images are saved on your server', temporary: 'Preview only, not saved',
-  mixed: 'Saves some images, previews others', unknown: 'Runs on your server',
-};
 type RecipeTab = 'prompt' | 'model' | 'sampling';
 const RECIPE_TABS: { id: RecipeTab; label: string }[] = [
   { id: 'prompt', label: 'Prompt' }, { id: 'model', label: 'Model' }, { id: 'sampling', label: 'Sampling' },
@@ -141,33 +133,18 @@ function Recipe({ studio, onClose }: { studio: Studio; onClose: () => void }) {
   const references = grouped('Reference images');
   const width = controls.find(control => control.key === 'width');
   const height = controls.find(control => control.key === 'height');
-  const find = (pattern: RegExp) => sampling.find(control => pattern.test(control.key));
-  const steps = find(/^steps$/);
-  const sampler = find(/^sampler_name$/);
-  const cfg = find(/^(cfg|guidance)$/);
   const tabOf = (control: Control): RecipeTab => control.group === 'Prompt' || control.group === 'Reference images' ? 'prompt'
     : isModel(control) || loraNodes.has(control.nodeId) ? 'model' : 'sampling';
   const changes = studio.lastRecipe ? controls.filter(control =>
     JSON.stringify(studio.lastRecipe?.[control.nodeId]?.inputs[control.key]) !== JSON.stringify(control.value)) : [];
-  const [showChanges, setShowChanges] = useState(false);
   const [stored, setTab] = usePersisted<RecipeTab>('recipe-tab', 'prompt');
   const tabs = RECIPE_TABS.filter(({ id }) => id !== 'model' || models.length + loras.length > 0);
   const tab = tabs.some(({ id }) => id === stored) ? stored : 'prompt';
   const bodyRef = useRef<HTMLDivElement>(null);
   const tabRefs = useRef<Partial<Record<RecipeTab, HTMLButtonElement | null>>>({});
-  const outputMode = studio.settings.outputMode ?? 'workflow';
-  const outputNote = OUTPUT_NOTES[outputKind(applyOutputMode(studio.active?.prompt ?? {}, outputMode, studio.active?.name))];
   const positive = prompts.find(control => control.label === 'Prompt') ?? prompts[0];
   const promptLoras = [...String(positive?.value ?? '').matchAll(LORA_TAG)].map(match => ({ name: fileStem(match[1]), weight: match[2] }));
   const activeLoras = loras.filter(control => !bypassed.has(control.nodeId)).length;
-
-  // Opens the tab that holds a control and puts the cursor in it.
-  const reveal = (control?: Control) => {
-    if (!control) return;
-    setTab(tabOf(control));
-    requestAnimationFrame(() => bodyRef.current?.querySelector<HTMLElement>(
-      `[data-control="${CSS.escape(control.id)}"] :is(input:not([type=range]), select, textarea)`)?.focus());
-  };
   const choose = (id: RecipeTab) => { setTab(id); bodyRef.current?.scrollTo({ top: 0 }); };
   useEffect(() => {
     const keys = (event: KeyboardEvent) => {
@@ -184,13 +161,6 @@ function Recipe({ studio, onClose }: { studio: Studio; onClose: () => void }) {
     studio.changeInput(width.nodeId, width.key, Math.max(64, Math.round(Math.sqrt(area * ratio) / 64) * 64));
     studio.changeInput(height.nodeId, height.key, Math.max(64, Math.round(Math.sqrt(area / ratio) / 64) * 64));
   };
-  const summary = [
-    models[0] && { control: models[0], text: fileStem(models[0].value) + (activeLoras ? ` with ${activeLoras} LoRA${activeLoras > 1 ? 's' : ''}` : '') },
-    width && height && { control: width, text: `${width.value} × ${height.value}` },
-    sampler && { control: sampler, text: `${sampler.value}${steps ? `, ${steps.value} steps` : ''}` },
-    !sampler && steps && { control: steps, text: `${steps.value} steps` },
-    cfg && { control: cfg, text: `${cfg.key === 'cfg' ? 'CFG' : 'Guidance'} ${cfg.value}` },
-  ].filter(Boolean) as { control: Control; text: string }[];
 
   return <aside className="recipe" aria-label="Generation controls">
     <header className="inspector-head"><h2>Generation controls</h2>
@@ -274,25 +244,10 @@ function Recipe({ studio, onClose }: { studio: Studio; onClose: () => void }) {
       {studio.problems.length > 0 && <button type="button" className="recipe-warning" onClick={() => studio.setPage('workflows')}>
         {studio.problems.length} thing{studio.problems.length === 1 ? '' : 's'} to review before running</button>}
     </div>
-    <footer className="generate-dock">
-      {summary.length > 0 && <p className="recipe-line" aria-label="Recipe summary">{summary.map(({ control, text }, index) =>
-        <span key={control.id}>{index > 0 && ', '}<button type="button" title={`Edit ${control.label.toLowerCase()}`}
-          onClick={() => reveal(control)}>{text}</button></span>)}</p>}
-      <div className="generate-row">
-        <RunButton studio={studio} size={18} detail />
-        <RunCount studio={studio} label="Number of runs" /><AutoToggle studio={studio} />
-      </div>
-      <div className="dock-note">
-        {studio.connection !== 'connected' ? <span>Recipe stays editable while offline</span>
-          : studio.settings.demo ? <span>Simulated, no GPU job</span>
-          : <label className="output-pick" title={outputNote}><span>Images</span>
-            <select value={outputMode} onChange={event => studio.setSettings(current => ({ ...current, outputMode: event.target.value as OutputMode }))}>
-              {OUTPUT_MODES.map(({ mode, label }) => <option key={mode} value={mode}>{label}</option>)}</select>
-            {outputMode === 'workflow' && <span className="output-note">{outputNote.replace(/^Images are /, '')}</span>}</label>}
-        {changes.length > 0 && <button type="button" onClick={() => setShowChanges(!showChanges)} aria-expanded={showChanges}>{changes.length} changed</button>}</div>
-      {showChanges && <div className="changes">{changes.map(control => <p key={control.id}>
-        <button type="button" onClick={() => reveal(control)}>{control.label}</button>: {String(studio.lastRecipe?.[control.nodeId]?.inputs[control.key])} → {String(control.value)}</p>)}</div>}
-    </footer>
+    <footer className="generate-dock"><div className="generate-row">
+      <RunButton studio={studio} size={18} detail />
+      <RunCount studio={studio} label="Number of runs" /><AutoToggle studio={studio} />
+    </div></footer>
   </aside>;
 }
 
@@ -307,7 +262,7 @@ function StatusBar({ studio }: { studio: Studio }) {
     : progress.state === 'interrupted' ? 'Run stopped' : progress.state === 'lost' ? 'Run no longer on server' : 'Ready';
   const detail = running ? `Step ${progress.value} of ${progress.max || '…'}, ${percent}%` : offline ? ''
     : progress.duration ? `${progress.duration.toFixed(1)}s ${studio.settings.demo ? 'simulated' : 'on the server'}`
-    : studio.livePreview ? 'Preview frames appear as the image develops' : 'Live preview is off';
+    : '';
   return <footer className={`status-bar state-${progress.state}`} aria-label="Generation status">
     <div className="status-summary" role="status" aria-live="polite">
       <strong><span className={`status-dot ${offline ? 'offline' : running ? 'live' : progress.state === 'error' ? 'offline' : 'connected'}`} />{text}</strong>
@@ -503,18 +458,20 @@ export function StudioView({ studio, onDetail, onDelete, recipeOpen, shelfOpen, 
     </section>
     <aside className="shelf" aria-label="Gallery and queue">
       <header className="shelf-mobile-head"><h2>Gallery and queue</h2><IconButton title="Close gallery and queue" onClick={onShelf}><X size={17} /></IconButton></header>
+      <div className="shelf-head">
+        <div className="gallery-panel-tabs" role="group" aria-label="Gallery view">{(['session', 'all', 'favorites'] as const).map(tab =>
+          <button type="button" key={tab} aria-pressed={view === tab} onClick={() => setView(tab)}>
+            {tab === 'session' ? 'Session' : tab === 'all' ? 'All' : 'Favorites'}
+            {tab === 'session' && visibleSession.length > 0 && <small>{visibleSession.length}</small>}</button>)}</div>
+        <IconButton title={`Open gallery (${studio.results.length})`} onClick={() => studio.setPage('gallery')}><LayoutGrid size={15} /></IconButton>
+      </div>
       <QueuePanel studio={studio} />
-      <div className="gallery-panel-tabs" role="group" aria-label="Gallery view">{(['session', 'all', 'favorites'] as const).map(tab =>
-        <button type="button" key={tab} aria-pressed={view === tab} onClick={() => setView(tab)}>
-          {tab === 'session' ? `Session ${visibleSession.length}` : tab === 'all' ? 'All' : 'Favorites'}</button>)}</div>
       <section className="session-section" aria-label={`${view} results`}>
         {visibleResults.length ? <div className="session-grid">{visibleResults.slice(0, 24).map(result =>
           <ResultTile key={result.id} result={result} studio={studio} selected={result.id === studio.selected?.id} onClick={() => studio.setSelected(result)} />)}</div>
-          : <div className="session-empty"><ImageIcon size={23} /><p>{view === 'favorites' ? 'Your favorites collect here.' :
-            view === 'all' ? 'No results yet.' : 'New results collect here.'}</p>
-            <small>{view === 'favorites' ? 'Star an image to save it to this view.' : 'Older runs are in the Gallery.'}</small></div>}
+          : <div className="session-empty"><ImageIcon size={20} /><p>{view === 'favorites' ? 'Star an image to keep it here.' :
+            view === 'all' ? 'No results yet.' : 'This session’s images appear here.'}</p></div>}
       </section>
-      <footer className="gallery-panel-footer"><Button className="ghost gallery-link" onClick={() => studio.setPage('gallery')}><span>Open gallery</span><span>{studio.results.length}</span></Button></footer>
     </aside>
   </main>;
 }
