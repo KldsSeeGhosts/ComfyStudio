@@ -108,7 +108,6 @@ export interface ServerProfile {
 export interface Settings {
   profiles: ServerProfile[];
   activeProfile: string;
-  surround: 'grey' | 'dark' | 'light';
   cacheMb: number;
   demo: boolean;
   /** Sent with each run so the server streams preview frames without a launch flag. */
@@ -121,7 +120,10 @@ export interface Settings {
   tagSuggestions?: boolean;
   /** How inserted tags are written: `long hair` or `long_hair`. */
   tagStyle?: 'spaces' | 'underscores';
+  /** Light or dark palette. `system` follows macOS. */
+  theme?: Theme;
 }
+export type Theme = 'system' | 'light' | 'dark';
 export interface ComfyEvent {
   type: string;
   data: Record<string, Json>;
@@ -144,6 +146,6 @@ export const EMPTY_PROGRESS: Progress = {
 };
 export const DEFAULT_SETTINGS: Settings = {
   profiles: [{ id: 'desktop', name: 'kidsseeghosts', url: 'http://<your-comfyui-host>:8188' }],
-  activeProfile: 'desktop', surround: 'grey', cacheMb: 256, demo: false, previewMethod: 'auto', outputMode: 'workflow',
+  activeProfile: 'desktop', theme: 'system', cacheMb: 256, demo: false, previewMethod: 'auto', outputMode: 'workflow',
   tagSuggestions: true, tagStyle: 'spaces',
 };

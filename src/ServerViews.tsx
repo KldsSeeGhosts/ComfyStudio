@@ -101,10 +101,10 @@ export function SettingsView({ studio }: { studio: Studio }) {
         studio.setPage('server');
       }}><Plus size={14} /> Add connection</Button>
     </section>
-    <section className="settings-section"><header><h2>Image surround</h2><p>A neutral background keeps the stage from tinting your perception of color.</p></header>
-      <div className="surround-options">{(['grey', 'dark', 'light'] as const).map(surround => <button type="button" key={surround}
-        aria-pressed={studio.settings.surround === surround} onClick={() => studio.setSettings(current => ({ ...current, surround }))}>
-        <i className={`surround-${surround}`} /><span>{surround === 'grey' ? 'Neutral grey' : surround === 'dark' ? 'Dark' : 'Light'}</span></button>)}</div>
+    <section className="settings-section"><header><h2>Appearance</h2><p>Light or dark, or follow your Mac. The moon and sun button in the toolbar switches between them.</p></header>
+      <div className="theme-options" role="group" aria-label="Appearance">{(['system', 'light', 'dark'] as const).map(theme => <button type="button" key={theme}
+        aria-pressed={(studio.settings.theme ?? 'system') === theme} onClick={() => studio.setSettings(current => ({ ...current, theme }))}>
+        {theme === 'system' ? 'Match system' : theme === 'light' ? 'Light' : 'Dark'}</button>)}</div>
     </section>
     <section className="settings-section"><header><h2>Tag suggestions</h2><p>Suggests Danbooru tags as you type in prompt fields. The list comes from the Autocomplete-Plus node on your server, so nothing is downloaded from the internet.</p></header>
       <div className="tag-settings">

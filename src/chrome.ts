@@ -1,6 +1,25 @@
 import { useEffect } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { native } from './client';
+import type { Theme } from './types';
+
+/** Sets the light or dark palette on the page, and the window's own appearance to match so menus and pickers agree. */
+export function applyTheme(theme: Theme = 'system') {
+  const dark = theme === 'dark' || theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches;
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  if (native) void getCurrentWindow().setTheme(theme === 'system' ? null : theme).catch(() => undefined);
+}
+
+export function useTheme(theme: Theme = 'system') {
+  useEffect(() => {
+    applyTheme(theme);
+    if (theme !== 'system') return;
+    const media = matchMedia('(prefers-color-scheme: dark)');
+    const follow = () => applyTheme('system');
+    media.addEventListener('change', follow);
+    return () => media.removeEventListener('change', follow);
+  }, [theme]);
+}
 
 /** The macOS window has no title bar of its own, so the interface draws one and leaves room for the traffic lights. */
 const overlayChrome = native && /Mac/.test(navigator.platform);

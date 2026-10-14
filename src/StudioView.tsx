@@ -77,10 +77,10 @@ const cannotGenerate = (studio: Studio) =>
   studio.connection !== 'connected' || studio.submitting || !studio.active || studio.problems.length > 0;
 const AUTO_TITLE = 'Auto: queue the recipe again each time the queue empties';
 
-function AutoToggle({ studio }: { studio: Studio }) {
-  return <button type="button" className="auto-toggle" aria-pressed={studio.auto} title={AUTO_TITLE}
+function AutoToggle({ studio, iconOnly = false }: { studio: Studio; iconOnly?: boolean }) {
+  return <button type="button" className={`auto-toggle ${iconOnly ? 'icon-only' : ''}`} aria-pressed={studio.auto} title={AUTO_TITLE}
     disabled={!studio.auto && cannotGenerate(studio)} onClick={() => studio.setAuto(!studio.auto)}>
-    <Repeat size={15} /><span>Auto</span></button>;
+    <Repeat size={iconOnly ? 17 : 15} /><span className={iconOnly ? 'sr-only' : undefined}>Auto</span></button>;
 }
 function LiveToggle({ studio }: { studio: Studio }) {
   const title = studio.livePreview ? 'Live preview is on: watch each image develop' : 'Live preview is off: keep the last image in view while the next one generates';
@@ -88,9 +88,18 @@ function LiveToggle({ studio }: { studio: Studio }) {
     onClick={() => studio.setLivePreview(!studio.livePreview)}>{studio.livePreview ? <Eye size={15} /> : <EyeOff size={15} />}</IconButton>;
 }
 function RunCount({ studio, label }: { studio: Studio; label: string }) {
-  return <select className="run-count" aria-label={label} title="Runs per press" value={studio.count}
-    onChange={event => studio.setCount(Number(event.target.value))}>
-    {[1, 2, 4, 8, 16].map(value => <option key={value} value={value}>×{value}</option>)}</select>;
+  return <label className="run-count" title="Runs per press"><span>×{studio.count}</span><ChevronDown size={13} />
+    <select aria-label={label} value={studio.count} onChange={event => studio.setCount(Number(event.target.value))}>
+      {[1, 2, 4, 8, 16].map(value => <option key={value} value={value}>{value === 1 ? '1 run' : `${value} runs`}</option>)}</select></label>;
+}
+/** Generate with its run count as one control, and Auto beside it. */
+function GenerateControls({ studio, label, size = 18 }: { studio: Studio; label: string; size?: number }) {
+  return <>
+    <div className={`run-split ${cannotGenerate(studio) && studio.progress.state !== 'running' ? 'disabled' : ''}`}>
+      <RunButton studio={studio} size={size} detail /><RunCount studio={studio} label={label} />
+    </div>
+    <AutoToggle studio={studio} iconOnly />
+  </>;
 }
 
 /** A LoRA loader as one card: its file, a switch that leaves it out of runs, and its strengths. */
@@ -245,8 +254,7 @@ function Recipe({ studio, onClose }: { studio: Studio; onClose: () => void }) {
         {studio.problems.length} thing{studio.problems.length === 1 ? '' : 's'} to review before running</button>}
     </div>
     <footer className="generate-dock"><div className="generate-row">
-      <RunButton studio={studio} size={18} detail />
-      <RunCount studio={studio} label="Number of runs" /><AutoToggle studio={studio} />
+      <GenerateControls studio={studio} label="Number of runs" />
     </div></footer>
   </aside>;
 }
@@ -394,12 +402,8 @@ export function StudioView({ studio, onDetail, onDelete, recipeOpen, shelfOpen, 
           <AutoToggle studio={studio} /></div>}
         <LiveToggle studio={studio} />
         <IconButton className="theater-button" title={shortcut('Full screen image (⌘⇧F)')} onClick={() => onTheater(true)}><Maximize2 size={15} /></IconButton>
-        <div className="surround-picker" role="group" aria-label="Stage surround color">{(['grey', 'dark', 'light'] as const).map(surround =>
-          <button type="button" key={surround} className={`surround-${surround}`}
-            title={`${surround} image surround`} aria-label={`${surround} image surround`} aria-pressed={studio.settings.surround === surround}
-            onClick={() => studio.setSettings(current => ({ ...current, surround }))} />)}</div>
       </div>
-      <div className={`stage surround-${studio.settings.surround}`} onDoubleClick={event => {
+      <div className="stage surround-grey" onDoubleClick={event => {
         if ((event.target as HTMLElement).closest('img, video') && (studio.selected || running)) onTheater();
       }}>
         {running && <span className="progress-edge" style={{ width: `${percent}%` }} />}
@@ -452,8 +456,7 @@ export function StudioView({ studio, onDetail, onDelete, recipeOpen, shelfOpen, 
       </div>
       <StatusBar studio={studio} />
       <div className="mobile-generate-bar"><Button onClick={onRecipe}><SlidersHorizontal size={16} /> Edit</Button>
-        <RunButton studio={studio} />
-        <RunCount studio={studio} label="Mobile run count" /><AutoToggle studio={studio} />
+        <GenerateControls studio={studio} label="Mobile run count" size={16} />
       </div>
     </section>
     <aside className="shelf" aria-label="Gallery and queue">

@@ -3,5 +3,5 @@
   "identifier": "main",
   "description": "The locally bundled studio interface. No remote pages receive native access.",
   "windows": ["main"],
-  "permissions": ["core:default", "core:window:allow-start-dragging", "core:window:allow-set-fullscreen"]
+  "permissions": ["core:default", "core:window:allow-start-dragging", "core:window:allow-set-fullscreen", "core:window:allow-set-theme"]
 }

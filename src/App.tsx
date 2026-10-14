@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownToLine, Bookmark, Check, ChevronDown, ChevronRight, ImageIcon, Layers3, LayoutGrid, ListOrdered,
-  Monitor, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Search, Server, Settings, SlidersHorizontal, Trash2,
+  Monitor, Moon, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Search, Server, Settings, SlidersHorizontal, Sun, Trash2,
   Workflow as WorkflowIcon, X,
 } from 'lucide-react';
 import { BrandMark, Button, bytesLabel, Dialog, IconButton, shortcut, useMediaQuery } from './components';
@@ -9,7 +9,7 @@ import { StudioView } from './StudioView';
 import { GalleryView, GraphView, ResultDetail, WorkflowsView } from './LibraryViews';
 import { ServerView, SettingsView } from './ServerViews';
 import { usePersisted, useStudio, type Studio } from './useStudio';
-import { setFullscreen, useWindowChrome } from './chrome';
+import { setFullscreen, useTheme, useWindowChrome } from './chrome';
 import { controlsFor, errorMessage, patchEditorGraph, stableStringify } from './workflows';
 import { baseName, FileExistsError, readServerFile, RECIPE_DIR, WORKFLOW_DIR } from './serverFiles';
 import { exportJson } from './client';
@@ -179,6 +179,10 @@ export default function App() {
   // Wide windows dock both panels and remember which are hidden. Narrower ones show them as drawers instead.
   const [panels, setPanels] = usePersisted('panels', { recipe: true, shelf: true });
   const recipeDrawer = useMediaQuery('(max-width: 899px)');
+  const theme = studio.settings.theme ?? 'system';
+  useTheme(theme);
+  const systemDark = useMediaQuery('(prefers-color-scheme: dark)');
+  const dark = theme === 'dark' || theme === 'system' && systemDark;
   const shelfDrawer = useMediaQuery('(max-width: 1199px)');
   const recipeVisible = recipeDrawer ? recipeOpen : panels.recipe;
   const shelfVisible = shelfDrawer ? shelfOpen : panels.shelf;
@@ -308,6 +312,8 @@ export default function App() {
           if (studio.page !== 'studio') { studio.setPage('studio'); if (shelfVisible) return; }
           toggleShelf();
         }}><ListOrdered size={15} /><span>Queue</span><strong>{activeRuns}</strong></button>
+        <IconButton className="theme-toggle" title={dark ? 'Use light mode' : 'Use dark mode'}
+          onClick={() => studio.setSettings(current => ({ ...current, theme: dark ? 'light' : 'dark' }))}>{dark ? <Sun size={16} /> : <Moon size={16} />}</IconButton>
         <button type="button" className={`host-pill ${studio.connection}`} onClick={() => studio.setPage('server')} aria-label={`${studio.settings.demo ? 'Demo workspace' : studio.profile.name}, ${studio.connection === 'connected' ? studio.settings.demo ? 'simulated' : 'connected' : studio.connection}. Open server.`}>
           <i className={`status-dot ${studio.connection}`} /><strong>{studio.settings.demo ? 'Demo workspace' : studio.profile.name}</strong>
           {gpu && studio.connection === 'connected' && !studio.settings.demo && <span className="host-gpu"><i className="mini-memory"><i style={{ width: `${gpu.vram_total ? used / gpu.vram_total * 100 : 0}%` }} /></i>{bytesLabel(used)} / {bytesLabel(gpu.vram_total)}</span>}

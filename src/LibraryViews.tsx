@@ -167,7 +167,7 @@ export function ResultDetail({ studio, result, onClose, onChange, onGraph, onDel
     catch { studio.setError('Clipboard access is unavailable. Select the prompt text to copy it.'); }
   };
   return <Dialog title="Result details" onClose={onClose} wide><div className="result-detail">
-    <section className={`detail-stage surround-${studio.settings.surround}`}><Media result={result} cacheMb={studio.settings.cacheMb} />
+    <section className="detail-stage surround-grey"><Media result={result} cacheMb={studio.settings.cacheMb} />
       <div className="detail-navigation"><IconButton title="Previous result" disabled={index <= 0} onClick={() => onChange(studio.results[index - 1])}><ArrowLeft size={17} /></IconButton>
         <span>{index + 1} of {studio.results.length}</span><IconButton title="Next result" disabled={index >= studio.results.length - 1} onClick={() => onChange(studio.results[index + 1])}><ArrowRight size={17} /></IconButton></div>
     </section>
