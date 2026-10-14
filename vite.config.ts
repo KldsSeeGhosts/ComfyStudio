@@ -3,6 +3,25 @@ import react from '@vitejs/plugin-react';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { IncomingMessage } from 'node:http';
 
+// Mirrors the native bridge's rules for the server's user data (see src-tauri/src/lib.rs).
+const USER_DIRS = ['workflows', 'comfy-studio'];
+const safeSegment = (part: string) => part !== '' && !part.startsWith('.') && !part.includes('\\') && !/[\u0000-\u001f\u007f]/.test(part);
+function userFile(route: string) {
+  const encoded = route.startsWith('/userdata/') ? route.slice('/userdata/'.length) : '';
+  if (!/^[A-Za-z0-9\-_.~%()!*']+$/.test(encoded)) return null;
+  let decoded: string;
+  try { decoded = decodeURIComponent(encoded); } catch { return null; }
+  const [first, ...rest] = decoded.split('/');
+  return decoded.length <= 240 && decoded.endsWith('.json') && USER_DIRS.includes(first) && rest.length > 0 && rest.every(safeSegment) ? decoded : null;
+}
+function userListing(search: URLSearchParams) {
+  if ([...search.keys()].some(key => !['dir', 'recurse', 'full_info', 'split'].includes(key))) return false;
+  const [first, ...rest] = (search.get('dir') ?? '').split('/');
+  return USER_DIRS.includes(first) && rest.every(safeSegment);
+}
+const userWriteQuery = (search: URLSearchParams) =>
+  [...search].every(([key, value]) => ['overwrite', 'full_info'].includes(key) && ['true', 'false'].includes(value));
+
 function comfyBridge(): Plugin {
   return {
     name: 'comfy-studio-local-development-bridge',
@@ -16,10 +35,13 @@ function comfyBridge(): Plugin {
         if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\') || path.includes('..'))
           throw new Error('Invalid ComfyUI endpoint.');
         const route = path.split('?')[0];
+        const search = new URLSearchParams(path.split('?')[1] ?? '');
         const allowed = method === 'POST' ? ['/prompt', '/queue', '/interrupt', '/upload/image'].includes(route)
-          : ['/system_stats', '/object_info', '/history', '/queue', '/view', '/models', '/userdata'].includes(route)
+            || (userFile(route) !== null && userWriteQuery(search))
+          : ['/system_stats', '/object_info', '/history', '/queue', '/view', '/models'].includes(route)
+            || (route === '/userdata' && userListing(search))
             || /^\/models\/[\w]+$/.test(route) || /^\/history\/[\w-]+$/.test(route)
-            || /^\/userdata\/workflows(?:%2f|\/)/i.test(route);
+            || userFile(route) !== null;
         if (!allowed) throw new Error('Unsupported studio endpoint.');
         url.pathname = `${url.pathname.replace(/\/$/, '')}/`;
         return new URL(path.slice(1), url);

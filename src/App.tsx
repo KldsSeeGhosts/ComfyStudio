@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownToLine, Bookmark, Check, ChevronDown, ChevronRight, ImageIcon, Layers3, LayoutGrid, ListOrdered,
   Monitor, Search, Server, Settings, SlidersHorizontal, Workflow as WorkflowIcon, X,
@@ -8,7 +8,8 @@ import { StudioView } from './StudioView';
 import { GalleryView, GraphView, ResultDetail, WorkflowsView } from './LibraryViews';
 import { ServerView, SettingsView } from './ServerViews';
 import { useStudio, type Studio } from './useStudio';
-import { controlsFor } from './workflows';
+import { controlsFor, errorMessage, patchEditorGraph, stableStringify } from './workflows';
+import { baseName, FileExistsError, readServerFile, RECIPE_DIR, WORKFLOW_DIR } from './serverFiles';
 import { exportJson } from './client';
 import { DEMO_SERVER, demoPrompt } from './demo';
 import type { Page, Result, Workflow } from './types';
@@ -29,7 +30,7 @@ function Palette({ studio, onClose, onSave, onShortcuts, onRevealControl, initia
   const commands = [
     { label: studio.settings.demo ? 'Simulate a run' : 'Generate a run', group: 'Actions', key: '⌘ ↵', run: () => void studio.generate(), disabled: studio.connection !== 'connected' },
     { label: 'Retry connection', group: 'Actions', key: '', run: () => void studio.testConnection() },
-    { label: 'Save recipe', group: 'Actions', key: '⌘ S', run: onSave },
+    { label: 'Save workflow or recipe', group: 'Actions', key: '⌘ S', run: onSave },
     { label: 'Keyboard shortcuts', group: 'Actions', key: '?', run: onShortcuts },
     { label: 'Load server workflows', group: 'Actions', key: '', run: () => void studio.loadServerWorkflows(), disabled: studio.connection !== 'connected' },
     { label: 'Export current API workflow', group: 'Actions', key: '', run: () => studio.active && void exportJson(studio.active.name, studio.active.prompt).catch(cause => studio.setError(String(cause))), disabled: Boolean(studio.active?.issues.length) },
@@ -77,13 +78,69 @@ function Palette({ studio, onClose, onSave, onShortcuts, onRevealControl, initia
   </Dialog>;
 }
 
-function SaveRecipe({ studio, onClose }: { studio: Studio; onClose: () => void }) {
-  const [name, setName] = useState(`${studio.active?.name ?? 'Workflow'} recipe`);
-  return <Dialog title="Save recipe" onClose={onClose}><form className="dialog-content" onSubmit={event => {
-    event.preventDefault(); if (name.trim()) { studio.saveRecipe(name.trim()); onClose(); }
-  }}><label>Recipe name<input autoFocus value={name} onChange={event => setName(event.target.value)} required /></label>
-    <p>A separate snapshot of this graph and its current inputs. Saved on this device, with no changes to the server.</p>
-    <div className="actions"><Button onClick={onClose}>Cancel</Button><Button type="submit" className="primary"><Check size={15} /> Save recipe</Button></div></form></Dialog>;
+type SaveMode = 'update' | 'update-recipe' | 'copy' | 'recipe' | 'device';
+
+function SaveDialog({ studio, onClose }: { studio: Studio; onClose: () => void }) {
+  const workflow = studio.active;
+  const online = studio.connection === 'connected' && !studio.settings.demo;
+  const file = workflow?.serverFile;
+  const inWorkflows = Boolean(file?.startsWith(`${WORKFLOW_DIR}/`));
+  const inRecipes = Boolean(file?.startsWith(`${RECIPE_DIR}/`));
+  const writeBack = useMemo(() => workflow?.original && !workflow.issues.length
+    ? patchEditorGraph(workflow.original, workflow.prompt, studio.definitions) : null, [workflow, studio.definitions]);
+  const canWriteBack = Boolean(writeBack?.verified);
+  const host = studio.profile.name;
+  const options: { id: SaveMode; title: string; note: string }[] = [
+    ...(online && inWorkflows && canWriteBack ? [{ id: 'update' as const, title: `Update ${baseName(file!)} on ${host}`,
+      note: 'Replaces the ComfyUI workflow file with your edits. The current file is copied to a backup first.' }] : []),
+    ...(online && inRecipes ? [{ id: 'update-recipe' as const, title: `Update recipe ${workflow!.name}`,
+      note: 'Replaces this recipe on the server.' }] : []),
+    ...(online && canWriteBack ? [{ id: 'copy' as const, title: 'Save as a new ComfyUI workflow',
+      note: 'Appears in ComfyUI’s workflow list with its original layout.' }] : []),
+    ...(online ? [{ id: 'recipe' as const, title: 'Save as a recipe on the server',
+      note: 'Keeps these settings and pinned controls on every device. ComfyUI does not list recipes.' }] : []),
+    { id: 'device', title: 'Keep on this device only', note: 'A separate snapshot. The server is not changed.' },
+  ];
+  const [mode, setMode] = useState<SaveMode>(options[0].id);
+  const [name, setName] = useState(`${workflow?.name ?? 'Workflow'}${inWorkflows ? ' copy' : ' recipe'}`);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [changed, setChanged] = useState(false);
+  const needsName = mode === 'copy' || mode === 'recipe' || mode === 'device';
+  const hint = !online ? 'Connect to your server to save there.'
+    : workflow?.original && workflow.issues.length ? 'This graph needs API export before it can be saved as a ComfyUI workflow.'
+    : workflow?.original && !canWriteBack ? 'This workflow’s editor file can’t be updated without risking its layout, so it can only be saved as a recipe.' : null;
+  useEffect(() => {
+    if (mode !== 'update' || !file || !workflow?.original) return;
+    let live = true;
+    void readServerFile(studio.server, file).then(current => {
+      if (live) setChanged(stableStringify(current) !== stableStringify(workflow.original));
+    }).catch(() => undefined);
+    return () => { live = false; };
+  }, [mode, file]);
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (needsName && !name.trim()) return;
+    if (mode === 'device') { studio.saveRecipe(name.trim()); onClose(); return; }
+    setBusy(true); setProblem(null);
+    try { await studio.saveToServer(mode, name); onClose(); }
+    catch (cause) {
+      setProblem(cause instanceof FileExistsError ? `A file named ${baseName(cause.path)} is already on the server. Choose another name.` : errorMessage(cause));
+    } finally { setBusy(false); }
+  };
+  return <Dialog title="Save" onClose={onClose}><form className="dialog-content" onSubmit={event => void submit(event)}>
+    <fieldset className="save-options"><legend className="sr-only">Where to save</legend>
+      {options.map(option => <label key={option.id} className={`save-option ${mode === option.id ? 'selected' : ''}`}>
+        <input type="radio" name="save-target" checked={mode === option.id} onChange={() => { setMode(option.id); setProblem(null); }} />
+        <span><strong>{option.title}</strong><small>{option.note}</small></span></label>)}
+    </fieldset>
+    {needsName && <label>Name<input autoFocus value={name} onChange={event => { setName(event.target.value); setProblem(null); }} required /></label>}
+    {mode === 'update' && changed && <p className="inline-notice warning">The file on the server changed after you loaded it. Updating replaces those changes, and the backup keeps them.</p>}
+    {hint && <p className="form-help">{hint}</p>}
+    {problem && <p className="field-error" role="alert">{problem}</p>}
+    <div className="actions"><Button onClick={onClose}>Cancel</Button>
+      <Button type="submit" className="primary" disabled={busy}><Check size={15} /> {busy ? 'Saving…' : mode === 'update' || mode === 'update-recipe' ? 'Update on server' : 'Save'}</Button></div>
+  </form></Dialog>;
 }
 
 export default function App() {
@@ -175,11 +232,12 @@ export default function App() {
         <IconButton className="inspector-toggle" title="Toggle generation controls" aria-expanded={recipeOpen} onClick={() => { setRecipeOpen(value => !value); setShelfOpen(false); }}><SlidersHorizontal size={17} /></IconButton>
         <button className="workflow-switch" type="button" onClick={() => setModal('workflow')} title={shortcut('Switch workflow (⌘O)')}>
           <span className="workflow-mark"><WorkflowIcon size={16} /></span>
-          <span><strong>{studio.active?.name ?? 'Choose a workflow'}</strong><small>{Object.keys(studio.active?.prompt ?? {}).length} nodes, {controlCount} controls</small></span>
+          <span><strong>{studio.active?.name ?? 'Choose a workflow'}</strong><small>{Object.keys(studio.active?.prompt ?? {}).length} nodes, {controlCount} controls{studio.unsaved ? ', edited' : ''}</small></span>
           <ChevronDown size={14} /></button>
         <span className="toolbar-divider" />
         <IconButton className="toolbar-action" disabled={!studio.active} title="Inspect graph (read-only)" onClick={() => studio.active && setGraph(studio.active)}><Layers3 size={16} /></IconButton>
-        <IconButton className="toolbar-action" disabled={!studio.active} title={shortcut('Save recipe (⌘S)')} onClick={() => setModal('save')}><Bookmark size={16} /></IconButton>
+        <IconButton className={`toolbar-action ${studio.unsaved ? 'dirty' : ''}`} disabled={!studio.active}
+          title={shortcut(studio.unsaved ? 'Save, unsaved changes (⌘S)' : 'Save (⌘S)')} onClick={() => setModal('save')}><Bookmark size={16} /></IconButton>
       </> : <h1 className="page-title">{NAVIGATION.find(page => page.id === studio.page)?.label}</h1>}
       <div className="toolbar-right">
         <button type="button" className="command-trigger" aria-label="Search or run a command" onClick={() => setModal('palette')}><Search size={14} /><span>Search commands or workflows</span><kbd>{shortcut('⌘ K')}</kbd></button>
@@ -208,12 +266,12 @@ export default function App() {
     }} />
     {modal === 'palette' || modal === 'workflow' ? <Palette studio={studio} initial={modal === 'workflow' ? 'Workflows' : ''}
       onClose={() => setModal(null)} onSave={() => setModal('save')} onShortcuts={() => setModal('shortcuts')} onRevealControl={() => { setRecipeOpen(true); setShelfOpen(false); }} /> : null}
-    {modal === 'save' && <SaveRecipe studio={studio} onClose={() => setModal(null)} />}
+    {modal === 'save' && <SaveDialog studio={studio} onClose={() => setModal(null)} />}
     {modal === 'shortcuts' && <Dialog title="Keyboard shortcuts" onClose={() => setModal(null)}><div className="dialog-content">
       <p>Use Ctrl on Linux or Windows, and ⌘ on macOS. Escape first leaves a text field; a second press stops a running job.</p>
       <div className="shortcut-grid">{[
         ['Generate', '⌘ Enter'], ['Generate four runs', '⌘ Shift Enter'], ['Commands', '⌘ K'], ['Switch workflow', '⌘ O'],
-        ['Save recipe', '⌘ S'], ['Studio / Workflows / Gallery / Server', '⌘ 1–4'], ['Generation controls', '⌘ E'], ['Gallery and queue', '⌘ J'],
+        ['Save workflow or recipe', '⌘ S'], ['Studio / Workflows / Gallery / Server', '⌘ 1–4'], ['Generation controls', '⌘ E'], ['Gallery and queue', '⌘ J'],
         ['Favorite result', 'F'], ['Recall recipe', 'R'], ['Previous / next result', '← / →'],
       ].map(([label, key]) => <div key={label}><span>{label}</span><kbd>{shortcut(key)}</kbd></div>)}</div>
       <div className="actions"><Button onClick={() => { setModal(null); fileRef.current?.click(); }}><ArrowDownToLine size={14} /> Import a workflow</Button>

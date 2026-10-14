@@ -2,7 +2,7 @@
 
 A desktop creative workspace for a remote ComfyUI server. Designed by Claude Code Opus 5.5 and implemented with Tauri 2, Rust, React and TypeScript.
 
-Models, Python, custom nodes and GPU execution stay on your existing server. This client does not install models, start ComfyUI, change service configuration or expose your server publicly.
+Models, Python, custom nodes and GPU execution stay on your existing server. This client does not install models, start ComfyUI, change service configuration or expose your server publicly. It writes to your server only when you choose Save, and only inside the `workflows` and `comfy-studio` folders of the server's user data.
 
 ## Design
 
@@ -53,9 +53,20 @@ The existing server is intentionally left unchanged. To start it yourself:
 systemctl --user start comfyui.service
 ```
 
-Live previews of an image as it develops need the server to send them. Start ComfyUI with `--preview-method auto` (or `latent2rgb` / `taesd`). Without it the Studio shows the step count and says that previews are off.
+Live previews: every run asks the server for preview frames (Settings, Live previews), so no server flag is needed. Automatic uses basic color previews, or sharper TAESD previews when the decoder files are in ComfyUI's `models/vae_approx`. Starting ComfyUI with `--preview-method auto` also turns them on for other clients.
 
-Open Workflows and choose **Load from server** to copy saved workflows onto this device. The client uses the default server user.
+Open Workflows and choose **Load from server** to copy saved workflows and recipes onto this device. The client uses the default server user. Reloading never replaces a workflow that has edits you have not saved.
+
+## Saving to the server
+
+Press ⌘S in the Studio. Depending on the workflow you can:
+
+- **Update** a workflow loaded from the server. Your edited values are written back into its original editor file, so layout, groups and notes are kept, and the current file is copied to `comfy-studio/backups` first. This is offered only when converting the patched file reproduces your recipe exactly. Workflows with subgraphs, bypassed nodes or other conversion notes are never written back.
+- **Save as a new ComfyUI workflow** (`workflows/<name>.json`), which then appears in ComfyUI.
+- **Save as a recipe** (`comfy-studio/recipes/<name>.json`): the run-format graph and pinned controls, available on every device and not listed by ComfyUI.
+- **Keep on this device only.**
+
+New files never replace existing ones; a name that already exists is refused. The studio cannot delete or move server files. A dot on the Save button and "edited" next to the workflow name mark changes that are not on the server yet.
 
 ## Included
 
@@ -72,7 +83,7 @@ Open Workflows and choose **Load from server** to copy saved workflows onto this
 
 Editor graphs containing custom subgraphs or ambiguous widget serialization require **API-format export from ComfyUI**. Import does not guess or silently drop execution dependencies. The three ordinary saved image workflows on this host are covered by conversion tests; the three subgraph workflows are flagged for API export.
 
-The graph is read-only. Full graph editing, custom-node frontend extensions, inpainting, X/Y grids, cloud sync and native mobile packaging are not included yet. This is a first functional version, not a replacement for every ComfyUI frontend feature.
+The graph is read-only, so only input values can be changed and saved. Full graph editing, custom-node frontend extensions, inpainting, X/Y grids, cloud sync and native mobile packaging are not included yet. This is a first functional version, not a replacement for every ComfyUI frontend feature.
 
 ## Privacy and storage
 

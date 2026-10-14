@@ -5,7 +5,14 @@ import {
   type ComfyEvent, type History, type Json, type NodeDefinitions, type Page, type Progress,
   type Prompt, type Queue, type Result, type RunRecord, type ServerStats, type Settings, type Workflow,
 } from './types';
-import { errorMessage, importWorkflow, resultsFromHistory, runPrompt, starterWorkflow, withInput, workflowProblems } from './workflows';
+import {
+  errorMessage, hasUnsavedEdits, hashPrompt, importWorkflow, patchEditorGraph, resultsFromHistory, runPrompt,
+  starterWorkflow, withInput, workflowProblems,
+} from './workflows';
+import {
+  backupPath, listServerFiles, readServerFile, recipeFile, RECIPE_DIR, safeName, workflowFromRecipe,
+  WORKFLOW_DIR, writeServerFile,
+} from './serverFiles';
 import { downloadAsset, getAsset, native, normalizeServer, request, subscribe, uploadImage } from './client';
 import { readHistory, writeHistory } from './cache';
 import {
@@ -145,7 +152,8 @@ export function useStudio() {
         setWorkflows(items => items.map(workflow => {
           if (!workflow.original || !workflow.issues.length || workflow.server && workflow.server !== server) return workflow;
           const converted = importWorkflow(workflow.original, workflow.name, nextDefinitions, workflow.source, workflow.server);
-          return { ...converted, id: workflow.id, pinned: workflow.pinned, updated: workflow.updated };
+          return { ...converted, id: workflow.id, pinned: workflow.pinned, updated: workflow.updated,
+            serverFile: workflow.serverFile, syncedHash: workflow.serverFile ? hashPrompt(converted.prompt) : undefined };
         }));
       }
     } catch (cause) {
@@ -293,22 +301,79 @@ export function useStudio() {
     if (settings.demo) { notify('Demo mode has one simulated workflow. Turn it off to load your server workflows.'); return; }
     setImporting(true);
     try {
-      const files = await request<string[]>(server, '/userdata?dir=workflows&recurse=true');
       const imported: Workflow[] = [];
-      for (const file of files.filter(file => file.endsWith('.json'))) {
-        const raw = await request<Json>(server, `/userdata/${encodeURIComponent(`workflows/${file}`)}`);
-        const workflow = importWorkflow(raw, file, definitions, 'server', server);
-        imported.push({ ...workflow, id: `server:${server}:${file}` });
+      for (const file of await listServerFiles(server, WORKFLOW_DIR)) {
+        const path = `${WORKFLOW_DIR}/${file}`;
+        const workflow = importWorkflow(await readServerFile(server, path), file, definitions, 'server', server);
+        imported.push({ ...workflow, id: `server:${server}:${file}`, serverFile: path, syncedHash: hashPrompt(workflow.prompt) });
+      }
+      let recipes = 0;
+      for (const file of await listServerFiles(server, RECIPE_DIR)) {
+        const path = `${RECIPE_DIR}/${file}`;
+        const recipe = workflowFromRecipe(await readServerFile(server, path), path, server);
+        if (recipe) { imported.push(recipe); recipes++; }
       }
       if (server !== currentServer.current) return;
+      // Edits that were never saved to the server are not replaced by a reload.
+      const keep = new Set(workflows.filter(item => hasUnsavedEdits(item) && imported.some(incoming => incoming.id === item.id)).map(item => item.id));
+      const kept = keep.size;
       setWorkflows(items => [
-        ...items.filter(workflow => !imported.some(incoming => incoming.id === workflow.id)),
-        ...imported.map(workflow => ({ ...workflow, pinned: items.find(existing => existing.id === workflow.id)?.pinned ?? [] })),
+        ...items.filter(workflow => !imported.some(incoming => incoming.id === workflow.id) || keep.has(workflow.id)),
+        ...imported.filter(workflow => !keep.has(workflow.id)).map(workflow => ({ ...workflow, pinned: items.find(existing => existing.id === workflow.id)?.pinned ?? workflow.pinned })),
       ]);
-      notify(`${imported.length} server workflow${imported.length === 1 ? '' : 's'} loaded. Copies are saved on this device.`);
+      const total = imported.length - recipes;
+      notify(`${total} workflow${total === 1 ? '' : 's'}${recipes ? ` and ${recipes} recipe${recipes === 1 ? '' : 's'}` : ''} loaded from the server.${kept ? ` ${kept} with unsaved edits kept as they are.` : ''}`);
       setPage('workflows');
     } catch (cause) { setError(errorMessage(cause)); }
     finally { setImporting(false); }
+  };
+  /**
+   * Writes the active workflow to the server. Only ever called from an explicit Save, and new files
+   * are never allowed to replace existing ones. Replacing a ComfyUI workflow saves a backup first.
+   */
+  const saveToServer = async (mode: 'update' | 'copy' | 'recipe' | 'update-recipe', name: string) => {
+    if (!effective || settings.demo || connection !== 'connected') throw new Error('Connect to your server to save there.');
+    const label = safeName(name);
+    const patch = () => {
+      if (!effective.original || effective.issues.length) throw new Error('This workflow has no editor file to write back to. Save it as a recipe instead.');
+      const patched = patchEditorGraph(effective.original, effective.prompt, definitions);
+      if (!patched.verified) throw new Error('This workflow cannot be written back without risking its layout or settings. Save it as a recipe instead.');
+      return patched.graph;
+    };
+    const track = (workflow: Workflow) => {
+      setWorkflows(items => [...items.filter(item => item.id !== workflow.id), workflow]);
+      selectWorkflow(workflow);
+    };
+    if (mode === 'update') {
+      const path = effective.serverFile;
+      if (!path?.startsWith(`${WORKFLOW_DIR}/`)) throw new Error('This workflow did not come from a server file.');
+      const graph = patch();
+      await writeServerFile(server, backupPath(path), await readServerFile(server, path), false);
+      await writeServerFile(server, path, graph, true);
+      setWorkflows(items => items.map(item => item.id === effective.id
+        ? { ...item, original: graph, syncedHash: hashPrompt(item.prompt), updated: Date.now() } : item));
+      notify(`Updated ${path.slice(WORKFLOW_DIR.length + 1)} on ${profile.name}. The previous version is in comfy-studio/backups.`);
+    } else if (mode === 'copy') {
+      const path = `${WORKFLOW_DIR}/${label}.json`;
+      const graph = patch();
+      await writeServerFile(server, path, graph, false);
+      track({ ...effective, id: `server:${server}:${label}.json`, name: label, source: 'server', original: graph, server,
+        serverFile: path, syncedHash: hashPrompt(effective.prompt), updated: Date.now() });
+      notify(`Saved ${label}.json to ${profile.name}. It now appears in ComfyUI.`);
+    } else if (mode === 'recipe') {
+      const path = `${RECIPE_DIR}/${label}.json`;
+      await writeServerFile(server, path, recipeFile(effective, label) as unknown as Json, false);
+      track({ id: `recipe:${server}:${path}`, name: label, source: 'preset', prompt: structuredClone(effective.prompt), issues: [],
+        pinned: effective.pinned, updated: Date.now(), server, serverFile: path, syncedHash: hashPrompt(effective.prompt) });
+      notify(`Recipe ${label} saved to ${profile.name}.`);
+    } else {
+      const path = effective.serverFile;
+      if (!path?.startsWith(`${RECIPE_DIR}/`)) throw new Error('This is not a server recipe.');
+      await writeServerFile(server, path, recipeFile(effective, effective.name) as unknown as Json, true);
+      setWorkflows(items => items.map(item => item.id === effective.id
+        ? { ...item, syncedHash: hashPrompt(item.prompt), updated: Date.now() } : item));
+      notify(`Recipe ${effective.name} updated on ${profile.name}.`);
+    }
   };
   const generate = async (overrideCount?: number) => {
     if (!effective || submitting || connection !== 'connected') return;
@@ -320,7 +385,7 @@ export function useStudio() {
       for (let iteration = 0; iteration < amount; iteration++) {
         const prompt = runPrompt(effective.prompt, seedMode, iteration);
         const id = crypto.randomUUID();
-        const extra = { studio_workflow: effective.name, create_time: Date.now() };
+        const extra = { studio_workflow: effective.name, create_time: Date.now(), preview_method: settings.previewMethod ?? 'auto' };
         let returned: { prompt_id: string };
         if (settings.demo) {
           addDemoRun([Date.now(), id, prompt, extra, ['7']]); returned = { prompt_id: id };
@@ -445,7 +510,7 @@ export function useStudio() {
     error, setError, clearError, notice, notify, count, setCount, seedMode, setSeedMode,
     submitting, importing, problems, nodeErrors, portOpen, lastRecipe, sessionIds, lostRuns, recallLostRun, dismissLostRun,
     changeInput, togglePin, importFile, importRaw, loadServerWorkflows, generate, cancelRun,
-    reuse, saveRecipe, download, uploadReference, referenceFromResult, testConnection, saveProfile,
+    reuse, saveRecipe, saveToServer, unsaved: hasUnsavedEdits(active), download, uploadReference, referenceFromResult, testConnection, saveProfile,
     removeWorkflow, hideResult, refresh: () => refreshRef.current(true),
   };
 }

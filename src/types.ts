@@ -27,7 +27,12 @@ export interface Workflow {
   pinned: string[];
   updated: number;
   server?: string;
+  /** Path under the server's user data this workflow was loaded from or saved to, e.g. `workflows/SDXL.json`. */
+  serverFile?: string;
+  /** Hash of `prompt` as last loaded from or saved to `serverFile`; a different hash means unsaved edits. */
+  syncedHash?: string;
 }
+export type PreviewMethod = 'auto' | 'latent2rgb' | 'taesd' | 'none';
 export interface Control {
   id: string;
   nodeId: string;
@@ -99,6 +104,8 @@ export interface Settings {
   surround: 'grey' | 'dark' | 'light';
   cacheMb: number;
   demo: boolean;
+  /** Sent with each run so the server streams preview frames without a launch flag. */
+  previewMethod?: PreviewMethod;
 }
 export interface ComfyEvent {
   type: string;
@@ -122,5 +129,5 @@ export const EMPTY_PROGRESS: Progress = {
 };
 export const DEFAULT_SETTINGS: Settings = {
   profiles: [{ id: 'desktop', name: 'kidsseeghosts', url: 'http://<your-comfyui-host>:8188' }],
-  activeProfile: 'desktop', surround: 'grey', cacheMb: 256, demo: false,
+  activeProfile: 'desktop', surround: 'grey', cacheMb: 256, demo: false, previewMethod: 'auto',
 };

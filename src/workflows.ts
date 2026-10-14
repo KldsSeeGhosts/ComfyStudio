@@ -46,6 +46,22 @@ export function validatePrompt(value: unknown): Prompt {
   return value as Prompt;
 }
 
+const UI_ONLY = new Set(['Note', 'MarkdownNote', 'Reroute', 'PrimitiveNode']);
+const SEED_MODES = ['randomize', 'fixed', 'increment', 'decrement'];
+
+/** The widget names, in saved order, that a node's `widgets_values` array holds. */
+function widgetKeys(node: UiNode, definitions: NodeDefinitions): string[] {
+  const definition = definitions[node.type];
+  const declared = { ...definition?.input.required, ...definition?.input.optional };
+  const widgetInputs = node.inputs?.filter(input => input.widget) ?? [];
+  return widgetInputs.length
+    ? widgetInputs.map(input => input.widget?.name || input.name)
+    : Object.keys(declared).filter(key => {
+      const [type, options] = declared[key];
+      return !options?.forceInput && (Array.isArray(type) || ['INT', 'FLOAT', 'STRING', 'BOOLEAN'].includes(String(type)));
+    });
+}
+
 function uiToPrompt(graph: UiGraph, definitions: NodeDefinitions): { prompt: Prompt; issues: string[] } {
   const issues: string[] = [];
   const prompt: Prompt = {};
@@ -56,7 +72,7 @@ function uiToPrompt(graph: UiGraph, definitions: NodeDefinitions): { prompt: Pro
       : link;
     return [String(parsed.id), parsed];
   }));
-  const uiOnly = new Set(['Note', 'MarkdownNote', 'Reroute', 'PrimitiveNode']);
+  const uiOnly = UI_ONLY;
   const resolve = (linkId: string | number, seen = new Set<string>()): Json | undefined => {
     const link = links.get(String(linkId));
     if (!link || seen.has(String(linkId))) return undefined;
@@ -83,16 +99,9 @@ function uiToPrompt(graph: UiGraph, definitions: NodeDefinitions): { prompt: Pro
       continue;
     }
     const definition = definitions[node.type];
-    const declared = { ...definition?.input.required, ...definition?.input.optional };
     const inputs: Record<string, Json> = {};
     const values = node.widgets_values ?? [];
-    const widgetInputs = node.inputs?.filter(input => input.widget) ?? [];
-    const widgets = widgetInputs.length
-      ? widgetInputs.map(input => input.widget?.name || input.name)
-      : Object.keys(declared).filter(key => {
-        const [type, options] = declared[key];
-        return !options?.forceInput && (Array.isArray(type) || ['INT', 'FLOAT', 'STRING', 'BOOLEAN'].includes(String(type)));
-      });
+    const widgets = widgetKeys(node, definitions);
     if (Array.isArray(values)) {
       let cursor = 0;
       for (const key of widgets) {
@@ -106,7 +115,7 @@ function uiToPrompt(graph: UiGraph, definitions: NodeDefinitions): { prompt: Pro
           continue;
         }
         inputs[key] = values[cursor++];
-        if (/seed/i.test(key) && ['randomize', 'fixed', 'increment', 'decrement'].includes(String(values[cursor]))) cursor++;
+        if (/seed/i.test(key) && SEED_MODES.includes(String(values[cursor]))) cursor++;
       }
       if (cursor < values.length && widgets.length === 0) {
         issues.push(`${node.type} #${node.id}: connect to the server to map its ${values.length} saved widget values.`);
@@ -141,6 +150,67 @@ function uiToPrompt(graph: UiGraph, definitions: NodeDefinitions): { prompt: Pro
     }
   }
   return { prompt, issues: [...new Set(issues)] };
+}
+
+/** JSON with sorted keys, so equal content always compares and hashes equal. */
+export function stableStringify(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stableStringify((value as Record<string, unknown>)[key])}`).join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
+}
+export function hashPrompt(prompt: Prompt): string {
+  let hash = 0x811c9dc5;
+  for (const char of stableStringify(prompt)) hash = Math.imul(hash ^ char.charCodeAt(0), 0x01000193) >>> 0;
+  return hash.toString(16).padStart(8, '0');
+}
+/** True when a workflow tied to a server file has edits that are not saved there. */
+export const hasUnsavedEdits = (workflow: Workflow | undefined) =>
+  Boolean(workflow?.serverFile && workflow.syncedHash && hashPrompt(workflow.prompt) !== workflow.syncedHash);
+
+/**
+ * Writes the current input values back into a copy of the original editor workflow, keeping its
+ * layout, groups and notes. `verified` is true only when converting the patched graph reproduces
+ * `prompt` exactly, so a file the app cannot map safely is never saved.
+ */
+export function patchEditorGraph(original: Json, prompt: Prompt, definitions: NodeDefinitions): { graph: Json; verified: boolean } {
+  const graph = structuredClone(original) as unknown as UiGraph;
+  if (!Array.isArray(graph.nodes) || !Array.isArray(graph.links)) return { graph: original, verified: false };
+  const nodes = new Map(graph.nodes.map(node => [String(node.id), node]));
+  const links = new Map(graph.links.map(link => {
+    const parsed = Array.isArray(link) ? { id: link[0], origin_id: link[1] } : link;
+    return [String(parsed.id), parsed];
+  }));
+  for (const node of graph.nodes) {
+    const target = prompt[String(node.id)];
+    if (!target || UI_ONLY.has(node.type)) continue;
+    const values = node.widgets_values;
+    const editable = (key: string) => key in target.inputs && !isLink(target.inputs[key], prompt);
+    if (Array.isArray(values)) {
+      let cursor = 0;
+      for (const key of widgetKeys(node, definitions)) {
+        if (key === 'upload') { if (cursor < values.length) cursor++; continue; }
+        if (cursor >= values.length) continue;
+        if (editable(key)) values[cursor] = structuredClone(target.inputs[key]);
+        cursor++;
+        if (/seed/i.test(key) && SEED_MODES.includes(String(values[cursor]))) cursor++;
+      }
+    } else if (values && typeof values === 'object') {
+      for (const key of Object.keys(values)) if (editable(key)) values[key] = structuredClone(target.inputs[key]);
+    }
+    // A widget driven by a primitive node takes its value from that node.
+    for (const input of node.inputs ?? []) {
+      if (input.link == null || !editable(input.name)) continue;
+      const source = nodes.get(String(links.get(String(input.link))?.origin_id));
+      if (source?.type === 'PrimitiveNode' && Array.isArray(source.widgets_values)) {
+        source.widgets_values[0] = structuredClone(target.inputs[input.name]);
+      }
+    }
+  }
+  const check = uiToPrompt(graph, definitions);
+  const verified = check.issues.length === 0 && stableStringify(check.prompt) === stableStringify(prompt);
+  return { graph: graph as unknown as Json, verified };
 }
 
 export function importWorkflow(

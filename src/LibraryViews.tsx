@@ -4,7 +4,7 @@ import {
   Plus, RotateCcw, Search, Star, Trash2, Upload, Video, Workflow as WorkflowIcon, ZoomIn, ZoomOut,
 } from 'lucide-react';
 import { Button, ControlInput, dateLabel, Dialog, EmptyState, IconButton, Media } from './components';
-import { controlsFor, graphLayout, isLink, promptText, workflowProblems } from './workflows';
+import { controlsFor, graphLayout, hasUnsavedEdits, isLink, promptText, workflowProblems } from './workflows';
 import { exportJson } from './client';
 import { DEMO_SERVER } from './demo';
 import type { Studio } from './useStudio';
@@ -81,13 +81,13 @@ export function WorkflowsView({ studio, onGraph }: { studio: Studio; onGraph: (w
     <div className="workflow-library"><aside className="workflow-list"><label className="search-input"><Search size={15} /><input aria-label="Search workflows" placeholder="Find a workflow" value={search} onChange={event => setSearch(event.target.value)} /></label>
       <div className="workflow-rows">{rows.map(workflow => <button type="button" className={`workflow-row ${selected?.id === workflow.id ? 'selected' : ''}`}
         key={workflow.id} onClick={() => setSelectedId(workflow.id)}><span className="workflow-mark"><WorkflowIcon size={21} /></span>
-        <span><strong>{workflow.name}</strong><small><span>{workflow.source}</span><span>{Object.keys(workflow.prompt).length} nodes</span></small></span>
+        <span><strong>{workflow.name}</strong><small><span>{workflow.serverFile ? hasUnsavedEdits(workflow) ? 'edited' : 'on server' : workflow.source}</span><span>{Object.keys(workflow.prompt).length} nodes</span></small></span>
         {workflow.issues.length > 0 ? <span className="review-chip">Needs API export</span> : <Check size={14} />}</button>)}</div>
       <div className="import-hint"><Upload size={19} /><p>Drop a JSON workflow anywhere here.</p><small>API format runs directly. Editor format is checked before conversion.</small></div>
     </aside>
     {selected ? <section className="workflow-detail"><div className="workflow-detail-heading"><div className="large-workflow-mark"><WorkflowIcon size={35} /></div>
       <div><h2>{selected.name}</h2><p>{selected.server === DEMO_SERVER ? 'A demo workflow with simulated results and no GPU jobs.' :
-        selected.source === 'server' ? 'A local copy of your server workflow' : selected.source === 'starter' ? 'A starter graph. Choose a checkpoint before running.' : 'Saved on this device'}</p>
+        selected.serverFile?.startsWith('comfy-studio/') ? `A recipe saved on your server${hasUnsavedEdits(selected) ? ', with edits not saved yet' : ''}` : selected.source === 'server' ? `A local copy of your server workflow${hasUnsavedEdits(selected) ? ', with edits not saved yet' : ''}` : selected.source === 'starter' ? 'A starter graph. Choose a checkpoint before running.' : 'Saved on this device'}</p>
         <div className="chips"><span>{video ? <Video size={12} /> : <ImageIcon size={12} />}{video ? 'Video' : 'Image'}</span><span>{Object.keys(selected.prompt).length} nodes</span><span>{controls.length} controls</span></div></div>
     </div>
     <div className="actions">{selected.issues.length > 0 && <Button className="primary" onClick={() => fileRef.current?.click()}><Upload size={15} /> Import API export</Button>}

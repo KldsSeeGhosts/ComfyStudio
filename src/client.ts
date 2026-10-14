@@ -21,10 +21,20 @@ export async function request<T>(server: string, path: string, method = 'GET', b
     body: JSON.stringify({ server, path, method, body }),
     signal: AbortSignal.timeout(65000),
   });
-  const value = await response.json();
+  const text = await response.text();
+  let value: Record<string, unknown>;
+  try { value = JSON.parse(text); } catch { value = { message: text }; }
   if ([401, 403].includes(response.status)) throw new Error('Authentication denied. Check the server access policy; automatic retries are stopped.');
-  if (!response.ok) throw new Error(typeof value.error === 'string' ? value.error : JSON.stringify(value));
+  if (!response.ok) throw new Error(JSON.stringify({ ...(typeof value.error === 'string' ? { message: value.error } : {}), ...value, status: response.status }));
   return value as T;
+}
+
+/** The HTTP status of a failed request, when the server reported one. */
+export function httpStatus(error: unknown): number | undefined {
+  try {
+    const status = JSON.parse(error instanceof Error ? error.message : String(error)).status;
+    return typeof status === 'number' ? status : undefined;
+  } catch { return undefined; }
 }
 
 export async function uploadImage(server: string, file: File): Promise<{ name: string; subfolder: string }> {

@@ -52,6 +52,89 @@ fn server_url(value: &str) -> Result<Url, String> {
     Ok(url)
 }
 
+/// Folders in the server's user data that the studio may read and, when asked, write.
+/// `workflows` holds ComfyUI's own files. `comfy-studio` holds recipes and backups.
+const USER_DIRS: [&str; 2] = ["workflows", "comfy-studio"];
+const MAX_USERDATA_BYTES: usize = 8 * 1024 * 1024;
+
+fn percent_decode(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            out.push(u8::from_str_radix(value.get(index + 1..index + 3)?, 16).ok()?);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn safe_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && !segment.starts_with('.')
+        && !segment.contains('\\')
+        && !segment.chars().any(char::is_control)
+}
+
+/// The decoded `folder/name.json` path of a `/userdata/<encoded path>` route, if it is allowed.
+fn user_file(route: &str) -> Option<String> {
+    let encoded = route.strip_prefix("/userdata/")?;
+    if !encoded
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "-_.~%()!*'".contains(c))
+    {
+        return None;
+    }
+    let decoded = percent_decode(encoded)?;
+    let mut parts = decoded.split('/');
+    let first = parts.next()?;
+    let rest: Vec<&str> = parts.collect();
+    (decoded.len() <= 240
+        && decoded.ends_with(".json")
+        && USER_DIRS.contains(&first)
+        && !rest.is_empty()
+        && rest.iter().all(|part| safe_segment(part)))
+    .then_some(decoded)
+}
+
+fn query_pairs(path: &str) -> Vec<(String, String)> {
+    path.split_once('?')
+        .map(|(_, query)| {
+            url::form_urlencoded::parse(query.as_bytes())
+                .map(|(key, value)| (key.into_owned(), value.into_owned()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `/userdata?dir=...` may list only the studio folders.
+fn user_directory_listing(path: &str) -> bool {
+    let mut directory = None;
+    for (key, value) in query_pairs(path) {
+        match key.as_str() {
+            "dir" => directory = Some(value),
+            "recurse" | "full_info" | "split" => {}
+            _ => return false,
+        }
+    }
+    directory.is_some_and(|directory| {
+        let mut parts = directory.split('/');
+        USER_DIRS.contains(&parts.next().unwrap_or("")) && parts.all(safe_segment)
+    })
+}
+
+/// Writes accept only the two ComfyUI flags that matter: overwrite and full_info.
+fn user_write_query(path: &str) -> bool {
+    query_pairs(path).iter().all(|(key, value)| {
+        matches!(key.as_str(), "overwrite" | "full_info")
+            && matches!(value.as_str(), "true" | "false")
+    })
+}
+
 fn endpoint(base: &str, path: &str, method: &str) -> Result<Url, String> {
     let base = server_url(base)?;
     if !path.starts_with('/') || path.starts_with("//") || path.contains('\\') || path.contains('#')
@@ -63,29 +146,20 @@ fn endpoint(base: &str, path: &str, method: &str) -> Result<Url, String> {
         "GET" => {
             matches!(
                 route,
-                "/system_stats"
-                    | "/object_info"
-                    | "/history"
-                    | "/queue"
-                    | "/models"
-                    | "/view"
-                    | "/userdata"
-            ) || route.strip_prefix("/userdata/").is_some_and(|file| {
-                let decoded = url::form_urlencoded::parse(format!("file={file}").as_bytes())
-                    .next()
-                    .map(|(_, value)| value.into_owned())
-                    .unwrap_or_default();
-                decoded.starts_with("workflows/")
-                    && decoded.ends_with(".json")
-                    && !decoded.contains("..")
-                    && !decoded.contains('\\')
-            }) || route.strip_prefix("/models/").is_some_and(|name| {
-                !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-            }) || route.strip_prefix("/history/").is_some_and(|id| {
-                !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-            })
+                "/system_stats" | "/object_info" | "/history" | "/queue" | "/models" | "/view"
+            ) || (route == "/userdata" && user_directory_listing(path))
+                || user_file(route).is_some()
+                || route.strip_prefix("/models/").is_some_and(|name| {
+                    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                })
+                || route.strip_prefix("/history/").is_some_and(|id| {
+                    !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                })
         }
-        "POST" => matches!(route, "/prompt" | "/queue" | "/interrupt" | "/upload/image"),
+        "POST" => {
+            matches!(route, "/prompt" | "/queue" | "/interrupt" | "/upload/image")
+                || (user_file(route).is_some() && user_write_query(path))
+        }
         _ => false,
     };
     if !allowed {
@@ -103,8 +177,12 @@ async fn json_response(response: reqwest::Response) -> Result<Value, String> {
         ));
     }
     let text = response.text().await.map_err(|e| e.to_string())?;
-    let value = serde_json::from_str::<Value>(&text).unwrap_or_else(|_| json!({ "message": text }));
+    let mut value =
+        serde_json::from_str::<Value>(&text).unwrap_or_else(|_| json!({ "message": text }));
     if !status.is_success() {
+        if let Value::Object(map) = &mut value {
+            map.insert("status".into(), json!(status.as_u16()));
+        }
         return Err(
             serde_json::to_string(&value).unwrap_or_else(|_| format!("ComfyUI returned {status}"))
         );
@@ -121,6 +199,13 @@ async fn comfy_request(
     body: Option<Value>,
 ) -> Result<Value, String> {
     let url = endpoint(&server, &path, &method)?;
+    if method == "POST" && path.starts_with("/userdata/") {
+        let size = serde_json::to_vec(body.as_ref().unwrap_or(&Value::Null))
+            .map_or(usize::MAX, |bytes| bytes.len());
+        if size > MAX_USERDATA_BYTES {
+            return Err("This workflow is too large to save to the server.".into());
+        }
+    }
     let mut request = bridge.client.request(
         Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?,
         url,
@@ -463,6 +548,64 @@ mod tests {
         )
         .is_err());
         assert!(endpoint("http://localhost:8188", "/userdata/private.json", "GET").is_err());
+    }
+
+    #[test]
+    fn user_data_is_limited_to_the_studio_folders() {
+        let base = "http://localhost:8188";
+        // Listing
+        assert!(endpoint(base, "/userdata?dir=workflows&recurse=true", "GET").is_ok());
+        assert!(endpoint(
+            base,
+            "/userdata?dir=comfy-studio%2Frecipes&recurse=true",
+            "GET"
+        )
+        .is_ok());
+        assert!(endpoint(base, "/userdata?dir=models", "GET").is_err());
+        assert!(endpoint(base, "/userdata?dir=workflows%2F..%2F..", "GET").is_err());
+        assert!(endpoint(base, "/userdata", "GET").is_err());
+        // Reading and writing a recipe, with spaces and parentheses in the name
+        let recipe = "/userdata/comfy-studio%2Frecipes%2FMy%20recipe%20(2).json";
+        assert!(endpoint(base, recipe, "GET").is_ok());
+        assert!(endpoint(base, &format!("{recipe}?overwrite=false"), "POST").is_ok());
+        assert!(endpoint(
+            base,
+            "/userdata/workflows%2FSDXL.json?overwrite=true&full_info=true",
+            "POST"
+        )
+        .is_ok());
+        assert!(endpoint(
+            base,
+            "/userdata/comfy-studio%2Fbackups%2FSDXL-20261014.json",
+            "POST"
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn user_data_writes_reject_escapes_and_other_targets() {
+        let base = "http://localhost:8188";
+        for path in [
+            "/userdata/workflows%2F..%2Fsettings.json",
+            "/userdata/workflows%2F%2E%2E%2Fsettings.json",
+            "/userdata/workflows%2F.hidden.json",
+            "/userdata/workflows%2Fa%5Cb.json",
+            "/userdata/workflows%2Fa.txt",
+            "/userdata/workflows.json",
+            "/userdata/workflows%2F",
+            "/userdata/comfy.settings.json",
+            "/userdata/other%2Ffile.json",
+            "/userdata/workflows%2Fa&b.json",
+            "/userdata/workflows%2Fa+b.json",
+            "/userdata/workflows%2Fx.json%00",
+        ] {
+            assert!(endpoint(base, path, "POST").is_err(), "{path}");
+            assert!(endpoint(base, path, "GET").is_err(), "{path}");
+        }
+        assert!(endpoint(base, "/userdata/workflows%2Fa.json?overwrite=maybe", "POST").is_err());
+        assert!(endpoint(base, "/userdata/workflows%2Fa.json?dir=x", "POST").is_err());
+        assert!(endpoint(base, "/userdata/workflows%2Fa.json", "DELETE").is_err());
+        assert!(endpoint(base, "/userdata/workflows%2Fa.json/move/b.json", "POST").is_err());
     }
 
     #[test]

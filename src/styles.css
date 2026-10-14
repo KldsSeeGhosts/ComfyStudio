@@ -473,6 +473,19 @@ form .form-help { margin: 10px 0 14px; }
 .dialog-content { padding: 20px; max-height: calc(100dvh - 140px); overflow: auto; }
 .dialog-content > p { color: var(--ink-2); font-size: 13px; line-height: 20px; margin-bottom: 16px; }
 .dialog-content .actions { justify-content: flex-end; margin-top: 18px; }
+.save-options { display: grid; gap: 8px; margin: 0 0 16px; padding: 0; border: 0; min-width: 0; }
+.dialog-content .save-option { flex-direction: row; align-items: flex-start; gap: 12px; margin: 0; padding: 12px 14px; border: 1px solid var(--rule); border-radius: 10px; background: var(--vellum); color: var(--ink); font-size: 13px; cursor: pointer; }
+.save-option:hover { border-color: var(--rule-hover); }
+.save-option.selected { border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink); }
+.save-option input { margin-top: 2px; }
+.save-option span { display: grid; gap: 2px; min-width: 0; }
+.save-option strong { overflow-wrap: anywhere; }
+.save-option small { line-height: 17px; }
+.dialog-content .inline-notice { margin: 0 0 14px; }
+.dialog-content .form-help { margin: 0 0 14px; }
+.dialog-content .field-error { margin: 0 0 14px; font-size: 12px; }
+.icon-button.dirty { position: relative; }
+.icon-button.dirty::after { content: ''; position: absolute; top: 5px; right: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--spark); box-shadow: 0 0 0 2px var(--parchment); }
 .palette-search { display: flex; align-items: center; gap: 10px; padding: 12px 20px; border-bottom: 1px solid var(--rule); color: var(--ink-3); }
 .palette-search input { border: 0; background: transparent; padding: 0; font-size: 16px; box-shadow: none; }
 .palette-search input:focus-visible { outline: none; }
