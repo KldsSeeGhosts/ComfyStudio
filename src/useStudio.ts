@@ -274,11 +274,16 @@ export function useStudio() {
 
   // The last image stays on screen through the next run, so the finished result replaces it directly.
   // A layout effect swaps it in before paint, with no empty frame in between.
+  // The finished run is remembered until its result arrives: with Auto, the next run often starts before the
+  // history refresh lands, and the result must still be shown then.
   const shownRun = useRef<string | null>(null);
+  const awaitingRun = useRef<string | null>(null);
   useLayoutEffect(() => {
-    if (progress.state !== 'done' || !progress.promptId || shownRun.current === progress.promptId) return;
-    const completed = results.find(result => result.promptId === progress.promptId);
-    if (completed) { shownRun.current = progress.promptId; setSelected(completed); }
+    if (progress.state === 'done' && progress.promptId && shownRun.current !== progress.promptId) awaitingRun.current = progress.promptId;
+    const id = awaitingRun.current;
+    if (!id) return;
+    const completed = results.find(result => result.promptId === id);
+    if (completed) { shownRun.current = id; awaitingRun.current = null; setSelected(completed); }
   }, [history, progress.state, progress.promptId]);
   // Older settings stored "off" as the preview method itself.
   const livePreview = settings.livePreview !== false && settings.previewMethod !== 'none';
@@ -475,6 +480,16 @@ export function useStudio() {
       } catch { /* Non-validation transport errors have no node mapping. */ }
     } finally { setSubmitting(false); }
   };
+  /** Stops the running job and removes the runs this session still has waiting. Auto turns off. */
+  const stopRuns = async () => {
+    setAuto(false);
+    // The queue is read fresh, since the cached copy can lag behind runs that were just submitted.
+    const current = settings.demo ? demoQueue() : await request<Queue>(server, '/queue').catch(() => queue);
+    const waiting = current.queue_pending.map(item => item[1]).filter(id => sessionIds.includes(id));
+    const running = current.queue_running[0]?.[1] ?? progress.promptId;
+    for (const id of waiting) await cancelRun(id, false);
+    if (running) await cancelRun(running, true);
+  };
   const cancelRun = async (id: string, running: boolean) => {
     try {
       if (settings.demo) {
@@ -581,7 +596,7 @@ export function useStudio() {
     selected, setSelected, favorites, toggleFavorite, hidden, setHidden,
     error, setError, clearError, notice, notify, count, setCount, auto, setAuto, finishing, livePreview, setLivePreview, seedMode, setSeedMode,
     submitting, importing, problems, nodeErrors, portOpen, lastRecipe, sessionIds, lostRuns, recallLostRun, dismissLostRun,
-    changeInput, togglePin, importFile, importRaw, loadServerWorkflows, generate, cancelRun,
+    changeInput, togglePin, importFile, importRaw, loadServerWorkflows, generate, cancelRun, stopRuns,
     reuse, saveRecipe, saveToServer, unsaved: hasUnsavedEdits(active), download, uploadReference, referenceFromResult, testConnection, saveProfile,
     removeWorkflow, hideResult, deleteResult, canDelete, helper, refresh: () => refreshRef.current(true),
     tags: tagState, reloadTags: () => setTagRetry(value => value + 1),

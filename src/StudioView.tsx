@@ -48,8 +48,23 @@ export function QueuePanel({ studio }: { studio: Studio }) {
 }
 
 const isModel = (control: Control) => control.group === 'Sampling' && /(ckpt|unet|clip|vae|lora|model)_name/.test(control.key);
-const runLabel = (studio: Studio) => studio.submitting ? 'Queuing…' : studio.progress.state === 'running'
-  ? studio.settings.demo ? 'Queue demo' : 'Queue next' : studio.settings.demo ? 'Simulate run' : 'Generate';
+const runLabel = (studio: Studio) => studio.submitting ? 'Queuing…' : studio.settings.demo ? 'Simulate run' : 'Generate';
+
+/** Generate, which becomes Stop while a run is going. Stop also clears this session's waiting runs and turns Auto off. */
+function RunButton({ studio, className = '', size = 16, detail = false }: { studio: Studio; className?: string; size?: number; detail?: boolean }) {
+  const { progress } = studio;
+  if (progress.state === 'running') {
+    const percent = progress.max ? Math.min(100, Math.round(progress.value / progress.max * 100)) : 0;
+    const waiting = studio.queue.queue_pending.filter(item => studio.sessionIds.includes(item[1])).length;
+    return <Button className={`generate is-running ${className}`} style={{ '--run': `${percent}%` } as CSSProperties}
+      title={waiting ? `Stop this run and clear ${waiting} waiting` : 'Stop this run'} onClick={() => void studio.stopRuns()}>
+      <Square size={size - 4} fill="currentColor" />{detail ? <span className="generate-lines"><strong>Stop</strong>
+        <small>{waiting ? `Also clears ${waiting} waiting` : `Step ${progress.value} of ${progress.max || '…'}`}</small></span> : 'Stop'}</Button>;
+  }
+  return <Button className={`generate ${className}`} disabled={cannotGenerate(studio)} title={`Generate (${shortcut('⌘ ↵')})`}
+    onClick={() => void studio.generate()}><SparkMark size={size} />{detail ? <span className="generate-lines"><strong>{runLabel(studio)}</strong>
+      {studio.auto && <small>Auto repeats this</small>}</span> : runLabel(studio)}</Button>;
+}
 const OUTPUT_MODES: { mode: OutputMode; label: string; title: string }[] = [
   { mode: 'workflow', label: 'Workflow', title: 'Use each workflow’s own Save Image and Preview Image nodes' },
   { mode: 'save', label: 'Save', title: 'Keep every image in ComfyUI’s output folder' },
@@ -94,8 +109,6 @@ function Recipe({ studio, onClose }: { studio: Studio; onClose: () => void }) {
   const [showChanges, setShowChanges] = useState(false);
   const outputMode = studio.settings.outputMode ?? 'workflow';
   const outputNote = OUTPUT_NOTES[outputKind(applyOutputMode(studio.active?.prompt ?? {}, outputMode, studio.active?.name))];
-  const running = studio.progress.state === 'running';
-  const percent = studio.progress.max ? Math.min(100, Math.round(studio.progress.value / studio.progress.max * 100)) : 0;
   const aspect = (ratio: number) => {
     if (!width || !height) return;
     const area = Number(width.value) * Number(height.value);
@@ -159,10 +172,7 @@ function Recipe({ studio, onClose }: { studio: Studio; onClose: () => void }) {
         {studio.problems.length} thing{studio.problems.length === 1 ? '' : 's'} to review before running</button>}
     </div>
     <footer className="generate-dock"><div className="generate-row">
-      <Button className={`generate ${running ? 'is-running' : ''}`} disabled={cannotGenerate(studio)} title={`Generate (${shortcut('⌘ ↵')})`}
-        style={{ '--run': `${percent}%` } as CSSProperties} onClick={() => void studio.generate()}>
-        <SparkMark size={18} /><span className="generate-lines"><strong>{runLabel(studio)}</strong>
-          {studio.auto ? <small>Auto repeats this</small> : running && <small>Adds behind the running job</small>}</span></Button>
+      <RunButton studio={studio} size={18} detail />
       <RunCount studio={studio} label="Number of runs" /><AutoToggle studio={studio} />
     </div>
       {!studio.settings.demo && <div className="seed-modes output-modes" role="group" aria-label="Image outputs">
@@ -315,8 +325,7 @@ export function StudioView({ studio, onDetail, onDelete, recipeOpen, shelfOpen, 
             onClick={() => studio.selected && onDelete(studio.selected)}><Trash2 size={15} /></IconButton>}
         </div>}
         {recipeHidden && <div className="stage-run">
-          <Button className="generate" disabled={cannotGenerate(studio)} title={`Generate (${shortcut('⌘ ↵')})`} onClick={() => void studio.generate()}>
-            <SparkMark size={14} />{runLabel(studio)}</Button>
+          <RunButton studio={studio} size={14} />
           <AutoToggle studio={studio} /></div>}
         <LiveToggle studio={studio} />
         <IconButton className="theater-button" title={shortcut('Full screen image (⌘⇧F)')} onClick={() => onTheater(true)}><Maximize2 size={15} /></IconButton>
@@ -332,8 +341,7 @@ export function StudioView({ studio, onDetail, onDelete, recipeOpen, shelfOpen, 
         {theater && <div className="theater-hud" role="toolbar" aria-label="Full screen controls">
           <span className="theater-status">{running ? <><SparkMark size={13} className="develop-spark" />Step {studio.progress.value} of {studio.progress.max || '…'}</>
             : studio.selected ? <><strong>{studio.selected.workflow}</strong>{metadata && <span>{metadata}</span>}</> : 'Waiting for a result'}</span>
-          <Button className="generate theater-generate" disabled={cannotGenerate(studio)} onClick={() => void studio.generate()}>
-            <SparkMark size={15} />{runLabel(studio)}</Button>
+          <RunButton studio={studio} className="theater-generate" size={15} />
           <AutoToggle studio={studio} /><LiveToggle studio={studio} />
           <IconButton className="theater-exit" title="Leave full screen (Esc)" onClick={() => onTheater(false)}><Minimize2 size={16} /></IconButton>
         </div>}
@@ -379,7 +387,7 @@ export function StudioView({ studio, onDetail, onDelete, recipeOpen, shelfOpen, 
       </div>
       <StatusBar studio={studio} />
       <div className="mobile-generate-bar"><Button onClick={onRecipe}><SlidersHorizontal size={16} /> Edit</Button>
-        <Button className="generate" disabled={cannotGenerate(studio)} onClick={() => void studio.generate()}><SparkMark size={16} />{runLabel(studio)}</Button>
+        <RunButton studio={studio} />
         <RunCount studio={studio} label="Mobile run count" /><AutoToggle studio={studio} />
       </div>
     </section>

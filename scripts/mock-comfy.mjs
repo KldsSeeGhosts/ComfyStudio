@@ -6,6 +6,8 @@ import { resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 const port = Number(process.env.COMFY_STUDIO_TEST_PORT ?? 18188);
+// Delays history replies (ms), like a slow link where the next run starts before the last result is fetched.
+const historyDelay = Number(process.env.COMFY_STUDIO_TEST_HISTORY_DELAY ?? 0);
 const workflowDirectory = fileURLToPath(new URL('../../ComfyUI/user/default/workflows/', import.meta.url));
 const sockets = new Map();
 const history = {};
@@ -128,6 +130,7 @@ const server = createServer(async (req, res) => {
     if (url.pathname === '/models') return json(['checkpoints', 'diffusion_models', 'loras', 'vae']);
     if (url.pathname.startsWith('/models/')) return json(url.pathname.endsWith('/checkpoints') ? ['test-model.safetensors'] : []);
     if (url.pathname === '/queue' && req.method === 'GET') return json({ queue_running: active ? [active] : [], queue_pending: pending });
+    if (url.pathname.startsWith('/history') && historyDelay) await new Promise(done => setTimeout(done, historyDelay));
     if (url.pathname === '/history') return json(history);
     if (url.pathname.startsWith('/history/')) {
       const id = url.pathname.slice(9); return json(history[id] ? { [id]: history[id] } : {});
