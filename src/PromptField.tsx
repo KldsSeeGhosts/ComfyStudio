@@ -82,6 +82,22 @@ export function PromptField({ id, value, onChange, tags, style, className, place
     }
   };
 
+  // The field grows with the prompt up to its CSS max-height, then scrolls, so the whole prompt is readable at once.
+  useLayoutEffect(() => {
+    const element = field.current;
+    if (!element) return;
+    const fit = () => {
+      if (!element.clientWidth) return;
+      element.style.height = 'auto';
+      element.style.height = `${element.scrollHeight + element.offsetHeight - element.clientHeight}px`;
+    };
+    fit();
+    // Width changes rewrap the text, including when a hidden panel is shown again.
+    let width = element.clientWidth;
+    const observer = new ResizeObserver(() => { if (element.clientWidth !== width) { width = element.clientWidth; fit(); } });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [value]);
   // The caret can only be placed after React has written the new text into the textarea.
   useLayoutEffect(() => {
     if (pendingCaret.current === null || !field.current) return;

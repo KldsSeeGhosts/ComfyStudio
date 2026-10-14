@@ -47,6 +47,16 @@ export function Dialog({ title, children, onClose, wide = false }: {
 export function EmptyState({ icon, title, children, action }: { icon: ReactNode; title: string; children: ReactNode; action?: ReactNode }) {
   return <div className="empty-state"><div className="empty-icon">{icon}</div><h2>{title}</h2><p>{children}</p>{action && <div className="actions">{action}</div>}</div>;
 }
+export function useMediaQuery(query: string) {
+  const [matches, setMatches] = useState(() => matchMedia(query).matches);
+  useEffect(() => {
+    const list = matchMedia(query);
+    const sync = () => setMatches(list.matches);
+    sync(); list.addEventListener('change', sync);
+    return () => list.removeEventListener('change', sync);
+  }, [query]);
+  return matches;
+}
 export function useAsset(result: Result | null, cacheMb: number) {
   const [url, setUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -64,8 +74,12 @@ export function useAsset(result: Result | null, cacheMb: number) {
   }, [result?.id, cacheMb]);
   return { url, error };
 }
-export function Media({ result, cacheMb, thumbnail = false }: { result: Result; cacheMb: number; thumbnail?: boolean }) {
+export function Media({ result, cacheMb, thumbnail = false, placeholder }: {
+  result: Result; cacheMb: number; thumbnail?: boolean; placeholder?: string;
+}) {
   const { url, error } = useAsset(result, cacheMb);
+  // A fresh result shows its last preview frame while the original downloads, instead of a spinner.
+  if (!url && !error && placeholder) return <img src={placeholder} alt={result.title} draggable={false} />;
   if (error) return <div className="media-placeholder" title={error}><AlertCircle size={24} /><span>Not cached</span></div>;
   if (!url) return <div className="media-placeholder"><LoaderCircle className="spin" size={22} /><span>Loading original</span></div>;
   if (result.media === 'video') return <video src={url} controls={!thumbnail} muted loop playsInline preload="metadata" aria-label={result.title} />;

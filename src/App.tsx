@@ -1,14 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownToLine, Bookmark, Check, ChevronDown, ChevronRight, ImageIcon, Layers3, LayoutGrid, ListOrdered,
-  Monitor, Search, Server, Settings, SlidersHorizontal, Trash2, Workflow as WorkflowIcon, X,
+  Monitor, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Search, Server, Settings, SlidersHorizontal, Trash2,
+  Workflow as WorkflowIcon, X,
 } from 'lucide-react';
-import { BrandMark, Button, bytesLabel, Dialog, IconButton, shortcut } from './components';
+import { BrandMark, Button, bytesLabel, Dialog, IconButton, shortcut, useMediaQuery } from './components';
 import { StudioView } from './StudioView';
 import { GalleryView, GraphView, ResultDetail, WorkflowsView } from './LibraryViews';
 import { ServerView, SettingsView } from './ServerViews';
-import { useStudio, type Studio } from './useStudio';
-import { useWindowChrome } from './chrome';
+import { usePersisted, useStudio, type Studio } from './useStudio';
+import { setFullscreen, useWindowChrome } from './chrome';
 import { controlsFor, errorMessage, patchEditorGraph, stableStringify } from './workflows';
 import { baseName, FileExistsError, readServerFile, RECIPE_DIR, WORKFLOW_DIR } from './serverFiles';
 import { exportJson } from './client';
@@ -25,11 +26,13 @@ const NAVIGATION: { id: Page; label: string; icon: typeof ImageIcon; key: string
 const editable = (target: EventTarget | null) =>
   target instanceof HTMLElement && (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable);
 
-function Palette({ studio, onClose, onSave, onShortcuts, onRevealControl, initial = '' }: { studio: Studio; onClose: () => void; onSave: () => void; onShortcuts: () => void; onRevealControl: () => void; initial?: string }) {
+function Palette({ studio, onClose, onSave, onShortcuts, onRevealControl, onTheater, initial = '' }: { studio: Studio; onClose: () => void; onSave: () => void; onShortcuts: () => void; onRevealControl: () => void; onTheater: () => void; initial?: string }) {
   const [search, setSearch] = useState(initial);
   const [index, setIndex] = useState(0);
   const commands = [
     { label: studio.settings.demo ? 'Simulate a run' : 'Generate a run', group: 'Actions', key: '⌘ ↵', run: () => void studio.generate(), disabled: studio.connection !== 'connected' },
+    { label: studio.auto ? 'Turn off Auto' : 'Turn on Auto', group: 'Actions', key: '', run: () => studio.setAuto(!studio.auto), disabled: !studio.auto && studio.connection !== 'connected' },
+    { label: 'Full screen image', group: 'Actions', key: '⌘ ⇧ F', run: onTheater },
     { label: 'Retry connection', group: 'Actions', key: '', run: () => void studio.testConnection() },
     { label: 'Save workflow or recipe', group: 'Actions', key: '⌘ S', run: onSave },
     { label: 'Keyboard shortcuts', group: 'Actions', key: '?', run: onShortcuts },
@@ -173,6 +176,38 @@ export default function App() {
   const [deleting, setDeleting] = useState<Result | null>(null);
   const [recipeOpen, setRecipeOpen] = useState(false);
   const [shelfOpen, setShelfOpen] = useState(false);
+  // Wide windows dock both panels and remember which are hidden. Narrower ones show them as drawers instead.
+  const [panels, setPanels] = usePersisted('panels', { recipe: true, shelf: true });
+  const recipeDrawer = useMediaQuery('(max-width: 899px)');
+  const shelfDrawer = useMediaQuery('(max-width: 1199px)');
+  const recipeVisible = recipeDrawer ? recipeOpen : panels.recipe;
+  const shelfVisible = shelfDrawer ? shelfOpen : panels.shelf;
+  const toggleRecipe = () => {
+    if (recipeDrawer) { setRecipeOpen(value => !value); setShelfOpen(false); }
+    else setPanels(current => ({ ...current, recipe: !current.recipe }));
+  };
+  const toggleShelf = () => {
+    if (shelfDrawer) { setShelfOpen(value => !value); setRecipeOpen(false); }
+    else setPanels(current => ({ ...current, shelf: !current.shelf }));
+  };
+  const revealRecipe = () => {
+    if (recipeDrawer) { setRecipeOpen(true); setShelfOpen(false); }
+    else setPanels(current => ({ ...current, recipe: true }));
+  };
+  // Full screen shows only the image, and follows each new result as it finishes.
+  const [theater, setTheater] = useState(false);
+  const enteredFullscreen = useRef(false);
+  const toggleTheater = (on = !theater) => {
+    setTheater(on);
+    if (on) { studio.setPage('studio'); void setFullscreen(true).then(changed => { enteredFullscreen.current = changed; }); }
+    else if (enteredFullscreen.current) { enteredFullscreen.current = false; void setFullscreen(false); }
+  };
+  useEffect(() => {
+    // Leaving browser full screen with its own Escape also leaves the full screen view.
+    const sync = () => { if (!document.fullscreenElement && enteredFullscreen.current) { enteredFullscreen.current = false; setTheater(false); } };
+    document.addEventListener('fullscreenchange', sync);
+    return () => document.removeEventListener('fullscreenchange', sync);
+  }, []);
   const previousDemo = useRef(false);
   const realWorkflow = useRef(studio.activeId === 'demo-light-studies' ? 'starter-sdxl' : studio.activeId);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -202,16 +237,18 @@ export default function App() {
       if (modifier && event.key.toLowerCase() === 'k') { event.preventDefault(); setModal('palette'); return; }
       if (modifier && event.key.toLowerCase() === 'o') { event.preventDefault(); setModal('workflow'); return; }
       if (modal || graph || detail || deleting) return;
+      if (modifier && event.shiftKey && event.key.toLowerCase() === 'f') { event.preventDefault(); toggleTheater(); return; }
+      if (event.key === 'Escape' && theater) { event.preventDefault(); toggleTheater(false); return; }
       if (event.key === 'Escape' && (recipeOpen || shelfOpen)) {
         event.preventDefault(); setRecipeOpen(false); setShelfOpen(false); return;
       }
       if (modifier && event.key === 'Enter') { event.preventDefault(); void studio.generate(event.shiftKey ? 4 : undefined); return; }
       if (modifier && event.key.toLowerCase() === 's') { event.preventDefault(); setModal('save'); return; }
       if (modifier && event.key.toLowerCase() === 'e') {
-        event.preventDefault(); studio.setPage('studio'); setRecipeOpen(value => !value); setShelfOpen(false); return;
+        event.preventDefault(); studio.setPage('studio'); toggleRecipe(); return;
       }
       if (modifier && event.key.toLowerCase() === 'j') {
-        event.preventDefault(); studio.setPage('studio'); setShelfOpen(value => !value); setRecipeOpen(false); return;
+        event.preventDefault(); studio.setPage('studio'); toggleShelf(); return;
       }
       const nav = NAVIGATION.find(page => page.key === event.key);
       if (modifier && nav) { event.preventDefault(); studio.setPage(nav.id); return; }
@@ -231,7 +268,7 @@ export default function App() {
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [studio, modal, graph, detail, deleting, recipeOpen, shelfOpen]);
+  }, [studio, modal, graph, detail, deleting, recipeOpen, shelfOpen, theater, recipeDrawer, shelfDrawer]);
 
   return <div className={`app ${studio.settings.demo ? 'demo-workspace' : ''}`}>
     <nav className="rail" aria-label="Main navigation">
@@ -253,7 +290,8 @@ export default function App() {
         <span className="demo-long">Return to your server</span><span className="demo-short">Exit demo</span><X size={12} /></button></div>}
     <header className="toolbar" data-tauri-drag-region>
       {studio.page === 'studio' ? <>
-        <IconButton className="inspector-toggle" title="Toggle generation controls" aria-expanded={recipeOpen} onClick={() => { setRecipeOpen(value => !value); setShelfOpen(false); }}><SlidersHorizontal size={17} /></IconButton>
+        <IconButton className="inspector-toggle" title={shortcut(`${recipeVisible ? 'Hide' : 'Show'} generation controls (⌘E)`)} aria-expanded={recipeVisible}
+          onClick={toggleRecipe}>{recipeVisible ? <PanelLeftClose size={17} /> : <PanelLeftOpen size={17} />}</IconButton>
         <button className="workflow-switch" type="button" onClick={() => setModal('workflow')} title={shortcut('Switch workflow (⌘O)')}>
           <span className="workflow-mark"><WorkflowIcon size={16} /></span>
           <span><strong>{studio.active?.name ?? 'Choose a workflow'}</strong><small>{Object.keys(studio.active?.prompt ?? {}).length} nodes, {controlCount} controls{studio.unsaved ? ', edited' : ''}</small></span>
@@ -265,20 +303,23 @@ export default function App() {
       </> : <h1 className="page-title" data-tauri-drag-region>{NAVIGATION.find(page => page.id === studio.page)?.label}</h1>}
       <div className="toolbar-right">
         <button type="button" className="command-trigger" aria-label="Search or run a command" onClick={() => setModal('palette')}><Search size={14} /><span>Search commands or workflows</span><kbd>{shortcut('⌘ K')}</kbd></button>
-        <button type="button" className={`queue-chip ${activeRuns ? 'live' : ''}`} title="Open queue and gallery"
+        <button type="button" className={`queue-chip ${activeRuns ? 'live' : ''} ${studio.page === 'studio' && !shelfVisible ? 'shown' : ''}`} title="Open queue and gallery"
           aria-label={`Open queue and gallery, ${activeRuns} run${activeRuns === 1 ? '' : 's'}`} onClick={() => {
-          studio.setPage('studio'); setShelfOpen(value => !value); setRecipeOpen(false);
+          if (studio.page !== 'studio') { studio.setPage('studio'); if (shelfVisible) return; }
+          toggleShelf();
         }}><ListOrdered size={15} /><span>Queue</span><strong>{activeRuns}</strong></button>
         <button type="button" className={`host-pill ${studio.connection}`} onClick={() => studio.setPage('server')} aria-label={`${studio.settings.demo ? 'Demo workspace' : studio.profile.name}, ${studio.connection === 'connected' ? studio.settings.demo ? 'simulated' : 'connected' : studio.connection}. Open server.`}>
           <i className={`status-dot ${studio.connection}`} /><strong>{studio.settings.demo ? 'Demo workspace' : studio.profile.name}</strong>
           {gpu && studio.connection === 'connected' && !studio.settings.demo && <span className="host-gpu"><i className="mini-memory"><i style={{ width: `${gpu.vram_total ? used / gpu.vram_total * 100 : 0}%` }} /></i>{bytesLabel(used)} / {bytesLabel(gpu.vram_total)}</span>}
         </button>
+        {studio.page === 'studio' && <IconButton className="shelf-toggle" title={shortcut(`${shelfVisible ? 'Hide' : 'Show'} gallery and queue (⌘J)`)}
+          aria-expanded={shelfVisible} onClick={toggleShelf}>{shelfVisible ? <PanelRightClose size={17} /> : <PanelRightOpen size={17} />}</IconButton>}
       </div>
     </header>
     <div className="main-content">
       {studio.page === 'studio' && <StudioView studio={studio} onDetail={setDetail} onDelete={setDeleting} recipeOpen={recipeOpen} shelfOpen={shelfOpen}
-        onRecipe={() => { setRecipeOpen(value => !value); setShelfOpen(false); }}
-        onShelf={() => { setShelfOpen(value => !value); setRecipeOpen(false); }} />}
+        recipeHidden={!recipeDrawer && !panels.recipe} shelfHidden={!shelfDrawer && !panels.shelf}
+        theater={theater} onTheater={toggleTheater} onRecipe={toggleRecipe} onShelf={toggleShelf} />}
       {studio.page === 'workflows' && <WorkflowsView studio={studio} onGraph={setGraph} />}
       {studio.page === 'gallery' && <GalleryView studio={studio} onDetail={setDetail} />}
       {studio.page === 'server' && <ServerView studio={studio} />}
@@ -289,13 +330,14 @@ export default function App() {
       const file = event.target.files?.[0]; if (file) void studio.importFile(file); event.target.value = '';
     }} />
     {modal === 'palette' || modal === 'workflow' ? <Palette studio={studio} initial={modal === 'workflow' ? 'Workflows' : ''}
-      onClose={() => setModal(null)} onSave={() => setModal('save')} onShortcuts={() => setModal('shortcuts')} onRevealControl={() => { setRecipeOpen(true); setShelfOpen(false); }} /> : null}
+      onClose={() => setModal(null)} onSave={() => setModal('save')} onShortcuts={() => setModal('shortcuts')} onRevealControl={revealRecipe} onTheater={() => toggleTheater(true)} /> : null}
     {modal === 'save' && <SaveDialog studio={studio} onClose={() => setModal(null)} />}
     {modal === 'shortcuts' && <Dialog title="Keyboard shortcuts" onClose={() => setModal(null)}><div className="dialog-content">
       <p>Use Ctrl on Linux or Windows, and ⌘ on macOS. Escape first leaves a text field; a second press stops a running job.</p>
       <div className="shortcut-grid">{[
         ['Generate', '⌘ Enter'], ['Generate four runs', '⌘ Shift Enter'], ['Commands', '⌘ K'], ['Switch workflow', '⌘ O'],
         ['Save workflow or recipe', '⌘ S'], ['Studio / Workflows / Gallery / Server', '⌘ 1–4'], ['Generation controls', '⌘ E'], ['Gallery and queue', '⌘ J'],
+        ['Full screen image', '⌘ Shift F'],
         ['Favorite result', 'F'], ['Recall recipe', 'R'], ['Previous / next result', '← / →'],
       ].map(([label, key]) => <div key={label}><span>{label}</span><kbd>{shortcut(key)}</kbd></div>)}</div>
       <div className="actions"><Button onClick={() => { setModal(null); fileRef.current?.click(); }}><ArrowDownToLine size={14} /> Import a workflow</Button>

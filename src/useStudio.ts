@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
   DEFAULT_SETTINGS, EMPTY_PROGRESS, EMPTY_QUEUE,
@@ -58,6 +58,7 @@ export function useStudio() {
   const [notice, setNotice] = useState<string | null>(null);
   const [seedMode, setSeedMode] = usePersisted<'random' | 'fixed' | 'increment'>('seed-mode', 'random');
   const [count, setCount] = useState(1);
+  const [auto, setAuto] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [importing, setImporting] = useState(false);
   const [nodeErrors, setNodeErrors] = useState<Record<string, string>>({});
@@ -233,7 +234,6 @@ export function useStudio() {
           setConnection('connected'); void refreshRef.current();
         } else setConnection('offline');
       } else if (type === 'execution_start') {
-        setSelected(null);
         setProgress({ ...EMPTY_PROGRESS, state: 'running', promptId: String(data.prompt_id), started: Date.now() });
         const id = String(data.prompt_id);
         setQueue(current => {
@@ -272,12 +272,29 @@ export function useStudio() {
     return () => { disposed = true; subscriptionAbort.abort(); stop?.(); clearInterval(interval); window.removeEventListener('focus', onFocus); };
   }, [server, settings.demo, retry]);
 
+  // The last image stays on screen through the next run, so the finished result replaces it directly.
+  // A layout effect swaps it in before paint, with no empty frame in between.
+  const shownRun = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (progress.state !== 'done' || !progress.promptId || shownRun.current === progress.promptId) return;
+    const completed = results.find(result => result.promptId === progress.promptId);
+    if (completed) { shownRun.current = progress.promptId; setSelected(completed); }
+  }, [history, progress.state, progress.promptId]);
+  const finishing = progress.state === 'done' && Boolean(progress.promptId) && shownRun.current !== progress.promptId
+    && !history[progress.promptId ?? ''];
+
+  // Auto queues the recipe again each time the queue empties, like ComfyUI's instant run mode.
+  const autoRun = useRef<string | null>(null);
   useEffect(() => {
-    if (progress.state === 'done' && !selected) {
-      const completed = results.find(result => result.promptId === progress.promptId);
-      if (completed) setSelected(completed);
-    }
-  }, [history, progress.state, progress.promptId, selected]);
+    if (!auto) { autoRun.current = null; return; }
+    if (['error', 'interrupted', 'lost'].includes(progress.state) || problems.length) { setAuto(false); return; }
+    if (submitting || connection !== 'connected' || progress.state === 'running' || queue.queue_pending.length) return;
+    if (progress.state !== 'done' && queue.queue_running.length) return;
+    const key = progress.promptId ?? 'start';
+    if (autoRun.current === key) return;
+    autoRun.current = key;
+    void generate(undefined, true);
+  });
 
   useEffect(() => {
     if (!settings.demo) return;
@@ -288,7 +305,7 @@ export function useStudio() {
         item = startDemoRun();
         if (!item) return;
         step = 0;
-        setSelected(null); setQueue(demoQueue());
+        setQueue(demoQueue());
         setProgress({ ...EMPTY_PROGRESS, state: 'running', promptId: item[1], nodeId: '5', started: Date.now(), max: 28 });
         return;
       }
@@ -302,7 +319,6 @@ export function useStudio() {
         finishDemoRun(item);
         setHistory(demoHistory()); setQueue(demoQueue());
         setProgress(current => ({ ...current, state: 'done', duration: 5.6, nodeId: null }));
-        clearInterval(timer);
         item = undefined;
       }
     }, 200);
@@ -412,7 +428,7 @@ export function useStudio() {
       notify(`Recipe ${effective.name} updated on ${profile.name}.`);
     }
   };
-  const generate = async (overrideCount?: number) => {
+  const generate = async (overrideCount?: number, quiet = false) => {
     if (!effective || submitting || connection !== 'connected') return;
     if (problems.length) { setPage('workflows'); setError(problems.join('\n')); return; }
     setSubmitting(true); setError(null); setNodeErrors({});
@@ -443,8 +459,9 @@ export function useStudio() {
       }
       if (settings.demo) setQueue(demoQueue());
       else void refreshRef.current();
-      notify(`${submitted} ${settings.demo ? 'simulated run' : 'run'}${submitted === 1 ? '' : 's'} added to the queue.`);
+      if (!quiet) notify(`${submitted} ${settings.demo ? 'simulated run' : 'run'}${submitted === 1 ? '' : 's'} added to the queue.`);
     } catch (cause) {
+      setAuto(false);
       const message = errorMessage(cause);
       setError(`${submitted ? `${submitted} of ${amount} runs were queued.\n` : ''}${message}`);
       try {
@@ -557,7 +574,7 @@ export function useStudio() {
     settings, setSettings, workflows, active: effective, setWorkflows, activeId, setActiveId, selectWorkflow,
     page, setPage, profile, server, connection, stats, definitions, history, queue, progress, results,
     selected, setSelected, favorites, toggleFavorite, hidden, setHidden,
-    error, setError, clearError, notice, notify, count, setCount, seedMode, setSeedMode,
+    error, setError, clearError, notice, notify, count, setCount, auto, setAuto, finishing, seedMode, setSeedMode,
     submitting, importing, problems, nodeErrors, portOpen, lastRecipe, sessionIds, lostRuns, recallLostRun, dismissLostRun,
     changeInput, togglePin, importFile, importRaw, loadServerWorkflows, generate, cancelRun,
     reuse, saveRecipe, saveToServer, unsaved: hasUnsavedEdits(active), download, uploadReference, referenceFromResult, testConnection, saveProfile,

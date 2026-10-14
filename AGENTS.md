@@ -26,7 +26,7 @@ Run from the repo root on the Mac Studio. Put Rust on the PATH first: `export PA
 - `src/App.tsx`: shell, command palette, Save dialog, shortcuts. `src/StudioView.tsx`: controls panel, image viewer, live preview.
 - `src/tags.ts`: Danbooru tag CSV parsing, search ranking, caret token and insertion (pure, tested). `src/PromptField.tsx`: the prompt textarea and its suggestion popover.
 - `server/comfy-studio-files/`: the optional helper node for the ComfyUI server. It adds `GET /comfy-studio/status` and `POST /comfy-studio/delete`, the only way the app can delete files. `scripts/mock-comfy.mjs` emulates it (`COMFY_STUDIO_TEST_HELPER=0` simulates a server without it).
-- `src/chrome.ts`: macOS window chrome. The window uses the overlay title bar (`titleBarStyle: Overlay` in `tauri.conf.json`), so the traffic lights float over the UI. The rail (84px here) reserves a top row for them and collapses it in full screen. The toolbar, rail row and page titles carry `data-tauri-drag-region`, which needs the `core:window:allow-start-dragging` capability. Light position is `x: 12, y: 26`: on macOS 26 the buttons are 16pt and their top edge lands at `y - 10`, so that centers them on the 48px toolbar.
+- `src/chrome.ts`: macOS window chrome. The window uses the overlay title bar (`titleBarStyle: Overlay` in `tauri.conf.json`), so the traffic lights float over the UI. The rail (84px here) reserves a top row for them and collapses it in full screen. The toolbar, rail row and page titles carry `data-tauri-drag-region`, which needs the `core:window:allow-start-dragging` capability. Full screen image view (⌘⇧F) also puts the window into native full screen through `core:window:allow-set-fullscreen`, and leaves it only if it entered it. Light position is `x: 12, y: 26`: on macOS 26 the buttons are 16pt and their top edge lands at `y - 10`, so that centers them on the 48px toolbar.
 - `src/LibraryViews.tsx`, `src/ServerViews.tsx`: workflows, gallery, graph, server and settings pages.
 - `src/styles.css`: all styling, driven by CSS variables. `design/` holds the original brief and mockups.
 
@@ -53,6 +53,6 @@ Run from the repo root on the Mac Studio. Put Rust on the PATH first: `export PA
 
 ## State and ideas
 
-Done: image output mode (follow workflow, always save, preview only), Temp badge and Storage row on results, delete generated images through the server helper, Spark icon, parchment frame with inset viewer, system dark theme, live preview styling, per-run preview method, Save to server (update, new workflow, recipe), unsaved-edit tracking, recipe loading, Danbooru tag suggestions.
+Done: image output mode (follow workflow, always save, preview only), Temp badge and Storage row on results, delete generated images through the server helper, Spark icon, parchment frame with inset viewer, system dark theme, live preview styling, per-run preview method, Save to server (update, new workflow, recipe), unsaved-edit tracking, recipe loading, Danbooru tag suggestions, Auto (requeue when the queue empties), collapsible side panels (persisted), full screen image view that follows new results.
 
 Possible next: TAESD decoders on the server for sharper previews, rename and delete for server recipes, a Settings override for light or dark, a graph editor (large; the graph is read-only today), mobile packaging.
