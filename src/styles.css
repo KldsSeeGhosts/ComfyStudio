@@ -110,6 +110,11 @@ input[type='range']:focus-visible { outline: 2px solid var(--ink); outline-offse
 .rail > button[aria-current='page'] > svg { color: var(--clay-text); }
 .rail > button[aria-current='page']::before { content: ''; position: absolute; left: -8px; top: 12px; bottom: 12px; width: 3px; border-radius: 0 2px 2px 0; background: var(--spark); }
 .rail > .nav-settings { margin-top: auto; }
+/* macOS draws no title bar, so the rail's top row holds the traffic lights and the toolbar drags the window. */
+.titlebar { display: none; }
+:root[data-chrome='overlay'] { --rail-w: 84px; }
+:root[data-chrome='overlay'] .titlebar { display: block; flex: none; height: var(--toolbar-h); margin: 0 -8px; }
+:root[data-chrome='overlay'][data-fullscreen='true'] .titlebar { display: none; }
 .nav-badge { position: absolute; right: 4px; top: 3px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; font-size: 10px; line-height: 16px; color: #fff; background: var(--clay); }
 .toolbar { display: flex; align-items: center; gap: 6px; padding: 0 10px 0 8px; background: var(--parchment); border-bottom: 1px solid var(--rule); min-width: 0; z-index: 15; }
 .page-title { padding-left: 8px; font: 500 21px/1 var(--serif); letter-spacing: -.01em; }

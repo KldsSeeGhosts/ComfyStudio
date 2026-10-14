@@ -8,6 +8,7 @@ import { StudioView } from './StudioView';
 import { GalleryView, GraphView, ResultDetail, WorkflowsView } from './LibraryViews';
 import { ServerView, SettingsView } from './ServerViews';
 import { useStudio, type Studio } from './useStudio';
+import { useWindowChrome } from './chrome';
 import { controlsFor, errorMessage, patchEditorGraph, stableStringify } from './workflows';
 import { baseName, FileExistsError, readServerFile, RECIPE_DIR, WORKFLOW_DIR } from './serverFiles';
 import { exportJson } from './client';
@@ -165,6 +166,7 @@ function DeleteDialog({ studio, result, onClose, onDeleted }: { studio: Studio; 
 
 export default function App() {
   const studio = useStudio();
+  useWindowChrome();
   const [modal, setModal] = useState<'palette' | 'workflow' | 'save' | 'shortcuts' | null>(null);
   const [graph, setGraph] = useState<Workflow | null>(null);
   const [detail, setDetail] = useState<Result | null>(null);
@@ -233,6 +235,7 @@ export default function App() {
 
   return <div className={`app ${studio.settings.demo ? 'demo-workspace' : ''}`}>
     <nav className="rail" aria-label="Main navigation">
+      <div className="titlebar" data-tauri-drag-region />
       <a className="monogram" href="#" title="ComfyStudio" aria-label="ComfyStudio, open Studio"
         onClick={event => { event.preventDefault(); studio.setPage('studio'); }}><BrandMark size={34} /></a>
       {NAVIGATION.map(page => <button type="button" key={page.id} className={page.id === 'settings' ? 'nav-settings' : ''}
@@ -243,12 +246,12 @@ export default function App() {
         <span className="nav-label">{page.label}</span></button>)}
     </nav>
     <div className="workspace">
-    {studio.settings.demo && <div className="demo-banner"><Monitor size={14} /><span><strong>Demo workspace.</strong>{' '}
+    {studio.settings.demo && <div className="demo-banner" data-tauri-drag-region><Monitor size={14} /><span><strong>Demo workspace.</strong>{' '}
       <span className="demo-long">Labeled illustrations, not generations. No server requests or GPU jobs.</span>
       <span className="demo-short">Illustrations only, no GPU jobs.</span></span>
       <button type="button" onClick={() => studio.setSettings(current => ({ ...current, demo: false }))}>
         <span className="demo-long">Return to your server</span><span className="demo-short">Exit demo</span><X size={12} /></button></div>}
-    <header className="toolbar">
+    <header className="toolbar" data-tauri-drag-region>
       {studio.page === 'studio' ? <>
         <IconButton className="inspector-toggle" title="Toggle generation controls" aria-expanded={recipeOpen} onClick={() => { setRecipeOpen(value => !value); setShelfOpen(false); }}><SlidersHorizontal size={17} /></IconButton>
         <button className="workflow-switch" type="button" onClick={() => setModal('workflow')} title={shortcut('Switch workflow (⌘O)')}>
@@ -259,7 +262,7 @@ export default function App() {
         <IconButton className="toolbar-action" disabled={!studio.active} title="Inspect graph (read-only)" onClick={() => studio.active && setGraph(studio.active)}><Layers3 size={16} /></IconButton>
         <IconButton className={`toolbar-action ${studio.unsaved ? 'dirty' : ''}`} disabled={!studio.active}
           title={shortcut(studio.unsaved ? 'Save, unsaved changes (⌘S)' : 'Save (⌘S)')} onClick={() => setModal('save')}><Bookmark size={16} /></IconButton>
-      </> : <h1 className="page-title">{NAVIGATION.find(page => page.id === studio.page)?.label}</h1>}
+      </> : <h1 className="page-title" data-tauri-drag-region>{NAVIGATION.find(page => page.id === studio.page)?.label}</h1>}
       <div className="toolbar-right">
         <button type="button" className="command-trigger" aria-label="Search or run a command" onClick={() => setModal('palette')}><Search size={14} /><span>Search commands or workflows</span><kbd>{shortcut('⌘ K')}</kbd></button>
         <button type="button" className={`queue-chip ${activeRuns ? 'live' : ''}`} title="Open queue and gallery"
