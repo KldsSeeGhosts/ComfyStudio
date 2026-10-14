@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import {
-  ArrowDownToLine, Check, ChevronDown, Columns2, Expand, ImageIcon, Maximize2, Minimize2, Repeat, RotateCcw,
+  ArrowDownToLine, Check, ChevronDown, Columns2, Expand, Eye, EyeOff, ImageIcon, Maximize2, Minimize2, Repeat, RotateCcw,
   SlidersHorizontal, Square, Star, Trash2, WifiOff, Workflow as WorkflowIcon, X,
 } from 'lucide-react';
 import { Button, ControlInput, IconButton, Media, shortcut, SparkMark } from './components';
@@ -67,6 +67,11 @@ function AutoToggle({ studio }: { studio: Studio }) {
   return <button type="button" className="auto-toggle" aria-pressed={studio.auto} title={AUTO_TITLE}
     disabled={!studio.auto && cannotGenerate(studio)} onClick={() => studio.setAuto(!studio.auto)}>
     <Repeat size={15} /><span>Auto</span></button>;
+}
+function LiveToggle({ studio }: { studio: Studio }) {
+  const title = studio.livePreview ? 'Live preview is on: watch each image develop' : 'Live preview is off: keep the last image in view while the next one generates';
+  return <IconButton className="live-toggle" title={title} aria-pressed={studio.livePreview}
+    onClick={() => studio.setLivePreview(!studio.livePreview)}>{studio.livePreview ? <Eye size={15} /> : <EyeOff size={15} />}</IconButton>;
 }
 function RunCount({ studio, label }: { studio: Studio; label: string }) {
   return <select className="run-count" aria-label={label} title="Runs per press" value={studio.count}
@@ -177,12 +182,12 @@ function StatusBar({ studio }: { studio: Studio }) {
   const offline = studio.connection !== 'connected';
   const percent = progress.max ? Math.min(100, Math.round(progress.value / progress.max * 100)) : 0;
   const current = studio.queue.queue_running[0]?.[2][progress.nodeId ?? ''] ?? studio.active?.prompt[progress.nodeId ?? ''];
-  const text = offline ? studio.connection === 'connecting' ? 'Connecting' : 'Not connected' : running ? 'Developing'
+  const text = offline ? studio.connection === 'connecting' ? 'Connecting' : 'Not connected' : running ? studio.livePreview ? 'Developing' : 'Generating'
     : progress.state === 'done' ? 'Run complete' : progress.state === 'error' ? 'Run failed'
     : progress.state === 'interrupted' ? 'Run stopped' : progress.state === 'lost' ? 'Run no longer on server' : 'Ready';
   const detail = running ? `Step ${progress.value} of ${progress.max || '…'}, ${percent}%` : offline ? ''
     : progress.duration ? `${progress.duration.toFixed(1)}s ${studio.settings.demo ? 'simulated' : 'on the server'}`
-    : 'Preview frames appear as the image develops';
+    : studio.livePreview ? 'Preview frames appear as the image develops' : 'Live preview is off';
   return <footer className={`status-bar state-${progress.state}`} aria-label="Generation status">
     <div className="status-summary" role="status" aria-live="polite">
       <strong><span className={`status-dot ${offline ? 'offline' : running ? 'live' : progress.state === 'error' ? 'offline' : 'connected'}`} />{text}</strong>
@@ -210,14 +215,16 @@ export function StudioView({ studio, onDetail, onDelete, recipeOpen, shelfOpen, 
   const mainRef = useRef<HTMLElement>(null);
   const selectedIndex = studio.results.findIndex(result => result.id === studio.selected?.id);
   const previous = selectedIndex >= 0 ? studio.results[selectedIndex + 1] : null;
-  const lastPreview = studio.progress.frames.at(-1)?.url;
   const running = studio.progress.state === 'running';
+  // With live preview off, a run never takes over the viewer: the selected image stays up and usable.
+  const developing = running && studio.livePreview;
+  const lastPreview = studio.livePreview ? studio.progress.frames.at(-1)?.url : undefined;
   const session = studio.results.filter(result => studio.sessionIds.includes(result.promptId));
   const visibleSession = studio.settings.demo ? studio.results.slice(0, 12) : session;
   const visibleResults = view === 'all' ? studio.results : view === 'favorites'
     ? studio.results.filter(result => studio.favorites.includes(result.id)) : visibleSession;
   const hasResult = Boolean(studio.selected);
-  const showActions = hasResult && !running;
+  const showActions = hasResult && !developing;
   const controls = controlsFor(studio.active?.prompt ?? {}, studio.definitions);
   const dimension = (key: string, fallback: number) => {
     const value = Number(controls.find(control => control.key === key)?.value);
@@ -236,10 +243,11 @@ export function StudioView({ studio, onDetail, onDelete, recipeOpen, shelfOpen, 
   const percent = studio.progress.max ? Math.min(100, Math.round(studio.progress.value / studio.progress.max * 100)) : 0;
   // Early previews are noisy guesses, so they start soft and sharpen as the sampler converges.
   const soften = Math.round((1 - percent / 100) ** 1.6 * 80) / 10;
-  const noPreviews = running && !lastPreview && studio.progress.value >= 2 && !studio.settings.demo;
+  const noPreviews = developing && !lastPreview && studio.progress.value >= 2 && !studio.settings.demo;
   // Between runs the previous image stays up, softened, until the new run sends its first preview.
-  const holding = running && !lastPreview && !noPreviews && studio.selected?.media === 'image';
+  const holding = developing && !lastPreview && !noPreviews && studio.selected?.media === 'image';
   const finishing = studio.finishing && Boolean(lastPreview);
+  const behind = running && !studio.livePreview && Boolean(studio.selected);
   const settled = useRef(new Set<string>());
   const fresh = Boolean(!running && studio.progress.state === 'done' && studio.selected
     && studio.selected.promptId === studio.progress.promptId && !settled.current.has(studio.selected.id));
@@ -298,18 +306,19 @@ export function StudioView({ studio, onDetail, onDelete, recipeOpen, shelfOpen, 
           title={metadata || 'Result details'}>{showActions && studio.selected && <>
             <strong>{studio.selected.workflow}</strong><span>{metadata}</span></>}</button>
         {showActions && <div className="stage-actions">
-          <IconButton title="Reuse exact settings (R)" disabled={!hasResult || running} onClick={() => studio.selected && studio.reuse(studio.selected)}><RotateCcw size={15} /></IconButton>
-          <IconButton title="Download original" disabled={!hasResult || running} onClick={() => studio.selected && void studio.download(studio.selected)}><ArrowDownToLine size={15} /></IconButton>
-          <IconButton title="Favorite result (F)" disabled={!hasResult || running} aria-pressed={hasResult && studio.favorites.includes(studio.selected!.id)}
+          <IconButton title="Reuse exact settings (R)" disabled={!hasResult || developing} onClick={() => studio.selected && studio.reuse(studio.selected)}><RotateCcw size={15} /></IconButton>
+          <IconButton title="Download original" disabled={!hasResult || developing} onClick={() => studio.selected && void studio.download(studio.selected)}><ArrowDownToLine size={15} /></IconButton>
+          <IconButton title="Favorite result (F)" disabled={!hasResult || developing} aria-pressed={hasResult && studio.favorites.includes(studio.selected!.id)}
             onClick={() => studio.selected && studio.toggleFavorite(studio.selected.id)}><Star size={15} fill={hasResult && studio.favorites.includes(studio.selected!.id) ? 'currentColor' : 'none'} /></IconButton>
-          <IconButton title="Open result details" disabled={!hasResult || running} onClick={() => studio.selected && onDetail(studio.selected)}><Expand size={15} /></IconButton>
-          {studio.selected && studio.canDelete(studio.selected) && <IconButton title="Delete from server" disabled={running}
+          <IconButton title="Open result details" disabled={!hasResult || developing} onClick={() => studio.selected && onDetail(studio.selected)}><Expand size={15} /></IconButton>
+          {studio.selected && studio.canDelete(studio.selected) && <IconButton title="Delete from server" disabled={developing}
             onClick={() => studio.selected && onDelete(studio.selected)}><Trash2 size={15} /></IconButton>}
         </div>}
         {recipeHidden && <div className="stage-run">
           <Button className="generate" disabled={cannotGenerate(studio)} title={`Generate (${shortcut('⌘ ↵')})`} onClick={() => void studio.generate()}>
             <SparkMark size={14} />{runLabel(studio)}</Button>
           <AutoToggle studio={studio} /></div>}
+        <LiveToggle studio={studio} />
         <IconButton className="theater-button" title={shortcut('Full screen image (⌘⇧F)')} onClick={() => onTheater(true)}><Maximize2 size={15} /></IconButton>
         <div className="surround-picker" role="group" aria-label="Stage surround color">{(['grey', 'dark', 'light'] as const).map(surround =>
           <button type="button" key={surround} className={`surround-${surround}`}
@@ -325,19 +334,19 @@ export function StudioView({ studio, onDetail, onDelete, recipeOpen, shelfOpen, 
             : studio.selected ? <><strong>{studio.selected.workflow}</strong>{metadata && <span>{metadata}</span>}</> : 'Waiting for a result'}</span>
           <Button className="generate theater-generate" disabled={cannotGenerate(studio)} onClick={() => void studio.generate()}>
             <SparkMark size={15} />{runLabel(studio)}</Button>
-          <AutoToggle studio={studio} />
+          <AutoToggle studio={studio} /><LiveToggle studio={studio} />
           <IconButton className="theater-exit" title="Leave full screen (Esc)" onClick={() => onTheater(false)}><Minimize2 size={16} /></IconButton>
         </div>}
-        <div className={`image-stage ${zoom} ${compare && previous && !running ? 'compare' : ''}`}>
+        <div className={`image-stage ${zoom} ${compare && previous && !developing ? 'compare' : ''}`}>
           {finishing ? <div className="image-plate developing"><img src={lastPreview} alt="Last preview while the result loads" />
             <span className="image-label develop-label"><SparkMark size={12} className="develop-spark" />Finishing</span></div>
             : running && lastPreview ? <div className="image-plate developing"><img src={lastPreview} alt="Live preview from the running workflow"
             style={{ '--soften': `${soften}px` } as CSSProperties} />
             <span className="image-label develop-label"><SparkMark size={12} className="develop-spark" />Step {studio.progress.value} of {studio.progress.max || '…'}{studio.settings.demo ? ', simulated' : ''}</span></div>
-            : running && !holding ? <div className="stage-empty"><div className="print-frame developing" style={{ aspectRatio: `${canvas.width} / ${canvas.height}` }}>
+            : running && !holding && !behind ? <div className="stage-empty"><div className="print-frame developing" style={{ aspectRatio: `${canvas.width} / ${canvas.height}` }}>
               <div className="print-copy"><SparkMark size={30} className="develop-spark" />
-                <h2>{noPreviews ? 'This server isn’t sending previews' : 'Waiting for the first preview'}</h2>
-                <p>{noPreviews ? `Step ${studio.progress.value} of ${studio.progress.max || '…'} is running. To watch images develop, start ComfyUI with --preview-method auto.`
+                <h2>{!studio.livePreview ? 'Generating' : noPreviews ? 'This server isn’t sending previews' : 'Waiting for the first preview'}</h2>
+                <p>{!studio.livePreview ? `Step ${studio.progress.value} of ${studio.progress.max || '…'}. Live preview is off, so the image appears when it finishes.` : noPreviews ? `Step ${studio.progress.value} of ${studio.progress.max || '…'} is running. To watch images develop, start ComfyUI with --preview-method auto.`
                   : `Step ${studio.progress.value} of ${studio.progress.max || '…'}. Your workflow is running${studio.settings.demo ? ' in the demo' : ' on the server'}.`}</p></div>
               <span className="frame-size">{canvas.width} × {canvas.height}</span></div></div>
             : studio.selected ? <>
@@ -345,6 +354,7 @@ export function StudioView({ studio, onDetail, onDelete, recipeOpen, shelfOpen, 
               <div className={`image-plate ${fresh ? 'settling' : ''} ${holding ? 'developing holding' : ''}`}><Media result={studio.selected} cacheMb={studio.settings.cacheMb}
                 placeholder={fresh ? lastPreview : undefined} />
                 {holding ? <span className="image-label develop-label"><SparkMark size={12} className="develop-spark" />Starting the next run</span>
+                  : behind ? <span className="image-label develop-label"><SparkMark size={12} className="develop-spark" />Next image, step {studio.progress.value} of {studio.progress.max || '…'}</span>
                   : studio.selected.server === DEMO_SERVER && <span className="image-label">Demo illustration</span>}</div>
             </> : studio.connection !== 'connected' ? <div className="stage-offline">
               <WifiOff size={26} /><h2>{studio.connection === 'connecting' ? 'Finding your studio' :
@@ -364,7 +374,7 @@ export function StudioView({ studio, onDetail, onDelete, recipeOpen, shelfOpen, 
                 <button type="button" onClick={() => void studio.loadServerWorkflows()} disabled={studio.importing}><WorkflowIcon size={14} /> {studio.importing ? 'Loading…' : 'Open server workflows'}</button></div>
             </div></div>}
         </div>
-        {!running && hasResult && batch.length > 1 && <div className="batch-strip" aria-label="Outputs from this run">{batch.map(result =>
+        {!developing && hasResult && batch.length > 1 && <div className="batch-strip" aria-label="Outputs from this run">{batch.map(result =>
           <ResultTile key={result.id} result={result} studio={studio} selected={result.id === studio.selected!.id} onClick={() => studio.setSelected(result)} />)}</div>}
       </div>
       <StatusBar studio={studio} />

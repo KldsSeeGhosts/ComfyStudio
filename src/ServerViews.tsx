@@ -137,9 +137,13 @@ export function SettingsView({ studio }: { studio: Studio }) {
       </div>
     </section>
     <section className="settings-section"><header><h2>Live previews</h2><p>Asks the server to stream frames while an image develops. This applies to runs started here and does not change the server’s own settings.</p></header>
-      <div className="cache-settings"><label>Preview style<select value={studio.settings.previewMethod ?? 'auto'} onChange={event => studio.setSettings(current => ({ ...current, previewMethod: event.target.value as PreviewMethod }))}>
-        <option value="auto">Automatic</option><option value="taesd">Sharper (TAESD)</option><option value="latent2rgb">Basic colors</option><option value="none">Off</option></select></label>
-        <span>Sharper previews need the TAESD decoder files on the server. Without them, Automatic uses basic colors.</span></div>
+      <div className="cache-settings"><label>Show live previews<button type="button" className="switch" role="switch" aria-checked={studio.livePreview}
+        onClick={() => studio.setLivePreview(!studio.livePreview)}><span /><small>{studio.livePreview ? 'On' : 'Off'}</small></button></label>
+        <label>Preview style<select disabled={!studio.livePreview} value={studio.settings.previewMethod === 'none' ? 'auto' : studio.settings.previewMethod ?? 'auto'}
+          onChange={event => studio.setSettings(current => ({ ...current, previewMethod: event.target.value as PreviewMethod }))}>
+          <option value="auto">Automatic</option><option value="taesd">Sharper (TAESD)</option><option value="latent2rgb">Basic colors</option></select></label>
+        <span>{studio.livePreview ? 'Sharper previews need the TAESD decoder files on the server. Without them, Automatic uses basic colors.'
+          : 'The last finished image stays in view while the next one generates.'}</span></div>
     </section>
     <section className="settings-section"><header><h2>Offline originals</h2><p>Images you view are cached in the app’s local storage. Run records and recipes remain available offline.</p></header>
       <div className="cache-settings"><label>Original cache limit<select value={studio.settings.cacheMb} onChange={event => studio.setSettings(current => ({ ...current, cacheMb: Number(event.target.value) }))}>

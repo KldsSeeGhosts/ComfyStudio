@@ -280,6 +280,11 @@ export function useStudio() {
     const completed = results.find(result => result.promptId === progress.promptId);
     if (completed) { shownRun.current = progress.promptId; setSelected(completed); }
   }, [history, progress.state, progress.promptId]);
+  // Older settings stored "off" as the preview method itself.
+  const livePreview = settings.livePreview !== false && settings.previewMethod !== 'none';
+  const setLivePreview = (on: boolean) => setSettings(current => ({
+    ...current, livePreview: on, previewMethod: on && current.previewMethod === 'none' ? 'auto' : current.previewMethod,
+  }));
   const finishing = progress.state === 'done' && Boolean(progress.promptId) && shownRun.current !== progress.promptId
     && !history[progress.promptId ?? ''];
 
@@ -440,7 +445,7 @@ export function useStudio() {
         // The output mode only changes what is submitted, never the workflow or the recorded recipe.
         const prompt = settings.demo ? recipe : applyOutputMode(recipe, settings.outputMode ?? 'workflow', effective.name);
         const id = crypto.randomUUID();
-        const extra = { studio_workflow: effective.name, create_time: Date.now(), preview_method: settings.previewMethod ?? 'auto' };
+        const extra = { studio_workflow: effective.name, create_time: Date.now(), preview_method: livePreview ? settings.previewMethod ?? 'auto' : 'none' };
         let returned: { prompt_id: string };
         if (settings.demo) {
           addDemoRun([Date.now(), id, prompt, extra, ['7']]); returned = { prompt_id: id };
@@ -574,7 +579,7 @@ export function useStudio() {
     settings, setSettings, workflows, active: effective, setWorkflows, activeId, setActiveId, selectWorkflow,
     page, setPage, profile, server, connection, stats, definitions, history, queue, progress, results,
     selected, setSelected, favorites, toggleFavorite, hidden, setHidden,
-    error, setError, clearError, notice, notify, count, setCount, auto, setAuto, finishing, seedMode, setSeedMode,
+    error, setError, clearError, notice, notify, count, setCount, auto, setAuto, finishing, livePreview, setLivePreview, seedMode, setSeedMode,
     submitting, importing, problems, nodeErrors, portOpen, lastRecipe, sessionIds, lostRuns, recallLostRun, dismissLostRun,
     changeInput, togglePin, importFile, importRaw, loadServerWorkflows, generate, cancelRun,
     reuse, saveRecipe, saveToServer, unsaved: hasUnsavedEdits(active), download, uploadReference, referenceFromResult, testConnection, saveProfile,

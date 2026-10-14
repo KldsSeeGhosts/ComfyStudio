@@ -110,6 +110,8 @@ export interface Settings {
   demo: boolean;
   /** Sent with each run so the server streams preview frames without a launch flag. */
   previewMethod?: PreviewMethod;
+  /** Show the run developing in the viewer. Off keeps the last finished image up and asks the server for no previews. */
+  livePreview?: boolean;
   /** Whether runs save images on the server or only preview them. `workflow` leaves each workflow as written. */
   outputMode?: OutputMode;
   /** Suggest Danbooru tags in prompt fields. On unless set to false. */

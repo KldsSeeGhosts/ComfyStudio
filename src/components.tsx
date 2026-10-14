@@ -60,18 +60,24 @@ export function useMediaQuery(query: string) {
 export function useAsset(result: Result | null, cacheMb: number) {
   const [url, setUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const current = useRef<string | null>(null);
+  const show = (next: string | null) => {
+    // The old image is released a moment later, after the new one has replaced it on screen.
+    const old = current.current;
+    if (old) setTimeout(() => URL.revokeObjectURL(old), 1000);
+    current.current = next; setUrl(next);
+  };
   useEffect(() => {
-    setUrl(null); setError(null);
-    if (!result) return;
+    setError(null);
+    if (!result) { show(null); return; }
     let disposed = false;
-    let objectUrl: string | undefined;
+    // The previous image stays up while the next one loads, so switching results never flashes a spinner.
     void getAsset(result.server, result.asset, cacheMb).then(blob => {
-      if (disposed) return;
-      objectUrl = URL.createObjectURL(blob);
-      setUrl(objectUrl);
-    }).catch(() => { if (!disposed) setError('Original unavailable. Start the server to load this file.'); });
-    return () => { disposed = true; if (objectUrl) URL.revokeObjectURL(objectUrl); };
+      if (!disposed) show(URL.createObjectURL(blob));
+    }).catch(() => { if (!disposed) { show(null); setError('Original unavailable. Start the server to load this file.'); } });
+    return () => { disposed = true; };
   }, [result?.id, cacheMb]);
+  useEffect(() => () => { if (current.current) URL.revokeObjectURL(current.current); }, []);
   return { url, error };
 }
 export function Media({ result, cacheMb, thumbnail = false, placeholder }: {
