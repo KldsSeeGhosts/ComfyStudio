@@ -3,6 +3,7 @@ import { AlertCircle, ImageIcon, LoaderCircle, Pin, Upload, Video, X } from 'luc
 import type { Control, Json, Result } from './types';
 import { getAsset } from './client';
 import { humanize } from './workflows';
+import { PromptField } from './PromptField';
 import type { Studio } from './useStudio';
 
 export const modKey = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl';
@@ -137,9 +138,9 @@ export function ControlInput({ control, studio, compact = false, pinnable = fals
       try { update(JSON.parse(jsonDraft)); setJsonError(false); }
       catch { setJsonError(true); }
     }} />;
-  else if (control.group === 'Prompt') input = <textarea id={id} className={`prompt-input ${control.label === 'Negative prompt' ? 'negative' : ''}`}
+  else if (control.group === 'Prompt') input = <PromptField id={id} className={`prompt-input ${control.label === 'Negative prompt' ? 'negative' : ''}`}
     value={String(control.value ?? '')} placeholder={control.label === 'Negative prompt' ? 'What should be left out?' : 'Describe what you want to make…'}
-    onChange={event => update(event.target.value)} aria-invalid={Boolean(error)} spellCheck />;
+    onChange={update} invalid={Boolean(error)} tags={studio.tags.tags} style={studio.settings.tagStyle ?? 'spaces'} />;
   else input = <input id={id} type="text" value={String(control.value ?? '')} onChange={event => update(event.target.value)}
     aria-invalid={Boolean(error)} />;
   return <div className={`control ${compact ? 'compact' : ''} ${dimension ? 'dimension-control' : ''} ${ranged ? 'ranged' : ''} ${control.group === 'Prompt' || control.kind === 'image' || control.kind === 'json' ? 'stacked' : 'row'} ${control.group === 'Prompt' ? 'prompt-control' : ''} ${control.label === 'Prompt' ? 'positive-prompt' : ''}`} data-control={control.id}>

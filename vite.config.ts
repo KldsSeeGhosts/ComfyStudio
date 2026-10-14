@@ -21,6 +21,7 @@ function userListing(search: URLSearchParams) {
 }
 const userWriteQuery = (search: URLSearchParams) =>
   [...search].every(([key, value]) => ['overwrite', 'full_info'].includes(key) && ['true', 'false'].includes(value));
+const TAG_CSV_ROUTE = '/autocomplete-plus/csv/danbooru/tags/base';
 
 function comfyBridge(): Plugin {
   return {
@@ -38,7 +39,7 @@ function comfyBridge(): Plugin {
         const search = new URLSearchParams(path.split('?')[1] ?? '');
         const allowed = method === 'POST' ? ['/prompt', '/queue', '/interrupt', '/upload/image'].includes(route)
             || (userFile(route) !== null && userWriteQuery(search))
-          : ['/system_stats', '/object_info', '/history', '/queue', '/view', '/models'].includes(route)
+          : ['/system_stats', '/object_info', '/history', '/queue', '/view', '/models', TAG_CSV_ROUTE].includes(route)
             || (route === '/userdata' && userListing(search))
             || /^\/models\/[\w]+$/.test(route) || /^\/history\/[\w-]+$/.test(route)
             || userFile(route) !== null;

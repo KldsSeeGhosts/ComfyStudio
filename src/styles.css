@@ -169,6 +169,28 @@ input[type='range']:focus-visible { outline: 2px solid var(--ink); outline-offse
 .prompt-input { min-height: 116px; max-height: 320px; font: 430 14px/21px var(--sans); }
 .prompt-input.negative { min-height: 60px; font-size: 13px; line-height: 19px; color: var(--ink-2); }
 .prompt-group .control + .control { margin-top: 12px; }
+
+/* Tag suggestions: a quiet tray at the caret. The selected row borrows the command palette's ink bar. */
+:root { --tag-general: #3f6ea3; --tag-copyright: #86509a; }
+@media (prefers-color-scheme: dark) { :root { --tag-general: #8fb4e3; --tag-copyright: #c79ad6; } }
+.tag-popover { position: fixed; z-index: 60; overflow: hidden; border: 1px solid var(--rule-strong); border-radius: 8px; background: var(--lift); color: var(--ink); box-shadow: var(--shadow-pop); }
+.tag-popover ul { list-style: none; margin: 0; padding: 4px; }
+.tag-popover li { display: grid; grid-template-columns: 7px minmax(0, 1fr) auto; align-items: center; gap: 10px; height: 30px; padding: 0 10px; border-left: 2px solid transparent; border-radius: 4px; cursor: pointer; font-size: 13px; }
+.tag-popover li.selected { border-left-color: var(--ink); background: var(--linen); }
+.tag-popover li.used .tag-name { color: var(--ink-3); }
+.tag-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--tag-general); }
+.tag-dot.artist { background: var(--fault); }
+.tag-dot.copyright { background: var(--tag-copyright); }
+.tag-dot.character { background: var(--ok); }
+.tag-dot.meta { background: var(--warn); }
+.tag-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tag-name b { font-weight: 680; }
+.tag-name small { margin-left: 8px; color: var(--ink-3); font-size: 11px; }
+.tag-count { color: var(--ink-3); font-size: 11px; }
+.tag-popover footer { display: flex; gap: 14px; padding: 7px 12px; border-top: 1px solid var(--rule); color: var(--ink-3); font-size: 11px; }
+.tag-popover footer span { display: inline-flex; align-items: center; gap: 3px; }
+.tag-settings { display: grid; justify-items: start; gap: 12px; }
+.tag-settings select { width: 220px; }
 .number-field { position: relative; min-width: 0; }
 .number-field.with-range { display: grid; grid-template-columns: minmax(0, 1fr) 64px; align-items: center; gap: 10px; }
 .dimension-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 10px; }

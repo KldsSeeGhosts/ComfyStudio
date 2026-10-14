@@ -100,6 +100,22 @@ export function SettingsView({ studio }: { studio: Studio }) {
         aria-pressed={studio.settings.surround === surround} onClick={() => studio.setSettings(current => ({ ...current, surround }))}>
         <i className={`surround-${surround}`} /><span>{surround === 'grey' ? 'Neutral grey' : surround === 'dark' ? 'Dark' : 'Light'}</span></button>)}</div>
     </section>
+    <section className="settings-section"><header><h2>Tag suggestions</h2><p>Suggests Danbooru tags as you type in prompt fields. The list comes from the Autocomplete-Plus node on your server, so nothing is downloaded from the internet.</p></header>
+      <div className="tag-settings">
+        <label className="demo-toggle"><input type="checkbox" checked={studio.settings.tagSuggestions !== false}
+          onChange={event => studio.setSettings(current => ({ ...current, tagSuggestions: event.target.checked }))} /> Suggest tags</label>
+        <div className="cache-settings"><label>Write tags with<select value={studio.settings.tagStyle ?? 'spaces'} onChange={event => studio.setSettings(current => ({ ...current, tagStyle: event.target.value as 'spaces' | 'underscores' }))}>
+          <option value="spaces">Spaces (long hair)</option><option value="underscores">Underscores (long_hair)</option></select></label></div>
+        <p className="form-help">{studio.settings.tagSuggestions === false ? 'Suggestions are off.'
+          : studio.settings.demo ? 'Suggestions are off in the demo workspace.'
+          : studio.tags.status === 'ready' ? `${studio.tags.tags.length.toLocaleString()} tags loaded from ${studio.profile.name}.`
+          : studio.tags.status === 'loading' ? 'Loading tags from the server…'
+          : studio.tags.status === 'missing' ? 'This server has no tag list. Install ComfyUI-Autocomplete-Plus with ComfyUI Manager, restart ComfyUI, then check again.'
+          : studio.tags.status === 'error' ? `Tags could not be loaded: ${studio.tags.message}`
+          : 'Connect to your server to load tags.'}</p>
+        {(studio.tags.status === 'missing' || studio.tags.status === 'error') && <Button onClick={studio.reloadTags}>Check again</Button>}
+      </div>
+    </section>
     <section className="settings-section"><header><h2>Live previews</h2><p>Asks the server to stream frames while an image develops. This applies to runs started here and does not change the server’s own settings.</p></header>
       <div className="cache-settings"><label>Preview style<select value={studio.settings.previewMethod ?? 'auto'} onChange={event => studio.setSettings(current => ({ ...current, previewMethod: event.target.value as PreviewMethod }))}>
         <option value="auto">Automatic</option><option value="taesd">Sharper (TAESD)</option><option value="latent2rgb">Basic colors</option><option value="none">Off</option></select></label>

@@ -37,6 +37,17 @@ export function httpStatus(error: unknown): number | undefined {
   } catch { return undefined; }
 }
 
+/** The Danbooru tag list from the server's Autocomplete-Plus node, or null when that node is not installed. */
+export async function fetchTagCsv(server: string): Promise<string | null> {
+  try {
+    const body = await request<{ message?: string }>(server, '/autocomplete-plus/csv/danbooru/tags/base');
+    return typeof body.message === 'string' ? body.message : null;
+  } catch (cause) {
+    if (httpStatus(cause) === 404) return null;
+    throw cause;
+  }
+}
+
 export async function uploadImage(server: string, file: File): Promise<{ name: string; subfolder: string }> {
   if (native) return invoke('upload_image', {
     server, filename: file.name, mime: file.type || 'application/octet-stream',

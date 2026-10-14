@@ -13,12 +13,13 @@ import {
   backupPath, listServerFiles, readServerFile, recipeFile, RECIPE_DIR, safeName, workflowFromRecipe,
   WORKFLOW_DIR, writeServerFile,
 } from './serverFiles';
-import { downloadAsset, getAsset, native, normalizeServer, request, subscribe, uploadImage } from './client';
+import { downloadAsset, fetchTagCsv, getAsset, native, normalizeServer, request, subscribe, uploadImage } from './client';
 import { readHistory, writeHistory } from './cache';
 import {
   addDemoRun, demoDefinitions, demoHistory, demoPreview, demoPrompt, demoQueue, demoStats,
   DEMO_SERVER, finishDemoRun, interruptDemoRun, removeDemoRun, startDemoRun,
 } from './demo';
+import { parseTagCsv, type Tag } from './tags';
 
 export function usePersisted<T>(key: string, fallback: T) {
   const [value, setValue] = useState<T>(() => {
@@ -60,6 +61,9 @@ export function useStudio() {
   const [lastRecipe, setLastRecipe] = useState<Prompt | null>(null);
   const [sessionIds, setSessionIds] = useState<string[]>([]);
   const [retry, setRetry] = useState(0);
+  const [tagRetry, setTagRetry] = useState(0);
+  const [tagState, setTagState] = useState<{ status: 'off' | 'loading' | 'ready' | 'missing' | 'error'; tags: Tag[]; message?: string }>({ status: 'off', tags: [] });
+  const tagCache = useRef(new Map<string, Tag[]>());
   const clientId = useRef(crypto.randomUUID());
   const epoch = useRef(0);
   const denied = useRef(false);
@@ -85,6 +89,25 @@ export function useStudio() {
     const timeout = setTimeout(() => setNotice(null), 5000);
     return () => clearTimeout(timeout);
   }, [notice]);
+
+  // The tag list is large and rarely changes, so it loads once per server and stays for the session.
+  const tagsEnabled = settings.tagSuggestions !== false && !settings.demo;
+  const online = connection === 'connected';
+  useEffect(() => {
+    const cached = tagCache.current.get(server);
+    if (!tagsEnabled) { setTagState({ status: 'off', tags: [] }); return; }
+    if (cached) { setTagState({ status: 'ready', tags: cached }); return; }
+    if (!online) { setTagState({ status: 'off', tags: [] }); return; }
+    let cancelled = false;
+    setTagState({ status: 'loading', tags: [] });
+    fetchTagCsv(server).then(csv => {
+      if (cancelled) return;
+      const tags = csv === null ? [] : parseTagCsv(csv);
+      if (tags.length) tagCache.current.set(server, tags);
+      setTagState({ status: tags.length ? 'ready' : 'missing', tags });
+    }).catch(cause => { if (!cancelled) setTagState({ status: 'error', tags: [], message: errorMessage(cause) }); });
+    return () => { cancelled = true; };
+  }, [tagsEnabled, online, server, tagRetry]);
 
   const refresh = useCallback(async (full = false) => {
     const token = epoch.current;
@@ -512,6 +535,7 @@ export function useStudio() {
     changeInput, togglePin, importFile, importRaw, loadServerWorkflows, generate, cancelRun,
     reuse, saveRecipe, saveToServer, unsaved: hasUnsavedEdits(active), download, uploadReference, referenceFromResult, testConnection, saveProfile,
     removeWorkflow, hideResult, refresh: () => refreshRef.current(true),
+    tags: tagState, reloadTags: () => setTagRetry(value => value + 1),
   };
 }
 export type Studio = ReturnType<typeof useStudio>;

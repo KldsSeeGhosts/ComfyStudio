@@ -24,6 +24,7 @@ Run from the repo root on the Mac Studio. Put Rust on the PATH first: `export PA
 - `src/workflows.ts`: editor-graph to run-format conversion, `patchEditorGraph` (write-back), hashing, controls.
 - `src/serverFiles.ts`: server file helpers, recipe format, safe names, backup paths.
 - `src/App.tsx`: shell, command palette, Save dialog, shortcuts. `src/StudioView.tsx`: controls panel, image viewer, live preview.
+- `src/tags.ts`: Danbooru tag CSV parsing, search ranking, caret token and insertion (pure, tested). `src/PromptField.tsx`: the prompt textarea and its suggestion popover.
 - `src/LibraryViews.tsx`, `src/ServerViews.tsx`: workflows, gallery, graph, server and settings pages.
 - `src/styles.css`: all styling, driven by CSS variables. `design/` holds the original brief and mockups.
 
@@ -37,6 +38,7 @@ Run from the repo root on the Mac Studio. Put Rust on the PATH first: `export PA
 ## Rules
 
 - The app writes to the server only on an explicit Save, and only to `workflows/` and `comfy-studio/` JSON files. New files use `overwrite=false` and never replace an existing file. Replacing a ComfyUI workflow copies the old file to `comfy-studio/backups` first. There is no delete or move. If you widen this, change `lib.rs`, `vite.config.ts` and their tests together.
+- Tag suggestions read one extra route, `GET /autocomplete-plus/csv/danbooru/tags/base` (Autocomplete-Plus node on the server, 1.5 MB). It is allowlisted exactly in `lib.rs` and `vite.config.ts`. The 100 MB co-occurrence file and the node's POST routes stay blocked.
 - Write back into an editor workflow only when `patchEditorGraph` reports `verified`. Never save a guessed mapping. Workflows with subgraphs, bypassed nodes or conversion issues are recipe-only.
 - When testing against the real server, use clearly named temp files and remove them afterwards. Do not overwrite the user's own workflows (SDXL, Anima, Anima2 and others).
 - Network access stays inside the allowlist. No credentials in URLs, settings or the repo.
@@ -46,6 +48,6 @@ Run from the repo root on the Mac Studio. Put Rust on the PATH first: `export PA
 
 ## State and ideas
 
-Done: Spark icon, parchment frame with inset viewer, system dark theme, live preview styling, per-run preview method, Save to server (update, new workflow, recipe), unsaved-edit tracking, recipe loading.
+Done: Spark icon, parchment frame with inset viewer, system dark theme, live preview styling, per-run preview method, Save to server (update, new workflow, recipe), unsaved-edit tracking, recipe loading, Danbooru tag suggestions.
 
 Possible next: TAESD decoders on the server for sharper previews, rename and delete for server recipes, a Settings override for light or dark, a graph editor (large; the graph is read-only today), mobile packaging.

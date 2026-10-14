@@ -73,6 +73,7 @@ New files never replace existing ones; a name that already exists is refused. Th
 - Dynamic workflow controls from the server’s node definitions.
 - API-format JSON imports, plus checked conversion of ordinary editor-format graphs.
 - Prompt and negative prompt, image size, model selection, sampling, seed modes, reference upload/drop/paste.
+- Danbooru tag suggestions in prompt fields, read from the server's ComfyUI-Autocomplete-Plus node (see below).
 - Saved recipe snapshots, pinnable advanced controls, read-only graph and JSON inspection.
 - Multiple queued runs, targeted interruption, pending-run cancellation, live progress and binary previews.
 - Image/video/audio results, gallery search and filters, favorites, downloads, exact recipe reuse and reference reuse.
@@ -84,6 +85,12 @@ New files never replace existing ones; a name that already exists is refused. Th
 Editor graphs containing custom subgraphs or ambiguous widget serialization require **API-format export from ComfyUI**. Import does not guess or silently drop execution dependencies. The three ordinary saved image workflows on this host are covered by conversion tests; the three subgraph workflows are flagged for API export.
 
 The graph is read-only, so only input values can be changed and saved. Full graph editing, custom-node frontend extensions, inpainting, X/Y grids, cloud sync and native mobile packaging are not included yet. This is a first functional version, not a replacement for every ComfyUI frontend feature.
+
+## Tag suggestions
+
+Prompt and negative prompt fields suggest Danbooru tags for the comma-separated tag you are typing. Arrow keys choose, Tab or Enter inserts, Escape closes. Matches come from tag names first, then aliases (including Japanese, Chinese and Korean names), and show post counts and a category dot. Tags already in the prompt are dimmed. Inserted tags get a trailing comma, and parentheses are escaped so `miku_(vocaloid)` is not read as a weight. `<lora:...>` syntax is left alone.
+
+The list is the `danbooru_tags.csv` that the [ComfyUI-Autocomplete-Plus](https://github.com/newtextdoc1111/ComfyUI-Autocomplete-Plus) custom node keeps on the server (about 32,000 tags, 1.5 MB). The studio reads it once per session through `GET /autocomplete-plus/csv/danbooru/tags/base`, so nothing comes from the internet and the studio never downloads its own copy. Without that node, suggestions stay off and Settings, Tag suggestions says how to install it. Settings also turns suggestions off and chooses spaces (`long hair`) or underscores (`long_hair`). The related-tags file and LoRA or embedding completion are not used.
 
 ## Privacy and storage
 

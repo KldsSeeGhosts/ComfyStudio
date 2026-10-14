@@ -56,6 +56,8 @@ fn server_url(value: &str) -> Result<Url, String> {
 /// `workflows` holds ComfyUI's own files. `comfy-studio` holds recipes and backups.
 const USER_DIRS: [&str; 2] = ["workflows", "comfy-studio"];
 const MAX_USERDATA_BYTES: usize = 8 * 1024 * 1024;
+/// The Danbooru tag list served by the Autocomplete-Plus node on the server. Read-only.
+const TAG_CSV_ROUTE: &str = "/autocomplete-plus/csv/danbooru/tags/base";
 
 fn percent_decode(value: &str) -> Option<String> {
     let bytes = value.as_bytes();
@@ -146,7 +148,13 @@ fn endpoint(base: &str, path: &str, method: &str) -> Result<Url, String> {
         "GET" => {
             matches!(
                 route,
-                "/system_stats" | "/object_info" | "/history" | "/queue" | "/models" | "/view"
+                "/system_stats"
+                    | "/object_info"
+                    | "/history"
+                    | "/queue"
+                    | "/models"
+                    | "/view"
+                    | TAG_CSV_ROUTE
             ) || (route == "/userdata" && user_directory_listing(path))
                 || user_file(route).is_some()
                 || route.strip_prefix("/models/").is_some_and(|name| {
@@ -606,6 +614,24 @@ mod tests {
         assert!(endpoint(base, "/userdata/workflows%2Fa.json?dir=x", "POST").is_err());
         assert!(endpoint(base, "/userdata/workflows%2Fa.json", "DELETE").is_err());
         assert!(endpoint(base, "/userdata/workflows%2Fa.json/move/b.json", "POST").is_err());
+    }
+
+    #[test]
+    fn tag_list_is_read_only_and_exact() {
+        let base = "http://localhost:8188";
+        let route = "/autocomplete-plus/csv/danbooru/tags/base";
+        assert!(endpoint(base, route, "GET").is_ok());
+        assert!(endpoint(base, route, "POST").is_err());
+        // The related-tags file is 100 MB and the studio does not use it.
+        assert!(endpoint(
+            base,
+            "/autocomplete-plus/csv/danbooru/tags_cooccurrence/base",
+            "GET"
+        )
+        .is_err());
+        assert!(endpoint(base, "/autocomplete-plus/csv/force-check-updates", "POST").is_err());
+        assert!(endpoint(base, "/autocomplete-plus/csv/e621/tags/base", "GET").is_err());
+        assert!(endpoint(base, "/autocomplete-plus/csv", "GET").is_err());
     }
 
     #[test]

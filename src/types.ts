@@ -106,6 +106,10 @@ export interface Settings {
   demo: boolean;
   /** Sent with each run so the server streams preview frames without a launch flag. */
   previewMethod?: PreviewMethod;
+  /** Suggest Danbooru tags in prompt fields. On unless set to false. */
+  tagSuggestions?: boolean;
+  /** How inserted tags are written: `long hair` or `long_hair`. */
+  tagStyle?: 'spaces' | 'underscores';
 }
 export interface ComfyEvent {
   type: string;
@@ -130,4 +134,5 @@ export const EMPTY_PROGRESS: Progress = {
 export const DEFAULT_SETTINGS: Settings = {
   profiles: [{ id: 'desktop', name: 'kidsseeghosts', url: 'http://<your-comfyui-host>:8188' }],
   activeProfile: 'desktop', surround: 'grey', cacheMb: 256, demo: false, previewMethod: 'auto',
+  tagSuggestions: true, tagStyle: 'spaces',
 };
