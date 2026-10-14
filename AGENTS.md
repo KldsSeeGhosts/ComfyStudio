@@ -1,0 +1,51 @@
+# ComfyStudio
+
+A desktop client for a remote ComfyUI server. Tauri 2 (Rust) shell, React 19 + TypeScript UI, plain CSS tokens. The server does the GPU work; this app only talks to it.
+
+Claude Code reads this file because the repo has no `CLAUDE.md`. Do not add a `CLAUDE.md`, or it takes precedence and this file is ignored unless it imports `@AGENTS.md`.
+
+## Commands
+
+Run from the repo root on the Mac Studio. Put Rust on the PATH first: `export PATH="/opt/homebrew/opt/rustup/bin:$PATH"` (Homebrew `rustup` is keg-only).
+
+- `npm install`, `npm run check` (tsc), `npm test` (vitest), `cd src-tauri && cargo test`
+- `npm run dev` serves the UI at http://127.0.0.1:1426 with a dev bridge to the server. Settings, Demo workspace gives simulated runs and preview frames with no server.
+- Build: `npm run tauri -- build --bundles app`
+- Install: quit the app, then
+  `rm -rf "/Applications/Comfy Studio.app" && ditto "src-tauri/target/release/bundle/macos/Comfy Studio.app" "/Applications/Comfy Studio.app" && codesign --force --deep -s - "/Applications/Comfy Studio.app"`
+  The bundle's own signature is invalid, so the ad-hoc re-sign is required. The app is not notarized.
+- To check dark mode in a browser preview, emulate `prefers-color-scheme: dark`.
+
+## Where things are
+
+- `src-tauri/src/lib.rs`: the only network path in the native app. Endpoint allowlist, WebSocket, binary preview decoding.
+- `vite.config.ts`: dev-only bridge that must mirror the allowlist in `lib.rs`.
+- `src/useStudio.ts`: app state, server refresh, WebSocket events, generate, load and save to server.
+- `src/workflows.ts`: editor-graph to run-format conversion, `patchEditorGraph` (write-back), hashing, controls.
+- `src/serverFiles.ts`: server file helpers, recipe format, safe names, backup paths.
+- `src/App.tsx`: shell, command palette, Save dialog, shortcuts. `src/StudioView.tsx`: controls panel, image viewer, live preview.
+- `src/LibraryViews.tsx`, `src/ServerViews.tsx`: workflows, gallery, graph, server and settings pages.
+- `src/styles.css`: all styling, driven by CSS variables. `design/` holds the original brief and mockups.
+
+## The server
+
+- kidsseeghosts, ComfyUI 0.40.0 at `http://<your-comfyui-host>:8188` over Tailscale. Single-user storage.
+- It runs as the systemd user unit `comfyui.service`, started with `--preview-method auto`. Reach it with `ssh kidsseeghosts` (pinned host keys). Its login shell is fish, so send scripts with `ssh kidsseeghosts 'bash -s' <<'EOF'`.
+- Never bypass SSH host key verification. If it fails, stop and ask. Check `/queue` is empty before restarting the service.
+- Previews: every run sends `extra_data.preview_method` (Settings, Live previews), so they work without the launch flag. TAESD decoders are not installed, so Automatic gives basic color previews.
+
+## Rules
+
+- The app writes to the server only on an explicit Save, and only to `workflows/` and `comfy-studio/` JSON files. New files use `overwrite=false` and never replace an existing file. Replacing a ComfyUI workflow copies the old file to `comfy-studio/backups` first. There is no delete or move. If you widen this, change `lib.rs`, `vite.config.ts` and their tests together.
+- Write back into an editor workflow only when `patchEditorGraph` reports `verified`. Never save a guessed mapping. Workflows with subgraphs, bypassed nodes or conversion issues are recipe-only.
+- When testing against the real server, use clearly named temp files and remove them afterwards. Do not overwrite the user's own workflows (SDXL, Anima, Anima2 and others).
+- Network access stays inside the allowlist. No credentials in URLs, settings or the repo.
+- Use CSS variables for every color so light and dark both work. Dark mode follows the system through `prefers-color-scheme`. Keep new UI quiet: the memorable moment is the developing preview.
+- UI copy and docs: sentence case, plain language, no em dashes.
+- Git: commit and push only when asked. Work on a branch unless told to go straight to `main`. End commit messages with the attribution trailer the harness provides.
+
+## State and ideas
+
+Done: Spark icon, parchment frame with inset viewer, system dark theme, live preview styling, per-run preview method, Save to server (update, new workflow, recipe), unsaved-edit tracking, recipe loading.
+
+Possible next: TAESD decoders on the server for sharper previews, rename and delete for server recipes, a Settings override for light or dark, a graph editor (large; the graph is read-only today), mobile packaging.
