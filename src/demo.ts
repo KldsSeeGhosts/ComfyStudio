@@ -20,6 +20,10 @@ export const demoDefinitions: NodeDefinitions = {
     sampler_name: [['euler', 'dpmpp_2m', 'heun']], scheduler: [['normal', 'karras', 'simple']],
     denoise: ['FLOAT', { min: 0, max: 1, step: 0.05 }],
   } } },
+  LoraLoader: { display_name: 'Load LoRA', input: { required: {
+    model: ['MODEL'], clip: ['CLIP'], lora_name: [['demo-detail.safetensors', 'demo-film-grain.safetensors']],
+    strength_model: ['FLOAT', { min: -100, max: 100, step: 0.01 }], strength_clip: ['FLOAT', { min: -100, max: 100, step: 0.01 }],
+  } } },
   VAEDecode: { input: { required: { samples: ['LATENT'], vae: ['VAE'] } } },
   SaveImage: { output_node: true, input: { required: { images: ['IMAGE'], filename_prefix: ['STRING'] } } },
 };
@@ -30,6 +34,9 @@ export const demoPrompt = (): Prompt => {
   prompt['2'].inputs.text = 'Demo study: sculptural light, quiet architecture, cyanotype shadows';
   prompt['3'].inputs.text = 'Demo negative prompt';
   prompt['4'].inputs.width = 832; prompt['4'].inputs.height = 1216;
+  prompt['8'] = { class_type: 'LoraLoader', _meta: { title: 'LoRA' }, inputs: {
+    model: ['1', 0], clip: ['1', 1], lora_name: 'demo-detail.safetensors', strength_model: 0.8, strength_clip: 0.8 } };
+  prompt['2'].inputs.clip = ['8', 1]; prompt['3'].inputs.clip = ['8', 1]; prompt['5'].inputs.model = ['8', 0];
   return prompt;
 };
 

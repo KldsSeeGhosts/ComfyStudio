@@ -166,6 +166,11 @@ input[type='range']:focus-visible { outline: 2px solid var(--ink); outline-offse
 }
 .recipe { min-height: 0; display: flex; flex-direction: column; border-right: 1px solid var(--rule); background: var(--parchment); }
 .recipe-body { min-height: 0; flex: 1; overflow: auto; padding: 4px 0 16px; overscroll-behavior: contain; }
+.recipe-tabs { flex: none; display: flex; gap: 2px; margin: 12px 16px 4px; padding: 2px; border-radius: 9px; background: var(--linen); }
+.recipe-tabs button { position: relative; flex: 1; min-width: 0; height: 30px; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 0 8px; border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--ink-2); font-size: 12.5px; font-weight: 560; }
+.recipe-tabs button:hover { color: var(--ink); background: var(--seg-hover); }
+.recipe-tabs button[aria-selected='true'] { background: var(--vellum); border-color: var(--rule-strong); color: var(--ink); font-weight: 640; box-shadow: 0 1px 0 var(--edge); }
+.tab-edited { width: 5px; height: 5px; border-radius: 50%; background: var(--clay); }
 .inspector-head { display: none; }
 .control-group { padding: 0 16px 14px; border-bottom: 1px solid var(--rule); }
 .control-group > header, .control-group > summary { display: flex; align-items: center; gap: 8px; height: 40px; min-width: 0; }
@@ -189,7 +194,32 @@ input[type='range']:focus-visible { outline: 2px solid var(--ink); outline-offse
 .prompt-control > .control-label { font-size: 12px; }
 /* Model names are long file names, so they get the panel's full width under their label. */
 .model-group > .control.row { grid-template-columns: minmax(0, 1fr); gap: 5px; margin-bottom: 10px; }
-.prompt-group .control + .control { margin-top: 12px; }
+/* Prompt tab: the positive prompt gets the room, the negative sits under it. */
+.tab-prompt > .prompt-group { padding-top: 12px; border-bottom: 0; }
+.prompt-slot + .prompt-slot { margin-top: 16px; }
+.tab-prompt .positive-prompt .prompt-input { min-height: clamp(200px, 42vh, 480px); max-height: 62vh; }
+.tab-prompt .prompt-input.negative { min-height: 88px; }
+.prompt-loras { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+.prompt-loras span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 7px; border-radius: 5px; background: var(--linen); color: var(--ink-2); font-size: 11px; font-weight: 560; }
+.prompt-loras em { margin-left: 6px; font-style: normal; font-weight: 450; color: var(--ink-3); }
+.tab-empty { padding: 20px 16px; color: var(--ink-3); font-size: 12px; }
+
+/* LoRAs: one card each. Off cards stay in place, quieter, so turning one back on is one click. */
+.lora-group > header small { font-size: 11px; }
+.lora-card { padding: 6px 12px 10px; margin-bottom: 8px; border: 1px solid var(--rule); border-radius: 10px; background: var(--vellum); transition: background-color .12s, border-color .12s; }
+.lora-card:last-child { margin-bottom: 0; }
+.lora-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; }
+.lora-head select { height: 30px; margin-left: -8px; padding-left: 8px; border-color: transparent; background-color: transparent; font-weight: 600; }
+.lora-head select:hover { border-color: var(--rule-strong); }
+.lora-head .switch { padding: 4px 0 4px 4px; }
+.lora-strengths { margin: 2px 0 0; padding: 0; border: 0; min-width: 0; transition: opacity .12s; }
+.lora-strengths .control.row { grid-template-columns: 44px minmax(0, 1fr); margin-bottom: 4px; }
+.lora-strengths .control.row:last-child { margin-bottom: 0; }
+.lora-strengths .control-label { font-weight: 500; color: var(--ink-3); }
+.lora-strengths:disabled { opacity: .4; }
+.lora-card.off { border-style: dashed; border-color: var(--rule-strong); background: transparent; }
+.lora-card.off .lora-head select { color: var(--ink-3); }
+.lora-card.off .lora-strengths { display: none; }
 
 /* Tag suggestions: a quiet tray at the caret. The selected row borrows the command palette's ink bar. */
 :root { --tag-general: #3f6ea3; --tag-copyright: #86509a; }
@@ -227,7 +257,6 @@ input[type='range']:focus-visible { outline: 2px solid var(--ink); outline-offse
 .aspect-options button[aria-pressed='true'], .seed-modes button[aria-pressed='true'], .gallery-panel-tabs button[aria-pressed='true'], .zoom-options button[aria-pressed='true'] { background: var(--vellum); border-color: var(--rule-strong); color: var(--ink); box-shadow: 0 1px 0 var(--edge); }
 .seed-modes { margin: -2px 0 10px 102px; }
 .seed-modes button { font-size: 11px; padding: 0 4px; }
-.output-modes { margin: 10px 0 0; }
 .node-inputs { margin-top: 4px; }
 .node-inputs > summary { display: flex; justify-content: space-between; gap: 8px; align-items: center; min-height: 30px; border-top: 1px solid var(--rule); color: var(--ink-2); font-size: 12px; }
 .node-inputs > summary > span { overflow: hidden; text-overflow: ellipsis; }
@@ -263,7 +292,16 @@ input[type='range']:focus-visible { outline: 2px solid var(--ink); outline-offse
 .auto-toggle[aria-pressed='true'] { border-color: var(--clay); background: var(--clay-wash); color: var(--clay-text); }
 .auto-toggle[aria-pressed='true'] > svg { animation: auto-spin 2.4s linear infinite; }
 @keyframes auto-spin { to { transform: rotate(360deg); } }
-.dock-note { display: flex; justify-content: space-between; gap: 8px; margin-top: 8px; font-size: 11px; line-height: 16px; color: var(--ink-3); }
+.dock-note { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-height: 22px; margin-top: 8px; font-size: 11px; line-height: 16px; color: var(--ink-3); }
+/* The recipe line: what the hidden tabs hold, read as one sentence. Each part opens its control. */
+.recipe-line { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; margin-bottom: 10px; font: 400 14px/20px var(--serif); color: var(--ink-3); overflow-wrap: anywhere; }
+.recipe-line button { padding: 0; border: 0; background: transparent; color: var(--ink-2); font: inherit; text-align: left; text-decoration: underline; text-decoration-color: var(--rule-strong); text-decoration-thickness: 1px; text-underline-offset: 3px; }
+.recipe-line button:hover { color: var(--ink); text-decoration-color: currentColor; }
+.output-pick { display: inline-flex; align-items: center; gap: 2px; min-width: 0; }
+.output-pick select { width: auto; height: 22px; padding: 0 20px 0 5px; border-color: transparent; background-color: transparent; background-position: right 5px center; font-size: 11px; font-weight: 600; color: var(--ink-2); }
+.output-pick select:hover { border-color: var(--rule-strong); }
+.output-note { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.changes button { padding: 0; border: 0; background: transparent; color: var(--ink); text-decoration: underline; text-underline-offset: 2px; }
 .dock-note button { border: 0; background: transparent; padding: 0; color: var(--ink-2); text-decoration: underline; text-underline-offset: 2px; white-space: nowrap; }
 .changes { max-height: 100px; overflow: auto; padding-top: 8px; font-size: 11px; line-height: 17px; color: var(--ink-2); }
 

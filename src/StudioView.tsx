@@ -6,8 +6,8 @@ import {
 import { Button, ControlInput, IconButton, Media, shortcut, SparkMark } from './components';
 import { applyOutputMode, controlsFor, outputKind, promptText } from './workflows';
 import { DEMO_SERVER } from './demo';
-import type { Studio } from './useStudio';
-import type { Control, OutputMode, Result } from './types';
+import { usePersisted, type Studio } from './useStudio';
+import type { Control, Json, OutputMode, Result } from './types';
 
 export function ResultTile({ result, studio, onClick, selected = false }: {
   result: Result; studio: Studio; onClick: () => void; selected?: boolean;
@@ -65,15 +65,22 @@ function RunButton({ studio, className = '', size = 16, detail = false }: { stud
     onClick={() => void studio.generate()}><SparkMark size={size} />{detail ? <span className="generate-lines"><strong>{runLabel(studio)}</strong>
       {studio.auto && <small>Auto repeats this</small>}</span> : runLabel(studio)}</Button>;
 }
-const OUTPUT_MODES: { mode: OutputMode; label: string; title: string }[] = [
-  { mode: 'workflow', label: 'Workflow', title: 'Use each workflow’s own Save Image and Preview Image nodes' },
-  { mode: 'save', label: 'Save', title: 'Keep every image in ComfyUI’s output folder' },
-  { mode: 'preview', label: 'Preview only', title: 'Temporary images, cleared when ComfyUI restarts' },
+const OUTPUT_MODES: { mode: OutputMode; label: string }[] = [
+  { mode: 'workflow', label: 'As the workflow says' },
+  { mode: 'save', label: 'Always save' },
+  { mode: 'preview', label: 'Preview only' },
 ];
 const OUTPUT_NOTES = {
   saved: 'Images are saved on your server', temporary: 'Preview only, not saved',
   mixed: 'Saves some images, previews others', unknown: 'Runs on your server',
 };
+type RecipeTab = 'prompt' | 'model' | 'sampling';
+const RECIPE_TABS: { id: RecipeTab; label: string }[] = [
+  { id: 'prompt', label: 'Prompt' }, { id: 'model', label: 'Model' }, { id: 'sampling', label: 'Sampling' },
+];
+const fileStem = (value: Json) => String(value ?? '').split(/[\\/]/).pop()!.replace(/\.(safetensors|ckpt|pt|pth|bin|gguf)$/i, '');
+const SAMPLING_ORDER = [/^sampler_name$/, /^scheduler$/, /^steps$/, /^(cfg|guidance)$/, /denoise|strength/, /seed/];
+const LORA_TAG = /<lora:([^:>]+)(?::([-\d.]+))?[^>]*>/gi;
 const cannotGenerate = (studio: Studio) =>
   studio.connection !== 'connected' || studio.submitting || !studio.active || studio.problems.length > 0;
 const AUTO_TITLE = 'Auto: queue the recipe again each time the queue empties';
@@ -94,96 +101,197 @@ function RunCount({ studio, label }: { studio: Studio; label: string }) {
     {[1, 2, 4, 8, 16].map(value => <option key={value} value={value}>×{value}</option>)}</select>;
 }
 
+/** A LoRA loader as one card: its file, a switch that leaves it out of runs, and its strengths. */
+function LoraCard({ control, strengths, studio }: { control: Control; strengths: Control[]; studio: Studio }) {
+  const off = Boolean(studio.active?.bypassed?.includes(control.nodeId));
+  const known = control.options?.some(option => JSON.stringify(option) === JSON.stringify(control.value));
+  return <div className={`lora-card ${off ? 'off' : ''}`} data-control={control.id}>
+    <div className="lora-head">
+      <select aria-label="LoRA file" title={String(control.value)} value={JSON.stringify(control.value)}
+        aria-invalid={Boolean(studio.nodeErrors[control.nodeId]) && !off}
+        onChange={event => studio.changeInput(control.nodeId, control.key, JSON.parse(event.target.value))}>
+        {!known && <option value={JSON.stringify(control.value)}>{String(control.value || 'Choose a LoRA')}</option>}
+        {control.options?.map(option => <option key={JSON.stringify(option)} value={JSON.stringify(option)}>{fileStem(option)}</option>)}
+      </select>
+      <button type="button" className="switch" role="switch" aria-checked={!off} aria-label={`Use ${fileStem(control.value)}`}
+        title={off ? 'Off: left out of runs' : 'On'} onClick={() => studio.setBypassed(control.nodeId, !off)}><span /></button>
+    </div>
+    {strengths.length > 0 && <fieldset className="lora-strengths" disabled={off}>
+      {strengths.map(strength => <ControlInput key={strength.id} studio={studio} control={{
+        // Loaders accept ±100, but useful strengths sit near 1, so the slider covers ±2 and the field takes the rest.
+        ...strength, min: Math.max(strength.min ?? -2, -2), max: Math.min(strength.max ?? 2, 2), step: 0.05, label: strengths.length === 1 ? 'Strength' : strength.key === 'strength_clip' ? 'Text' : strength.key === 'strength_model' ? 'Model' : strength.label,
+      }} />)}
+    </fieldset>}
+  </div>;
+}
+
 function Recipe({ studio, onClose }: { studio: Studio; onClose: () => void }) {
   const controls = controlsFor(studio.active?.prompt ?? {}, studio.definitions);
   const grouped = (group: Control['group']) => controls.filter(control => control.group === group);
-  const models = controls.filter(isModel);
-  // A LoRA set to None keeps only its picker; its strength has no effect until a LoRA is chosen again.
+  const loras = controls.filter(control => control.key === 'lora_name');
+  const loraNodes = new Set(loras.map(control => control.nodeId));
+  const models = controls.filter(control => isModel(control) && !loraNodes.has(control.nodeId));
   const bypassed = new Set(studio.active?.bypassed ?? []);
-  const sampling = grouped('Sampling').filter(control => !isModel(control) && !bypassed.has(control.nodeId));
+  // Sampler settings read in the order people tune them; the seed sits last with its run behavior.
+  const order = (control: Control) => { const index = SAMPLING_ORDER.findIndex(pattern => pattern.test(control.key)); return index < 0 ? SAMPLING_ORDER.length - 1.5 : index; };
+  const sampling = grouped('Sampling').filter(control => !isModel(control) && !loraNodes.has(control.nodeId) && !bypassed.has(control.nodeId))
+    .sort((a, b) => order(a) - order(b));
   const pinned = controls.filter(control => control.group === 'Other' && studio.active?.pinned.includes(control.id));
+  const prompts = grouped('Prompt');
+  const references = grouped('Reference images');
   const width = controls.find(control => control.key === 'width');
   const height = controls.find(control => control.key === 'height');
-  const steps = sampling.find(control => control.key === 'steps');
-  const sampler = sampling.find(control => control.key === 'sampler_name');
+  const find = (pattern: RegExp) => sampling.find(control => pattern.test(control.key));
+  const steps = find(/^steps$/);
+  const sampler = find(/^sampler_name$/);
+  const cfg = find(/^(cfg|guidance)$/);
+  const tabOf = (control: Control): RecipeTab => control.group === 'Prompt' || control.group === 'Reference images' ? 'prompt'
+    : isModel(control) || loraNodes.has(control.nodeId) ? 'model' : 'sampling';
   const changes = studio.lastRecipe ? controls.filter(control =>
     JSON.stringify(studio.lastRecipe?.[control.nodeId]?.inputs[control.key]) !== JSON.stringify(control.value)) : [];
   const [showChanges, setShowChanges] = useState(false);
+  const [stored, setTab] = usePersisted<RecipeTab>('recipe-tab', 'prompt');
+  const tabs = RECIPE_TABS.filter(({ id }) => id !== 'model' || models.length + loras.length > 0);
+  const tab = tabs.some(({ id }) => id === stored) ? stored : 'prompt';
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const tabRefs = useRef<Partial<Record<RecipeTab, HTMLButtonElement | null>>>({});
   const outputMode = studio.settings.outputMode ?? 'workflow';
   const outputNote = OUTPUT_NOTES[outputKind(applyOutputMode(studio.active?.prompt ?? {}, outputMode, studio.active?.name))];
+  const positive = prompts.find(control => control.label === 'Prompt') ?? prompts[0];
+  const promptLoras = [...String(positive?.value ?? '').matchAll(LORA_TAG)].map(match => ({ name: fileStem(match[1]), weight: match[2] }));
+  const activeLoras = loras.filter(control => !bypassed.has(control.nodeId)).length;
+
+  // Opens the tab that holds a control and puts the cursor in it.
+  const reveal = (control?: Control) => {
+    if (!control) return;
+    setTab(tabOf(control));
+    requestAnimationFrame(() => bodyRef.current?.querySelector<HTMLElement>(
+      `[data-control="${CSS.escape(control.id)}"] :is(input:not([type=range]), select, textarea)`)?.focus());
+  };
+  const choose = (id: RecipeTab) => { setTab(id); bodyRef.current?.scrollTo({ top: 0 }); };
+  useEffect(() => {
+    const keys = (event: KeyboardEvent) => {
+      const index = Number(event.code.replace('Digit', '')) - 1;
+      if (!(event.metaKey || event.ctrlKey) || !event.altKey || !tabs[index] || document.querySelector('dialog[open]')) return;
+      event.preventDefault(); choose(tabs[index].id);
+    };
+    window.addEventListener('keydown', keys);
+    return () => window.removeEventListener('keydown', keys);
+  });
   const aspect = (ratio: number) => {
     if (!width || !height) return;
     const area = Number(width.value) * Number(height.value);
     studio.changeInput(width.nodeId, width.key, Math.max(64, Math.round(Math.sqrt(area * ratio) / 64) * 64));
     studio.changeInput(height.nodeId, height.key, Math.max(64, Math.round(Math.sqrt(area / ratio) / 64) * 64));
   };
+  const summary = [
+    models[0] && { control: models[0], text: fileStem(models[0].value) + (activeLoras ? ` with ${activeLoras} LoRA${activeLoras > 1 ? 's' : ''}` : '') },
+    width && height && { control: width, text: `${width.value} × ${height.value}` },
+    sampler && { control: sampler, text: `${sampler.value}${steps ? `, ${steps.value} steps` : ''}` },
+    !sampler && steps && { control: steps, text: `${steps.value} steps` },
+    cfg && { control: cfg, text: `${cfg.key === 'cfg' ? 'CFG' : 'Guidance'} ${cfg.value}` },
+  ].filter(Boolean) as { control: Control; text: string }[];
+
   return <aside className="recipe" aria-label="Generation controls">
     <header className="inspector-head"><h2>Generation controls</h2>
       <IconButton title="Close generation controls" onClick={onClose}><X size={17} /></IconButton></header>
-    <div className="recipe-body" onPaste={event => {
-      const image = grouped('Reference images')[0];
+    <div className="recipe-tabs" role="tablist" aria-label="Generation controls" onKeyDown={event => {
+      const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
+      if (!step) return;
+      const next = tabs[(tabs.findIndex(({ id }) => id === tab) + step + tabs.length) % tabs.length].id;
+      choose(next); tabRefs.current[next]?.focus();
+    }}>{tabs.map(({ id, label }, index) => {
+      // A seed that moves on by itself each run is not an edit worth flagging.
+      const edited = changes.some(control => tabOf(control) === id && (studio.seedMode === 'fixed' || !/seed/.test(control.key)));
+      return <button key={id} ref={element => { tabRefs.current[id] = element; }} type="button" role="tab" id={`recipe-tab-${id}`}
+        aria-selected={tab === id} aria-controls="recipe-panel" tabIndex={tab === id ? 0 : -1} onClick={() => choose(id)}
+        title={shortcut(`${label} (⌘⌥${index + 1})${edited ? ', changed since the last run' : ''}`)}>
+        {label}{edited && <i className="tab-edited" aria-label="changed since the last run" />}</button>;
+    })}</div>
+    <div className={`recipe-body tab-${tab}`} id="recipe-panel" role="tabpanel" aria-labelledby={`recipe-tab-${tab}`} ref={bodyRef} onPaste={event => {
+      const image = references[0];
       const file = Array.from(event.clipboardData.files).find(file => file.type.startsWith('image/'));
       if (file && image) { event.preventDefault(); void studio.uploadReference(file, image.nodeId); }
     }}>
-      {grouped('Prompt').length > 0 && <section className="control-group prompt-group">
-        <header><h3 title={`${grouped('Prompt')[0].nodeTitle} #${grouped('Prompt')[0].nodeId}`}>Prompt</h3></header>
-        {grouped('Prompt').map(control => <ControlInput key={control.id} control={control} studio={studio} />)}
-      </section>}
-      {grouped('Reference images').length > 0 && <section className="control-group"><header><h3>Reference images</h3></header>
-        {grouped('Reference images').map(control => <ControlInput key={control.id} control={control} studio={studio} />)}
-      </section>}
-      {models.length > 0 && <section className="control-group model-group"><header><h3>Model</h3></header>
-        {models.map(control => <ControlInput key={control.id} control={control} studio={studio} />)}
-      </section>}
-      {grouped('Image').length > 0 && <details className="control-group" open><summary>
-        <h3>Image</h3>{width && height && <small>{String(width.value)} × {String(height.value)}</small>}<ChevronDown size={14} /></summary>
-        {width && height && <>
-          <div className="aspect-options" role="group" aria-label="Image aspect ratio">{[
-            ['1:1', 1, 10, 10], ['4:3', 4 / 3, 12, 9], ['3:4', 3 / 4, 9, 12],
-            ['2:3', 2 / 3, 8, 12], ['16:9', 16 / 9, 14, 8], ['9:16', 9 / 16, 8, 14],
-          ].map(([label, ratio, w, h]) => <button key={label} type="button" onClick={() => aspect(Number(ratio))}
-            aria-pressed={Math.abs(Number(width.value) / Number(height.value) - Number(ratio)) < .04}>
-            <i aria-hidden="true" style={{ width: Number(w), height: Number(h) }} /><span>{label}</span></button>)}</div>
-          <div className="dimension-pair">
-            <ControlInput control={width} studio={studio} dimension />
-            <ControlInput control={height} studio={studio} dimension />
-          </div>
-        </>}
-        {grouped('Image').filter(control => !(width && height) || control.id !== width.id && control.id !== height.id)
-          .map(control => <ControlInput key={control.id} control={control} studio={studio} />)}
-      </details>}
-      {sampling.length > 0 && <details className="control-group" open><summary><h3>Sampling</h3>
-        <small>{steps ? `${steps.value} steps` : ''}{steps && sampler ? ', ' : ''}{sampler ? String(sampler.value) : ''}</small><ChevronDown size={14} /></summary>
-        {sampling.map(control => <div key={control.id}>
-          <ControlInput control={control} studio={studio} />
-          {/^(seed|noise_seed)$/.test(control.key) && <div className="seed-modes" role="group" aria-label="Seed behavior">
-            {(['random', 'fixed', 'increment'] as const).map(mode => <button type="button" key={mode} aria-pressed={studio.seedMode === mode}
-              onClick={() => studio.setSeedMode(mode)}>{mode === 'increment' ? '+1 each run' : mode === 'random' ? 'Random' : 'Fixed'}</button>)}
-          </div>}
-        </div>)}
-      </details>}
-      {pinned.length > 0 && <section className="control-group"><header><h3>Pinned controls</h3></header>
-        {pinned.map(control => <ControlInput control={control} key={control.id} studio={studio} compact pinnable />)}</section>}
-      <details className="control-group all-inputs"><summary><h3>All inputs by node</h3><small>{controls.length}</small><ChevronDown size={14} /></summary>
-        {Object.entries(studio.active?.prompt ?? {}).map(([id, node]) => <details className="node-inputs" key={id}>
-          <summary><span>{node._meta?.title ?? node.class_type}</span><small>#{id}</small></summary>
-          {controls.filter(control => control.nodeId === id).map(control => <ControlInput control={control} key={control.id} studio={studio} compact pinnable />)}
-        </details>)}
-      </details>
+      {tab === 'prompt' && <>
+        {prompts.length > 0 ? <section className="control-group prompt-group">
+          {prompts.map(control => <div key={control.id} className="prompt-slot">
+            <ControlInput control={control} studio={studio} />
+            {control === positive && promptLoras.length > 0 && <div className="prompt-loras" title="LoRA tags written in the prompt">
+              {promptLoras.map((lora, index) => <span key={index}>{lora.name}{lora.weight && <em>{lora.weight}</em>}</span>)}</div>}
+          </div>)}
+        </section> : <p className="tab-empty">This workflow has no text prompt. Its inputs are under Sampling.</p>}
+        {references.length > 0 && <section className="control-group"><header><h3>Reference images</h3></header>
+          {references.map(control => <ControlInput key={control.id} control={control} studio={studio} />)}
+        </section>}
+      </>}
+      {tab === 'model' && <>
+        {models.length > 0 && <section className="control-group model-group"><header><h3>Model</h3></header>
+          {models.map(control => <ControlInput key={control.id} control={control} studio={studio} />)}
+        </section>}
+        {loras.length > 0 && <section className="control-group lora-group"><header><h3>LoRAs</h3>
+          <small>{activeLoras} of {loras.length} on</small></header>
+          {loras.map(control => <LoraCard key={control.id} control={control} studio={studio}
+            strengths={controls.filter(item => item.nodeId === control.nodeId && item.kind === 'number')} />)}
+        </section>}
+      </>}
+      {tab === 'sampling' && <>
+        {grouped('Image').length > 0 && <section className="control-group"><header>
+          <h3>Size</h3>{width && height && <small>{String(width.value)} × {String(height.value)}</small>}</header>
+          {width && height && <>
+            <div className="aspect-options" role="group" aria-label="Image aspect ratio">{[
+              ['1:1', 1, 10, 10], ['4:3', 4 / 3, 12, 9], ['3:4', 3 / 4, 9, 12],
+              ['2:3', 2 / 3, 8, 12], ['16:9', 16 / 9, 14, 8], ['9:16', 9 / 16, 8, 14],
+            ].map(([label, ratio, w, h]) => <button key={label} type="button" onClick={() => aspect(Number(ratio))}
+              aria-pressed={Math.abs(Number(width.value) / Number(height.value) - Number(ratio)) < .04}>
+              <i aria-hidden="true" style={{ width: Number(w), height: Number(h) }} /><span>{label}</span></button>)}</div>
+            <div className="dimension-pair">
+              <ControlInput control={width} studio={studio} dimension />
+              <ControlInput control={height} studio={studio} dimension />
+            </div>
+          </>}
+          {grouped('Image').filter(control => !(width && height) || control.id !== width.id && control.id !== height.id)
+            .map(control => <ControlInput key={control.id} control={control} studio={studio} />)}
+        </section>}
+        {sampling.length > 0 && <section className="control-group"><header><h3>Sampler</h3></header>
+          {sampling.map(control => <div key={control.id}>
+            <ControlInput control={control} studio={studio} />
+            {/^(seed|noise_seed)$/.test(control.key) && <div className="seed-modes" role="group" aria-label="Seed behavior">
+              {(['random', 'fixed', 'increment'] as const).map(mode => <button type="button" key={mode} aria-pressed={studio.seedMode === mode}
+                onClick={() => studio.setSeedMode(mode)}>{mode === 'increment' ? '+1 each run' : mode === 'random' ? 'Random' : 'Fixed'}</button>)}
+            </div>}
+          </div>)}
+        </section>}
+        {pinned.length > 0 && <section className="control-group"><header><h3>Pinned controls</h3></header>
+          {pinned.map(control => <ControlInput control={control} key={control.id} studio={studio} compact pinnable />)}</section>}
+        <details className="control-group all-inputs"><summary><h3>All inputs by node</h3><small>{controls.length}</small><ChevronDown size={14} /></summary>
+          {Object.entries(studio.active?.prompt ?? {}).map(([id, node]) => <details className="node-inputs" key={id}>
+            <summary><span>{node._meta?.title ?? node.class_type}</span><small>#{id}</small></summary>
+            {controls.filter(control => control.nodeId === id).map(control => <ControlInput control={control} key={control.id} studio={studio} compact pinnable />)}
+          </details>)}
+        </details>
+      </>}
       {studio.problems.length > 0 && <button type="button" className="recipe-warning" onClick={() => studio.setPage('workflows')}>
         {studio.problems.length} thing{studio.problems.length === 1 ? '' : 's'} to review before running</button>}
     </div>
-    <footer className="generate-dock"><div className="generate-row">
-      <RunButton studio={studio} size={18} detail />
-      <RunCount studio={studio} label="Number of runs" /><AutoToggle studio={studio} />
-    </div>
-      {!studio.settings.demo && <div className="seed-modes output-modes" role="group" aria-label="Image outputs">
-        {OUTPUT_MODES.map(({ mode, label, title }) => <button type="button" key={mode} title={title} aria-pressed={outputMode === mode}
-          onClick={() => studio.setSettings(current => ({ ...current, outputMode: mode }))}>{label}</button>)}</div>}
-      <div className="dock-note"><span>{studio.connection !== 'connected' ? 'Recipe stays editable while offline' :
-        studio.settings.demo ? 'Simulated, no GPU job' : outputNote}</span>
+    <footer className="generate-dock">
+      {summary.length > 0 && <p className="recipe-line" aria-label="Recipe summary">{summary.map(({ control, text }, index) =>
+        <span key={control.id}>{index > 0 && ', '}<button type="button" title={`Edit ${control.label.toLowerCase()}`}
+          onClick={() => reveal(control)}>{text}</button></span>)}</p>}
+      <div className="generate-row">
+        <RunButton studio={studio} size={18} detail />
+        <RunCount studio={studio} label="Number of runs" /><AutoToggle studio={studio} />
+      </div>
+      <div className="dock-note">
+        {studio.connection !== 'connected' ? <span>Recipe stays editable while offline</span>
+          : studio.settings.demo ? <span>Simulated, no GPU job</span>
+          : <label className="output-pick" title={outputNote}><span>Images</span>
+            <select value={outputMode} onChange={event => studio.setSettings(current => ({ ...current, outputMode: event.target.value as OutputMode }))}>
+              {OUTPUT_MODES.map(({ mode, label }) => <option key={mode} value={mode}>{label}</option>)}</select>
+            {outputMode === 'workflow' && <span className="output-note">{outputNote.replace(/^Images are /, '')}</span>}</label>}
         {changes.length > 0 && <button type="button" onClick={() => setShowChanges(!showChanges)} aria-expanded={showChanges}>{changes.length} changed</button>}</div>
-      {showChanges && <div className="changes">{changes.map(control => <p key={control.id}>{control.label}: {String(studio.lastRecipe?.[control.nodeId]?.inputs[control.key])} → {String(control.value)}</p>)}</div>}
+      {showChanges && <div className="changes">{changes.map(control => <p key={control.id}>
+        <button type="button" onClick={() => reveal(control)}>{control.label}</button>: {String(studio.lastRecipe?.[control.nodeId]?.inputs[control.key])} → {String(control.value)}</p>)}</div>}
     </footer>
   </aside>;
 }
