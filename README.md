@@ -53,6 +53,8 @@ The existing server is intentionally left unchanged. To start it yourself:
 systemctl --user start comfyui.service
 ```
 
+Live previews of an image as it develops need the server to send them. Start ComfyUI with `--preview-method auto` (or `latent2rgb` / `taesd`). Without it the Studio shows the step count and says that previews are off.
+
 Open Workflows and choose **Load from server** to copy saved workflows onto this device. The client uses the default server user.
 
 ## Included

@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  ArrowDownToLine, Bookmark, Check, ChevronDown, ChevronRight, ImageIcon, Keyboard, Layers3, LayoutGrid, ListOrdered,
+  ArrowDownToLine, Bookmark, Check, ChevronDown, ChevronRight, ImageIcon, Layers3, LayoutGrid, ListOrdered,
   Monitor, Search, Server, Settings, SlidersHorizontal, Workflow as WorkflowIcon, X,
 } from 'lucide-react';
-import { Button, bytesLabel, Dialog, IconButton, shortcut } from './components';
+import { BrandMark, Button, bytesLabel, Dialog, IconButton, shortcut } from './components';
 import { StudioView } from './StudioView';
 import { GalleryView, GraphView, ResultDetail, WorkflowsView } from './LibraryViews';
 import { ServerView, SettingsView } from './ServerViews';
@@ -23,13 +23,14 @@ const NAVIGATION: { id: Page; label: string; icon: typeof ImageIcon; key: string
 const editable = (target: EventTarget | null) =>
   target instanceof HTMLElement && (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable);
 
-function Palette({ studio, onClose, onSave, onRevealControl, initial = '' }: { studio: Studio; onClose: () => void; onSave: () => void; onRevealControl: () => void; initial?: string }) {
+function Palette({ studio, onClose, onSave, onShortcuts, onRevealControl, initial = '' }: { studio: Studio; onClose: () => void; onSave: () => void; onShortcuts: () => void; onRevealControl: () => void; initial?: string }) {
   const [search, setSearch] = useState(initial);
   const [index, setIndex] = useState(0);
   const commands = [
     { label: studio.settings.demo ? 'Simulate a run' : 'Generate a run', group: 'Actions', key: '⌘ ↵', run: () => void studio.generate(), disabled: studio.connection !== 'connected' },
     { label: 'Retry connection', group: 'Actions', key: '', run: () => void studio.testConnection() },
     { label: 'Save recipe', group: 'Actions', key: '⌘ S', run: onSave },
+    { label: 'Keyboard shortcuts', group: 'Actions', key: '?', run: onShortcuts },
     { label: 'Load server workflows', group: 'Actions', key: '', run: () => void studio.loadServerWorkflows(), disabled: studio.connection !== 'connected' },
     { label: 'Export current API workflow', group: 'Actions', key: '', run: () => studio.active && void exportJson(studio.active.name, studio.active.prompt).catch(cause => studio.setError(String(cause))), disabled: Boolean(studio.active?.issues.length) },
     ...NAVIGATION.map(page => ({ label: `Open ${page.label}`, group: 'Navigation', key: `⌘ ${page.key}`, run: () => studio.setPage(page.id) })),
@@ -155,7 +156,7 @@ export default function App() {
   return <div className={`app ${studio.settings.demo ? 'demo-workspace' : ''}`}>
     <nav className="rail" aria-label="Main navigation">
       <a className="monogram" href="#" title="ComfyStudio" aria-label="ComfyStudio, open Studio"
-        onClick={event => { event.preventDefault(); studio.setPage('studio'); }}><span aria-hidden="true">C</span></a>
+        onClick={event => { event.preventDefault(); studio.setPage('studio'); }}><BrandMark size={34} /></a>
       {NAVIGATION.map(page => <button type="button" key={page.id} className={page.id === 'settings' ? 'nav-settings' : ''}
         title={shortcut(`${page.label} (⌘${page.key})`)} aria-label={page.label}
         aria-current={studio.page === page.id ? 'page' : undefined}
@@ -177,8 +178,8 @@ export default function App() {
           <span><strong>{studio.active?.name ?? 'Choose a workflow'}</strong><small>{Object.keys(studio.active?.prompt ?? {}).length} nodes, {controlCount} controls</small></span>
           <ChevronDown size={14} /></button>
         <span className="toolbar-divider" />
-        <Button className="ghost toolbar-action" disabled={!studio.active} title="Inspect read-only graph" onClick={() => studio.active && setGraph(studio.active)}><Layers3 size={15} /><span>Graph</span></Button>
-        <Button className="ghost toolbar-action" disabled={!studio.active} title={shortcut('Save recipe (⌘S)')} onClick={() => setModal('save')}><Bookmark size={15} /><span>Save recipe</span></Button>
+        <IconButton className="toolbar-action" disabled={!studio.active} title="Inspect graph (read-only)" onClick={() => studio.active && setGraph(studio.active)}><Layers3 size={16} /></IconButton>
+        <IconButton className="toolbar-action" disabled={!studio.active} title={shortcut('Save recipe (⌘S)')} onClick={() => setModal('save')}><Bookmark size={16} /></IconButton>
       </> : <h1 className="page-title">{NAVIGATION.find(page => page.id === studio.page)?.label}</h1>}
       <div className="toolbar-right">
         <button type="button" className="command-trigger" aria-label="Search or run a command" onClick={() => setModal('palette')}><Search size={14} /><span>Search commands or workflows</span><kbd>{shortcut('⌘ K')}</kbd></button>
@@ -190,10 +191,6 @@ export default function App() {
           <i className={`status-dot ${studio.connection}`} /><strong>{studio.settings.demo ? 'Demo workspace' : studio.profile.name}</strong>
           {gpu && studio.connection === 'connected' && !studio.settings.demo && <span className="host-gpu"><i className="mini-memory"><i style={{ width: `${gpu.vram_total ? used / gpu.vram_total * 100 : 0}%` }} /></i>{bytesLabel(used)} / {bytesLabel(gpu.vram_total)}</span>}
         </button>
-        <IconButton className="shelf-toggle" title="Toggle gallery and queue" aria-expanded={shelfOpen} onClick={() => {
-          studio.setPage('studio'); setShelfOpen(value => !value); setRecipeOpen(false);
-        }}><LayoutGrid size={17} /></IconButton>
-        <IconButton className="shortcut-button" title="Keyboard shortcuts (?)" onClick={() => setModal('shortcuts')}><Keyboard size={17} /></IconButton>
       </div>
     </header>
     <div className="main-content">
@@ -210,7 +207,7 @@ export default function App() {
       const file = event.target.files?.[0]; if (file) void studio.importFile(file); event.target.value = '';
     }} />
     {modal === 'palette' || modal === 'workflow' ? <Palette studio={studio} initial={modal === 'workflow' ? 'Workflows' : ''}
-      onClose={() => setModal(null)} onSave={() => setModal('save')} onRevealControl={() => { setRecipeOpen(true); setShelfOpen(false); }} /> : null}
+      onClose={() => setModal(null)} onSave={() => setModal('save')} onShortcuts={() => setModal('shortcuts')} onRevealControl={() => { setRecipeOpen(true); setShelfOpen(false); }} /> : null}
     {modal === 'save' && <SaveRecipe studio={studio} onClose={() => setModal(null)} />}
     {modal === 'shortcuts' && <Dialog title="Keyboard shortcuts" onClose={() => setModal(null)}><div className="dialog-content">
       <p>Use Ctrl on Linux or Windows, and ⌘ on macOS. Escape first leaves a text field; a second press stops a running job.</p>

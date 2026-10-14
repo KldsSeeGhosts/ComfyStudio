@@ -206,7 +206,7 @@ export function useStudio() {
         setProgress(current => ({ ...current, state: 'running', value: Number(data.value ?? 0), max: Number(data.max ?? 0),
           nodeId: data.node != null ? String(data.node) : current.nodeId }));
       } else if (type === 'preview' && typeof data.url === 'string') {
-        setProgress(current => ({ ...current, frames: [...current.frames, { step: current.value, url: String(data.url) }].slice(-64) }));
+        setProgress(current => ({ ...current, frames: [...current.frames, { step: current.value, url: String(data.url) }].slice(-4) }));
       } else if (type === 'execution_success') {
         setProgress(current => ({ ...current, state: 'done', nodeId: null, duration: current.started ? (Date.now() - current.started) / 1000 : null }));
         void refreshRef.current();

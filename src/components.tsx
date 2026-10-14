@@ -8,6 +8,19 @@ import type { Studio } from './useStudio';
 export const modKey = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl';
 export const shortcut = (text: string) => text.replace(/⌘/g, modKey);
 
+const SPARK = 'M60 22C64 48 72 56 98 62 72 68 64 76 60 102 56 76 48 68 22 62 48 56 56 48 60 22Z';
+const SPARK_SMALL = 'M98 20C99.5 29 102 31.5 111 33 102 34.5 99.5 37 98 46 96.5 37 94 34.5 85 33 94 31.5 96.5 29 98 20Z';
+/** The app icon's spark, drawn in the current text color. */
+export function SparkMark({ size = 18, className = '' }: { size?: number; className?: string }) {
+  return <svg className={className} width={size} height={size} viewBox="14 14 104 104" aria-hidden="true" focusable="false">
+    <path d={SPARK} fill="currentColor" /><path d={SPARK_SMALL} fill="currentColor" /></svg>;
+}
+/** The full app icon: clay spark on an ink tile. */
+export function BrandMark({ size = 34 }: { size?: number }) {
+  return <svg width={size} height={size} viewBox="0 0 128 128" aria-hidden="true" focusable="false">
+    <rect width="128" height="128" rx="28" fill="#2a2420" /><path d={SPARK} fill="#c8643c" /><path d={SPARK_SMALL} fill="#f4ede1" /></svg>;
+}
+
 export function Button({ children, className = '', ...props }: ButtonHTMLAttributes<HTMLButtonElement>) {
   return <button type="button" className={`button ${className}`} {...props}>{children}</button>;
 }
