@@ -93,6 +93,8 @@ export function Media({ result, cacheMb, thumbnail = false, placeholder }: {
   return <img src={url} alt={result.title} loading={thumbnail ? 'lazy' : 'eager'} draggable={false} />;
 }
 
+const NONE = '__none__';
+
 export function ControlInput({ control, studio, compact = false, pinnable = false, dimension = false }: {
   control: Control; studio: Studio; compact?: boolean; pinnable?: boolean; dimension?: boolean;
 }) {
@@ -100,6 +102,9 @@ export function ControlInput({ control, studio, compact = false, pinnable = fals
   const id = `control-${control.id}-${uniqueId}`;
   const error = studio.nodeErrors[control.nodeId];
   const update = (value: Json) => studio.changeInput(control.nodeId, control.key, value);
+  // A LoRA can be set to None, which leaves its loader node out of runs.
+  const optional = control.key === 'lora_name';
+  const none = optional && Boolean(studio.active?.bypassed?.includes(control.nodeId));
   const fileRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
   const [jsonDraft, setJsonDraft] = useState(JSON.stringify(control.value));
@@ -128,8 +133,12 @@ export function ControlInput({ control, studio, compact = false, pinnable = fals
       <small>Original is uploaded to your ComfyUI server</small>
     </button>
   </div>;
-  else if (control.kind === 'select') input = <select id={id} value={JSON.stringify(control.value)}
-    onChange={event => update(JSON.parse(event.target.value))} aria-invalid={Boolean(error)}>
+  else if (control.kind === 'select') input = <select id={id} value={none ? NONE : JSON.stringify(control.value)}
+    onChange={event => {
+      if (optional) studio.setBypassed(control.nodeId, event.target.value === NONE);
+      if (event.target.value !== NONE) update(JSON.parse(event.target.value));
+    }} aria-invalid={Boolean(error) && !none}>
+    {optional && <option value={NONE}>None</option>}
     {!control.options?.some(option => JSON.stringify(option) === JSON.stringify(control.value)) &&
       <option value={JSON.stringify(control.value)}>{String(control.value || 'Choose a model')}</option>}
     {control.options?.map(option => <option key={JSON.stringify(option)} value={JSON.stringify(option)}>{String(option)}</option>)}

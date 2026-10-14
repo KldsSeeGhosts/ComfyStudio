@@ -2,10 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
-  applyOutputMode, controlsFor, importWorkflow, outputKind, resultsFromHistory, runPrompt, starterWorkflow, withInput,
+  applyOutputMode, bypassNodes, controlsFor, importWorkflow, outputKind, resultsFromHistory, runPrompt, starterWorkflow, withInput,
+  workflowProblems,
 } from './workflows';
 import { normalizeServer } from './client';
-import type { History, Prompt } from './types';
+import type { History, NodeDefinitions, Prompt, Workflow } from './types';
 
 describe('workflow execution snapshots', () => {
   it('discovers positive and negative prompts by their graph connections', () => {
@@ -158,4 +159,39 @@ describe('image output mode', () => {
 it('normalizes reverse-proxy URLs and keeps credentials out of profiles', () => {
   expect(normalizeServer('https://desktop.example/comfy/')).toBe('https://desktop.example/comfy');
   expect(() => normalizeServer('https://user:secret@example.com')).toThrow();
+});
+
+describe('LoRA set to None', () => {
+  // Checkpoint -> LoRA (model only) -> LoRA (model and clip) -> sampler and text encoder.
+  const prompt: Prompt = {
+    '1': { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: 'base.safetensors' } },
+    '2': { class_type: 'LoraLoaderModelOnly', inputs: { model: ['1', 0], lora_name: 'style.safetensors', strength_model: 0.8 } },
+    '3': { class_type: 'LoraLoader', inputs: { model: ['2', 0], clip: ['1', 1], lora_name: 'gone.safetensors', strength_model: 1, strength_clip: 1 } },
+    '4': { class_type: 'CLIPTextEncode', inputs: { text: 'a cat', clip: ['3', 1] } },
+    '5': { class_type: 'KSampler', inputs: { model: ['3', 0], positive: ['4', 0], seed: 1 } },
+  };
+  const definitions = {
+    LoraLoader: { input: { required: { model: ['MODEL'], clip: ['CLIP'], lora_name: [['style.safetensors']] } }, output: ['MODEL', 'CLIP'] },
+    LoraLoaderModelOnly: { input: { required: { model: ['MODEL'], lora_name: [['style.safetensors']] } }, output: ['MODEL'] },
+  } as unknown as NodeDefinitions;
+  it('leaves bypassed loaders out and wires their inputs through by type', () => {
+    const run = bypassNodes(prompt, ['3'], definitions);
+    expect(run['3']).toBeUndefined();
+    expect(run['5'].inputs.model).toEqual(['2', 0]);
+    expect(run['4'].inputs.clip).toEqual(['1', 1]);
+    expect(prompt['3']).toBeDefined();
+  });
+  it('follows chains of bypassed nodes, also without definitions', () => {
+    const run = bypassNodes(prompt, ['2', '3']);
+    expect(Object.keys(run)).toEqual(['1', '4', '5']);
+    expect(run['5'].inputs.model).toEqual(['1', 0]);
+    expect(run['4'].inputs.clip).toEqual(['1', 1]);
+    expect(bypassNodes(prompt, [])).toBe(prompt);
+  });
+  it('does not report a missing LoRA that is set to None', () => {
+    const workflow: Workflow = { id: 'w', name: 'w', source: 'server', prompt, issues: [], pinned: [], updated: 0 };
+    const all: NodeDefinitions = { ...definitions, CheckpointLoaderSimple: { input: {} }, CLIPTextEncode: { input: {} }, KSampler: { input: {} } };
+    expect(workflowProblems(workflow, all).some(problem => problem.includes('gone.safetensors'))).toBe(true);
+    expect(workflowProblems({ ...workflow, bypassed: ['3'] }, all)).toEqual([]);
+  });
 });

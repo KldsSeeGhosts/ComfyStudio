@@ -315,6 +315,34 @@ export function runPrompt(prompt: Prompt, seedMode: 'random' | 'fixed' | 'increm
 }
 
 /**
+ * Leaves nodes out of a run the way ComfyUI's bypass does: whatever read a bypassed node's output reads the
+ * node's own input of the same type instead (by declared type when known, else the nth linked input).
+ */
+export function bypassNodes(prompt: Prompt, ids: string[] = [], definitions: NodeDefinitions = {}): Prompt {
+  const skip = new Set(ids.filter(id => prompt[id]));
+  if (!skip.size) return prompt;
+  const passThrough = (link: [string, number], seen = new Set<string>()): Json => {
+    const [id, slot] = link;
+    if (!skip.has(id) || seen.has(id)) return link;
+    seen.add(id);
+    const node = prompt[id];
+    const definition = definitions[node.class_type];
+    const declared = { ...definition?.input.required, ...definition?.input.optional };
+    const links = Object.entries(node.inputs).filter(([, value]) => isLink(value, prompt)) as [string, [string, number]][];
+    const type = definition?.output?.[slot];
+    const match = (type && links.find(([key]) => declared[key]?.[0] === type)) || links[slot];
+    return match ? passThrough(match[1], seen) : link;
+  };
+  const result: Prompt = {};
+  for (const [id, node] of Object.entries(prompt)) {
+    if (skip.has(id)) continue;
+    result[id] = { ...node, inputs: Object.fromEntries(Object.entries(node.inputs).map(([key, value]) =>
+      [key, isLink(value, prompt) ? passThrough(value) : value])) };
+  }
+  return result;
+}
+
+/**
  * The prompt to submit for a run. `save` turns image preview nodes into SaveImage and `preview` turns
  * SaveImage into PreviewImage. The workflow itself is never changed, so write-back to the server is unaffected.
  */
@@ -348,6 +376,7 @@ export function workflowProblems(workflow: Workflow, definitions: NodeDefinition
   const problems = [...workflow.issues];
   if (!Object.keys(definitions).length) return problems;
   for (const [id, node] of Object.entries(workflow.prompt)) {
+    if (workflow.bypassed?.includes(id)) continue;
     const definition = definitions[node.class_type];
     if (!definition) {
       problems.push(`Missing node: ${node.class_type} #${id}. Install it on the server, not in this app.`);

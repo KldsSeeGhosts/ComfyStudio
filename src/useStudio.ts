@@ -6,7 +6,7 @@ import {
   type Prompt, type Queue, type Result, type RunRecord, type ServerStats, type Settings, type Workflow,
 } from './types';
 import {
-  applyOutputMode, errorMessage, hasUnsavedEdits, hashPrompt, importWorkflow, patchEditorGraph, resultsFromHistory, runPrompt,
+  applyOutputMode, bypassNodes, errorMessage, hasUnsavedEdits, hashPrompt, importWorkflow, patchEditorGraph, resultsFromHistory, runPrompt,
   starterWorkflow, withInput, workflowProblems,
 } from './workflows';
 import {
@@ -190,7 +190,7 @@ export function useStudio() {
         setWorkflows(items => items.map(workflow => {
           if (!workflow.original || !workflow.issues.length || workflow.server && workflow.server !== server) return workflow;
           const converted = importWorkflow(workflow.original, workflow.name, nextDefinitions, workflow.source, workflow.server);
-          return { ...converted, id: workflow.id, pinned: workflow.pinned, updated: workflow.updated,
+          return { ...converted, id: workflow.id, pinned: workflow.pinned, bypassed: workflow.bypassed, updated: workflow.updated,
             serverFile: workflow.serverFile, syncedHash: workflow.serverFile ? hashPrompt(converted.prompt) : undefined };
         }));
       }
@@ -344,6 +344,15 @@ export function useStudio() {
       ? { ...workflow, prompt: withInput(workflow.prompt, nodeId, key, value), updated: Date.now() } : workflow));
     setNodeErrors(current => { const next = { ...current }; delete next[nodeId]; return next; });
   };
+  /** Leaves a node out of runs (a LoRA set to None) or puts it back. */
+  const setBypassed = (nodeId: string, on: boolean) => {
+    if (!active) return;
+    setWorkflows(items => items.map(workflow => workflow.id === active.id ? {
+      ...workflow, updated: Date.now(),
+      bypassed: on ? [...new Set([...(workflow.bypassed ?? []), nodeId])] : (workflow.bypassed ?? []).filter(id => id !== nodeId),
+    } : workflow));
+    setNodeErrors(current => { const next = { ...current }; delete next[nodeId]; return next; });
+  };
   const togglePin = (id: string) => {
     if (!active) return;
     setWorkflows(items => items.map(workflow => workflow.id === active.id ? {
@@ -382,7 +391,10 @@ export function useStudio() {
       const kept = keep.size;
       setWorkflows(items => [
         ...items.filter(workflow => !imported.some(incoming => incoming.id === workflow.id) || keep.has(workflow.id)),
-        ...imported.filter(workflow => !keep.has(workflow.id)).map(workflow => ({ ...workflow, pinned: items.find(existing => existing.id === workflow.id)?.pinned ?? workflow.pinned })),
+        ...imported.filter(workflow => !keep.has(workflow.id)).map(workflow => {
+          const existing = items.find(item => item.id === workflow.id);
+          return { ...workflow, pinned: existing?.pinned ?? workflow.pinned, bypassed: existing?.bypassed ?? workflow.bypassed };
+        }),
       ]);
       const total = imported.length - recipes;
       notify(`${total} workflow${total === 1 ? '' : 's'}${recipes ? ` and ${recipes} recipe${recipes === 1 ? '' : 's'}` : ''} loaded from the server.${kept ? ` ${kept} with unsaved edits kept as they are.` : ''}`);
@@ -427,7 +439,7 @@ export function useStudio() {
       const path = `${RECIPE_DIR}/${label}.json`;
       await writeServerFile(server, path, recipeFile(effective, label) as unknown as Json, false);
       track({ id: `recipe:${server}:${path}`, name: label, source: 'preset', prompt: structuredClone(effective.prompt), issues: [],
-        pinned: effective.pinned, updated: Date.now(), server, serverFile: path, syncedHash: hashPrompt(effective.prompt) });
+        pinned: effective.pinned, bypassed: effective.bypassed, updated: Date.now(), server, serverFile: path, syncedHash: hashPrompt(effective.prompt) });
       notify(`Recipe ${label} saved to ${profile.name}.`);
     } else {
       const path = effective.serverFile;
@@ -446,7 +458,9 @@ export function useStudio() {
     const amount = overrideCount ?? count;
     try {
       for (let iteration = 0; iteration < amount; iteration++) {
-        const recipe = runPrompt(effective.prompt, seedMode, iteration);
+        const seeded = runPrompt(effective.prompt, seedMode, iteration);
+        // The recorded recipe is what actually ran, so bypassed nodes are left out of it too.
+        const recipe = bypassNodes(seeded, effective.bypassed, definitions);
         // The output mode only changes what is submitted, never the workflow or the recorded recipe.
         const prompt = settings.demo ? recipe : applyOutputMode(recipe, settings.outputMode ?? 'workflow', effective.name);
         const id = crypto.randomUUID();
@@ -465,7 +479,7 @@ export function useStudio() {
           ],
         }));
         setSessionIds(items => [...items, returned.prompt_id]);
-        setLastRecipe(recipe);
+        setLastRecipe(seeded);
       }
       if (settings.demo) setQueue(demoQueue());
       else void refreshRef.current();
@@ -596,7 +610,7 @@ export function useStudio() {
     selected, setSelected, favorites, toggleFavorite, hidden, setHidden,
     error, setError, clearError, notice, notify, count, setCount, auto, setAuto, finishing, livePreview, setLivePreview, seedMode, setSeedMode,
     submitting, importing, problems, nodeErrors, portOpen, lastRecipe, sessionIds, lostRuns, recallLostRun, dismissLostRun,
-    changeInput, togglePin, importFile, importRaw, loadServerWorkflows, generate, cancelRun, stopRuns,
+    changeInput, setBypassed, togglePin, importFile, importRaw, loadServerWorkflows, generate, cancelRun, stopRuns,
     reuse, saveRecipe, saveToServer, unsaved: hasUnsavedEdits(active), download, uploadReference, referenceFromResult, testConnection, saveProfile,
     removeWorkflow, hideResult, deleteResult, canDelete, helper, refresh: () => refreshRef.current(true),
     tags: tagState, reloadTags: () => setTagRetry(value => value + 1),

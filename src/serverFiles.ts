@@ -58,13 +58,16 @@ export interface RecipeFile {
   saved: string;
   prompt: Prompt;
   pinned: string[];
+  /** Nodes left out of runs, such as a LoRA set to None. */
+  bypassed?: string[];
   /** The workflow file this recipe was made from, when there was one. */
   basedOn?: string;
 }
 
 export const recipeFile = (workflow: Workflow, name: string): RecipeFile => ({
   format: 'comfy-studio-recipe', version: 1, name, saved: new Date().toISOString(),
-  prompt: workflow.prompt, pinned: workflow.pinned, ...(workflow.serverFile ? { basedOn: workflow.serverFile } : {}),
+  prompt: workflow.prompt, pinned: workflow.pinned, ...(workflow.bypassed?.length ? { bypassed: workflow.bypassed } : {}),
+  ...(workflow.serverFile ? { basedOn: workflow.serverFile } : {}),
 });
 
 export function workflowFromRecipe(raw: unknown, path: string, server: string): Workflow | null {
@@ -76,6 +79,7 @@ export function workflowFromRecipe(raw: unknown, path: string, server: string): 
   return {
     id: `recipe:${server}:${path}`, name: typeof value.name === 'string' && value.name ? value.name : baseName(path),
     source: 'preset', prompt, issues: [], pinned: Array.isArray(value.pinned) ? value.pinned.filter(id => typeof id === 'string') : [],
+    bypassed: Array.isArray(value.bypassed) ? value.bypassed.filter(id => typeof id === 'string' && Boolean(prompt[id])) : undefined,
     updated: Date.parse(value.saved ?? '') || Date.now(), server, serverFile: path, syncedHash: hashPrompt(prompt),
   };
 }

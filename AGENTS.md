@@ -53,6 +53,6 @@ Run from the repo root on the Mac Studio. Put Rust on the PATH first: `export PA
 
 ## State and ideas
 
-Done: image output mode (follow workflow, always save, preview only), Temp badge and Storage row on results, delete generated images through the server helper, Spark icon, parchment frame with inset viewer, system dark theme, live preview styling, per-run preview method, Save to server (update, new workflow, recipe), unsaved-edit tracking, recipe loading, Danbooru tag suggestions, Auto (requeue when the queue empties), collapsible side panels (persisted), full screen image view that follows new results.
+Done: image output mode (follow workflow, always save, preview only), Temp badge and Storage row on results, delete generated images through the server helper, Spark icon, parchment frame with inset viewer, system dark theme, live preview styling, per-run preview method, Save to server (update, new workflow, recipe), unsaved-edit tracking, recipe loading, Danbooru tag suggestions, Auto (requeue when the queue empties), collapsible side panels (persisted), full screen image view that follows new results, live preview toggle, Generate doubles as Stop, LoRA "None" (per-workflow `bypassed` node ids; `bypassNodes` rewires the submitted prompt around them, the stored prompt keeps the LoRA, saved in recipes but not in ComfyUI workflow files).
 
 Possible next: TAESD decoders on the server for sharper previews, rename and delete for server recipes, a Settings override for light or dark, a graph editor (large; the graph is read-only today), mobile packaging.

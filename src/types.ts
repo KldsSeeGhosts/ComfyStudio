@@ -15,6 +15,7 @@ export interface NodeDefinition {
   };
   input_order?: { required?: string[]; optional?: string[] };
   output_node?: boolean;
+  output?: string[];
 }
 export type NodeDefinitions = Record<string, NodeDefinition>;
 export interface Workflow {
@@ -25,6 +26,8 @@ export interface Workflow {
   original?: Json;
   issues: string[];
   pinned: string[];
+  /** Node ids left out of runs, e.g. a LoRA set to None. The stored prompt keeps their settings. */
+  bypassed?: string[];
   updated: number;
   server?: string;
   /** Path under the server's user data this workflow was loaded from or saved to, e.g. `workflows/SDXL.json`. */

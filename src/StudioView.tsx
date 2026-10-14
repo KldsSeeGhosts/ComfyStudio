@@ -98,7 +98,9 @@ function Recipe({ studio, onClose }: { studio: Studio; onClose: () => void }) {
   const controls = controlsFor(studio.active?.prompt ?? {}, studio.definitions);
   const grouped = (group: Control['group']) => controls.filter(control => control.group === group);
   const models = controls.filter(isModel);
-  const sampling = grouped('Sampling').filter(control => !isModel(control));
+  // A LoRA set to None keeps only its picker; its strength has no effect until a LoRA is chosen again.
+  const bypassed = new Set(studio.active?.bypassed ?? []);
+  const sampling = grouped('Sampling').filter(control => !isModel(control) && !bypassed.has(control.nodeId));
   const pinned = controls.filter(control => control.group === 'Other' && studio.active?.pinned.includes(control.id));
   const width = controls.find(control => control.key === 'width');
   const height = controls.find(control => control.key === 'height');
