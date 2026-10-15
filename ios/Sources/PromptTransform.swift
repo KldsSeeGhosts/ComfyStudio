@@ -1,0 +1,360 @@
+import Foundation
+import CryptoKit
+
+// MARK: - Prompt conversion (mirrors src/workflows.ts)
+
+enum PromptTransform {
+    /// A link value: `[nodeId, slot]` pointing at a known node.
+    static func isLink(_ value: JSONValue, prompt: Prompt) -> Bool {
+        guard let array = value.arrayValue, array.count == 2,
+              let id = array[0].stringValue,
+              let slot = array[1].numberValue, slot >= 0, slot == slot.rounded(),
+              prompt[id] != nil else { return false }
+        return true
+    }
+
+    /// For every input matching seed|noise_seed: randomize, increment by iteration, or leave.
+    static func runPrompt(_ prompt: Prompt, seedMode: SeedMode, iteration: Int) -> Prompt {
+        var result = prompt
+        for (id, node) in prompt {
+            var inputs = node.inputs
+            for (key, value) in node.inputs {
+                guard let number = value.numberValue, seedPattern.firstMatch(in: key, options: [], range: NSRange(key.startIndex..., in: key)) != nil else { continue }
+                switch seedMode {
+                case .random:
+                    var bytes = UInt64()
+                    _ = SecRandomCopyBytes(kSecRandomDefault, 8, &bytes)
+                    inputs[key] = .number(Double(bytes))
+                case .increment:
+                    inputs[key] = .number(number + Double(iteration))
+                case .fixed:
+                    break
+                }
+            }
+            result[id] = PromptNode(classType: node.classType, inputs: inputs, title: node.title)
+        }
+        return result
+    }
+
+    enum SeedMode: String, CaseIterable, Sendable {
+        case random, fixed, increment
+    }
+
+    private static let seedPattern = try! NSRegularExpression(pattern: "^(seed|noise_seed)$")
+
+    /// Drops bypassed nodes and rewires consumers to the bypassed node's matching input,
+    /// the way ComfyUI's bypass works.
+    static func bypassNodes(_ prompt: Prompt, ids: [String], definitions: NodeDefinitions) throws -> Prompt {
+        let skip = Set(ids.filter { prompt[$0] != nil })
+        guard !skip.isEmpty else { return prompt }
+        var resolved: [String: JSONValue] = [:]
+        var result: [String: PromptNode] = [:]
+        for (id, node) in prompt where !skip.contains(id) {
+            var inputs: [String: JSONValue] = [:]
+            for (key, value) in node.inputs {
+                if isLink(value, prompt: prompt), let resolvedValue = try passThrough(value, prompt: prompt, skip: skip, definitions: definitions, resolved: &resolved) {
+                    inputs[key] = resolvedValue
+                } else {
+                    inputs[key] = value
+                }
+            }
+            result[id] = PromptNode(classType: node.classType, inputs: inputs, title: node.title)
+        }
+        return result
+    }
+
+    private static func passThrough(_ initial: JSONValue, prompt: Prompt, skip: Set<String>, definitions: NodeDefinitions, resolved: inout [String: JSONValue]) throws -> JSONValue? {
+        var link = initial
+        var seen = Set<String>()
+        while true {
+            guard let array = link.arrayValue, array.count == 2,
+                  let id = array[0].stringValue, prompt[id] != nil, skip.contains(id) else { return link }
+            let cacheKey = "\(id)|\(array[1])"
+            if let cached = resolved[cacheKey] { return cached }
+            if seen.contains(id) {
+                throw ComfyError.workflow("Cannot bypass node #\(id): its connections contain a cycle. Turn the node back on.")
+            }
+            seen.insert(id)
+            guard let node = prompt[id] else { return nil }
+            let definition = definitions[node.classType]
+            let slot = Int(array[1].numberValue ?? 0)
+            let links = node.inputs.filter { isLink($0.value, prompt: prompt) }
+            let declared = Self.declaredInputs(definition)
+            let outputType = definition?.output?[safe: slot]
+            let matches = outputType.map { type in
+                links.filter { entry in
+                    declared[entry.key]?["type"]?.stringValue == type
+                }
+            } ?? []
+            let match: (key: String, value: JSONValue)?
+            if definition?.output != nil {
+                match = matches.count == 1 ? matches.first : nil
+            } else {
+                match = links.sorted(by: { $0.key < $1.key })[safe: slot]
+            }
+            guard let match else {
+                throw ComfyError.workflow("Cannot bypass \(node.classType) #\(id): output \(slot) has no unambiguous matching input. Turn the node back on.")
+            }
+            link = match.value
+        }
+    }
+
+    /// Rewrites output nodes for the run only: save rewrites PreviewImage into SaveImage,
+    /// preview rewrites SaveImage into PreviewImage. The stored workflow never changes.
+    static func applyOutputMode(_ prompt: Prompt, mode: OutputMode, workflowName: String) -> Prompt {
+        guard mode != .workflow else { return prompt }
+        let from = mode == .save ? "PreviewImage" : "SaveImage"
+        guard prompt.values.contains(where: { $0.classType == from }) else { return prompt }
+        var result = prompt
+        let prefix = "ComfyStudio/" + (ComfyClient.safeName(workflowName).isEmpty ? "Studio" : ComfyClient.safeName(workflowName))
+        for (id, node) in prompt where node.classType == from {
+            if mode == .save {
+                var inputs = node.inputs.filter { $0.key != "filename_prefix" }
+                inputs["filename_prefix"] = .string(prefix)
+                result[id] = PromptNode(classType: "SaveImage", inputs: inputs, title: node.title)
+            } else {
+                let inputs = node.inputs.filter { $0.key != "filename_prefix" }
+                result[id] = PromptNode(classType: "PreviewImage", inputs: inputs, title: node.title)
+            }
+        }
+        return result
+    }
+
+    /// Whether a run keeps its images (any Save node) or only previews them.
+    static func outputKind(_ prompt: Prompt) -> String {
+        let classes = prompt.values.map(\.classType)
+        let saves = classes.contains { $0.hasPrefix("Save") }
+        let previews = classes.contains("PreviewImage")
+        return saves && previews ? "mixed" : saves ? "saved" : previews ? "temporary" : "unknown"
+    }
+
+    // MARK: Controls
+
+    /// Declared inputs merged required+optional, keyed `name → ["type", options]`-style JSON.
+    static func declaredInputs(_ definition: NodeDefinition?) -> [String: [String: JSONValue]] {
+        guard let definition else { return [:] }
+        var result: [String: [String: JSONValue]] = [:]
+        for source in [definition.input?.required ?? [:], definition.input?.optional ?? [:]] {
+            for (key, spec) in source {
+                var entry: [String: JSONValue] = [:]
+                if spec.count > 0 { entry["type"] = spec[0] }
+                if spec.count > 1, let options = spec[1].objectValue {
+                    for (optionKey, optionValue) in options { entry[optionKey] = optionValue }
+                }
+                result[key] = entry
+            }
+        }
+        return result
+    }
+
+    /// Non-link inputs become controls, classified exactly like `controlsFor` in src/workflows.ts.
+    static func controlsFor(_ prompt: Prompt, definitions: NodeDefinitions) -> [Control] {
+        let positives = textSources(prompt, input: "positive")
+        let negatives = textSources(prompt, input: "negative")
+        var controls: [Control] = []
+        for (id, node) in prompt {
+            let definition = definitions[node.classType]
+            let declared = declaredInputs(definition)
+            for (key, value) in node.inputs {
+                if isLink(value, prompt: prompt) { continue }
+                let declaredEntry = declared[key]
+                let choices: [JSONValue]?
+                if let typeEntry = declaredEntry?["type"], case .array(let typeArray) = typeEntry, !typeArray.isEmpty {
+                    choices = typeArray
+                } else {
+                    choices = nil
+                }
+                var group = Control.Group.other
+                var label = Self.humanize(key)
+                var kind: Control.Kind
+                switch value {
+                case .number: kind = .number
+                case .bool: kind = .boolean
+                case .string: kind = .text
+                default: kind = .json
+                }
+                if choices != nil { kind = .select }
+                if key == "image", node.classType.lowercased().contains("loadimage") {
+                    group = .referenceImages
+                    kind = .image
+                } else if ["text", "prompt", "positive", "negative"].contains(key), case .string = value {
+                    group = .prompt
+                    if negatives.contains(id) { label = "Negative prompt" }
+                    else if positives.contains(id) { label = "Prompt" }
+                    else { label = node.title ?? Self.humanize(key) }
+                } else if ["width", "height", "batch_size", "length", "frames", "frame_rate"].contains(key) {
+                    group = .image
+                } else if key.range(of: "seed|steps|cfg|sampler|scheduler|denoise|strength|ckpt_name|unet_name|clip_name|vae_name|lora_name|model_name|guidance", options: .regularExpression) != nil {
+                    group = .sampling
+                }
+                controls.append(Control(
+                    id: "\(id):\(key)", nodeId: id, key: key, label: label,
+                    nodeTitle: node.title ?? definition?.displayName ?? node.classType,
+                    kind: kind, value: value, choices: choices, group: group,
+                    min: declaredEntry?["min"]?.numberValue,
+                    max: declaredEntry?["max"]?.numberValue,
+                    step: declaredEntry?["step"]?.numberValue
+                ))
+            }
+        }
+        return controls.sorted { a, b in
+            let aNegative = a.label == "Negative prompt"
+            let bNegative = b.label == "Negative prompt"
+            if aNegative != bNegative { return !aNegative }
+            return a.id < b.id
+        }
+    }
+
+    static let fieldLabels: [String: String] = [
+        "ckpt_name": "Model", "unet_name": "Model", "sampler_name": "Sampler", "scheduler": "Scheduler",
+        "cfg": "CFG scale", "denoise": "Denoise", "lora_name": "LoRA", "clip_name": "Text encoder",
+        "vae_name": "VAE", "noise_seed": "Seed", "batch_size": "Batch size", "strength_model": "LoRA strength",
+    ]
+
+    static func humanize(_ value: String) -> String {
+        if let known = fieldLabels[value] { return known }
+        var text = value.replacingOccurrences(of: "_", with: " ")
+        for acronym in ["cfg", "vae", "clip", "lora"] {
+            text = text.replacingOccurrences(of: acronym, with: acronym.uppercased(), options: .caseInsensitive)
+        }
+        guard let first = text.first else { return text }
+        return first.uppercased() + text.dropFirst()
+    }
+
+    /// Node ids upstream of a sampler's `positive`/`negative` input whose text is a literal string.
+    static func textSources(_ prompt: Prompt, input: String) -> Set<String> {
+        var pending: [String] = []
+        for node in prompt.values {
+            if node.classType.lowercased().contains("sampler"),
+               case .array(let link)? = node.inputs[input],
+               let sourceId = link.first?.stringValue {
+                pending.append(sourceId)
+            }
+        }
+        var seen = Set<String>()
+        var results = Set<String>()
+        while let id = pending.popLast() {
+            guard !seen.contains(id), let node = prompt[id] else { continue }
+            seen.insert(id)
+            if case .string = node.inputs["text"] { results.insert(id); continue }
+            if case .string = node.inputs["prompt"] { results.insert(id); continue }
+            for value in node.inputs.values {
+                if case .array(let link) = value, let sourceId = link.first?.stringValue {
+                    pending.append(sourceId)
+                }
+            }
+        }
+        return results
+    }
+
+    /// The main positive prompt text, matching `promptText` in src/workflows.ts.
+    static func promptText(_ prompt: Prompt) -> String {
+        let controls = controlsFor(prompt, definitions: [:])
+        if let promptControl = controls.first(where: { $0.label == "Prompt" }), case .string(let text) = promptControl.value {
+            return text
+        }
+        if let any = controls.first(where: { $0.group == .prompt && $0.label != "Negative prompt" }), case .string(let text) = any.value {
+            return text
+        }
+        return ""
+    }
+
+    /// Every output file of a history entry becomes a result, ordered newest first.
+    static func resultsFromHistory(_ history: [String: HistoryEntry], server: String) -> [ResultItem] {
+        var results: [ResultItem] = []
+        for (promptId, entry) in history {
+            guard let queueItem = entry.prompt else { continue }
+            let prompt = queueItem.prompt
+            let extra = queueItem.extra
+            let messages = (entry.status?.messages ?? []).compactMap(\.arrayValue)
+            let start = messages.first(where: { $0.first?.stringValue == "execution_start" })?.last?.objectValue?["timestamp"]?.numberValue
+            let end = messages.last(where: { ["execution_success", "execution_error"].contains($0.first?.stringValue ?? "") })?.last?.objectValue?["timestamp"]?.numberValue
+            var title: String?
+            for (nodeId, output) in entry.outputs ?? [:] {
+                for values in output.objectValue?.values ?? [:].values {
+                    for value in values.arrayValue ?? [] {
+                        guard let object = value.objectValue, let filename = object["filename"]?.stringValue else { continue }
+                        let asset = Asset(
+                            filename: filename,
+                            subfolder: object["subfolder"]?.stringValue ?? "",
+                            type: object["type"]?.stringValue ?? "output"
+                        )
+                        if title == nil { title = Self.promptText(prompt) }
+                        let extension_ = (filename.split(separator: ".").last.map(String.init) ?? "").lowercased()
+                        let workflow = extra["studio_workflow"]?.stringValue
+                        let created = extra["create_time"]?.numberValue ?? start ?? 0
+                        results.append(ResultItem(
+                            id: "\(server)|\(promptId)|\(nodeId)|\(asset.subfolder)/\(asset.filename)",
+                            promptId: promptId, nodeId: nodeId, asset: asset,
+                            title: title?.isEmpty == false ? title! : asset.filename,
+                            workflow: workflow ?? "Server history",
+                            created: Date(timeIntervalSince1970: created / 1000),
+                            duration: start != nil && end != nil ? (end! - start!) / 1000 : nil,
+                            media: ["mp4", "webm", "mov", "mkv"].contains(extension_) ? "video"
+                                : ["wav", "mp3", "flac", "ogg"].contains(extension_) ? "audio" : "image",
+                            byStudio: workflow != nil
+                        ))
+                    }
+                }
+            }
+        }
+        return results.sorted { $0.created > $1.created }
+    }
+
+    static func withInput(_ prompt: Prompt, nodeId: String, key: String, value: JSONValue) -> Prompt {
+        var result = prompt
+        guard var node = result[nodeId] else { return result }
+        node.inputs[key] = value
+        result[nodeId] = node
+        return result
+    }
+}
+
+// MARK: - Control
+
+struct Control: Identifiable, Equatable, Sendable {
+    enum Kind: Sendable { case text, number, select, boolean, image, json }
+    enum Group: String, Sendable { case prompt = "Prompt", referenceImages = "Reference images", image = "Image", sampling = "Sampling", other = "Other" }
+
+    var id: String
+    var nodeId: String
+    var key: String
+    var label: String
+    var nodeTitle: String
+    var kind: Kind
+    var value: JSONValue
+    var choices: [JSONValue]?
+    var group: Group
+    var min: Double?
+    var max: Double?
+    var step: Double?
+}
+
+extension Array {
+    subscript(safe index: Int) -> Element? {
+        indices.contains(index) ? self[index] : nil
+    }
+}
+
+// MARK: - Validation
+
+enum PromptValidator {
+    /// API-format check mirroring `validatePrompt` in src/workflows.ts.
+    static func validate(_ value: JSONValue) throws -> Prompt {
+        _ = try CanonicalJSON.serialize(value)
+        guard let object = value.objectValue, !object.isEmpty else {
+            throw ComfyError.workflow("This is not a ComfyUI API workflow. Export \u{201C}API format\u{201D} from ComfyUI, or import an editor workflow.")
+        }
+        var prompt: [String: PromptNode] = [:]
+        for (id, nodeValue) in object {
+            guard let node = nodeValue.objectValue,
+                  let classType = node["class_type"]?.stringValue, !classType.trimmingCharacters(in: .whitespaces).isEmpty,
+                  let inputs = node["inputs"]?.objectValue else {
+                throw ComfyError.workflow("This is not a ComfyUI API workflow. Export \u{201C}API format\u{201D} from ComfyUI, or import an editor workflow.")
+            }
+            let title = node["_meta"]?.objectValue?["title"]?.stringValue
+            prompt[id] = PromptNode(classType: classType, inputs: inputs, title: title)
+        }
+        return prompt
+    }
+}

@@ -5,3 +5,6 @@ src-tauri/target/
 *.tsbuildinfo
 .DS_Store
 __pycache__/
+
+# iOS deliverables
+dist-ios/

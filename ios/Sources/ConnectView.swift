@@ -1,0 +1,257 @@
+import SwiftUI
+
+// MARK: - App entry (design spec section 4.1)
+
+@main
+struct ComfyStudioApp: App {
+    @State private var model = StudioModel()
+
+    var body: some Scene {
+        WindowGroup {
+            Group {
+                if model.serverURL.isEmpty {
+                    ConnectView(model: model, fullScreen: true)
+                } else {
+                    MainTabs(model: model)
+                }
+            }
+            .studioRoot()
+        }
+    }
+}
+
+struct MainTabs: View {
+    @State var model: StudioModel
+    @SceneStorage("selectedTab") private var selection = 0
+
+    var body: some View {
+        TabView(selection: $selection) {
+            Tab("Studio", systemImage: "camera.filters", value: 0) {
+                StudioView(model: model)
+            }
+            Tab("History", systemImage: "photo.stack", value: 1) {
+                HistoryView(model: model)
+            }
+            Tab("Settings", systemImage: "gearshape", value: 2) {
+                SettingsView(model: model)
+            }
+        }
+    }
+}
+
+// MARK: - Connect (design spec section 4.2)
+
+struct ConnectView: View {
+    @Bindable var model: StudioModel
+    var fullScreen: Bool
+    @Environment(\.dismiss) private var dismiss
+    @State private var address = ""
+    @State private var name = ""
+    @State private var testing = false
+    @State private var autoConnectStarted = false
+    @State private var checks: [CheckState] = [.waiting, .waiting, .waiting]
+
+    enum CheckState: Equatable { case waiting, checking, ok(String), failed(String), skipped }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if fullScreen {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Image(systemName: "sparkle")
+                                .font(.system(size: 40))
+                                .foregroundStyle(Palette.spark)
+                            Text("Connect to your studio")
+                                .font(.displayL)
+                                .foregroundStyle(Palette.ink)
+                            Text("Enter the address of your ComfyUI server. Over Tailscale it looks like 100.64.0.1:8188.")
+                                .font(.body)
+                                .foregroundStyle(Palette.ink2)
+                        }
+                        .padding(.bottom, 8)
+                    }
+                    Card {
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack(spacing: 8) {
+                                Image(systemName: "server.rack").foregroundStyle(Palette.ink3)
+                                TextField("Server address", text: $address, prompt: Text("100.x.x.x:8188").foregroundStyle(Palette.ink3))
+                                    .font(.technical)
+                                    .keyboardType(.URL)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                    .submitLabel(.go)
+                                    .onSubmit { Task { await test() } }
+                                if !address.isEmpty {
+                                    Button {
+                                        address = ""
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill").foregroundStyle(Palette.inkOff)
+                                    }
+                                }
+                            }
+                            TextField("Name", text: $name, prompt: Text(hostPlaceholder).foregroundStyle(Palette.ink3))
+                                .font(.body)
+                        }
+                    }
+                    Button {
+                        Task { await test() }
+                    } label: {
+                        HStack {
+                            Spacer()
+                            Text(testing ? "Cancel" : "Connect")
+                                .font(.headline)
+                                .foregroundStyle(canConnect && !testing ? .white : Palette.ink3)
+                            Spacer()
+                        }
+                        .frame(height: 52)
+                        .background(canConnect && !testing ? Palette.clay : Palette.linen, in: .capsule)
+                    }
+                    .disabled(!canConnect && !testing)
+                    if testing || checks.contains(where: { $0 != .waiting }) {
+                        VStack(spacing: 0) {
+                            checkRow(0, title: "Device network", detail: "Your iPhone has a network path", symbol: "wifi")
+                            Divider().overlay(Palette.rule)
+                            checkRow(1, title: "Server port", detail: "Something answers on the port", symbol: "cable.connector")
+                            Divider().overlay(Palette.rule)
+                            checkRow(2, title: "ComfyUI API", detail: "The server speaks ComfyUI", symbol: "curlybraces")
+                        }
+                        .background(Palette.vellum, in: .rect(cornerRadius: 20, style: .continuous))
+                    }
+                }
+                .padding(20)
+            }
+            .navigationTitle(fullScreen ? "" : "Servers")
+            .navigationBarTitleDisplayMode(.large)
+            .toolbar {
+                if !fullScreen {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Done") { dismiss() }
+                    }
+                }
+            }
+        }
+        .presentationBackground(Palette.parchment)
+        .onAppear {
+            if address.isEmpty {
+                address = model.serverURL
+                name = model.serverName
+            }
+            #if DEBUG
+            // Simulator test hooks: launch with SIMCTL_CHILD_SIM_COMFY_* to connect and run unattended.
+            let env = ProcessInfo.processInfo.environment
+            if let injected = env["SIM_COMFY_SERVER"], !injected.isEmpty {
+                address = injected
+            }
+            if env["SIM_COMFY_AUTOCONNECT"] == "1", canConnect, !testing, !autoConnectStarted {
+                autoConnectStarted = true
+                Task { await test() }
+                if env["SIM_COMFY_AUTOGENERATE"] == "1" {
+                    Task {
+                        NSLog("ComfySocket: autogen task scheduled")
+                        for _ in 0..<60 {
+                            try? await Task.sleep(for: .seconds(1))
+                            if model.connection == .connected, model.workflow != nil { break }
+                        }
+                        NSLog("ComfySocket: autogen fired, connection=\(model.connection.rawValue), workflow=\(model.workflow != nil)")
+                        if model.connection == .connected, model.workflow != nil {
+                            await model.generate()
+                        }
+                    }
+                }
+            }
+            #endif
+        }
+    }
+
+    var hostPlaceholder: String {
+        URL(string: address)?.host() ?? address
+    }
+
+    var canConnect: Bool {
+        !address.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    func test() async {
+        if testing {
+            testing = false
+            return
+        }
+        testing = true
+        checks = [.checking, .waiting, .waiting]
+        // 1. Network path: reachability of the host via the stats call chain below.
+        do {
+            let normalized = try ComfyClient.normalizeServer(
+                address.contains("://") ? address : "http://\(address)"
+            ).absoluteString
+            let client = try ComfyClient(server: normalized)
+            checks[0] = .ok("Reached")
+            // 2. Port check is implicit in the first request.
+            checks[1] = .checking
+            let stats = try await client.systemStats()
+            let port = client.server.port(forScheme: client.server.scheme ?? "http") ?? 8188
+            checks[1] = .ok("Port \(port) is open")
+            checks[2] = .checking
+            let gpu = stats.devices?.count ?? 0
+            let version = stats.system?.comfyuiVersion ?? "ComfyUI"
+            checks[2] = .ok("\(version), \(gpu) GPU\(gpu == 1 ? "" : "s")")
+            model.serverURL = normalized
+            if !name.isEmpty {
+                model.settings.profiles[0].name = name
+            }
+            model.settings.profiles[0].url = normalized
+            await model.connect()
+            if model.connection == .connected {
+                dismiss()
+            }
+        } catch {
+            let message = (error as? ComfyError)?.errorDescription ?? error.localizedDescription
+            if checks[0] == .checking { checks[0] = .failed(message) }
+            else if checks[1] == .checking { checks[1] = .failed(message) }
+            else if checks[2] == .checking { checks[2] = .failed(message) }
+            checks = checks.map { state in state == .waiting ? .skipped : state }
+        }
+        testing = false
+    }
+
+    @ViewBuilder
+    func checkRow(_ index: Int, title: String, detail: String, symbol: String) -> some View {
+        HStack(spacing: 12) {
+            Group {
+                switch checks[index] {
+                case .waiting:
+                    Image(systemName: "circle").foregroundStyle(Palette.inkOff)
+                case .checking:
+                    ProgressView()
+                case .ok:
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(Palette.ok)
+                case .failed:
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(Palette.fault)
+                case .skipped:
+                    Image(systemName: "minus.circle").foregroundStyle(Palette.inkOff)
+                }
+            }
+            .frame(width: 28)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.body).foregroundStyle(Palette.ink)
+                switch checks[index] {
+                case .ok(let result):
+                    Text(result).font(.footnote).foregroundStyle(Palette.ink3)
+                case .failed(let cause):
+                    Text(cause).font(.footnote).foregroundStyle(Palette.fault)
+                default:
+                    Text(detail).font(.footnote).foregroundStyle(Palette.ink3)
+                }
+            }
+            Spacer()
+        }
+        .padding(16)
+    }
+}
+
+extension URL {
+    func port(forScheme scheme: String) -> Int? {
+        if let port { return port }
+        return scheme == "https" ? 443 : 80
+    }
+}

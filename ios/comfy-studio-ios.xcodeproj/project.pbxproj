@@ -1,0 +1,365 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		00078B3DE6F97142FECAC249 /* ComfyTypes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71E92C41ABF20267F68CB3F7 /* ComfyTypes.swift */; };
+		173209619570C62D0F2DE4C2 /* TagIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = 85CD0D038C709ABDBB489A47 /* TagIndex.swift */; };
+		373E404BA965437264A12A7E /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = D84C33E03DFE8E5F1F56C300 /* Assets.xcassets */; };
+		51D4B987407A859E9E3FEBDA /* ComfyClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1A466356A519C066D004FF8 /* ComfyClient.swift */; };
+		539DD9E072FE2802CCC7139A /* ConnectView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C395D2D98E228A663C0E83E /* ConnectView.swift */; };
+		60E636F656505857547990BA /* ComfySocket.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8AE9B75CA380A476A2CF8CB7 /* ComfySocket.swift */; };
+		8FDDEC0AC5A0C278601D0C58 /* HistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 181643EBFAC250ED24EB5474 /* HistoryView.swift */; };
+		9EF763E0BE7516D3EA3C7C63 /* Palette.swift in Sources */ = {isa = PBXBuildFile; fileRef = C8859B7896B83AA7E660ED45 /* Palette.swift */; };
+		B681ED6467B2069805DC0A60 /* StudioView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2859E810A11C4EBFBE9B580 /* StudioView.swift */; };
+		C236F5E0DE13AAAF8BFB5AA0 /* StudioModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 44B383F70A93C4E14F5C7CE9 /* StudioModel.swift */; };
+		C8830713ED41901F1D4332A9 /* PromptTransform.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB93206DBEE24CFF95550292 /* PromptTransform.swift */; };
+		E574A95402B2E3DC21D2C8C8 /* JSONValue.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86F5A6F7930FA68E7EFC8F88 /* JSONValue.swift */; };
+		F01F6C1E5C5A6E9F56D9FD8C /* EditorGraph.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80B7252233C60948C1ED61E8 /* EditorGraph.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		181643EBFAC250ED24EB5474 /* HistoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryView.swift; sourceTree = "<group>"; };
+		44B383F70A93C4E14F5C7CE9 /* StudioModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioModel.swift; sourceTree = "<group>"; };
+		5C395D2D98E228A663C0E83E /* ConnectView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectView.swift; sourceTree = "<group>"; };
+		71E92C41ABF20267F68CB3F7 /* ComfyTypes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComfyTypes.swift; sourceTree = "<group>"; };
+		80B7252233C60948C1ED61E8 /* EditorGraph.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorGraph.swift; sourceTree = "<group>"; };
+		85CD0D038C709ABDBB489A47 /* TagIndex.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TagIndex.swift; sourceTree = "<group>"; };
+		86F5A6F7930FA68E7EFC8F88 /* JSONValue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JSONValue.swift; sourceTree = "<group>"; };
+		8AE9B75CA380A476A2CF8CB7 /* ComfySocket.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComfySocket.swift; sourceTree = "<group>"; };
+		A1A466356A519C066D004FF8 /* ComfyClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComfyClient.swift; sourceTree = "<group>"; };
+		A2859E810A11C4EBFBE9B580 /* StudioView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioView.swift; sourceTree = "<group>"; };
+		C8859B7896B83AA7E660ED45 /* Palette.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Palette.swift; sourceTree = "<group>"; };
+		D84C33E03DFE8E5F1F56C300 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		EB93206DBEE24CFF95550292 /* PromptTransform.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PromptTransform.swift; sourceTree = "<group>"; };
+		FC40E51F7D820DF19EE2F41B /* comfy-studio.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = "comfy-studio.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+		70A6DBB309F2C4BB87D8DCCC /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				D84C33E03DFE8E5F1F56C300 /* Assets.xcassets */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
+		9B67414672EABB219E0427C7 = {
+			isa = PBXGroup;
+			children = (
+				70A6DBB309F2C4BB87D8DCCC /* Resources */,
+				E170B1ECEEA17D4740619B43 /* Sources */,
+				D3C284EF7883E5AE171AF528 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		D3C284EF7883E5AE171AF528 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				FC40E51F7D820DF19EE2F41B /* comfy-studio.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		E170B1ECEEA17D4740619B43 /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				A1A466356A519C066D004FF8 /* ComfyClient.swift */,
+				8AE9B75CA380A476A2CF8CB7 /* ComfySocket.swift */,
+				71E92C41ABF20267F68CB3F7 /* ComfyTypes.swift */,
+				5C395D2D98E228A663C0E83E /* ConnectView.swift */,
+				80B7252233C60948C1ED61E8 /* EditorGraph.swift */,
+				181643EBFAC250ED24EB5474 /* HistoryView.swift */,
+				86F5A6F7930FA68E7EFC8F88 /* JSONValue.swift */,
+				C8859B7896B83AA7E660ED45 /* Palette.swift */,
+				EB93206DBEE24CFF95550292 /* PromptTransform.swift */,
+				44B383F70A93C4E14F5C7CE9 /* StudioModel.swift */,
+				A2859E810A11C4EBFBE9B580 /* StudioView.swift */,
+				85CD0D038C709ABDBB489A47 /* TagIndex.swift */,
+			);
+			path = Sources;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		FED272E48299E9AC64806E75 /* comfy-studio */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 9F3E7DFABB5358D3BA42F833 /* Build configuration list for PBXNativeTarget "comfy-studio" */;
+			buildPhases = (
+				9EDDCAB42114DCC310A643C5 /* Sources */,
+				785351C47A133995249919EF /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = "comfy-studio";
+			packageProductDependencies = (
+			);
+			productName = "comfy-studio";
+			productReference = FC40E51F7D820DF19EE2F41B /* comfy-studio.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		973E790A2B88A8019DE46561 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1430;
+				TargetAttributes = {
+					FED272E48299E9AC64806E75 = {
+						DevelopmentTeam = <apple-team-id>;
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = EC851C3C43C09ACB72B9D1DA /* Build configuration list for PBXProject "comfy-studio-ios" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 9B67414672EABB219E0427C7;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = D3C284EF7883E5AE171AF528 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				FED272E48299E9AC64806E75 /* comfy-studio */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		785351C47A133995249919EF /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				373E404BA965437264A12A7E /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		9EDDCAB42114DCC310A643C5 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				51D4B987407A859E9E3FEBDA /* ComfyClient.swift in Sources */,
+				60E636F656505857547990BA /* ComfySocket.swift in Sources */,
+				00078B3DE6F97142FECAC249 /* ComfyTypes.swift in Sources */,
+				539DD9E072FE2802CCC7139A /* ConnectView.swift in Sources */,
+				F01F6C1E5C5A6E9F56D9FD8C /* EditorGraph.swift in Sources */,
+				8FDDEC0AC5A0C278601D0C58 /* HistoryView.swift in Sources */,
+				E574A95402B2E3DC21D2C8C8 /* JSONValue.swift in Sources */,
+				9EF763E0BE7516D3EA3C7C63 /* Palette.swift in Sources */,
+				C8830713ED41901F1D4332A9 /* PromptTransform.swift in Sources */,
+				C236F5E0DE13AAAF8BFB5AA0 /* StudioModel.swift in Sources */,
+				B681ED6467B2069805DC0A60 /* StudioView.swift in Sources */,
+				173209619570C62D0F2DE4C2 /* TagIndex.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		602185555FDABA30E71F11DE /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = <apple-team-id>;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "comfy-studio/Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.kidsseeghosts.comfy-studio";
+				PRODUCT_NAME = "Comfy Studio";
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		B6CE827A41EC5EE6DEEEC56F /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		B7DC400FEDFBB9155E62016E /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		BED2AAB1441FC6CC8CD0288A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = <apple-team-id>;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "comfy-studio/Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.kidsseeghosts.comfy-studio";
+				PRODUCT_NAME = "Comfy Studio";
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		9F3E7DFABB5358D3BA42F833 /* Build configuration list for PBXNativeTarget "comfy-studio" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				602185555FDABA30E71F11DE /* Debug */,
+				BED2AAB1441FC6CC8CD0288A /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		EC851C3C43C09ACB72B9D1DA /* Build configuration list for PBXProject "comfy-studio-ios" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B6CE827A41EC5EE6DEEEC56F /* Debug */,
+				B7DC400FEDFBB9155E62016E /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 973E790A2B88A8019DE46561 /* Project object */;
+}

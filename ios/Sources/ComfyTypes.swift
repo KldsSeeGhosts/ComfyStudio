@@ -1,0 +1,321 @@
+import Foundation
+
+// MARK: - Core types (mirrors src/types.ts)
+
+struct PromptNode: Equatable, Codable, Hashable, Sendable {
+    var classType: String
+    var inputs: [String: JSONValue]
+    var title: String?
+
+    enum CodingKeys: String, CodingKey {
+        case classType = "class_type"
+        case inputs
+        case title = "_meta"
+    }
+
+    init(classType: String, inputs: [String: JSONValue], title: String? = nil) {
+        self.classType = classType
+        self.inputs = inputs
+        self.title = title
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        classType = try container.decode(String.self, forKey: .classType)
+        inputs = try container.decode([String: JSONValue].self, forKey: .inputs)
+        if let meta = try? container.decode([String: JSONValue].self, forKey: .title) {
+            title = meta["title"]?.stringValue
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        var object: [String: JSONValue] = [
+            "class_type": .string(classType),
+            "inputs": .object(inputs),
+        ]
+        if let title {
+            object["_meta"] = .object(["title": .string(title)])
+        }
+        try container.encode(JSONValue.object(object))
+    }
+
+    var json: JSONValue {
+        var object: [String: JSONValue] = ["class_type": .string(classType), "inputs": .object(inputs)]
+        if let title { object["_meta"] = .object(["title": .string(title)]) }
+        return .object(object)
+    }
+}
+
+/// An API-format prompt: node id → node.
+typealias Prompt = [String: PromptNode]
+
+func promptJSON(_ prompt: Prompt) -> JSONValue {
+    .object(prompt.mapValues { $0.json })
+}
+
+struct Asset: Equatable, Hashable, Codable, Sendable {
+    var filename: String
+    var subfolder: String
+    var type: String
+}
+
+enum OutputMode: String, Codable, Sendable {
+    case workflow, save, preview
+}
+
+enum PreviewMethod: String, Codable, Sendable {
+    case auto, latent2rgb, taesd, none
+}
+
+enum TagStyle: String, Codable, Sendable {
+    case spaces, underscores
+}
+
+struct ServerProfile: Identifiable, Equatable, Codable, Sendable {
+    var id: String
+    var name: String
+    var url: String
+    var ssh: String?
+    var service: String?
+}
+
+struct Settings: Equatable, Codable, Sendable {
+    var profiles: [ServerProfile]
+    var activeProfile: String
+    var cacheMb: Int
+    var previewMethod: PreviewMethod
+    var livePreview: Bool
+    var outputMode: OutputMode
+    var tagSuggestions: Bool
+    var tagStyle: TagStyle
+
+    static let `default` = Settings(
+        profiles: [ServerProfile(id: "ios", name: "My server", url: "", ssh: nil, service: nil)],
+        activeProfile: "ios", cacheMb: 256, previewMethod: .auto, livePreview: true,
+        outputMode: .workflow, tagSuggestions: true, tagStyle: .spaces
+    )
+}
+
+// MARK: - Server responses
+
+struct ComfyQueue: Equatable, Codable, Sendable {
+    var queueRunning: [QueueItem]
+    var queuePending: [QueueItem]
+
+    enum CodingKeys: String, CodingKey {
+        case queueRunning = "queue_running"
+        case queuePending = "queue_pending"
+    }
+
+    init(queueRunning: [QueueItem] = [], queuePending: [QueueItem] = []) {
+        self.queueRunning = queueRunning
+        self.queuePending = queuePending
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        queueRunning = (try? container.decode([QueueItem].self, forKey: .queueRunning)) ?? []
+        queuePending = (try? container.decode([QueueItem].self, forKey: .queuePending)) ?? []
+    }
+}
+
+/// `[number, prompt_id, prompt, extra_data, messages?]`
+struct QueueItem: Equatable, Sendable {
+    var number: Double
+    var promptId: String
+    var prompt: Prompt
+    var extra: [String: JSONValue]
+
+    var json: JSONValue {
+        .array([.number(number), .string(promptId), promptJSON(prompt), .object(extra)])
+    }
+}
+
+extension QueueItem: Codable {
+    init(from decoder: Decoder) throws {
+        var array = try decoder.unkeyedContainer()
+        number = (try? array.decode(Double.self)) ?? 0
+        promptId = (try? array.decode(String.self)) ?? ""
+        prompt = (try? array.decode([String: PromptNode].self)) ?? [:]
+        extra = (try? array.decode([String: JSONValue].self)) ?? [:]
+        _ = array
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var array = encoder.unkeyedContainer()
+        try array.encode(number)
+        try array.encode(promptId)
+        try array.encode(prompt)
+        try array.encode(extra)
+    }
+}
+
+struct HistoryEntry: Codable, Sendable {
+    var prompt: QueueItem?
+    var outputs: [String: JSONValue]?
+    var status: Status?
+
+    struct Status: Codable, Sendable {
+        var statusStr: String?
+        var completed: Bool?
+        var messages: [JSONValue]?
+
+        enum CodingKeys: String, CodingKey {
+            case statusStr = "status_str"
+            case completed
+            case messages
+        }
+    }
+}
+
+struct SubmittedPrompt: Encodable, Sendable {
+    var prompt: Prompt
+    var clientId: String
+    var promptId: String
+    var extraData: [String: JSONValue]
+
+    enum CodingKeys: String, CodingKey {
+        case prompt
+        case clientId = "client_id"
+        case promptId = "prompt_id"
+        case extraData = "extra_data"
+    }
+}
+
+struct ServerStats: Codable, Sendable {
+    struct System: Codable, Sendable {
+        var os: String?
+        var comfyuiVersion: String?
+        var ramTotal: Double?
+        var ramFree: Double?
+
+        enum CodingKeys: String, CodingKey {
+            case os
+            case comfyuiVersion = "comfyui_version"
+            case ramTotal = "ram_total"
+            case ramFree = "ram_free"
+        }
+    }
+    struct Device: Codable, Sendable {
+        var name: String?
+        var type: String?
+        var vramTotal: Double?
+        var vramFree: Double?
+
+        enum CodingKeys: String, CodingKey {
+            case name, type
+            case vramTotal = "vram_total"
+            case vramFree = "vram_free"
+        }
+    }
+    var system: System?
+    var devices: [Device]?
+}
+
+struct NodeDefinition: Codable, Sendable {
+    struct InputSpec: Codable, Sendable {
+        var required: [String: [JSONValue]]?
+        var optional: [String: [JSONValue]]?
+
+        enum CodingKeys: String, CodingKey {
+            case required, optional
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            required = (try? container.decode([String: [JSONValue]].self, forKey: .required)) ?? [:]
+            optional = (try? container.decode([String: [JSONValue]].self, forKey: .optional)) ?? [:]
+        }
+    }
+
+    var displayName: String?
+    var category: String?
+    var input: InputSpec?
+    /// `{"required": [names...], "optional": [names...]}` — the declared input order, which
+    /// `widgets_values` arrays are positional against.
+    var inputOrder: [String: [String]]?
+    var outputNode: Bool?
+    var output: [String]?
+
+    enum CodingKeys: String, CodingKey {
+        case displayName = "display_name"
+        case category
+        case input
+        case inputOrder = "input_order"
+        case outputNode = "output_node"
+        case output
+    }
+}
+
+typealias NodeDefinitions = [String: NodeDefinition]
+
+// MARK: - Workflow
+
+struct Workflow: Identifiable, Equatable, Sendable {
+    var id: String
+    var name: String
+    var prompt: Prompt
+    var pinned: [String]
+    /// Node ids left out of runs, such as a LoRA set to None.
+    var bypassed: [String]
+    var updated: Date
+    var serverFile: String?
+    var syncedHash: String?
+    var serverRevision: String?
+
+    func hashState() throws -> String {
+        if let serverFile, serverFile.hasPrefix("comfy-studio/recipes/") {
+            return try SavedState.signature(.object([
+                "prompt": promptJSON(prompt),
+                "pinned": .array(pinned.sorted().map(JSONValue.string)),
+                "bypassed": .array(bypassed.sorted().map(JSONValue.string)),
+            ]))
+        }
+        return try SavedState.signature(promptJSON(prompt))
+    }
+}
+
+// MARK: - Results
+
+struct ResultItem: Identifiable, Equatable, Sendable {
+    var id: String
+    var promptId: String
+    var nodeId: String
+    var asset: Asset
+    var title: String
+    var workflow: String
+    var created: Date
+    var duration: Double?
+    var media: String
+    var byStudio: Bool
+}
+
+// MARK: - Recipes
+
+struct RecipeFile: Codable, Sendable {
+    var format: String
+    var version: Int
+    var name: String
+    var saved: String
+    var prompt: Prompt
+    var pinned: [String]
+    var bypassed: [String]?
+    var basedOn: String?
+
+    enum CodingKeys: String, CodingKey {
+        case format, version, name, saved, prompt, pinned, bypassed
+        case basedOn = "basedOn"
+    }
+
+    init(workflow: Workflow, name: String) {
+        format = "comfy-studio-recipe"
+        version = 1
+        self.name = name
+        saved = ISO8601DateFormatter().string(from: Date())
+        prompt = workflow.prompt
+        pinned = workflow.pinned
+        bypassed = workflow.bypassed.isEmpty ? nil : workflow.bypassed
+        basedOn = workflow.serverFile
+    }
+}

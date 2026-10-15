@@ -1,0 +1,45 @@
+name: comfy-studio-ios
+options:
+  bundleIdPrefix: com.kidsseeghosts
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+targets:
+  comfy-studio:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+      - path: Resources
+    settings:
+      base:
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        PRODUCT_NAME: Comfy Studio
+        PRODUCT_BUNDLE_IDENTIFIER: com.kidsseeghosts.comfy-studio
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        DEVELOPMENT_TEAM: <apple-team-id>
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_VERSION: "6.0"
+        INFOPLIST_FILE: comfy-studio/Info.plist
+        GENERATE_INFOPLIST_FILE: false
+    info:
+      path: comfy-studio/Info.plist
+      properties:
+        CFBundleDisplayName: Comfy Studio
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        NSLocalNetworkUsageDescription: Comfy Studio connects to ComfyUI servers on your network.
+        NSPhotoLibraryAddUsageDescription: Comfy Studio saves images you choose to your photo library.
+        ITSAppUsesNonExemptEncryption: false
