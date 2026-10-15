@@ -1,5 +1,6 @@
 import { httpStatus, request } from './client';
-import { hashPrompt, validatePrompt } from './workflows';
+import { hashWorkflowState, validatePrompt } from './workflows';
+import { isSavedStateSignature, savedStateSignature } from './savedState';
 import type { Json, Prompt, Workflow } from './types';
 
 /** ComfyUI's own workflow files. */
@@ -12,14 +13,27 @@ export const BACKUP_DIR = 'comfy-studio/backups';
 export class FileExistsError extends Error {
   constructor(public path: string) { super(`${baseName(path)} is already on the server.`); }
 }
+export class FileConflictError extends Error {
+  constructor(public path: string) {
+    super(`${baseName(path)} changed on the server or its original version is unknown. Save a new copy to keep your edits, or remove the local copy and reload before updating.`);
+  }
+}
 
 const fileRoute = (path: string, query = '') => `/userdata/${encodeURIComponent(path)}${query}`;
 export const baseName = (path: string) => (path.split('/').pop() ?? path).replace(/\.json$/i, '');
 
 /** A file name the server and every filesystem accept: letters, numbers, spaces and . _ ( ) - */
 export function safeName(value: string): string {
-  const cleaned = value.normalize('NFC').replace(/[^\p{L}\p{N} ._()-]/gu, '').replace(/\s+/g, ' ')
-    .replace(/^[. ]+/, '').slice(0, 80).replace(/[. ]+$/, '');
+  let stem = value.normalize('NFC').replace(/[^\p{L}\p{N} ._()-]/gu, '').replace(/\s+/g, ' ').replace(/^[. ]+/, '');
+  // Windows reserves these names even with an extension. Leave space for backup stamps in a
+  // filesystem's 255-byte component limit, without splitting a Unicode surrogate pair.
+  if (/^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(stem)) stem = `_${stem}`;
+  const encoder = new TextEncoder();
+  let bytes = 0;
+  const cleaned = Array.from(stem).slice(0, 80).filter(char => {
+    bytes += encoder.encode(char).length;
+    return bytes <= 200;
+  }).join('').replace(/[. ]+$/, '');
   return cleaned || 'Untitled';
 }
 
@@ -34,6 +48,23 @@ export async function listServerFiles(server: string, dir: string): Promise<stri
 }
 
 export const readServerFile = (server: string, path: string) => request<Json>(server, fileRoute(path));
+export const serverFileRevision = (value: Json): string => savedStateSignature(value);
+
+/**
+ * A conservative conflict check, not an atomic compare-and-swap. ComfyUI's userdata API does not
+ * support conditional writes, so another client can still change the file after this read.
+ */
+export async function readServerFileAtRevision(server: string, path: string, expected: string | undefined): Promise<Json> {
+  if (!isSavedStateSignature(expected)) throw new FileConflictError(path);
+  let current: Json;
+  try { current = await readServerFile(server, path); }
+  catch (cause) {
+    if (httpStatus(cause) === 404) throw new FileConflictError(path);
+    throw cause;
+  }
+  if (serverFileRevision(current) !== expected) throw new FileConflictError(path);
+  return current;
+}
 
 /** Writes a JSON file. Without `overwrite`, an existing file is never replaced. */
 export async function writeServerFile(server: string, path: string, value: Json, overwrite: boolean) {
@@ -75,11 +106,14 @@ export function workflowFromRecipe(raw: unknown, path: string, server: string): 
   const value = raw as Partial<RecipeFile>;
   if (value.format !== 'comfy-studio-recipe' || value.version !== 1) return null;
   let prompt: Prompt;
-  try { prompt = validatePrompt(value.prompt); } catch { return null; }
-  return {
+  let revision: string;
+  try { revision = serverFileRevision(raw as Json); prompt = validatePrompt(value.prompt); } catch { return null; }
+  const workflow: Workflow = {
     id: `recipe:${server}:${path}`, name: typeof value.name === 'string' && value.name ? value.name : baseName(path),
     source: 'preset', prompt, issues: [], pinned: Array.isArray(value.pinned) ? value.pinned.filter(id => typeof id === 'string') : [],
-    bypassed: Array.isArray(value.bypassed) ? value.bypassed.filter(id => typeof id === 'string' && Boolean(prompt[id])) : undefined,
-    updated: Date.parse(value.saved ?? '') || Date.now(), server, serverFile: path, syncedHash: hashPrompt(prompt),
+    bypassed: Array.isArray(value.bypassed) ? [...new Set(value.bypassed.filter(id => typeof id === 'string' && Object.hasOwn(prompt, id)))] : undefined,
+    updated: typeof value.saved === 'string' ? Date.parse(value.saved) || Date.now() : Date.now(), server, serverFile: path, serverRevision: revision,
   };
+  workflow.syncedHash = hashWorkflowState(workflow);
+  return workflow;
 }

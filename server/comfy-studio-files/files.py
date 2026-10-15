@@ -1,6 +1,7 @@
 """Path rules for deleting generated files. Pure Python so it can be tested without ComfyUI."""
 import os
 import re
+import stat
 
 DELETABLE_TYPES = ("output", "temp")
 MEDIA_EXTENSIONS = {
@@ -9,6 +10,11 @@ MEDIA_EXTENSIONS = {
     ".wav", ".mp3", ".flac", ".ogg",
 }
 PROMPT_ID = re.compile(r"^[0-9A-Za-z-]{1,64}$")
+SAFE_DELETE_SUPPORTED = (
+    hasattr(os, "O_DIRECTORY") and hasattr(os, "O_NOFOLLOW")
+    and all(function in os.supports_dir_fd for function in (os.open, os.stat, os.unlink))
+    and os.stat in os.supports_follow_symlinks
+)
 
 
 def _segment_ok(segment):
@@ -32,7 +38,12 @@ def resolve_media(base, subfolder, filename):
     if subfolder.startswith("/") or not all(_segment_ok(part) for part in parts):
         raise ValueError("invalid subfolder")
     root = os.path.realpath(base)
-    directory = os.path.realpath(os.path.join(root, *parts))
+    directory = root
+    for part in parts:
+        directory = os.path.join(directory, part)
+        if os.path.islink(directory):
+            raise ValueError("symlink subfolders are not allowed")
+    directory = os.path.realpath(directory)
     if os.path.commonpath([root, directory]) != root:
         raise ValueError("subfolder is outside the folder")
     path = os.path.join(directory, filename)
@@ -41,10 +52,31 @@ def resolve_media(base, subfolder, filename):
     return path
 
 
+def delete_media(base, subfolder, filename):
+    """Delete through directory descriptors so a replaced parent cannot redirect the unlink."""
+    if not SAFE_DELETE_SUPPORTED:
+        raise OSError("This platform does not support safe directory-relative deletion.")
+    resolve_media(base, subfolder, filename)
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    descriptor = os.open(os.path.realpath(base), flags)
+    try:
+        for part in filter(None, subfolder.split("/")):
+            child = os.open(part, flags, dir_fd=descriptor)
+            os.close(descriptor)
+            descriptor = child
+        metadata = os.stat(filename, dir_fd=descriptor, follow_symlinks=False)
+        if not stat.S_ISREG(metadata.st_mode):
+            raise FileNotFoundError(filename)
+        os.unlink(filename, dir_fd=descriptor)
+    finally:
+        os.close(descriptor)
+
+
 def history_files(entry):
     """The (type, subfolder, filename) of every file a history entry lists as an output."""
     found = []
-    for output in (entry.get("outputs") or {}).values():
+    outputs = entry.get("outputs") if isinstance(entry, dict) else None
+    for output in (outputs if isinstance(outputs, dict) else {}).values():
         if not isinstance(output, dict):
             continue
         for values in output.values():
@@ -54,3 +86,10 @@ def history_files(entry):
                 if isinstance(value, dict) and isinstance(value.get("filename"), str):
                     found.append((value.get("type", "output"), value.get("subfolder", ""), value["filename"]))
     return found
+
+
+def studio_history(entry):
+    """Only a history record explicitly marked by Studio can authorize deletion."""
+    prompt = entry.get("prompt") if isinstance(entry, dict) else None
+    extra = prompt[3] if isinstance(prompt, (list, tuple)) and len(prompt) > 3 else None
+    return isinstance(extra, dict) and isinstance(extra.get("studio_workflow"), str)

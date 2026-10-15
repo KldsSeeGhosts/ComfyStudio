@@ -32,8 +32,10 @@ export interface Workflow {
   server?: string;
   /** Path under the server's user data this workflow was loaded from or saved to, e.g. `workflows/SDXL.json`. */
   serverFile?: string;
-  /** Hash of `prompt` as last loaded from or saved to `serverFile`; a different hash means unsaved edits. */
+  /** Versioned SHA-256 saved-state signature (including recipe pins/bypasses). Legacy hashes fail dirty. */
   syncedHash?: string;
+  /** Versioned SHA-256 of canonical server-file contents last loaded or saved, for conflict detection. */
+  serverRevision?: string;
 }
 export type PreviewMethod = 'auto' | 'latent2rgb' | 'taesd' | 'none';
 /** `workflow` runs each workflow as written; `save` and `preview` override its image output nodes for runs started here. */
@@ -152,7 +154,7 @@ export const EMPTY_PROGRESS: Progress = {
   state: 'idle', started: null, duration: null, frames: [],
 };
 export const DEFAULT_SETTINGS: Settings = {
-  profiles: [{ id: 'desktop', name: 'kidsseeghosts', url: 'http://<your-comfyui-host>:8188' }],
+  profiles: [{ id: 'desktop', name: 'My server', url: '' }],
   activeProfile: 'desktop', theme: 'system', cacheMb: 256, demo: false, previewMethod: 'auto', outputMode: 'workflow',
   tagSuggestions: true, tagStyle: 'spaces',
 };

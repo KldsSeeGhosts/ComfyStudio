@@ -13,7 +13,7 @@ Run from the repo root on the Mac Studio. Put Rust on the PATH first: `export PA
 - Build: `npm run tauri -- build --bundles app`
 - Install: quit the app, then
   `rm -rf "/Applications/Comfy Studio.app" && ditto "src-tauri/target/release/bundle/macos/Comfy Studio.app" "/Applications/Comfy Studio.app" && codesign --force --deep -s - "/Applications/Comfy Studio.app"`
-  The bundle's own signature is invalid, so the ad-hoc re-sign is required. The app is not notarized.
+  Builds now ad-hoc sign the complete bundle. Verify with `codesign --verify --deep --strict` before installing. Re-signing after copying remains safe for older bundles. The app is not notarized.
 - To check dark mode in a browser preview, use the moon button in the toolbar, or emulate `prefers-color-scheme: dark` with Appearance set to Match system.
 
 ## Where things are

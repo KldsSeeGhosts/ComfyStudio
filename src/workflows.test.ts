@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
-  applyOutputMode, bypassNodes, controlsFor, importWorkflow, outputKind, resultsFromHistory, runPrompt, starterWorkflow, withInput,
-  workflowProblems,
+  applyOutputMode, bypassNodes, controlsFor, graphLayout, importWorkflow, isLink, outputKind, resultsFromHistory, runPrompt, starterWorkflow, withInput,
+  validatePrompt, workflowProblems,
 } from './workflows';
 import { normalizeServer } from './client';
 import type { History, NodeDefinitions, Prompt, Workflow } from './types';
@@ -30,6 +30,22 @@ describe('workflow execution snapshots', () => {
     expect(importWorkflow({ prompt }, 'Test').prompt).toEqual(prompt);
     expect(() => importWorkflow({ random: true }, 'Bad')).toThrow();
   });
+  it('rejects invalid display metadata and does not mistake inherited properties for links', () => {
+    expect(() => validatePrompt({ 1: { class_type: 'Custom', inputs: {}, _meta: { title: { invalid: true } } } })).toThrow();
+    expect(isLink(['toString', 0], starterWorkflow().prompt)).toBe(false);
+    expect(isLink(['1', -1], starterWorkflow().prompt)).toBe(false);
+    expect(isLink(['1', 0.5], starterWorkflow().prompt)).toBe(false);
+    expect(controlsFor({ 1: { class_type: 'constructor', inputs: { text: 'safe' } } })).toHaveLength(1);
+  });
+  it('traverses large workflows without recursive stack overflows', () => {
+    const prompt: Prompt = { 0: { class_type: 'CLIPTextEncode', inputs: { text: 'a quiet room' } } };
+    for (let index = 1; index <= 6000; index++) {
+      prompt[String(index)] = { class_type: 'PassThrough', inputs: { source: [String(index - 1), 0] } };
+    }
+    prompt.sampler = { class_type: 'KSampler', inputs: { positive: ['6000', 0] } };
+    expect(controlsFor(prompt).find(control => control.key === 'text')?.label).toBe('Prompt');
+    expect(graphLayout(prompt).at(-1)?.x).toBe(24 + 6001 * 260);
+  });
 });
 
 describe('editor-format import', () => {
@@ -49,6 +65,45 @@ describe('editor-format import', () => {
   it('blocks ambiguous widgets and subgraphs instead of guessing', () => {
     expect(importWorkflow({ nodes: [{ id: 1, type: 'Custom', widgets_values: [1, 2] }], links: [] }, 'Test').issues).not.toEqual([]);
     expect(importWorkflow({ nodes: [{ id: 1, type: '4c314f31-ecda-4b08-ae98-faaba1bf613f' }], links: [] }, 'Test').issues[0]).toContain('API format');
+  });
+  it('uses the explicit server widget order instead of JSON property order', () => {
+    const definitions: NodeDefinitions = { Custom: {
+      input: { required: { width: ['INT'], text: ['STRING'] } },
+      input_order: { required: ['text', 'width'] },
+    } };
+    const workflow = importWorkflow({ nodes: [{ id: 1, type: 'Custom', widgets_values: ['a cat', 1024] }], links: [] }, 'Test', definitions);
+    expect(workflow.issues).toEqual([]);
+    expect(workflow.prompt['1'].inputs).toEqual({ text: 'a cat', width: 1024 });
+  });
+  it('rejects malformed editor nodes and flags duplicate ids', () => {
+    expect(() => importWorkflow({ nodes: [null], links: [] }, 'Bad')).toThrow('malformed');
+    expect(importWorkflow({ nodes: [{ id: 1, type: 'Custom' }, { id: 1, type: 'Custom' }], links: [] }, 'Bad').issues)
+      .toContain('This workflow has duplicate node ids. Export API format instead.');
+  });
+  it('keeps prototype-like ids as data rather than changing the prompt prototype', () => {
+    const workflow = importWorkflow({
+      nodes: [{ id: '__proto__', type: 'constructor', inputs: [{ name: '__proto__', widget: { name: '__proto__' } }], widgets_values: ['safe'] }],
+      links: [],
+    }, 'Test');
+    expect(Object.keys(workflow.prompt)).toEqual(['__proto__']);
+    expect(Object.keys(workflow.prompt.__proto__.inputs)).toEqual(['__proto__']);
+    expect(workflow.prompt.__proto__.inputs.__proto__).toBe('safe');
+    expect(typeof controlsFor(workflow.prompt)[0].label).toBe('string');
+    expect(controlsFor({ 1: { class_type: 'Custom', inputs: { constructor: 'safe' } } })[0].label).toBe('Constructor');
+  });
+  it('resolves long editor reroute chains without overflowing the call stack', () => {
+    const length = 8000;
+    const raw = {
+      nodes: [
+        { id: 0, type: 'PrimitiveNode', widgets_values: [12] },
+        ...Array.from({ length }, (_, index) => ({ id: index + 1, type: 'Reroute', inputs: [{ name: 'value', link: index + 1 }] })),
+        { id: length + 1, type: 'Custom', inputs: [{ name: 'value', link: length + 1 }] },
+      ],
+      links: Array.from({ length: length + 1 }, (_, index) => [index + 1, index, 0, index + 1, 0, 'INT']),
+    };
+    const workflow = importWorkflow(raw, 'Long reroutes');
+    expect(workflow.issues).toEqual([]);
+    expect(workflow.prompt[String(length + 1)].inputs.value).toBe(12);
   });
   const savedDirectory = resolve('../ComfyUI/user/default/workflows');
   if (existsSync(savedDirectory)) {
@@ -101,6 +156,20 @@ it('marks results by whether this app started the run, so only those can be dele
   expect(results.map(result => [result.promptId, result.byStudio, result.asset.type])).toEqual([
     ['studio', true, 'temp'], ['comfy', false, 'temp'],
   ]);
+});
+
+it('derives a history prompt title once per run rather than once per batch image', () => {
+  let reads = 0;
+  const prompt: Prompt = { 1: { class_type: 'CLIPTextEncode', inputs: { get text() { reads++; return 'a cat'; } } } };
+  const history = (count: number): History => ({
+    batch: { prompt: [0, 'batch', prompt, {}, []], outputs: { 2: { images: Array.from({ length: count }, (_, index) =>
+      ({ filename: `${index}.png`, type: 'output' })) } } },
+  });
+  expect(resultsFromHistory(history(1), 's')).toHaveLength(1);
+  const singleReads = reads;
+  reads = 0;
+  expect(resultsFromHistory(history(100), 's')).toHaveLength(100);
+  expect(reads).toBe(singleReads);
 });
 
 describe('image output mode', () => {
@@ -193,5 +262,24 @@ describe('LoRA set to None', () => {
     const all: NodeDefinitions = { ...definitions, CheckpointLoaderSimple: { input: {} }, CLIPTextEncode: { input: {} }, KSampler: { input: {} } };
     expect(workflowProblems(workflow, all).some(problem => problem.includes('gone.safetensors'))).toBe(true);
     expect(workflowProblems({ ...workflow, bypassed: ['3'] }, all)).toEqual([]);
+  });
+  it('refuses an unmappable bypass rather than submitting a dangling or wrongly typed link', () => {
+    const broken: Prompt = {
+      1: { class_type: 'Source', inputs: {} },
+      2: { class_type: 'LoraLoader', inputs: { clip: ['1', 0] } },
+      3: { class_type: 'Consumer', inputs: { model: ['2', 0] } },
+    };
+    expect(() => bypassNodes(broken, ['2'], definitions)).toThrow('no unambiguous matching input');
+    expect(() => bypassNodes(broken, ['2'])).not.toThrow(); // No definitions retains the documented positional fallback.
+    expect(() => bypassNodes({ ...broken, 2: { class_type: 'LoraLoader', inputs: {} } }, ['2'])).toThrow('matching input');
+  });
+  it('refuses bypass cycles without changing the stored prompt', () => {
+    const cyclic: Prompt = {
+      1: { class_type: 'PassThrough', inputs: { source: ['2', 0] } },
+      2: { class_type: 'PassThrough', inputs: { source: ['1', 0] } },
+      3: { class_type: 'Consumer', inputs: { source: ['1', 0] } },
+    };
+    expect(() => bypassNodes(cyclic, ['1', '2'])).toThrow('cycle');
+    expect(cyclic['3'].inputs.source).toEqual(['1', 0]);
   });
 });

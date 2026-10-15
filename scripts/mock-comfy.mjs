@@ -4,6 +4,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { deflateSync } from 'node:zlib';
 
 const port = Number(process.env.COMFY_STUDIO_TEST_PORT ?? 18188);
 // Delays history replies (ms), like a slow link where the next run starts before the last result is fetched.
@@ -44,15 +45,29 @@ const definitions = {
     model: ['MODEL'], lora_name: ['STRING'], strength_model: ['FLOAT'],
   } } },
 };
-const png = Buffer.from(
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==', 'base64',
-);
-const art = (seed) => `<svg xmlns="http://www.w3.org/2000/svg" width="832" height="1216" viewBox="0 0 832 1216">
-  <rect width="832" height="1216" fill="#334759"/><circle cx="530" cy="370" r="235" fill="#a0bcc8"/>
-  <path d="M0 1100 400 530 832 1050v166H0Z" fill="#d5c8ad"/>
-  <path d="M0 1216 400 765 832 1216Z" fill="#687c85"/>
-  <text x="40" y="65" font-size="24" fill="#ece8e1" font-family="sans-serif">Protocol test result. No inference.</text>
-  <text x="40" y="105" font-size="18" fill="#ece8e1" font-family="sans-serif">Seed ${seed}</text></svg>`;
+// A valid raster fixture exercises the real header checks and thumbnail decoder without inference.
+function pngChunk(type, data) {
+  const name = Buffer.from(type);
+  let crc = 0xffffffff;
+  for (const byte of Buffer.concat([name, data])) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+  }
+  const length = Buffer.alloc(4); length.writeUInt32BE(data.length);
+  const checksum = Buffer.alloc(4); checksum.writeUInt32BE((crc ^ 0xffffffff) >>> 0);
+  return Buffer.concat([length, name, data, checksum]);
+}
+const pngHeader = Buffer.alloc(13);
+pngHeader.writeUInt32BE(32, 0); pngHeader.writeUInt32BE(32, 4);
+pngHeader[8] = 8; pngHeader[9] = 6; // Eight-bit RGBA.
+const pngRows = Buffer.alloc((32 * 4 + 1) * 32);
+for (let y = 0; y < 32; y++) {
+  for (let x = 0; x < 32; x++) pngRows.set([100 + x * 3, 90 + y * 3, 120, 255], y * 129 + 1 + x * 4);
+}
+const png = Buffer.concat([
+  Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+  pngChunk('IHDR', pngHeader), pngChunk('IDAT', deflateSync(pngRows)), pngChunk('IEND', Buffer.alloc(0)),
+]);
 
 function send(type, data, clientId) {
   const clients = clientId ? [sockets.get(clientId)].filter(Boolean) : [...sockets.values()];
@@ -88,8 +103,8 @@ function next() {
       const subfolder = prefix.includes('/') ? prefix.slice(0, prefix.lastIndexOf('/')) : '';
       const batch = Math.max(1, Number(item[2]['4']?.inputs.batch_size ?? 1));
       const images = Array.from({ length: batch }, (_, index) => {
-        const filename = `test-${item[1]}-${index}.svg`;
-        files.set(`${type}|${subfolder}|${filename}`, Buffer.from(art(item[2]['5']?.inputs.seed ?? 'unknown')));
+        const filename = `test-${item[1]}-${index}.png`;
+        files.set(`${type}|${subfolder}|${filename}`, png);
         return { filename, subfolder, type };
       });
       history[item[1]] = {
@@ -164,7 +179,7 @@ const server = createServer(async (req, res) => {
     if (url.pathname === '/view') {
       const file = files.get(`${url.searchParams.get('type')}|${url.searchParams.get('subfolder') ?? ''}|${url.searchParams.get('filename')}`);
       if (!file) return json({ error: 'Missing test output' }, 404);
-      res.writeHead(200, { 'Content-Type': 'image/svg+xml' }); res.end(file); return;
+      res.writeHead(200, { 'Content-Type': 'image/png' }); res.end(file); return;
     }
     if (url.pathname === '/prompt' && req.method === 'POST') {
       const data = await body(req);

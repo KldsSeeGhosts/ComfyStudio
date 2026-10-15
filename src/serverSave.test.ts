@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { hashPrompt, hasUnsavedEdits, importWorkflow, patchEditorGraph, withInput } from './workflows';
+import { hashPrompt, hashWorkflowState, hasUnsavedEdits, importWorkflow, patchEditorGraph, withInput } from './workflows';
 import { backupPath, recipeFile, safeName, workflowFromRecipe } from './serverFiles';
 import type { Json } from './types';
 
@@ -53,6 +53,13 @@ describe('writing edits back into an editor workflow', () => {
     const prompt = withInput(workflow.prompt, '2', 'not_a_widget', 'x');
     expect(patchEditorGraph(raw as unknown as Json, prompt, {}).verified).toBe(false);
     expect(patchEditorGraph({ nodes: 'nope' } as unknown as Json, workflow.prompt, {}).verified).toBe(false);
+    expect(patchEditorGraph(null, workflow.prompt, {}).verified).toBe(false);
+  });
+  it('never verifies a graph with a bypassed node, even when it has no consumers', () => {
+    const raw = { nodes: [{ id: 1, type: 'Custom' }, { id: 2, type: 'Custom', mode: 4 }], links: [] };
+    const workflow = importWorkflow(raw, 'Test');
+    expect(workflow.issues.some(issue => issue.includes('bypassed'))).toBe(true);
+    expect(patchEditorGraph(raw as unknown as Json, workflow.prompt, {}).verified).toBe(false);
   });
 });
 
@@ -66,6 +73,22 @@ describe('unsaved edits', () => {
     expect(hasUnsavedEdits({ ...tracked, prompt: withInput(tracked.prompt, '2', 'text', 'changed') })).toBe(true);
     expect(hasUnsavedEdits({ ...workflow })).toBe(false);
   });
+  it('distinguishes edits between astral Unicode characters', () => {
+    const workflow = importWorkflow(editorGraph(), 'Test');
+    expect(hashPrompt(withInput(workflow.prompt, '2', 'text', '😀')))
+      .not.toBe(hashPrompt(withInput(workflow.prompt, '2', 'text', '😁')));
+  });
+  it('tracks recipe pin and bypass edits, independent of their order', () => {
+    const workflow = { ...importWorkflow(editorGraph(), 'Test'), serverFile: 'comfy-studio/recipes/Test.json',
+      pinned: ['2:text', '3:cfg'], bypassed: ['1', '3'] };
+    const tracked = { ...workflow, syncedHash: hashWorkflowState(workflow) };
+    expect(hasUnsavedEdits(tracked)).toBe(false);
+    expect(hasUnsavedEdits({ ...tracked, pinned: ['3:cfg', '2:text', '2:text'], bypassed: ['3', '1'] })).toBe(false);
+    expect(hasUnsavedEdits({ ...tracked, pinned: [] })).toBe(true);
+    expect(hasUnsavedEdits({ ...tracked, bypassed: [] })).toBe(true);
+    const editor = { ...tracked, serverFile: 'workflows/Test.json', syncedHash: hashPrompt(workflow.prompt) };
+    expect(hasUnsavedEdits({ ...editor, pinned: [], bypassed: [] })).toBe(false);
+  });
 });
 
 describe('server file names and recipes', () => {
@@ -75,6 +98,12 @@ describe('server file names and recipes', () => {
     expect(safeName('///')).toBe('Untitled');
     expect(safeName('Ünïcode 日本語')).toBe('Ünïcode 日本語');
     expect(safeName('x'.repeat(200)).length).toBe(80);
+    expect(safeName('CON')).toBe('_CON');
+    expect(safeName('lpt1.json')).toBe('_lpt1.json');
+    expect(safeName('console')).toBe('console');
+    const unicode = safeName('𐐀'.repeat(80));
+    expect(Array.from(unicode).every(char => char === '𐐀')).toBe(true);
+    expect(new TextEncoder().encode(backupPath(`workflows/${unicode}.json`)).length).toBeLessThanOrEqual(255);
   });
   it('names backups after the file with a sortable stamp', () => {
     expect(backupPath('workflows/SDXL.json', new Date(2026, 9, 14, 2, 22, 7, 45)))
@@ -91,5 +120,11 @@ describe('server file names and recipes', () => {
     expect(workflowFromRecipe({ nodes: [] }, 'x', 's')).toBeNull();
     expect(workflowFromRecipe({ ...file, prompt: { 1: { nope: true } } }, 'x', 's')).toBeNull();
     expect(workflowFromRecipe(null, 'x', 's')).toBeNull();
+  });
+  it('does not accept inherited prompt properties as bypassed nodes', () => {
+    const file = recipeFile(importWorkflow(editorGraph(), 'Test'), 'Test');
+    const restored = workflowFromRecipe({ ...file, bypassed: ['toString', '2', '2'] }, 'comfy-studio/recipes/Test.json', 's')!;
+    expect(restored.bypassed).toEqual(['2']);
+    expect(hasUnsavedEdits(restored)).toBe(false);
   });
 });

@@ -2,7 +2,7 @@
 
 A desktop creative workspace for a remote ComfyUI server. Designed by Claude Code Opus 5.5 and implemented with Tauri 2, Rust, React and TypeScript.
 
-Models, Python, custom nodes and GPU execution stay on your existing server. This client does not install models, start ComfyUI, change service configuration or expose your server publicly. It writes to your server only when you choose Save, and only inside the `workflows` and `comfy-studio` folders of the server's user data.
+Models, Python, custom nodes and GPU execution stay on your existing server. This client does not install models, change service configuration or expose your server publicly. It can start, stop and restart an existing systemd user service over your own SSH connection. Workflow and recipe files are written only when you choose Save, inside the `workflows` and `comfy-studio` folders of the server's user data. Generation and reference uploads are separate explicit server actions.
 
 ## Design
 
@@ -15,7 +15,7 @@ Full-height generation controls and a recent-results gallery frame a neutral ima
 ## Run
 
 ```bash
-cd /home/<user>/AiStack/ComfyStudio
+cd ComfyStudio
 npm install
 npm run tauri -- dev
 ```
@@ -41,13 +41,13 @@ npm install
 npm run tauri -- build --bundles app
 ```
 
-Build on the target OS. macOS signing/notarization and iPhone distribution are not configured in this version.
+Build on the target OS. macOS bundles are ad-hoc signed and can be checked with `codesign --verify --deep --strict "src-tauri/target/release/bundle/macos/Comfy Studio.app"`. Developer ID signing, notarization and iPhone distribution are not configured in this version.
 
 ## Connect
 
-The first connection is prefilled with `http://<your-comfyui-host>:8188`, the current Tailscale address of `kidsseeghosts`. Change it in Server if the address changes. MagicDNS hostnames and HTTPS reverse-proxy prefixes are supported. Tailscale must be connected separately.
+First run opens Server with a blank address. Enter your ComfyUI URL and choose Save and connect. No server is contacted before that. Existing saved connection profiles are preserved. MagicDNS hostnames and HTTPS reverse-proxy prefixes are supported. Tailscale must be connected separately.
 
-The existing server is intentionally left unchanged. To start it yourself:
+To enable service controls, open Server and enter an SSH destination and the systemd user service name, for example `myserver` and `comfyui.service`. The client uses your existing SSH configuration and keys, requires a previously trusted host key, and never stores a password. Automatic checks stop after an authentication or host-key denial. Linux systemd user services are the only service backend currently supported. You can also start ComfyUI manually on that server:
 
 ```bash
 systemctl --user start comfyui.service
@@ -66,7 +66,11 @@ Press ⌘S in the Studio. Depending on the workflow you can:
 - **Save as a recipe** (`comfy-studio/recipes/<name>.json`): the run-format graph and pinned controls, available on every device and not listed by ComfyUI.
 - **Keep on this device only.**
 
-New files never replace existing ones; a name that already exists is refused. The studio cannot delete or move server files. A dot on the Save button and "edited" next to the workflow name mark changes that are not on the server yet.
+New files never replace existing ones; a name that already exists is refused. The studio cannot delete or move workflow or recipe files. A dot on the Save button and "edited" next to the workflow name mark changes that are not on the server yet. Updating an existing file requires its original server to be selected.
+
+Updates check the server version before backup and again immediately before replacement. Changed or unverifiable files are refused. Recipe updates also create a backup. Use a new filename when other clients may be writing the same file: ComfyUI does not provide an atomic conditional-write API. Older recipes without a recorded revision must be saved as a new copy, or removed locally and reloaded before updating.
+
+Generated media has a separate, optional delete helper in `server/comfy-studio-files`. It only deletes an output or temporary media file listed in the history of the specified Studio run, refuses symlinks, and fails closed when history cannot be verified. Safe directory-relative deletion requires a supported POSIX server, such as Linux or macOS; unsupported platforms report deletion as unavailable. Installing or updating this helper changes the server and requires an explicitly approved restart after checking the queue.
 
 ## Included
 
@@ -94,16 +98,21 @@ The list is the `danbooru_tags.csv` that the [ComfyUI-Autocomplete-Plus](https:/
 
 ## Privacy and storage
 
-Native networking goes through Rust, without disabling web security or enabling server-wide CORS. Only bundled local UI has native capabilities. Credentials in server URLs are rejected. HTTP/WebSocket authentication denials stop retries until you explicitly retry.
+Native networking goes through Rust, without disabling web security or enabling server-wide CORS. Only bundled local UI has native capabilities. Credentials in server URLs are rejected. HTTP/WebSocket authentication denials stop retries until you explicitly retry. JSON requests and workflow imports are capped at 8 MiB, JSON responses at 64 MiB and reference image uploads at 64 MiB.
 
-Settings, workflows, favorites and the last 100 run records per server are stored in the app’s local webview storage. Gallery metadata is capped at 1,000 server runs. Viewed originals use a 256 MB cache by default, configurable in Settings. Unviewed originals and evicted media still need the server. Favorites are device-local.
+The viewer caps media at 128 MiB and raster images at 64 million pixels. Larger originals can be downloaded without displaying them. Native downloads stream to a staging file and only replace the selected destination after completion. Cached downloads use raw binary IPC rather than numeric JSON arrays. Gallery tiles reuse cached 384px thumbnails; video and audio tiles do not download originals. Transfers shared by multiple views cancel when their last consumer leaves.
+
+Workflows are stored as individual IndexedDB records. Existing localStorage workflows migrate only after a durable write, with the old copy preserved on failure. Settings, favorites and the last 100 run records per server remain in local webview storage. Gallery metadata is capped at 1,000 server runs. Viewed originals and thumbnails share a 256 MB cache by default, configurable in Settings. Unviewed originals and evicted media still need the server. Favorites are device-local.
 
 ## Verification
 
 ```bash
 npm test
 npm run build
+npm run check:bridge
 cargo test --manifest-path src-tauri/Cargo.toml
+python3 -m pip install -r server/requirements-test.txt
+python3 -B -m unittest server/test_comfy_studio_files.py
 ```
 
 For protocol testing without inference:
@@ -121,4 +130,4 @@ The initial verification passed 13 TypeScript tests and 4 Rust tests. Browser pr
 
 The parchment redesign passes the same 13 TypeScript tests and 4 Rust tests and builds as a Linux AppImage. The working UI was visually checked at 1512, 1280, 1024, 768 and 390 pixels wide, including drawers, an offline connection, gallery filtering, favorites, comparison, result details, keyboard focus, live demo previews, progress and targeted cancellation. These are browser layout checks, not native iOS or macOS verification.
 
-Known pre-existing demo limitation: the simulator stops its timer after its first completed run, so additional demo jobs can remain pending until the workspace is reloaded. The redesign leaves that simulator and real-server execution logic unchanged.
+The current security, correctness and performance audit is itemized in [AUDIT.md](AUDIT.md), including regression coverage, deployment requirements and remaining release risks. [SECURITY.md](SECURITY.md) describes the trust model and reporting process. The GitHub verification workflow checks three native platforms after these changes are pushed; signing, notarization, a private reporting channel and an open-source license still need owner configuration.

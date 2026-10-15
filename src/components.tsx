@@ -1,7 +1,9 @@
 import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type ReactNode } from 'react';
 import { AlertCircle, ImageIcon, LoaderCircle, Pin, Upload, Video, X } from 'lucide-react';
 import type { Control, Json, Result } from './types';
-import { getAsset } from './client';
+import { getAsset, getThumbnail } from './client';
+import { validateImagePreview } from './thumbnails';
+import { DEMO_SERVER } from './demo';
 import { humanize } from './workflows';
 import { PromptField } from './PromptField';
 import type { Studio } from './useStudio';
@@ -57,10 +59,11 @@ export function useMediaQuery(query: string) {
   }, [query]);
   return matches;
 }
-export function useAsset(result: Result | null, cacheMb: number) {
+export function useAsset(result: Result | null, cacheMb: number, enabled = true, thumbnail = false) {
   const [url, setUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const current = useRef<string | null>(null);
+  const currentServer = useRef<string | null>(null);
   const show = (next: string | null) => {
     // The old image is released a moment later, after the new one has replaced it on screen.
     const old = current.current;
@@ -69,24 +72,53 @@ export function useAsset(result: Result | null, cacheMb: number) {
   };
   useEffect(() => {
     setError(null);
-    if (!result) { show(null); return; }
+    if (!result || !enabled) { show(null); return; }
+    if (currentServer.current !== result.server) show(null);
     let disposed = false;
+    const controller = new AbortController();
     // The previous image stays up while the next one loads, so switching results never flashes a spinner.
-    void getAsset(result.server, result.asset, cacheMb).then(blob => {
-      if (!disposed) show(URL.createObjectURL(blob));
-    }).catch(() => { if (!disposed) { show(null); setError('Original unavailable. Start the server to load this file.'); } });
-    return () => { disposed = true; };
-  }, [result?.id, cacheMb]);
+    const load = thumbnail ? getThumbnail : getAsset;
+    void load(result.server, result.asset, cacheMb, controller.signal).then(async blob => {
+      if (!thumbnail && result.media === 'image') await validateImagePreview(blob, result.server === DEMO_SERVER);
+      if (!disposed) {
+        currentServer.current = result.server;
+        show(URL.createObjectURL(blob));
+      }
+    }).catch(cause => {
+      if (!disposed) {
+        show(null);
+        setError(cause instanceof Error ? cause.message : 'Original unavailable. Start the server to load this file.');
+      }
+    });
+    return () => { disposed = true; controller.abort(); };
+  }, [result?.id, result?.server, result?.media, result?.asset.filename, result?.asset.subfolder, result?.asset.type, cacheMb, enabled, thumbnail]);
   useEffect(() => () => { if (current.current) URL.revokeObjectURL(current.current); }, []);
-  return { url, error };
+  return { url: result && enabled && currentServer.current === result.server ? url : null, error };
 }
 export function Media({ result, cacheMb, thumbnail = false, placeholder }: {
   result: Result; cacheMb: number; thumbnail?: boolean; placeholder?: string;
 }) {
-  const { url, error } = useAsset(result, cacheMb);
+  const placeholderRef = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(!thumbnail);
+  const enabled = !thumbnail || visible;
+  const mediaThumbnail = thumbnail && result.media !== 'image';
+  const { url, error } = useAsset(result, cacheMb, enabled && !mediaThumbnail, thumbnail);
+  useEffect(() => {
+    if (enabled || mediaThumbnail) return;
+    if (typeof IntersectionObserver === 'undefined' || !placeholderRef.current) { setVisible(true); return; }
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) { setVisible(true); observer.disconnect(); }
+    }, { rootMargin: '200px' });
+    observer.observe(placeholderRef.current);
+    return () => observer.disconnect();
+  }, [enabled, mediaThumbnail]);
+  // Downloading a video or audio file just to fill a tile can consume gigabytes.
+  if (mediaThumbnail) return <div className="media-placeholder"><Video size={22} /><span>{result.media === 'video' ? 'Video' : 'Audio'}</span></div>;
+  // Lazy <img> loading cannot defer the fetch that creates its Blob URL.
+  if (!enabled) return <div ref={placeholderRef} className="media-placeholder"><ImageIcon size={22} /><span>Original loads when visible</span></div>;
   // A fresh result shows its last preview frame while the original downloads, instead of a spinner.
   if (!url && !error && placeholder) return <img src={placeholder} alt={result.title} draggable={false} />;
-  if (error) return <div className="media-placeholder" title={error}><AlertCircle size={24} /><span>Not cached</span></div>;
+  if (error) return <div className="media-placeholder" title={error}><AlertCircle size={24} /><span>{thumbnail ? 'Open original' : error}</span></div>;
   if (!url) return <div className="media-placeholder"><LoaderCircle className="spin" size={22} /><span>Loading original</span></div>;
   if (result.media === 'video') return <video src={url} controls={!thumbnail} muted loop playsInline preload="metadata" aria-label={result.title} />;
   if (result.media === 'audio') return thumbnail ? <div className="media-placeholder"><Video /><span>Audio</span></div> : <audio controls src={url} />;

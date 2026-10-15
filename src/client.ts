@@ -1,8 +1,10 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { Asset, ComfyEvent, Json, ServiceAction } from './types';
-import { cacheAsset, readAsset } from './cache';
+import { cacheAsset, readAsset, removeAsset } from './cache';
 import { DEMO_SERVER, demoBlob } from './demo';
+import { TransferPool, TransferSlots } from './assetTransfers';
+import { createThumbnail, thumbnailKey } from './thumbnails';
 
 export const native = typeof window !== 'undefined' && isTauri();
 export function normalizeServer(value: string) {
@@ -93,6 +95,7 @@ export async function fetchTagCsv(server: string): Promise<string | null> {
 }
 
 export async function uploadImage(server: string, file: File): Promise<{ name: string; subfolder: string }> {
+  if (file.size > 64 * 1024 * 1024) throw new Error('This reference image is too large to upload (64 MiB maximum).');
   if (native) return invoke('upload_image', {
     server, filename: file.name, mime: file.type || 'application/octet-stream',
     bytes: Array.from(new Uint8Array(await file.arrayBuffer())),
@@ -100,7 +103,9 @@ export async function uploadImage(server: string, file: File): Promise<{ name: s
   const form = new FormData();
   form.append('image', file);
   form.append('type', 'input');
-  const response = await fetch(`/__comfy/upload?server=${encodeURIComponent(server)}`, { method: 'POST', body: form });
+  const response = await fetch(`/__comfy/upload?server=${encodeURIComponent(server)}`, {
+    method: 'POST', body: form, signal: AbortSignal.timeout(65000),
+  });
   const value = await response.json();
   if (!response.ok) throw new Error(JSON.stringify(value));
   return value;
@@ -117,41 +122,118 @@ function mimeFor(filename: string) {
   } as Record<string, string>)[extension] ?? 'application/octet-stream';
 }
 
-const inFlight = new Map<string, Promise<Blob>>();
-export async function getAsset(server: string, asset: Asset, cacheMb = 256): Promise<Blob> {
-  if (server === DEMO_SERVER) return demoBlob(asset);
+export const MAX_ASSET_BYTES = 128 * 1024 * 1024;
+const oversizedAsset = () => new Error('This original is too large to display (128 MiB maximum). Use Download original to save it without loading it into the viewer.');
+const inFlight = new TransferPool<Blob>();
+const thumbnails = new TransferPool<Blob>();
+const downloadSlots = new TransferSlots(3);
+const thumbnailSlots = new TransferSlots(2);
+
+/** Bound streaming responses even when the server omits or misreports Content-Length. */
+async function responseBlob(response: Response, signal: AbortSignal): Promise<Blob> {
+  if (Number(response.headers.get('content-length')) > MAX_ASSET_BYTES) {
+    await response.body?.cancel().catch(() => undefined);
+    throw oversizedAsset();
+  }
+  if (!response.body) return new Blob([], { type: response.headers.get('content-type') ?? '' });
+  const reader = response.body.getReader();
+  const chunks: Uint8Array<ArrayBuffer>[] = [];
+  let bytes = 0;
+  try {
+    while (true) {
+      signal.throwIfAborted();
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > MAX_ASSET_BYTES) throw oversizedAsset();
+      chunks.push(value);
+    }
+    return new Blob(chunks, { type: response.headers.get('content-type') ?? '' });
+  } finally {
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
+
+export async function getAsset(server: string, asset: Asset, cacheMb = 256, signal?: AbortSignal): Promise<Blob> {
   const key = assetKey(server, asset);
-  const existing = inFlight.get(key);
-  if (existing) return existing;
-  const promise = (async () => {
+  return inFlight.run(key, async transferSignal => {
+    if (server === DEMO_SERVER) return demoBlob(asset);
     let cached: Blob | undefined;
     try { cached = await readAsset(key); } catch { /* Cache failure must not block the original. */ }
-    if (cached) return cached;
-    let blob: Blob;
-    if (native) {
-      const data = await invoke<ArrayBuffer>('fetch_asset', { server, asset });
-      blob = new Blob([data], { type: mimeFor(asset.filename) });
-    } else {
-      const query = new URLSearchParams({ server, filename: asset.filename, subfolder: asset.subfolder, type: asset.type });
-      const response = await fetch(`/__comfy/asset?${query}`);
-      if (!response.ok) throw new Error('The original is unavailable. Start the server or restore its output file.');
-      blob = await response.blob();
+    transferSignal.throwIfAborted();
+    if (cached) {
+      if (cached.size > MAX_ASSET_BYTES) throw oversizedAsset();
+      return cached;
     }
-    try { await cacheAsset(key, blob, cacheMb); } catch { /* Originals still work if disk cache is full. */ }
+    return downloadSlots.run(transferSignal, async () => {
+      let blob: Blob;
+      if (native) {
+        const transferId = crypto.randomUUID();
+        const cancel = () => { void invoke('cancel_asset', { transferId }).catch(() => undefined); };
+        transferSignal.addEventListener('abort', cancel, { once: true });
+        try {
+          const data = await invoke<ArrayBuffer>('fetch_asset', { server, asset, transferId });
+          transferSignal.throwIfAborted();
+          blob = new Blob([data], { type: mimeFor(asset.filename) });
+        } finally { transferSignal.removeEventListener('abort', cancel); }
+      } else {
+        const query = new URLSearchParams({ server, filename: asset.filename, subfolder: asset.subfolder, type: asset.type });
+        const timeout = AbortSignal.timeout(65000);
+        const response = await fetch(`/__comfy/asset?${query}`, { signal: AbortSignal.any([transferSignal, timeout]) });
+        if (!response.ok) throw new Error('The original is unavailable. Start the server or restore its output file.');
+        blob = await responseBlob(response, transferSignal);
+      }
+      transferSignal.throwIfAborted();
+      if (blob.size > MAX_ASSET_BYTES) throw oversizedAsset();
+      try { await cacheAsset(key, blob, cacheMb); } catch { /* Originals still work if disk cache is full. */ }
+      transferSignal.throwIfAborted();
+      return blob;
+    });
+  }, signal);
+}
+
+/** Gallery tiles reuse small disk-cached previews, without changing or removing originals. */
+export async function getThumbnail(server: string, asset: Asset, cacheMb = 256, signal?: AbortSignal): Promise<Blob> {
+  const key = thumbnailKey(assetKey(server, asset));
+  return thumbnails.run(key, async transferSignal => {
+    let cached: Blob | undefined;
+    try { cached = await readAsset(key); } catch { /* A thumbnail can be rebuilt if the cache is unavailable. */ }
+    transferSignal.throwIfAborted();
+    if (cached) return cached;
+    const original = await getAsset(server, asset, cacheMb, transferSignal);
+    const blob = await thumbnailSlots.run(transferSignal, () => createThumbnail(original, transferSignal, server === DEMO_SERVER));
+    transferSignal.throwIfAborted();
+    try { await cacheAsset(key, blob, cacheMb); } catch { /* Thumbnails also work without disk cache. */ }
+    transferSignal.throwIfAborted();
     return blob;
-  })();
-  inFlight.set(key, promise);
-  try { return await promise; } finally { inFlight.delete(key); }
+  }, signal);
+}
+
+/** A download that was already in flight must not put a deleted file back in the disk cache. */
+export async function forgetAsset(server: string, asset: Asset) {
+  const key = assetKey(server, asset);
+  inFlight.cancel(key);
+  thumbnails.cancel(thumbnailKey(key));
+  await Promise.all([removeAsset(key), removeAsset(thumbnailKey(key))]);
 }
 
 export async function downloadAsset(server: string, asset: Asset, cacheMb: number) {
   // Cached originals remain downloadable while the server is offline.
   let cached: Blob | undefined;
   try { cached = await readAsset(assetKey(server, asset)); } catch { /* Use the native download when unavailable. */ }
-  if (native && !cached && server !== DEMO_SERVER) return invoke<boolean>('download_asset', { server, asset });
+  if (native && (!cached || cached.size > MAX_ASSET_BYTES) && server !== DEMO_SERVER) return invoke<boolean>('download_asset', { server, asset });
+  if (!native && (!cached || cached.size > MAX_ASSET_BYTES) && server !== DEMO_SERVER) {
+    const query = new URLSearchParams({ server, filename: asset.filename, subfolder: asset.subfolder, type: asset.type, download: '1' });
+    const anchor = document.createElement('a');
+    anchor.href = `/__comfy/asset?${query}`;
+    anchor.download = asset.filename;
+    anchor.click();
+    return true;
+  }
   const blob = cached ?? await getAsset(server, asset, cacheMb);
-  if (native) return invoke<boolean>('save_bytes', {
-    filename: asset.filename, bytes: Array.from(new Uint8Array(await blob.arrayBuffer())),
+  if (native) return invoke<boolean>('save_blob', await blob.arrayBuffer(), {
+    headers: { 'x-comfy-filename': encodeURIComponent(asset.filename) },
   });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
@@ -160,23 +242,54 @@ export async function downloadAsset(server: string, asset: Asset, cacheMb: numbe
   return true;
 }
 
+function isComfyEvent(value: unknown): value is ComfyEvent {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const event = value as Partial<ComfyEvent>;
+  return typeof event.type === 'string' && event.data !== null && typeof event.data === 'object'
+    && !Array.isArray(event.data);
+}
+
 export async function subscribe(
   server: string, clientId: string, onEvent: (event: ComfyEvent) => void, signal?: AbortSignal,
 ): Promise<() => void> {
+  if (signal?.aborted) return () => undefined;
   if (native) {
     const subscriptionId = crypto.randomUUID();
     const unlisten = await listen<{ serverUrl: string; subscriptionId: string; event: ComfyEvent }>('comfy-event', ({ payload }) => {
-      if (payload.serverUrl === server && payload.subscriptionId === subscriptionId) onEvent(payload.event);
+      if (payload.serverUrl === server && payload.subscriptionId === subscriptionId && isComfyEvent(payload.event)) onEvent(payload.event);
     });
     if (signal?.aborted) { unlisten(); return () => undefined; }
-    try { await invoke('connect_socket', { server, clientId, subscriptionId }); }
-    catch (error) { unlisten(); throw error; }
-    return () => { unlisten(); void invoke('disconnect_socket', { subscriptionId }); };
+    let stopped = false;
+    const disconnect = () => { void invoke('disconnect_socket', { subscriptionId }).catch(() => undefined); };
+    const cleanup = () => {
+      if (stopped) return;
+      stopped = true;
+      signal?.removeEventListener('abort', cleanup);
+      unlisten();
+      disconnect();
+    };
+    signal?.addEventListener('abort', cleanup, { once: true });
+    try {
+      await invoke('connect_socket', { server, clientId, subscriptionId });
+      // Abort may have arrived before the native command registered this subscription.
+      if (stopped) disconnect();
+    } catch (error) {
+      cleanup();
+      if (!signal?.aborted) throw error;
+    }
+    return cleanup;
   }
   let stopped = false;
   let socket: WebSocket | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let delay = 1000;
+  const cleanup = () => {
+    stopped = true;
+    signal?.removeEventListener('abort', cleanup);
+    clearTimeout(timer);
+    socket?.close();
+  };
+  signal?.addEventListener('abort', cleanup, { once: true });
   const connect = () => {
     if (stopped) return;
     const url = new URL('/__comfy/ws', location.href);
@@ -184,10 +297,12 @@ export async function subscribe(
     url.searchParams.set('server', server); url.searchParams.set('clientId', clientId);
     socket = new WebSocket(url);
     socket.onmessage = event => {
-      if (typeof event.data !== 'string') return;
-      const data = JSON.parse(event.data) as ComfyEvent;
+      if (stopped || typeof event.data !== 'string') return;
+      let data: ComfyEvent;
+      try { data = JSON.parse(event.data) as ComfyEvent; } catch { return; }
+      if (!isComfyEvent(data)) return;
       if (data.type === 'connection' && data.data.state === 'connected') delay = 1000;
-      if (data.type === 'connection' && data.data.state === 'denied') stopped = true;
+      if (data.type === 'connection' && data.data.state === 'denied') cleanup();
       onEvent(data);
     };
     socket.onclose = () => {
@@ -198,14 +313,16 @@ export async function subscribe(
     };
   };
   connect();
-  return () => { stopped = true; clearTimeout(timer); socket?.close(); };
+  return cleanup;
 }
 
 export async function exportJson(name: string, value: Json | unknown) {
   const blob = new Blob([JSON.stringify(value, null, 2)], { type: 'application/json' });
   const filename = `${name.replace(/[^a-zA-Z0-9_-]/g, '_')}.json`;
   if (native) {
-    await invoke<boolean>('save_bytes', { filename, bytes: Array.from(new Uint8Array(await blob.arrayBuffer())) });
+    await invoke<boolean>('save_blob', await blob.arrayBuffer(), {
+      headers: { 'x-comfy-filename': encodeURIComponent(filename) },
+    });
     return;
   }
   const url = URL.createObjectURL(blob);

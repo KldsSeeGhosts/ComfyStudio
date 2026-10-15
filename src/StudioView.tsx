@@ -75,7 +75,7 @@ const fileStem = (value: Json) => String(value ?? '').split(/[\\/]/).pop()!.repl
 const SAMPLING_ORDER = [/^sampler_name$/, /^scheduler$/, /^steps$/, /^(cfg|guidance)$/, /denoise|strength/, /seed/];
 const LORA_TAG = /<lora:([^:>]+)(?::([-\d.]+))?[^>]*>/gi;
 const cannotGenerate = (studio: Studio) =>
-  studio.connection !== 'connected' || studio.submitting || !studio.active || studio.problems.length > 0;
+  studio.workflowReady === false || studio.connection !== 'connected' || studio.submitting || !studio.active || studio.problems.length > 0;
 const AUTO_TITLE = 'Auto: queue the recipe again each time the queue empties';
 
 function AutoToggle({ studio, iconOnly = false }: { studio: Studio; iconOnly?: boolean }) {

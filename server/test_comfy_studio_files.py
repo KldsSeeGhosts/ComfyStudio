@@ -78,6 +78,26 @@ class ResolveMediaTests(unittest.TestCase):
         os.symlink(self.tmp.name, os.path.join(self.base, "out"))
         with self.assertRaises(ValueError):
             files.resolve_media(self.base, "out", "secret.png")
+        os.symlink(os.path.join(self.base, "ComfyStudio"), os.path.join(self.base, "inside"))
+        with self.assertRaises(ValueError):
+            files.resolve_media(self.base, "inside/Anima2", "b_00001_.webp")
+
+    def test_delete_media_refuses_replaced_parent_directory(self):
+        original_resolve = files.resolve_media
+
+        def replace_after_validation(base, subfolder, filename):
+            path = original_resolve(base, subfolder, filename)
+            os.rename(os.path.join(base, "ComfyStudio"), os.path.join(base, "original"))
+            os.symlink(self.tmp.name, os.path.join(base, "ComfyStudio"))
+            return path
+
+        touch(os.path.join(self.tmp.name, "Anima2", "b_00001_.webp"))
+        from unittest.mock import patch
+        with patch.object(files, "resolve_media", side_effect=replace_after_validation):
+            with self.assertRaises(OSError):
+                files.delete_media(self.base, "ComfyStudio/Anima2", "b_00001_.webp")
+        self.assertTrue(os.path.isfile(os.path.join(self.tmp.name, "Anima2", "b_00001_.webp")))
+        self.assertTrue(os.path.isfile(os.path.join(self.base, "original", "Anima2", "b_00001_.webp")))
 
     def test_history_files_lists_every_output_file(self):
         entry = {"outputs": {
@@ -87,6 +107,8 @@ class ResolveMediaTests(unittest.TestCase):
         }}
         self.assertEqual(files.history_files(entry), [("output", "", "a.png"), ("temp", "", "b.png")])
         self.assertEqual(files.history_files({}), [])
+        self.assertEqual(files.history_files({"outputs": []}), [])
+        self.assertEqual(files.history_files(None), [])
 
 
 class FakeQueue:
@@ -120,10 +142,11 @@ class RouteTests(unittest.TestCase):
         touch(os.path.join(self.temp, "t_00001_.png"))
         touch(os.path.join(self.tmp.name, "secret.png"))
         self.history = {
-            "run-1": {"outputs": {"9": {"images": [
+            "run-1": {"prompt": [0, "run-1", {}, {"studio_workflow": "Test"}], "outputs": {"9": {"images": [
                 {"filename": "a_00001_.png", "subfolder": "ComfyStudio", "type": "output"},
                 {"filename": "a_00002_.png", "subfolder": "ComfyStudio", "type": "output"}]}}},
-            "run-2": {"outputs": {"9": {"images": [{"filename": "t_00001_.png", "subfolder": "", "type": "temp"}]}}},
+            "run-2": {"prompt": [1, "run-2", {}, {"studio_workflow": "Test"}],
+                      "outputs": {"9": {"images": [{"filename": "t_00001_.png", "subfolder": "", "type": "temp"}]}}},
         }
         self.package = load_package()
 
@@ -168,7 +191,7 @@ class RouteTests(unittest.TestCase):
         self.assertNotIn("run-2", self.history)
 
     def test_a_missing_file_reports_missing(self):
-        status, body = self.delete({"filename": "gone.png", "type": "output"})
+        status, body = self.delete({"filename": "gone.png", "type": "output", "prompt_id": "run-1"})
         self.assertEqual((status, body["code"]), (404, "missing"))
 
     def test_refuses_other_folders_escapes_and_bad_requests(self):
@@ -179,6 +202,8 @@ class RouteTests(unittest.TestCase):
             {"filename": "a_00001_.png", "subfolder": "ComfyStudio", "type": "models"},
             {"filename": "a_00001_.png", "subfolder": 7, "type": "output"},
             {"subfolder": "ComfyStudio", "type": "output"},
+            {"filename": "a_00001_.png", "subfolder": "ComfyStudio", "prompt_id": "run-1\n"},
+            {"filename": "a_00001_.png", "subfolder": "ComfyStudio", "prompt_id": []},
             [],
         ]:
             status, result = self.delete(body)
@@ -192,7 +217,7 @@ class RouteTests(unittest.TestCase):
         self.assertEqual((status, body["code"]), (415, "invalid"))
         self.assertTrue(os.path.exists(os.path.join(self.output, "ComfyStudio", "a_00001_.png")))
 
-    def test_a_history_failure_does_not_fail_the_delete(self):
+    def test_history_failure_refuses_deletion(self):
         class Broken(FakeQueue):
             def get_history(self, prompt_id=None):
                 raise RuntimeError("history is unavailable")
@@ -206,7 +231,47 @@ class RouteTests(unittest.TestCase):
                 response = await client.post("/comfy-studio/delete", json={
                     "filename": "a_00001_.png", "subfolder": "ComfyStudio", "prompt_id": "run-1"})
                 return response.status, await response.json()
-        self.assertEqual(asyncio.run(go()), (200, {"deleted": True, "history_cleared": False}))
+        with self.assertLogs(level="ERROR"):
+            status, body = asyncio.run(go())
+        self.assertEqual((status, body["code"]), (503, "unavailable"))
+        self.assertTrue(os.path.isfile(os.path.join(self.output, "ComfyStudio", "a_00001_.png")))
+
+    def test_requires_studio_provenance_and_matching_file(self):
+        target = os.path.join(self.output, "ComfyStudio", "a_00001_.png")
+        body = {"filename": "a_00001_.png", "subfolder": "ComfyStudio", "prompt_id": "run-1"}
+        prompt = self.history["run-1"]["prompt"]
+        for extra in [{}, {"studio_workflow": False}, None]:
+            prompt[3] = extra
+            status, result = self.delete(body)
+            self.assertEqual((status, result["code"]), (403, "forbidden"))
+            self.assertTrue(os.path.isfile(target))
+        prompt[3] = {"studio_workflow": "Test"}
+        for change in [{"prompt_id": "run-2"}, {"prompt_id": "unknown"}, {"type": "temp"}]:
+            status, _ = self.delete({**body, **change})
+            self.assertIn(status, (403, 404))
+            self.assertTrue(os.path.isfile(target))
+        touch(os.path.join(self.output, "ComfyStudio", "unrecorded.png"))
+        status, result = self.delete({**body, "filename": "unrecorded.png"})
+        self.assertEqual((status, result["code"]), (403, "forbidden"))
+        self.assertTrue(os.path.isfile(os.path.join(self.output, "ComfyStudio", "unrecorded.png")))
+
+    def test_history_cleanup_failure_does_not_fail_an_authorized_delete(self):
+        class BrokenCleanup(FakeQueue):
+            def delete_history_item(self, prompt_id):
+                raise RuntimeError("history cleanup is unavailable")
+
+        async def go():
+            routes = web.RouteTableDef()
+            self.package.register(routes, BrokenCleanup(self.history), {"output": self.output, "temp": self.temp})
+            app = web.Application()
+            app.add_routes(routes)
+            async with TestClient(TestServer(app)) as client:
+                response = await client.post("/comfy-studio/delete", json={
+                    "filename": "t_00001_.png", "type": "temp", "prompt_id": "run-2"})
+                return response.status, await response.json()
+        with self.assertLogs(level="ERROR"):
+            self.assertEqual(asyncio.run(go()), (200, {"deleted": True, "history_cleared": False}))
+        self.assertFalse(os.path.exists(os.path.join(self.temp, "t_00001_.png")))
 
     def test_outside_comfyui_the_package_registers_nothing(self):
         self.assertIsInstance(self.package.NODE_CLASS_MAPPINGS, dict)

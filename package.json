@@ -9,12 +9,14 @@
     "test": "vitest run",
     "tauri": "tauri",
     "check": "tsc -b",
+    "check:bridge": "tsc --noEmit --strict --target ES2022 --module ESNext --moduleResolution bundler --skipLibCheck --esModuleInterop vite.config.ts scripts/bridge.test.ts",
     "test:server": "node scripts/mock-comfy.mjs"
   },
   "dependencies": {
     "@fontsource-variable/mona-sans": "^5.3.0",
     "@fontsource-variable/newsreader": "^5.3.0",
     "@fontsource/jetbrains-mono": "^5.3.0",
+    "@noble/hashes": "2.4.0",
     "@tauri-apps/api": "^2.0.0",
     "lucide-react": "^1.25.0",
     "react": "^19.1.0",
@@ -27,6 +29,8 @@
     "@types/react-dom": "^19.1.0",
     "@types/ws": "^8.5.0",
     "@vitejs/plugin-react": "^4.6.0",
+    "fake-indexeddb": "^6.2.5",
+    "happy-dom": "^21.0.1",
     "typescript": "~5.8.3",
     "vite": "^7.0.0",
     "vitest": "^4.0.0",

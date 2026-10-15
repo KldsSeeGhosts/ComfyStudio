@@ -10,8 +10,8 @@ import { GalleryView, GraphView, ResultDetail, WorkflowsView } from './LibraryVi
 import { ServerView, SettingsView } from './ServerViews';
 import { usePersisted, useStudio, type Studio } from './useStudio';
 import { setFullscreen, useTheme, useWindowChrome } from './chrome';
-import { controlsFor, errorMessage, patchEditorGraph, stableStringify } from './workflows';
-import { baseName, FileExistsError, readServerFile, RECIPE_DIR, WORKFLOW_DIR } from './serverFiles';
+import { controlsFor, errorMessage, patchEditorGraph } from './workflows';
+import { baseName, FileExistsError, readServerFile, RECIPE_DIR, serverFileRevision, WORKFLOW_DIR } from './serverFiles';
 import { exportJson } from './client';
 import { DEMO_SERVER, demoPrompt } from './demo';
 import type { Page, Result, Workflow } from './types';
@@ -93,8 +93,8 @@ function SaveDialog({ studio, onClose }: { studio: Studio; onClose: () => void }
   const workflow = studio.active;
   const online = studio.connection === 'connected' && !studio.settings.demo;
   const file = workflow?.serverFile;
-  const inWorkflows = Boolean(file?.startsWith(`${WORKFLOW_DIR}/`));
-  const inRecipes = Boolean(file?.startsWith(`${RECIPE_DIR}/`));
+  const inWorkflows = workflow?.server === studio.server && Boolean(file?.startsWith(`${WORKFLOW_DIR}/`));
+  const inRecipes = workflow?.server === studio.server && Boolean(file?.startsWith(`${RECIPE_DIR}/`));
   const writeBack = useMemo(() => workflow?.original && !workflow.issues.length
     ? patchEditorGraph(workflow.original, workflow.prompt, studio.definitions) : null, [workflow, studio.definitions]);
   const canWriteBack = Boolean(writeBack?.verified);
@@ -120,13 +120,15 @@ function SaveDialog({ studio, onClose }: { studio: Studio; onClose: () => void }
     : workflow?.original && workflow.issues.length ? 'This graph needs API export before it can be saved as a ComfyUI workflow.'
     : workflow?.original && !canWriteBack ? 'This workflow’s editor file can’t be updated without risking its layout, so it can only be saved as a recipe.' : null;
   useEffect(() => {
-    if (mode !== 'update' || !file || !workflow?.original) return;
+    setChanged(false);
+    if (!['update', 'update-recipe'].includes(mode) || !file || !workflow) return;
     let live = true;
     void readServerFile(studio.server, file).then(current => {
-      if (live) setChanged(stableStringify(current) !== stableStringify(workflow.original));
+      const expected = workflow.serverRevision ?? (workflow.original ? serverFileRevision(workflow.original) : undefined);
+      if (live) setChanged(!expected || serverFileRevision(current) !== expected);
     }).catch(() => undefined);
     return () => { live = false; };
-  }, [mode, file]);
+  }, [mode, file, studio.server, workflow?.serverRevision, workflow?.original]);
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (needsName && !name.trim()) return;
@@ -144,11 +146,11 @@ function SaveDialog({ studio, onClose }: { studio: Studio; onClose: () => void }
         <span><strong>{option.title}</strong><small>{option.note}</small></span></label>)}
     </fieldset>
     {needsName && <label>Name<input autoFocus value={name} onChange={event => { setName(event.target.value); setProblem(null); }} required /></label>}
-    {mode === 'update' && changed && <p className="inline-notice warning">The file on the server changed after you loaded it. Updating replaces those changes, and the backup keeps them.</p>}
+    {['update', 'update-recipe'].includes(mode) && changed && <p className="inline-notice warning">The server version changed or could not be verified. Save a new copy to keep your edits, or reload the server version before updating.</p>}
     {hint && <p className="form-help">{hint}</p>}
     {problem && <p className="field-error" role="alert">{problem}</p>}
     <div className="actions"><Button onClick={onClose}>Cancel</Button>
-      <Button type="submit" className="primary" disabled={busy}><Check size={15} /> {busy ? 'Saving…' : mode === 'update' || mode === 'update-recipe' ? 'Update on server' : 'Save'}</Button></div>
+      <Button type="submit" className="primary" disabled={busy || changed && ['update', 'update-recipe'].includes(mode)}><Check size={15} /> {busy ? 'Saving…' : mode === 'update' || mode === 'update-recipe' ? 'Update on server' : 'Save'}</Button></div>
   </form></Dialog>;
 }
 
@@ -242,6 +244,8 @@ export default function App() {
 
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
+      // Confirmation dialogs must not trigger generation or cancellation behind the modal.
+      if (document.querySelector('dialog[open]')) return;
       const modifier = event.metaKey || event.ctrlKey;
       if (modifier && event.key.toLowerCase() === 'k') { event.preventDefault(); setModal('palette'); return; }
       if (modifier && event.key.toLowerCase() === 'o') { event.preventDefault(); setModal('workflow'); return; }
@@ -364,8 +368,10 @@ export default function App() {
         <div className="actions"><Button onClick={() => studio.setServiceConfirm(null)}>Keep running</Button>
           <Button className="primary" onClick={() => { const action = studio.serviceConfirm!; studio.setServiceConfirm(null); void studio.controlService(action); }}>
             {studio.serviceConfirm === 'stop' ? 'Stop ComfyUI' : 'Restart ComfyUI'}</Button></div></div></Dialog>}
-    {studio.error && <section className="error-notice" role="alert"><header><strong>Something needs your attention</strong><IconButton title="Dismiss error" onClick={studio.clearError}><X size={16} /></IconButton></header>
-      <p>{studio.error}</p>{Object.keys(studio.nodeErrors).length > 0 && <Button onClick={() => { if (studio.active) setGraph(studio.active); studio.clearError(); }}>Inspect graph</Button>}</section>}
+    {(studio.error || studio.workflowStorageWarning) && <section className="error-notice" role="alert"><header><strong>Something needs your attention</strong>
+      {studio.error && <IconButton title="Dismiss error" onClick={studio.clearError}><X size={16} /></IconButton>}</header>
+      {studio.workflowStorageWarning && <p>{studio.workflowStorageWarning}</p>}
+      {studio.error && <p>{studio.error}</p>}{Object.keys(studio.nodeErrors).length > 0 && <Button onClick={() => { if (studio.active) setGraph(studio.active); studio.clearError(); }}>Inspect graph</Button>}</section>}
     {studio.notice && <div className="toast" role="status"><Check size={16} />{studio.notice}</div>}
   </div>;
 }

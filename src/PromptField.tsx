@@ -65,7 +65,7 @@ export function PromptField({ id, value, onChange, tags, style, className, place
   const [anchor, setAnchor] = useState<{ x: number; y: number; line: number } | null>(null);
 
   const suggestions = useMemo(() => {
-    if (!token || token.end > value.length) return [];
+    if (!token || token.end > value.length || value.slice(token.start, token.start + token.query.length) !== token.query) return [];
     return searchTags(tags, token.query, ROWS, usedTags(value.slice(0, token.start) + value.slice(token.end)));
   }, [tags, token, value]);
   const open = focused && !dismissed && suggestions.length > 0;
@@ -74,7 +74,7 @@ export function PromptField({ id, value, onChange, tags, style, className, place
 
   const sync = (element: HTMLTextAreaElement) => {
     const next = element.selectionStart === element.selectionEnd ? tokenAt(element.value, element.selectionStart) : null;
-    setToken(next);
+    setToken(previous => previous?.start === next?.start && previous?.end === next?.end && previous?.query === next?.query ? previous : next);
     if (next?.query !== lastQuery.current) {
       lastQuery.current = next?.query;
       setActive(0);
@@ -106,6 +106,11 @@ export function PromptField({ id, value, onChange, tags, style, className, place
     sync(field.current);
     setDismissed(true);
   });
+  // Changing workflows, undoing or loading a result can replace the controlled value without a
+  // textarea input event. Never apply a suggestion using a token from the previous prompt.
+  useLayoutEffect(() => {
+    if (field.current) sync(field.current);
+  }, [id, value]);
 
   useLayoutEffect(() => {
     const element = field.current;
@@ -187,7 +192,7 @@ export function PromptField({ id, value, onChange, tags, style, className, place
       {...combobox}
       onChange={event => { onChange(event.target.value); sync(event.target); }}
       onSelect={event => sync(event.currentTarget)}
-      onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} onKeyDown={onKeyDown} />
+      onFocus={event => { setFocused(true); sync(event.currentTarget); }} onBlur={() => setFocused(false)} onKeyDown={onKeyDown} />
     {popover}
   </>;
 }

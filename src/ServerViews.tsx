@@ -40,9 +40,10 @@ export function ServerView({ studio }: { studio: Studio }) {
     <Button onClick={() => void studio.testConnection()}><RotateCcw size={15} /> Test connection</Button></header>
     <div className="server-layout"><section className="server-connection panel"><header><Network size={19} /><h2>Connection</h2><span className={`connection-label ${studio.connection}`}>{studio.settings.demo ? 'Demo' : studio.connection}</span></header>
       <form onSubmit={event => { event.preventDefault(); studio.saveProfile(name, url); if (url.replace(/\/$/, '') === studio.profile.url) void studio.testConnection(); }}>
-        <label>Connection name<input value={name} onChange={event => setName(event.target.value)} placeholder="kidsseeghosts" required /></label>
-        <label>ComfyUI server URL<input type="url" value={url} onChange={event => setUrl(event.target.value)} placeholder="http://<your-comfyui-host>:8188" required /></label>
-        <p className="form-help">Use a Tailscale IP or MagicDNS hostname. The desktop’s current service listens on port 8188. HTTPS reverse-proxy paths are supported.</p>
+        <label>Connection name<input value={name} onChange={event => setName(event.target.value)} placeholder="My server" required /></label>
+        <label>ComfyUI server URL<input type="url" value={url} onChange={event => setUrl(event.target.value)} placeholder="http://127.0.0.1:8188" required /></label>
+        <p className="form-help">Enter your ComfyUI address, usually on port 8188. Tailscale hostnames and HTTPS reverse-proxy paths are supported. No server is contacted until an address is saved.</p>
+        <p className="form-help">Use a trusted private network or an authenticated HTTPS proxy. ComfyUI and the optional file helper do not add multi-user isolation.</p>
         <Button type="submit" className="primary"><Check size={15} /> Save and connect</Button>
       </form>
       <div className="connection-checks"><div><span className={`status-dot ${navigator.onLine ? 'connected' : 'offline'}`} />Device network<span>{navigator.onLine ? 'Online' : 'Offline'}</span></div>

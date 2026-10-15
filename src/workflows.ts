@@ -1,4 +1,5 @@
-import type { Control, History, Json, NodeDefinitions, OutputMode, Prompt, PromptNode, Result, Workflow } from './types';
+import type { Control, History, Json, NodeDefinition, NodeDefinitions, OutputMode, Prompt, Result, Workflow } from './types';
+import { canonicalJson, isSavedStateSignature, savedStateSignature } from './savedState';
 
 interface UiInput {
   name: string;
@@ -27,32 +28,61 @@ const FIELD_LABELS: Record<string, string> = {
   cfg: 'CFG scale', denoise: 'Denoise', lora_name: 'LoRA', clip_name: 'Text encoder',
   vae_name: 'VAE', noise_seed: 'Seed', batch_size: 'Batch size', strength_model: 'LoRA strength',
 };
-export const humanize = (value: string) => FIELD_LABELS[value] ??
+export const humanize = (value: string) => Object.hasOwn(FIELD_LABELS, value) ? FIELD_LABELS[value] :
   value.replace(/_/g, ' ').replace(/\b(cfg|vae|clip|lora)\b/gi, word => word.toUpperCase())
     .replace(/^./, letter => letter.toUpperCase());
 
 export function isLink(value: Json, prompt: Prompt): value is [string, number] {
   return Array.isArray(value) && value.length === 2 &&
-    typeof value[0] === 'string' && typeof value[1] === 'number' && Boolean(prompt[value[0]]);
+    typeof value[0] === 'string' && Number.isInteger(value[1]) && Number(value[1]) >= 0 && Object.hasOwn(prompt, value[0]);
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+const definitionFor = (definitions: NodeDefinitions, type: string) =>
+  Object.hasOwn(definitions, type) ? definitions[type] : undefined;
+
 export function validatePrompt(value: unknown): Prompt {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('The workflow must be a JSON object.');
+  canonicalJson(value);
+  if (!isRecord(value)) throw new Error('The workflow must be a JSON object.');
   const entries = Object.entries(value);
   if (!entries.length || entries.some(([, node]) =>
-    !node || typeof node !== 'object' || typeof node.class_type !== 'string' ||
-    !node.inputs || typeof node.inputs !== 'object' || Array.isArray(node.inputs)
+    !isRecord(node) || typeof node.class_type !== 'string' || !node.class_type.trim() ||
+    !isRecord(node.inputs) ||
+    (node._meta != null && (!isRecord(node._meta) ||
+      (node._meta.title != null && typeof node._meta.title !== 'string')))
   )) throw new Error('This is not a ComfyUI API workflow. Export “API format” from ComfyUI, or import an editor workflow.');
   return value as Prompt;
+}
+
+function isEditorGraph(value: unknown): value is UiGraph {
+  if (!isRecord(value) || !Array.isArray(value.nodes) || !Array.isArray(value.links)) return false;
+  const id = (item: unknown) => typeof item === 'string' ? item.length > 0 : Number.isSafeInteger(item) && Number(item) >= 0;
+  const slot = (item: unknown) => Number.isSafeInteger(item) && Number(item) >= 0;
+  return value.nodes.every(node => isRecord(node) && id(node.id) && typeof node.type === 'string' && node.type.length > 0 &&
+    (node.title == null || typeof node.title === 'string') &&
+    (node.inputs == null || (Array.isArray(node.inputs) && node.inputs.every(input => isRecord(input) &&
+      typeof input.name === 'string' && (input.link == null || id(input.link)) &&
+      (input.widget == null || (isRecord(input.widget) && (input.widget.name == null || typeof input.widget.name === 'string')))))) &&
+    (node.widgets_values == null || Array.isArray(node.widgets_values) || isRecord(node.widgets_values))) &&
+    value.links.every(link => Array.isArray(link)
+      ? link.length >= 6 && id(link[0]) && id(link[1]) && slot(link[2]) && id(link[3]) && slot(link[4])
+      : isRecord(link) && id(link.id) && id(link.origin_id) && slot(link.origin_slot) && id(link.target_id) && slot(link.target_slot));
 }
 
 const UI_ONLY = new Set(['Note', 'MarkdownNote', 'Reroute', 'PrimitiveNode']);
 const SEED_MODES = ['randomize', 'fixed', 'increment', 'decrement'];
 
+function declaredInputs(definition: NodeDefinition | undefined) {
+  const result = { ...definition?.input.required, ...definition?.input.optional };
+  const order = [...(definition?.input_order?.required ?? []), ...(definition?.input_order?.optional ?? [])];
+  return Object.assign(Object.create(null), Object.fromEntries([...new Set([...order, ...Object.keys(result)])]
+    .filter(key => Object.hasOwn(result, key)).map(key => [key, result[key]]))) as Record<string, [string | Json[], Record<string, Json>?]>;
+}
+
 /** The widget names, in saved order, that a node's `widgets_values` array holds. */
 function widgetKeys(node: UiNode, definitions: NodeDefinitions): string[] {
-  const definition = definitions[node.type];
-  const declared = { ...definition?.input.required, ...definition?.input.optional };
+  const declared = declaredInputs(definitionFor(definitions, node.type));
   const widgetInputs = node.inputs?.filter(input => input.widget) ?? [];
   return widgetInputs.length
     ? widgetInputs.map(input => input.widget?.name || input.name)
@@ -64,7 +94,7 @@ function widgetKeys(node: UiNode, definitions: NodeDefinitions): string[] {
 
 function uiToPrompt(graph: UiGraph, definitions: NodeDefinitions): { prompt: Prompt; issues: string[] } {
   const issues: string[] = [];
-  const prompt: Prompt = {};
+  const prompt: Prompt = Object.create(null);
   const nodes = new Map(graph.nodes.map(node => [String(node.id), node]));
   const links = new Map(graph.links.map(link => {
     const parsed = Array.isArray(link)
@@ -72,34 +102,45 @@ function uiToPrompt(graph: UiGraph, definitions: NodeDefinitions): { prompt: Pro
       : link;
     return [String(parsed.id), parsed];
   }));
+  if (nodes.size !== graph.nodes.length) issues.push('This workflow has duplicate node ids. Export API format instead.');
+  if (links.size !== graph.links.length) issues.push('This workflow has duplicate link ids. Export API format instead.');
   const uiOnly = UI_ONLY;
-  const resolve = (linkId: string | number, seen = new Set<string>()): Json | undefined => {
-    const link = links.get(String(linkId));
-    if (!link || seen.has(String(linkId))) return undefined;
-    seen.add(String(linkId));
-    const source = nodes.get(String(link.origin_id));
-    if (!source || source.mode === 2) return undefined;
-    if (source.type === 'PrimitiveNode') return Array.isArray(source.widgets_values) ? source.widgets_values[0] : undefined;
-    if (source.type === 'Reroute') {
-      const upstream = source.inputs?.find(input => input.link != null)?.link;
-      return upstream != null ? resolve(upstream, seen) : undefined;
+  const resolve = (initial: string | number): Json | undefined => {
+    let linkId = initial;
+    const seen = new Set<string>();
+    while (true) {
+      const link = links.get(String(linkId));
+      if (!link || seen.has(String(linkId))) return undefined;
+      seen.add(String(linkId));
+      const source = nodes.get(String(link.origin_id));
+      if (!source || source.mode === 2) return undefined;
+      if (source.type === 'PrimitiveNode') return Array.isArray(source.widgets_values) ? source.widgets_values[0] : undefined;
+      if (source.type === 'Reroute') {
+        const upstream = source.inputs?.find(input => input.link != null)?.link;
+        if (upstream == null) return undefined;
+        linkId = upstream;
+        continue;
+      }
+      if (source.mode === 4) {
+        issues.push(`${source.title || source.type} #${source.id}: bypassed nodes need API-format export.`);
+        return undefined;
+      }
+      return [String(source.id), link.origin_slot];
     }
-    if (source.mode === 4) {
-      issues.push(`${source.title || source.type} #${source.id}: bypassed nodes need API-format export.`);
-      return undefined;
-    }
-    return [String(source.id), link.origin_slot];
   };
 
   for (const node of graph.nodes) {
     if (uiOnly.has(node.type) || node.mode === 2) continue;
-    if (node.mode === 4) continue;
+    if (node.mode === 4) {
+      issues.push(`${node.title || node.type} #${node.id}: bypassed nodes need API-format export.`);
+      continue;
+    }
     if (/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(node.type)) {
       issues.push(`${node.title || 'Subgraph'} #${node.id}: export API format to flatten this subgraph safely.`);
       continue;
     }
-    const definition = definitions[node.type];
-    const inputs: Record<string, Json> = {};
+    const definition = definitionFor(definitions, node.type);
+    const inputs: Record<string, Json> = Object.create(null);
     const values = node.widgets_values ?? [];
     const widgets = widgetKeys(node, definitions);
     if (Array.isArray(values)) {
@@ -127,6 +168,11 @@ function uiToPrompt(graph: UiGraph, definitions: NodeDefinitions): { prompt: Pro
     }
     for (const input of node.inputs ?? []) {
       if (input.link != null) {
+        const link = links.get(String(input.link));
+        if (link && String(link.target_id) !== String(node.id)) {
+          issues.push(`${node.type} #${node.id}: ${input.name} has a mismatched link target.`);
+          continue;
+        }
         const value = resolve(input.link);
         if (value === undefined) issues.push(`${node.type} #${node.id}: could not resolve ${input.name}.`);
         else inputs[input.name] = value;
@@ -152,22 +198,24 @@ function uiToPrompt(graph: UiGraph, definitions: NodeDefinitions): { prompt: Pro
   return { prompt, issues: [...new Set(issues)] };
 }
 
-/** JSON with sorted keys, so equal content always compares and hashes equal. */
-export function stableStringify(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
-  if (value && typeof value === 'object') {
-    return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stableStringify((value as Record<string, unknown>)[key])}`).join(',')}}`;
-  }
-  return JSON.stringify(value) ?? 'null';
-}
-export function hashPrompt(prompt: Prompt): string {
-  let hash = 0x811c9dc5;
-  for (const char of stableStringify(prompt)) hash = Math.imul(hash ^ char.charCodeAt(0), 0x01000193) >>> 0;
-  return hash.toString(16).padStart(8, '0');
+/** JSON with sorted keys, so equal content always compares equal. */
+export const stableStringify = canonicalJson;
+/** A versioned SHA-256 signature of canonical JSON, kept under its historical public name. */
+export const hashPrompt = (prompt: Prompt): string => savedStateSignature(prompt);
+/** Recipes also save pin and bypass settings, whereas ComfyUI editor files do not. */
+export function hashWorkflowState(workflow: Pick<Workflow, 'prompt' | 'pinned' | 'bypassed' | 'serverFile'>): string {
+  return workflow.serverFile?.startsWith('comfy-studio/recipes/')
+    ? savedStateSignature({ prompt: workflow.prompt, pinned: [...new Set(workflow.pinned)].sort(), bypassed: [...new Set(workflow.bypassed)].sort() })
+    : hashPrompt(workflow.prompt);
 }
 /** True when a workflow tied to a server file has edits that are not saved there. */
-export const hasUnsavedEdits = (workflow: Workflow | undefined) =>
-  Boolean(workflow?.serverFile && workflow.syncedHash && hashPrompt(workflow.prompt) !== workflow.syncedHash);
+export function hasUnsavedEdits(workflow: Workflow | undefined): boolean {
+  if (!workflow?.serverFile) return false;
+  // Missing or legacy signatures cannot prove equality. Keep these local copies on refresh.
+  if (!isSavedStateSignature(workflow.syncedHash)) return true;
+  try { return hashWorkflowState(workflow) !== workflow.syncedHash; }
+  catch { return true; }
+}
 
 /**
  * Writes the current input values back into a copy of the original editor workflow, keeping its
@@ -175,8 +223,10 @@ export const hasUnsavedEdits = (workflow: Workflow | undefined) =>
  * `prompt` exactly, so a file the app cannot map safely is never saved.
  */
 export function patchEditorGraph(original: Json, prompt: Prompt, definitions: NodeDefinitions): { graph: Json; verified: boolean } {
+  try { canonicalJson(original); canonicalJson(prompt); }
+  catch { return { graph: original, verified: false }; }
+  if (!isEditorGraph(original)) return { graph: original, verified: false };
   const graph = structuredClone(original) as unknown as UiGraph;
-  if (!Array.isArray(graph.nodes) || !Array.isArray(graph.links)) return { graph: original, verified: false };
   const nodes = new Map(graph.nodes.map(node => [String(node.id), node]));
   const links = new Map(graph.links.map(link => {
     const parsed = Array.isArray(link) ? { id: link[0], origin_id: link[1] } : link;
@@ -217,13 +267,15 @@ export function importWorkflow(
   raw: unknown, name: string, definitions: NodeDefinitions = {},
   source: Workflow['source'] = 'imported', server?: string,
 ): Workflow {
+  canonicalJson(raw);
   if (!raw || typeof raw !== 'object') throw new Error('Choose a ComfyUI JSON workflow.');
   const value = raw as Record<string, unknown>;
   let prompt: Prompt;
   let issues: string[] = [];
   if (Array.isArray(value.nodes)) {
     if (!Array.isArray(value.links)) throw new Error('Editor workflow has no link table.');
-    ({ prompt, issues } = uiToPrompt(value as unknown as UiGraph, definitions));
+    if (!isEditorGraph(value)) throw new Error('This editor workflow contains malformed nodes or links. Export API format from ComfyUI instead.');
+    ({ prompt, issues } = uiToPrompt(value, definitions));
     if (!Object.keys(prompt).length) issues.push('This workflow needs API-format export before it can run.');
   } else {
     prompt = validatePrompt(value.prompt ?? raw);
@@ -237,16 +289,18 @@ export function importWorkflow(
 
 function textSources(prompt: Prompt, input: string): Set<string> {
   const results = new Set<string>();
-  const visit = (id: string, seen: Set<string>) => {
-    if (seen.has(id)) return;
+  const pending: string[] = [];
+  for (const node of Object.values(prompt)) {
+    if (/sampler/i.test(node.class_type) && isLink(node.inputs[input], prompt)) pending.push(node.inputs[input][0]);
+  }
+  const seen = new Set<string>();
+  while (pending.length) {
+    const id = pending.pop()!;
+    if (seen.has(id)) continue;
     seen.add(id);
     const node = prompt[id];
-    if (!node) return;
     if (typeof node.inputs.text === 'string' || typeof node.inputs.prompt === 'string') results.add(id);
-    for (const value of Object.values(node.inputs)) if (isLink(value, prompt)) visit(value[0], seen);
-  };
-  for (const node of Object.values(prompt)) {
-    if (/sampler/i.test(node.class_type) && isLink(node.inputs[input], prompt)) visit(node.inputs[input][0], new Set());
+    for (const value of Object.values(node.inputs)) if (isLink(value, prompt)) pending.push(value[0]);
   }
   return results;
 }
@@ -256,8 +310,8 @@ export function controlsFor(prompt: Prompt, definitions: NodeDefinitions = {}): 
   const negatives = textSources(prompt, 'negative');
   const controls: Control[] = [];
   for (const [id, node] of Object.entries(prompt)) {
-    const definition = definitions[node.class_type];
-    const declared = { ...definition?.input.required, ...definition?.input.optional };
+    const definition = definitionFor(definitions, node.class_type);
+    const declared = declaredInputs(definition);
     for (const [key, value] of Object.entries(node.inputs)) {
       if (isLink(value, prompt)) continue;
       const [type, options = {}] = declared[key] ?? [typeof value, {}];
@@ -319,21 +373,34 @@ export function runPrompt(prompt: Prompt, seedMode: 'random' | 'fixed' | 'increm
  * node's own input of the same type instead (by declared type when known, else the nth linked input).
  */
 export function bypassNodes(prompt: Prompt, ids: string[] = [], definitions: NodeDefinitions = {}): Prompt {
-  const skip = new Set(ids.filter(id => prompt[id]));
+  const skip = new Set(ids.filter(id => Object.hasOwn(prompt, id)));
   if (!skip.size) return prompt;
-  const passThrough = (link: [string, number], seen = new Set<string>()): Json => {
-    const [id, slot] = link;
-    if (!skip.has(id) || seen.has(id)) return link;
-    seen.add(id);
-    const node = prompt[id];
-    const definition = definitions[node.class_type];
-    const declared = { ...definition?.input.required, ...definition?.input.optional };
-    const links = Object.entries(node.inputs).filter(([, value]) => isLink(value, prompt)) as [string, [string, number]][];
-    const type = definition?.output?.[slot];
-    const match = (type && links.find(([key]) => declared[key]?.[0] === type)) || links[slot];
-    return match ? passThrough(match[1], seen) : link;
+  const resolved = new Map<string, [string, number]>();
+  const passThrough = (initial: [string, number]): [string, number] => {
+    let link = initial;
+    const path: string[] = [];
+    const seen = new Set<string>();
+    while (skip.has(link[0])) {
+      const [id, slot] = link;
+      const cacheKey = JSON.stringify(link);
+      if (resolved.has(cacheKey)) { link = resolved.get(cacheKey)!; break; }
+      if (seen.has(id)) throw new Error(`Cannot bypass node #${id}: its connections contain a cycle. Turn the node back on.`);
+      seen.add(id);
+      path.push(cacheKey);
+      const node = prompt[id];
+      const definition = definitionFor(definitions, node.class_type);
+      const declared = declaredInputs(definition);
+      const links = Object.entries(node.inputs).filter(([, value]) => isLink(value, prompt)) as [string, [string, number]][];
+      const type = definition?.output?.[slot];
+      const matches = type ? links.filter(([key]) => declared[key]?.[0] === type) : [];
+      const match = definition?.output ? (matches.length === 1 ? matches[0] : undefined) : links[slot];
+      if (!match) throw new Error(`Cannot bypass ${node.class_type} #${id}: output ${slot} has no unambiguous matching input. Turn the node back on.`);
+      link = match[1];
+    }
+    for (const key of path) resolved.set(key, link);
+    return link;
   };
-  const result: Prompt = {};
+  const result: Prompt = Object.create(null);
   for (const [id, node] of Object.entries(prompt)) {
     if (skip.has(id)) continue;
     result[id] = { ...node, inputs: Object.fromEntries(Object.entries(node.inputs).map(([key, value]) =>
@@ -374,10 +441,14 @@ export function outputKind(prompt: Prompt): 'saved' | 'temporary' | 'mixed' | 'u
 
 export function workflowProblems(workflow: Workflow, definitions: NodeDefinitions): string[] {
   const problems = [...workflow.issues];
+  if (workflow.bypassed?.length) {
+    try { bypassNodes(workflow.prompt, workflow.bypassed, definitions); }
+    catch (cause) { problems.push(errorMessage(cause)); }
+  }
   if (!Object.keys(definitions).length) return problems;
   for (const [id, node] of Object.entries(workflow.prompt)) {
     if (workflow.bypassed?.includes(id)) continue;
-    const definition = definitions[node.class_type];
+    const definition = definitionFor(definitions, node.class_type);
     if (!definition) {
       problems.push(`Missing node: ${node.class_type} #${id}. Install it on the server, not in this app.`);
       continue;
@@ -402,6 +473,7 @@ export function resultsFromHistory(history: History, server: string): Result[] {
     const messages = entry.status?.messages ?? [];
     const start = messages.find(([event]) => event === 'execution_start')?.[1].timestamp;
     const end = [...messages].reverse().find(([event]) => ['execution_success', 'execution_error'].includes(event))?.[1].timestamp;
+    let title: string | undefined;
     for (const [nodeId, output] of Object.entries(entry.outputs)) {
       for (const values of Object.values(output)) {
         if (!Array.isArray(values)) continue;
@@ -413,10 +485,11 @@ export function resultsFromHistory(history: History, server: string): Result[] {
             type: typeof value.type === 'string' ? value.type : 'output',
           };
           const extension = asset.filename.split('.').pop()?.toLowerCase() ?? '';
+          title ??= promptText(prompt);
           results.push({
             id: `${server}|${promptId}|${nodeId}|${asset.subfolder}/${asset.filename}`,
             promptId, nodeId, asset, prompt,
-            title: promptText(prompt) || asset.filename,
+            title: title || asset.filename,
             workflow: typeof extra.studio_workflow === 'string' ? extra.studio_workflow : 'Server history',
             created: typeof extra.create_time === 'number' ? extra.create_time : typeof start === 'number' ? start : 0,
             duration: typeof start === 'number' && typeof end === 'number' ? (end - start) / 1000 : null,
@@ -434,18 +507,30 @@ export function resultsFromHistory(history: History, server: string): Result[] {
 
 export function graphLayout(prompt: Prompt) {
   const levels = new Map<string, number>();
-  const visit = (id: string, seen: Set<string>): number => {
-    if (levels.has(id)) return levels.get(id)!;
-    if (seen.has(id)) return 0;
-    const next = new Set(seen).add(id);
-    const inputs = Object.values(prompt[id]?.inputs ?? {}).filter(value => isLink(value, prompt)) as [string, number][];
-    const level = inputs.length ? Math.max(...inputs.map(([source]) => visit(source, next))) + 1 : 0;
-    levels.set(id, level);
-    return level;
-  };
+  const downstream = new Map<string, string[]>();
+  const remaining = new Map<string, number>();
+  const ready: string[] = [];
+  for (const [id, node] of Object.entries(prompt)) {
+    const sources = new Set(Object.values(node.inputs).filter(value => isLink(value, prompt)).map(value => (value as [string, number])[0]));
+    remaining.set(id, sources.size);
+    levels.set(id, 0);
+    if (!sources.size) ready.push(id);
+    for (const source of sources) {
+      if (!downstream.has(source)) downstream.set(source, []);
+      downstream.get(source)!.push(id);
+    }
+  }
+  for (let index = 0; index < ready.length; index++) {
+    const id = ready[index];
+    for (const target of downstream.get(id) ?? []) {
+      levels.set(target, Math.max(levels.get(target)!, levels.get(id)! + 1));
+      remaining.set(target, remaining.get(target)! - 1);
+      if (remaining.get(target) === 0) ready.push(target);
+    }
+  }
   const rows = new Map<number, number>();
   return Object.keys(prompt).map(id => {
-    const level = visit(id, new Set());
+    const level = levels.get(id)!;
     const row = rows.get(level) ?? 0;
     rows.set(level, row + 1);
     return { id, x: 24 + level * 260, y: 24 + row * 126, node: prompt[id] };
