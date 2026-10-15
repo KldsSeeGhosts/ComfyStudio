@@ -18,8 +18,9 @@ Run from the repo root on the Mac Studio. Put Rust on the PATH first: `export PA
 
 ## Where things are
 
-- `src-tauri/src/lib.rs`: the only network path in the native app. Endpoint allowlist, WebSocket, binary preview decoding.
+- `src-tauri/src/lib.rs`: the only network path in the Mac app. Endpoint allowlist, WebSocket, binary preview decoding.
 - `vite.config.ts`: dev-only bridge that must mirror the allowlist in `lib.rs`.
+- `ios/`: the native SwiftUI iPhone app, separate from the Tauri app and sharing no code with it. Its own network layer is `ios/Sources/ComfyClient.swift` and `ComfySocket.swift`, following `docs/ios-api-contract.md`. Build, unsigned IPA and install steps are in `docs/ios.md`.
 - `src/useStudio.ts`: app state, server refresh, WebSocket events, generate, load and save to server.
 - `src/workflows.ts`: editor-graph to run-format conversion, `patchEditorGraph` (write-back), hashing, controls.
 - `src/serverFiles.ts`: server file helpers, recipe format, safe names, backup paths.
@@ -47,7 +48,7 @@ Run from the repo root on the Mac Studio. Put Rust on the PATH first: `export PA
 - Tag suggestions read one extra route, `GET /autocomplete-plus/csv/danbooru/tags/base` (Autocomplete-Plus node on the server, 1.5 MB). It is allowlisted exactly in `lib.rs` and `vite.config.ts`. The 100 MB co-occurrence file and the node's POST routes stay blocked.
 - Write back into an editor workflow only when `patchEditorGraph` reports `verified`. Never save a guessed mapping. Workflows with subgraphs, bypassed nodes or conversion issues are recipe-only.
 - When testing against the real server, use clearly named temp files and remove them afterwards. Do not overwrite the user's own workflows (SDXL, Anima, Anima2 and others).
-- Network access stays inside the allowlist. The one non-HTTP path is the SSH service control above; widen it only in `lib.rs` and `vite.config.ts` together, with tests. No credentials in URLs, settings or the repo.
+- Network access stays inside the allowlist. The one non-HTTP path is the SSH service control above; widen it only in `lib.rs` and `vite.config.ts` together, with tests. No credentials in URLs, settings or the repo. The iOS app does not enforce the allowlist in code; it must only call routes the allowlist permits, so when you widen the allowlist or the write rules, update `ios/Sources/ComfyClient.swift` and `docs/ios-api-contract.md` too. It has no SSH service control.
 - Use CSS variables for every color so light and dark both work. The palette is chosen in Settings, Appearance (Match system, Light, Dark) or the toolbar's moon and sun button; `applyTheme` in `chrome.ts` sets `data-theme` on the root (before first paint in `main.tsx`) and the window theme (`core:window:allow-set-theme`). Dark colors live under `:root[data-theme='dark']`, never in a `prefers-color-scheme` query. Keep new UI quiet: the memorable moment is the developing preview.
 - UI copy and docs: sentence case, plain language, no em dashes.
 - Git: commit and push only when asked. Work on a branch unless told to go straight to `main`. End commit messages with the attribution trailer the harness provides.
