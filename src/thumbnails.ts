@@ -1,3 +1,5 @@
+import { thumbnailOffThread } from './thumbnailWorkerClient';
+
 export const THUMBNAIL_EDGE = 384;
 export const MAX_THUMBNAIL_PIXELS = 32 * 1024 * 1024;
 export const MAX_PREVIEW_PIXELS = 64 * 1024 * 1024;
@@ -85,6 +87,11 @@ export async function createThumbnail(blob: Blob, signal: AbortSignal, trustedDe
   const width = Math.max(1, Math.round(dimensions.width * scale));
   const height = Math.max(1, Math.round(dimensions.height * scale));
   signal.throwIfAborted();
+  if (!trustedDemo) {
+    const rendered = await thumbnailOffThread(blob, width, height, signal);
+    signal.throwIfAborted();
+    if (rendered) return rendered;
+  }
   let source: ImageBitmap | HTMLImageElement | undefined;
   const canvas = document.createElement('canvas');
   try {

@@ -115,14 +115,16 @@ export function Media({ result, cacheMb, thumbnail = false, placeholder }: {
   // Downloading a video or audio file just to fill a tile can consume gigabytes.
   if (mediaThumbnail) return <div className="media-placeholder"><Video size={22} /><span>{result.media === 'video' ? 'Video' : 'Audio'}</span></div>;
   // Lazy <img> loading cannot defer the fetch that creates its Blob URL.
-  if (!enabled) return <div ref={placeholderRef} className="media-placeholder"><ImageIcon size={22} /><span>Original loads when visible</span></div>;
+  if (!enabled) return <div ref={placeholderRef} className="media-placeholder thumbnail-placeholder"><ImageIcon size={22} /><span>Preview loads when visible</span></div>;
   // A fresh result shows its last preview frame while the original downloads, instead of a spinner.
   if (!url && !error && placeholder) return <img src={placeholder} alt={result.title} draggable={false} />;
   if (error) return <div className="media-placeholder" title={error}><AlertCircle size={24} /><span>{thumbnail ? 'Open original' : error}</span></div>;
-  if (!url) return <div className="media-placeholder"><LoaderCircle className="spin" size={22} /><span>Loading original</span></div>;
+  if (!url) return <div className={`media-placeholder ${thumbnail ? 'thumbnail-placeholder' : ''}`}>
+    {thumbnail ? <ImageIcon size={22} /> : <LoaderCircle className="spin" size={22} />}<span>{thumbnail ? 'Loading preview' : 'Loading original'}</span></div>;
   if (result.media === 'video') return <video src={url} controls={!thumbnail} muted loop playsInline preload="metadata" aria-label={result.title} />;
   if (result.media === 'audio') return thumbnail ? <div className="media-placeholder"><Video /><span>Audio</span></div> : <audio controls src={url} />;
-  return <img src={url} alt={result.title} loading={thumbnail ? 'lazy' : 'eager'} draggable={false} />;
+  return <img src={url} alt={result.title} className={thumbnail ? 'thumbnail-image' : undefined}
+    decoding="async" loading="eager" draggable={false} />;
 }
 
 const NONE = '__none__';
@@ -218,8 +220,9 @@ export function ControlInput({ control, studio, compact = false, pinnable = fals
 export function bytesLabel(value: number) {
   return value >= 2 ** 30 ? `${(value / 2 ** 30).toFixed(1)} GB` : `${(value / 2 ** 20).toFixed(0)} MB`;
 }
+const dateFormatter = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 export function dateLabel(value: number) {
   if (!value) return 'Date unavailable';
-  return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(value);
+  return dateFormatter.format(value);
 }
 export const pageTitle = (page: string) => humanize(page);

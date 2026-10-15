@@ -1,4 +1,4 @@
-import { useRef, useState, type CSSProperties } from 'react';
+import { memo, useDeferredValue, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
   ArrowDownToLine, ArrowLeft, ArrowRight, Check, Copy, FileJson, ImageIcon, Layers3, Pin,
   Plus, RotateCcw, Search, Star, Trash2, Upload, Video, Workflow as WorkflowIcon, ZoomIn, ZoomOut,
@@ -10,6 +10,7 @@ import { DEMO_SERVER } from './demo';
 import type { Studio } from './useStudio';
 import type { Result, Workflow } from './types';
 import { ResultTile } from './StudioView';
+import { useGalleryWindow } from './galleryWindow';
 
 export function GraphView({ studio, workflow, onClose }: { studio: Studio; workflow: Workflow; onClose: () => void }) {
   const [json, setJson] = useState(false);
@@ -119,6 +120,20 @@ function SlidersIcon() {
   return <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M4 6h16M4 12h16M4 18h16M8 3v6M16 9v6M10 15v6" /></svg>;
 }
 
+const GalleryCard = memo(function GalleryCard({ result, cacheMb, favorite, onDetail, onFavorite, index, columns, total }: {
+  result: Result; cacheMb: number; favorite: boolean; onDetail: (result: Result) => void;
+  onFavorite: (id: string) => void; index: number; columns: number; total: number;
+}) {
+  return <article className="gallery-card" data-gallery-index={index} role="listitem" aria-posinset={index + 1} aria-setsize={total}
+    style={{ gridRow: Math.floor(index / columns) + 1, gridColumn: index % columns + 1 }}>
+    <ResultTile result={result} cacheMb={cacheMb} favorite={favorite} onClick={() => onDetail(result)} />
+    <div className="gallery-caption"><div><p className="caption-prompt" title={result.title}>{result.title}</p>
+      <small><span>{result.workflow}</span><span>{dateLabel(result.created)}</span></small></div>
+      <IconButton title={favorite ? 'Unfavorite result' : 'Favorite result'} aria-pressed={favorite}
+        onClick={() => onFavorite(result.id)}><Star size={14} fill={favorite ? 'currentColor' : 'none'} /></IconButton></div>
+  </article>;
+});
+
 export function GalleryView({ studio, onDetail }: { studio: Studio; onDetail: (result: Result) => void }) {
   const [search, setSearch] = useState('');
   const [favoriteOnly, setFavoriteOnly] = useState(false);
@@ -126,16 +141,40 @@ export function GalleryView({ studio, onDetail }: { studio: Studio; onDetail: (r
   const [media, setMedia] = useState('');
   const [date, setDate] = useState('all');
   const [size, setSize] = useState(220);
-  const [limit, setLimit] = useState(24);
-  const results = studio.results.filter(result => (!favoriteOnly || studio.favorites.includes(result.id)) &&
-    (!workflow || result.workflow === workflow) && (!media || result.media === media) &&
-    (date === 'all' || result.created >= Date.now() - (date === 'day' ? 1 : 7) * 86400000) &&
-    `${result.title} ${result.asset.filename} ${result.workflow}`.toLowerCase().includes(search.toLowerCase()));
-  return <main className="gallery-page">
+  const [focused, setFocused] = useState<string | null>(null);
+  const [focusTarget, setFocusTarget] = useState<number | null>(null);
+  const query = useDeferredValue(search.trim().toLowerCase());
+  const favorites = useMemo(() => new Set(studio.favorites), [studio.favorites]);
+  const searchable = useMemo(() => studio.results.map(result => ({
+    result, text: `${result.title} ${result.asset.filename} ${result.workflow}`.toLowerCase(),
+  })), [studio.results]);
+  const workflowNames = useMemo(() => [...new Set(studio.results.map(result => result.workflow))], [studio.results]);
+  const results = useMemo(() => {
+    const after = date === 'all' ? 0 : Date.now() - (date === 'day' ? 1 : 7) * 86400000;
+    return searchable.filter(({ result, text }) => (!favoriteOnly || favorites.has(result.id)) &&
+      (!workflow || result.workflow === workflow) && (!media || result.media === media) &&
+      (!after || result.created >= after) && text.includes(query)).map(({ result }) => result);
+  }, [searchable, favorites, favoriteOnly, workflow, media, date, query]);
+  const { pageRef, gridRef, columns, rows, rowHeight, start, end } = useGalleryWindow(results.length, size,
+    JSON.stringify([query, favoriteOnly, workflow, media, date, studio.server]));
+  const indices = Array.from({ length: Math.max(0, Math.min(end, results.length) - start) }, (_, index) => start + index);
+  // A keyboard user's focused card stays mounted even if they scroll away from it.
+  const focusedIndex = focused ? results.findIndex(result => result.id === focused) : -1;
+  const pinned = focusTarget ?? focusedIndex;
+  if (pinned >= 0 && pinned < results.length && !indices.includes(pinned)) indices.push(pinned);
+  indices.sort((a, b) => a - b);
+  useLayoutEffect(() => {
+    if (focusTarget === null) return;
+    const tile = gridRef.current?.querySelector<HTMLButtonElement>(`[data-gallery-index="${focusTarget}"] .result-tile`);
+    tile?.focus({ preventScroll: true });
+    tile?.scrollIntoView({ block: 'nearest' });
+    setFocusTarget(null);
+  }, [focusTarget, gridRef]);
+  return <main className="gallery-page" ref={pageRef}>
     <div className="gallery-filters"><label className="search-input"><Search size={15} /><input aria-label="Search gallery" placeholder="Search prompts, workflows or filenames" value={search} onChange={event => setSearch(event.target.value)} /></label>
       <Button aria-pressed={favoriteOnly} onClick={() => setFavoriteOnly(!favoriteOnly)}><Star size={14} fill={favoriteOnly ? 'currentColor' : 'none'} /> Favorites</Button>
       <select aria-label="Filter by workflow" value={workflow} onChange={event => setWorkflow(event.target.value)}><option value="">All workflows</option>
-        {[...new Set(studio.results.map(result => result.workflow))].map(name => <option value={name} key={name}>{name}</option>)}</select>
+        {workflowNames.map(name => <option value={name} key={name}>{name}</option>)}</select>
       <select aria-label="Filter by media" value={media} onChange={event => setMedia(event.target.value)}><option value="">All media</option><option value="image">Images</option><option value="video">Video</option><option value="audio">Audio</option></select>
       <select aria-label="Filter by date" value={date} onChange={event => setDate(event.target.value)}><option value="all">All time</option><option value="day">Past day</option><option value="week">Past week</option></select>
       <label className="tile-size"><ImageIcon size={14} /><input type="range" min={160} max={360} step={20} aria-label="Gallery tile size" value={size} onChange={event => setSize(Number(event.target.value))} /></label>
@@ -143,12 +182,25 @@ export function GalleryView({ studio, onDetail }: { studio: Studio; onDetail: (r
     </div>
     <p className="count-line gallery-count">{results.length} {studio.settings.demo ? 'demo illustration' : 'result'}{results.length === 1 ? '' : 's'}
       {results.length !== studio.results.length ? ` of ${studio.results.length}` : ''}</p>
-    {results.length ? <><div className="gallery-grid" style={{ '--size': `${size}px` } as CSSProperties}>{results.slice(0, limit).map(result => <article className="gallery-card" key={result.id}>
-      <ResultTile result={result} studio={studio} onClick={() => onDetail(result)} />
-      <div className="gallery-caption"><div><p className="caption-prompt" title={result.title}>{result.title}</p><small><span>{result.workflow}</span><span>{dateLabel(result.created)}</span></small></div>
-        <IconButton title={studio.favorites.includes(result.id) ? 'Unfavorite result' : 'Favorite result'} aria-pressed={studio.favorites.includes(result.id)}
-          onClick={() => studio.toggleFavorite(result.id)}><Star size={14} fill={studio.favorites.includes(result.id) ? 'currentColor' : 'none'} /></IconButton></div>
-    </article>)}</div>{results.length > limit && <Button className="load-more" onClick={() => setLimit(value => value + 24)}>Load more results ({results.length - limit})</Button>}</>
+    {results.length ? <div className="gallery-grid" ref={gridRef} role="list" aria-label={`${results.length} gallery results`}
+      style={{ '--columns': columns, '--row-height': `${rowHeight}px`, '--rows': rows } as CSSProperties}
+      onFocusCapture={event => {
+        const card = (event.target as HTMLElement).closest<HTMLElement>('[data-gallery-index]');
+        if (card) setFocused(results[Number(card.dataset.galleryIndex)]?.id ?? null);
+      }}
+      onBlurCapture={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(null); }}
+      onKeyDown={event => {
+        if (!(event.target as HTMLElement).classList.contains('result-tile')) return;
+        const index = Number((event.target as HTMLElement).closest<HTMLElement>('[data-gallery-index]')?.dataset.galleryIndex);
+        const target = ({ ArrowLeft: index - 1, ArrowRight: index + 1, ArrowUp: index - columns, ArrowDown: index + columns,
+          Home: 0, End: results.length - 1 } as Record<string, number>)[event.key];
+        if (target === undefined || event.altKey || event.metaKey || event.ctrlKey) return;
+        event.preventDefault(); setFocusTarget(Math.max(0, Math.min(results.length - 1, target)));
+      }}>
+      {indices.map(index => <GalleryCard key={`${results[index].server}|${results[index].id}`} result={results[index]}
+        index={index} columns={columns} total={results.length} cacheMb={studio.settings.cacheMb} favorite={favorites.has(results[index].id)}
+        onDetail={onDetail} onFavorite={studio.toggleFavorite} />)}
+    </div>
       : <EmptyState icon={<ImageIcon size={38} />} title={studio.results.length ? 'No results match these filters' : 'Your own contact sheet'}
         action={!studio.results.length ? <Button className="primary" onClick={() => studio.setPage('studio')}>Go to Studio</Button> : <Button onClick={() => { setSearch(''); setFavoriteOnly(false); setWorkflow(''); setMedia(''); setDate('all'); }}>Clear filters</Button>}>
         {studio.results.length ? 'Try a different prompt, workflow or date.' : 'Generate your first image or import existing server history. Originals you view are cached for offline access.'}</EmptyState>}

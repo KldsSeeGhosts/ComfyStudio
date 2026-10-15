@@ -1,4 +1,5 @@
 import type { History } from './types';
+import { thumbnailMemory } from './thumbnailMemory';
 
 interface CachedAsset { key: string; blob: Blob; touched: number }
 interface AssetMetadata { key: string; size: number; touched: number }
@@ -94,6 +95,7 @@ export async function cacheAsset(key: string, blob: Blob, limitMb: number) {
 }
 
 export async function trimCache(limitMb: number): Promise<number> {
+  if (!Number.isFinite(limitMb) || limitMb <= 0) thumbnailMemory.clear();
   const db = await openDb();
   return new Promise((resolve, reject) => {
     // Only small metadata rows are read, not every cached original. One transaction also
@@ -106,7 +108,8 @@ export async function trimCache(limitMb: number): Promise<number> {
       const rows = request.result as AssetMetadata[];
       size = rows.reduce((total, row) => total + row.size, 0);
       const limit = Number.isFinite(limitMb) ? Math.max(0, limitMb) * 1024 * 1024 : 0;
-      for (const row of rows.sort((a, b) => a.touched - b.touched)) {
+      // Small contact-sheet images should survive a few large viewed originals.
+      for (const row of rows.sort((a, b) => Number(a.key.startsWith('thumbnail:')) - Number(b.key.startsWith('thumbnail:')) || a.touched - b.touched)) {
         if (size <= limit) break;
         metadata.delete(row.key);
         tx.objectStore('assets').delete(row.key);
@@ -120,6 +123,7 @@ export async function trimCache(limitMb: number): Promise<number> {
 }
 
 export async function removeAsset(key: string) {
+  thumbnailMemory.delete(key);
   const db = await openDb();
   return new Promise<void>((resolve, reject) => {
     const tx = db.transaction(['assets', 'asset-metadata'], 'readwrite');
@@ -132,6 +136,7 @@ export async function removeAsset(key: string) {
 }
 
 export async function clearAssetCache() {
+  thumbnailMemory.clear();
   const db = await openDb();
   return new Promise<void>((resolve, reject) => {
     const tx = db.transaction(['assets', 'asset-metadata'], 'readwrite');

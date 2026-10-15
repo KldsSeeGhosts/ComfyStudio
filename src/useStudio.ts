@@ -698,7 +698,7 @@ export function useStudio() {
       original: undefined, serverFile: undefined, syncedHash: undefined, serverRevision: undefined, prompt: structuredClone(effective.prompt), issues: [] };
     setWorkflows(items => [...items, workflow]); setActiveId(workflow.id); notify('Recipe saved on this device.');
   };
-  const toggleFavorite = (id: string) => setFavorites(items => items.includes(id) ? items.filter(item => item !== id) : [...items, id]);
+  const toggleFavorite = useCallback((id: string) => setFavorites(items => items.includes(id) ? items.filter(item => item !== id) : [...items, id]), [setFavorites]);
   const download = async (result: Result) => {
     try { if (await downloadAsset(result.server, result.asset, settings.cacheMb)) notify('Original saved.'); }
     catch (cause) { setError(errorMessage(cause)); }

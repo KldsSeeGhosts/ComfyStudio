@@ -304,6 +304,60 @@ describe('asset transfers', () => {
     expect(mocks.removeAsset).not.toHaveBeenCalled();
   });
 
+  it('bounds the entire cold-thumbnail pipeline before downloading originals', async () => {
+    const pending = deferred<Blob>();
+    mocks.createThumbnail.mockReturnValue(pending.promise);
+    const fetch = vi.fn().mockImplementation(async () => new Response('original'));
+    vi.stubGlobal('fetch', fetch);
+    const { getThumbnail } = await import('./client');
+    const controllers = Array.from({ length: 20 }, () => new AbortController());
+    const reads = controllers.map((controller, index) => getThumbnail(server, { ...asset, filename: `${index}.png` }, 256, controller.signal));
+    const cancelled = Promise.allSettled(reads);
+    await vi.waitFor(() => expect(mocks.createThumbnail).toHaveBeenCalledTimes(2));
+    expect(fetch).toHaveBeenCalledTimes(2);
+    controllers.forEach(controller => controller.abort());
+    pending.resolve(new Blob(['small']));
+    expect((await cancelled).every(result => result.status === 'rejected')).toBe(true);
+    expect(mocks.cacheAsset).not.toHaveBeenCalled();
+  });
+
+  it('caches only the small gallery thumbnail and reuses it in memory on the next visit', async () => {
+    const fetch = vi.fn().mockImplementation(async () => new Response('original'));
+    vi.stubGlobal('fetch', fetch);
+    const { getThumbnail } = await import('./client');
+    await getThumbnail(server, asset);
+    expect(mocks.cacheAsset).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('thumbnail:'), expect.any(Blob), 256);
+    mocks.readAsset.mockClear();
+    await getThumbnail(server, asset);
+    expect(mocks.readAsset).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it('still caches a viewed original when its download was initiated by the gallery first', async () => {
+    const pending = deferred<Response>();
+    const fetch = vi.fn().mockReturnValue(pending.promise);
+    vi.stubGlobal('fetch', fetch);
+    const { getThumbnail, getAsset, assetKey } = await import('./client');
+    const tile = getThumbnail(server, asset);
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+    const detail = getAsset(server, asset);
+    await flush();
+    pending.resolve(new Response('original'));
+    await Promise.all([tile, detail]);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(mocks.cacheAsset).toHaveBeenCalledWith(assetKey(server, asset), expect.any(Blob), 256);
+  });
+
+  it('invalidates warm thumbnail memory when deleting the file', async () => {
+    const fetch = vi.fn().mockImplementation(async () => new Response('original'));
+    vi.stubGlobal('fetch', fetch);
+    const { getThumbnail, forgetAsset } = await import('./client');
+    await getThumbnail(server, asset);
+    await forgetAsset(server, asset);
+    await getThumbnail(server, asset);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it('shares thumbnail generation and cancels its original download only after the last tile leaves', async () => {
     const pending = deferred<Response>();
     const fetch = vi.fn().mockReturnValue(pending.promise);

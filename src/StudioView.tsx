@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { memo, useEffect, useRef, useState, type CSSProperties } from 'react';
 import {
   ArrowDownToLine, ChevronDown, Columns2, Expand, Eye, EyeOff, ImageIcon, LayoutGrid, Maximize2, Minimize2, Repeat, RotateCcw,
   Play, SlidersHorizontal, Square, Star, Trash2, WifiOff, Workflow as WorkflowIcon, X,
@@ -10,19 +10,19 @@ import { usePersisted, type Studio } from './useStudio';
 import { serviceStatus } from './ServerViews';
 import type { Control, Json, Result } from './types';
 
-export function ResultTile({ result, studio, onClick, selected = false }: {
-  result: Result; studio: Studio; onClick: () => void; selected?: boolean;
+export const ResultTile = memo(function ResultTile({ result, cacheMb, favorite, onClick, selected = false }: {
+  result: Result; cacheMb: number; favorite: boolean; onClick: () => void; selected?: boolean;
 }) {
   return <button type="button" className={`result-tile ${selected ? 'selected' : ''}`} onClick={onClick}
     draggable onDragStart={event => event.dataTransfer.setData('application/x-comfy-result', result.id)}
     aria-label={`View ${result.title}`} aria-current={selected ? 'true' : undefined} title={result.title}>
-    <Media result={result} cacheMb={studio.settings.cacheMb} thumbnail />
-    {studio.favorites.includes(result.id) && <span className="tile-star"><Star size={11} fill="currentColor" /></span>}
+    <Media result={result} cacheMb={cacheMb} thumbnail />
+    {favorite && <span className="tile-star"><Star size={11} fill="currentColor" /></span>}
     {result.media !== 'image' ? <span className="media-tag">{result.media}</span>
       : result.asset.type === 'temp' && <span className="media-tag" title="Temporary preview, cleared when ComfyUI restarts">Temp</span>}
     <span className="tile-caption">{result.workflow}</span>
   </button>;
-}
+});
 
 /** Runs on the server for this app: only shown while there is something to show. */
 export function QueuePanel({ studio }: { studio: Studio }) {
@@ -188,7 +188,7 @@ function Recipe({ studio, onClose }: { studio: Studio; onClose: () => void }) {
         title={shortcut(`${label} (⌘⌥${index + 1})${edited ? ', changed since the last run' : ''}`)}>
         {label}{edited && <i className="tab-edited" aria-label="changed since the last run" />}</button>;
     })}</div>
-    <div className={`recipe-body tab-${tab}`} id="recipe-panel" role="tabpanel" aria-labelledby={`recipe-tab-${tab}`} ref={bodyRef} onPaste={event => {
+    <div key={tab} className={`recipe-body tab-${tab}`} id="recipe-panel" role="tabpanel" aria-labelledby={`recipe-tab-${tab}`} ref={bodyRef} onPaste={event => {
       const image = references[0];
       const file = Array.from(event.clipboardData.files).find(file => file.type.startsWith('image/'));
       if (file && image) { event.preventDefault(); void studio.uploadReference(file, image.nodeId); }
@@ -462,7 +462,7 @@ export function StudioView({ studio, onDetail, onDelete, recipeOpen, shelfOpen, 
             </div></div>}
         </div>
         {!developing && hasResult && batch.length > 1 && <div className="batch-strip" aria-label="Outputs from this run">{batch.map(result =>
-          <ResultTile key={result.id} result={result} studio={studio} selected={result.id === studio.selected!.id} onClick={() => studio.setSelected(result)} />)}</div>}
+          <ResultTile key={result.id} result={result} cacheMb={studio.settings.cacheMb} favorite={studio.favorites.includes(result.id)} selected={result.id === studio.selected!.id} onClick={() => studio.setSelected(result)} />)}</div>}
       </div>
       <StatusBar studio={studio} />
       <div className="mobile-generate-bar"><Button onClick={onRecipe}><SlidersHorizontal size={16} /> Edit</Button>
@@ -481,7 +481,7 @@ export function StudioView({ studio, onDetail, onDelete, recipeOpen, shelfOpen, 
       <QueuePanel studio={studio} />
       <section className="session-section" aria-label={`${view} results`}>
         {visibleResults.length ? <div className="session-grid">{visibleResults.slice(0, 24).map(result =>
-          <ResultTile key={result.id} result={result} studio={studio} selected={result.id === studio.selected?.id} onClick={() => studio.setSelected(result)} />)}</div>
+          <ResultTile key={result.id} result={result} cacheMb={studio.settings.cacheMb} favorite={studio.favorites.includes(result.id)} selected={result.id === studio.selected?.id} onClick={() => studio.setSelected(result)} />)}</div>
           : <div className="session-empty"><ImageIcon size={20} /><p>{view === 'favorites' ? 'Star an image to keep it here.' :
             view === 'all' ? 'No results yet.' : 'This session’s images appear here.'}</p></div>}
       </section>

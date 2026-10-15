@@ -102,6 +102,10 @@ Native networking goes through Rust, without disabling web security or enabling 
 
 The viewer caps media at 128 MiB and raster images at 64 million pixels. Larger originals can be downloaded without displaying them. Native downloads stream to a staging file and only replace the selected destination after completion. Cached downloads use raw binary IPC rather than numeric JSON arrays. Gallery tiles reuse cached 384px thumbnails; video and audio tiles do not download originals. Transfers shared by multiple views cancel when their last consumer leaves.
 
+Gallery renders only nearby rows, including in large libraries. Search stays responsive while filtering; arrow keys move between images and Home/End jump to the first/last result. Thumbnail loading admits at most two complete download/decode pipelines, uses background workers where supported, and keeps a bounded 16 MiB/160-entry small-thumbnail memory cache. Browsing tiles caches the thumbnail, not each full-resolution source; opening an original still caches it for offline use. The first view of an uncached image still needs its original from ComfyUI. These are device-local caches, not preview backups on the server.
+
+Navigation, dialogs, drawers, controls and image arrivals use short transitions. The system's reduced-motion preference disables animations and transitions.
+
 Workflows are stored as individual IndexedDB records. Existing localStorage workflows migrate only after a durable write, with the old copy preserved on failure. Settings, favorites and the last 100 run records per server remain in local webview storage. Gallery metadata is capped at 1,000 server runs. Viewed originals and thumbnails share a 256 MB cache by default, configurable in Settings. Unviewed originals and evicted media still need the server. Favorites are device-local.
 
 ## Verification

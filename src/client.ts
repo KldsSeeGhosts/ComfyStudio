@@ -5,6 +5,7 @@ import { cacheAsset, readAsset, removeAsset } from './cache';
 import { DEMO_SERVER, demoBlob } from './demo';
 import { TransferPool, TransferSlots } from './assetTransfers';
 import { createThumbnail, thumbnailKey } from './thumbnails';
+import { thumbnailMemory } from './thumbnailMemory';
 
 export const native = typeof window !== 'undefined' && isTauri();
 export function normalizeServer(value: string) {
@@ -124,7 +125,8 @@ function mimeFor(filename: string) {
 
 export const MAX_ASSET_BYTES = 128 * 1024 * 1024;
 const oversizedAsset = () => new Error('This original is too large to display (128 MiB maximum). Use Download original to save it without loading it into the viewer.');
-const inFlight = new TransferPool<Blob>();
+const inFlight = new TransferPool<{ blob: Blob; cached: boolean }>();
+const viewedAssets = new TransferPool<Blob>();
 const thumbnails = new TransferPool<Blob>();
 const downloadSlots = new TransferSlots(3);
 const thumbnailSlots = new TransferSlots(2);
@@ -155,16 +157,16 @@ async function responseBlob(response: Response, signal: AbortSignal): Promise<Bl
   }
 }
 
-export async function getAsset(server: string, asset: Asset, cacheMb = 256, signal?: AbortSignal): Promise<Blob> {
+async function loadAsset(server: string, asset: Asset, signal?: AbortSignal) {
   const key = assetKey(server, asset);
   return inFlight.run(key, async transferSignal => {
-    if (server === DEMO_SERVER) return demoBlob(asset);
+    if (server === DEMO_SERVER) return { blob: demoBlob(asset), cached: true };
     let cached: Blob | undefined;
     try { cached = await readAsset(key); } catch { /* Cache failure must not block the original. */ }
     transferSignal.throwIfAborted();
     if (cached) {
       if (cached.size > MAX_ASSET_BYTES) throw oversizedAsset();
-      return cached;
+      return { blob: cached, cached: true };
     }
     return downloadSlots.run(transferSignal, async () => {
       let blob: Blob;
@@ -186,27 +188,50 @@ export async function getAsset(server: string, asset: Asset, cacheMb = 256, sign
       }
       transferSignal.throwIfAborted();
       if (blob.size > MAX_ASSET_BYTES) throw oversizedAsset();
-      try { await cacheAsset(key, blob, cacheMb); } catch { /* Originals still work if disk cache is full. */ }
-      transferSignal.throwIfAborted();
-      return blob;
+      return { blob, cached: false };
     });
+  }, signal);
+}
+
+/** Only explicitly viewed originals enter the disk cache, not every gallery source. */
+export function getAsset(server: string, asset: Asset, cacheMb = 256, signal?: AbortSignal): Promise<Blob> {
+  const key = assetKey(server, asset);
+  return viewedAssets.run(key, async transferSignal => {
+    const loaded = await loadAsset(server, asset, transferSignal);
+    transferSignal.throwIfAborted();
+    if (!loaded.cached) {
+      try { await cacheAsset(key, loaded.blob, cacheMb); } catch { /* Disk cache is best effort. */ }
+    }
+    transferSignal.throwIfAborted();
+    return loaded.blob;
   }, signal);
 }
 
 /** Gallery tiles reuse small disk-cached previews, without changing or removing originals. */
 export async function getThumbnail(server: string, asset: Asset, cacheMb = 256, signal?: AbortSignal): Promise<Blob> {
   const key = thumbnailKey(assetKey(server, asset));
+  signal?.throwIfAborted();
+  const warm = thumbnailMemory.get(key);
+  if (warm && cacheMb > 0) return warm;
   return thumbnails.run(key, async transferSignal => {
     let cached: Blob | undefined;
     try { cached = await readAsset(key); } catch { /* A thumbnail can be rebuilt if the cache is unavailable. */ }
     transferSignal.throwIfAborted();
-    if (cached) return cached;
-    const original = await getAsset(server, asset, cacheMb, transferSignal);
-    const blob = await thumbnailSlots.run(transferSignal, () => createThumbnail(original, transferSignal, server === DEMO_SERVER));
-    transferSignal.throwIfAborted();
-    try { await cacheAsset(key, blob, cacheMb); } catch { /* Thumbnails also work without disk cache. */ }
-    transferSignal.throwIfAborted();
-    return blob;
+    if (cached) {
+      if (cacheMb > 0) thumbnailMemory.put(key, cached);
+      return cached;
+    }
+    // Admit the entire pipeline, not just decoding. Otherwise downloads race ahead
+    // and dozens of full-resolution originals wait in memory for a decode slot.
+    return thumbnailSlots.run(transferSignal, async () => {
+      const { blob: original } = await loadAsset(server, asset, transferSignal);
+      const blob = await createThumbnail(original, transferSignal, server === DEMO_SERVER);
+      transferSignal.throwIfAborted();
+      try { await cacheAsset(key, blob, cacheMb); } catch { /* Thumbnails also work without disk cache. */ }
+      transferSignal.throwIfAborted();
+      if (cacheMb > 0) thumbnailMemory.put(key, blob);
+      return blob;
+    });
   }, signal);
 }
 
@@ -214,7 +239,9 @@ export async function getThumbnail(server: string, asset: Asset, cacheMb = 256, 
 export async function forgetAsset(server: string, asset: Asset) {
   const key = assetKey(server, asset);
   inFlight.cancel(key);
+  viewedAssets.cancel(key);
   thumbnails.cancel(thumbnailKey(key));
+  thumbnailMemory.delete(thumbnailKey(key));
   await Promise.all([removeAsset(key), removeAsset(thumbnailKey(key))]);
 }
 

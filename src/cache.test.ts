@@ -60,6 +60,15 @@ describe('media cache', () => {
     expect(stores).toEqual(['asset-metadata']);
   });
 
+  it('retains small thumbnails before large originals so the gallery does not rebuild on every visit', async () => {
+    await clearAssetCache();
+    await cacheAsset('thumbnail:v1:384|a', new Blob(['aaaa']), mb(8));
+    await cacheAsset('original-a', new Blob(['bbbb']), mb(8));
+    await cacheAsset('original-b', new Blob(['cccc']), mb(8));
+    expect(await readAsset('thumbnail:v1:384|a')).toBeDefined();
+    expect(await readAsset('original-a')).toBeUndefined();
+    expect(await readAsset('original-b')).toBeDefined();
+  });
   it('keeps data and size metadata consistent across concurrent writes and removals', async () => {
     await clearAssetCache();
     await Promise.all(Array.from({ length: 10 }, (_, index) =>
