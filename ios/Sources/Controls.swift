@@ -7,20 +7,18 @@ struct ControlsArea: View {
     @Bindable var model: StudioModel
     @Binding var tab: Int
 
+    /// Content only; StudioView owns the scroll view so the well can scroll away on small screens.
     var body: some View {
-        ScrollView {
-            VStack(spacing: 12) {
-                switch tab {
-                case 0: promptTab
-                case 1: modelTab
-                default: samplingTab
-                }
+        VStack(spacing: 12) {
+            switch tab {
+            case 0: promptTab
+            case 1: modelTab
+            default: samplingTab
             }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 12)
-            .animation(Motion.snappy, value: tab)
         }
-        .scrollDismissesKeyboard(.interactively)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 12)
+        .animation(Motion.snappy, value: tab)
     }
 
     // MARK: Prompt
@@ -56,7 +54,6 @@ struct ControlsArea: View {
         let loras = ControlGrouping.loras(model.controls)
         return VStack(alignment: .leading, spacing: 12) {
             if !models.isEmpty {
-                SectionLabel(text: "Model")
                 Card {
                     VStack(spacing: 20) {
                         ForEach(models) { control in
@@ -79,7 +76,6 @@ struct ControlsArea: View {
     private var samplingTab: some View {
         let groups = ControlGrouping.sampling(model.controls)
         return VStack(alignment: .leading, spacing: 12) {
-            SectionLabel(text: "Sampling")
             Card {
                 VStack(spacing: 20) {
                     if let size = groups.size {
@@ -388,7 +384,7 @@ struct AspectRatioRow: View {
     private var current: String {
         guard widthValue > 0, heightValue > 0 else { return "Custom" }
         let value = widthValue / heightValue
-        return Self.ratios.first { abs(value - $0.width / $0.height) < 0.01 }?.name ?? "Custom"
+        return Self.ratios.first { abs(value / ($0.width / $0.height) - 1) < 0.03 }?.name ?? "Custom"
     }
 
     /// Keeps the current long edge, rounds both sides to multiples of 64 and stays in range.

@@ -11,26 +11,38 @@ struct StudioView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                Well(model: model, zoom: zoom, onOpen: openViewer)
-                    .frame(height: wellHeight)
-                    .padding(.horizontal, 16)
-                StatusLine(model: model)
-                    .padding(.horizontal, 16)
-                Picker("Controls", selection: $tab) {
-                    Text("Prompt").tag(0)
-                    Text("Model").tag(1)
-                    Text("Sampling").tag(2)
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-                ControlsArea(model: model, tab: $tab)
-                .safeAreaInset(edge: .bottom) {
-                    Dock(model: model)
+            ScrollView {
+                VStack(spacing: 0) {
+                    Well(model: model, zoom: zoom, onOpen: openViewer)
+                        .frame(height: wellHeight)
                         .padding(.horizontal, 16)
-                        .padding(.bottom, 8)
+                    StatusLine(model: model)
+                        .padding(.horizontal, 16)
+                    // The tab picker pins under the nav bar so the well can scroll away and give the
+                    // controls the whole screen.
+                    LazyVStack(spacing: 0, pinnedViews: .sectionHeaders) {
+                        Section {
+                            ControlsArea(model: model, tab: $tab)
+                        } header: {
+                            Picker("Controls", selection: $tab) {
+                                Text("Prompt").tag(0)
+                                Text("Model").tag(1)
+                                Text("Sampling").tag(2)
+                            }
+                            .pickerStyle(.segmented)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 12)
+                            .background(Palette.parchment)
+                        }
+                    }
                 }
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .background(Palette.parchment)
+            .safeAreaInset(edge: .bottom) {
+                Dock(model: model)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 8)
             }
             .navigationTitle(model.workflowName.isEmpty ? "Comfy Studio" : model.workflowName)
             .navigationBarTitleDisplayMode(.inline)

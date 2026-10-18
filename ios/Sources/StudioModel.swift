@@ -65,7 +65,10 @@ final class StudioModel {
         settings.profiles.first { $0.id == settings.activeProfile }?.name ?? "My server"
     }
 
-    var isRunning: Bool { runState == .running || runState == .queued }
+    /// True while this app's run or any queued batch is still going, so a batch stays one Stop.
+    var isRunning: Bool {
+        runState == .running || runState == .queued || !queue.queueRunning.isEmpty || !queue.queuePending.isEmpty
+    }
     var progress: Double { progressMax > 0 ? progressValue / progressMax : 0 }
 
     // MARK: Connection
@@ -122,6 +125,7 @@ final class StudioModel {
             socket.connect()
             connection = .connected
             await refresh()
+            await showNewestResult()
         } catch {
             connection = .offline
             errorText = (error as? ComfyError)?.errorDescription ?? error.localizedDescription
