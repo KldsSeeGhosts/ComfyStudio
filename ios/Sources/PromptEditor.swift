@@ -1,25 +1,273 @@
 import SwiftUI
 import UIKit
 
-// MARK: - Prompt editor (design spec 6.4)
+// MARK: - Prompt editor (design spec section 6.4)
 
+/// Tag-aware prompt field. A `UITextView` rather than `TextEditor`, because tag suggestions need
+/// the caret range and an exact replacement, plus a keyboard suggestion strip as an accessory view.
 struct PromptEditor: View {
     @Binding var text: String
     var negative: Bool
-    @FocusState private var focused: Bool
+
+    /// Optional, so the editor still works when nothing injects the model: it then only loses suggestions.
+    @Environment(StudioModel.self) private var model: StudioModel?
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var suggestions = PromptSuggestionState()
 
     var body: some View {
-        TextField(
-            negative ? "Negative prompt" : "Describe the image",
-            text: $text,
-            prompt: Text(negative ? "What to avoid" : "Describe the image").foregroundStyle(Palette.ink3),
-            axis: .vertical
-        )
-        .font(negative ? .subheadline : .body)
-        .foregroundStyle(negative ? Palette.ink2 : Palette.ink)
-        .lineLimit(negative ? 2...5 : 3...8)
-        .focused($focused)
-        .autocorrectionDisabled()
-        .textInputAutocapitalization(.never)
+        ZStack(alignment: .topLeading) {
+            PromptTextView(
+                text: $text,
+                negative: negative,
+                model: model,
+                typeSize: typeSize,
+                suggestions: suggestions
+            )
+            if text.isEmpty {
+                Text(negative ? "What to avoid" : "Describe the image")
+                    .font(negative ? .subheadline : .body)
+                    .foregroundStyle(Palette.ink3)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+}
+
+// MARK: - Text view
+
+private struct PromptTextView: UIViewRepresentable {
+    @Binding var text: String
+    var negative: Bool
+    var model: StudioModel?
+    var typeSize: DynamicTypeSize
+    var suggestions: PromptSuggestionState
+
+    func makeCoordinator() -> PromptEditorCoordinator {
+        PromptEditorCoordinator(text: $text, negative: negative, suggestions: suggestions, model: model)
+    }
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.delegate = context.coordinator
+        view.backgroundColor = .clear
+        view.isOpaque = false
+        view.textContainerInset = .zero
+        view.textContainer.lineFragmentPadding = 0
+        view.tintColor = UIColor(Palette.clayText)
+        view.autocorrectionType = .no
+        view.autocapitalizationType = .none
+        view.smartQuotesType = .no
+        view.smartDashesType = .no
+        view.spellCheckingType = .no
+        view.adjustsFontForContentSizeCategory = true
+        view.text = text
+        context.coordinator.attach(to: view, typeSize: typeSize)
+        return view
+    }
+
+    func updateUIView(_ uiView: UITextView, context: Context) {
+        context.coordinator.update(uiView, text: text, model: model, typeSize: typeSize)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+        let width = proposal.width ?? uiView.bounds.width
+        guard width > 0, width.isFinite else { return nil }
+        let limit = Self.maxHeight(for: uiView)
+        let content = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+        let scrolls = content > limit
+        if uiView.isScrollEnabled != scrolls { uiView.isScrollEnabled = scrolls }
+        return CGSize(width: width, height: min(max(content, minHeight), limit))
+    }
+
+    private var minHeight: CGFloat { negative ? 72 : 132 }
+
+    /// The editor grows to 40 percent of the screen height, then scrolls.
+    private static func maxHeight(for view: UIView) -> CGFloat {
+        let scene = view.window?.windowScene
+            ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let screenHeight = scene?.screen.bounds.height ?? 800
+        return max(160, screenHeight * 0.4)
+    }
+}
+
+// MARK: - Coordinator
+
+@MainActor
+final class PromptEditorCoordinator: NSObject, UITextViewDelegate {
+    private let text: Binding<String>
+    private let negative: Bool
+    private let suggestions: PromptSuggestionState
+    private let haptics = UISelectionFeedbackGenerator()
+
+    private weak var textView: UITextView?
+    private var model: StudioModel?
+    private var searchTask: Task<Void, Never>?
+    private var appliedStyleKey: String?
+    private var attributes: [NSAttributedString.Key: Any] = [:]
+    private var accessory: UIHostingController<PromptSuggestionStrip>?
+    private var accessoryHeight: CGFloat?
+    private var cleanupPaste = false
+
+    init(text: Binding<String>, negative: Bool, suggestions: PromptSuggestionState, model: StudioModel?) {
+        self.text = text
+        self.negative = negative
+        self.suggestions = suggestions
+        self.model = model
+        super.init()
+    }
+
+    // MARK: Setup
+
+    func attach(to view: UITextView, typeSize: DynamicTypeSize) {
+        textView = view
+        applyStyle(to: view)
+        let host = UIHostingController(rootView: PromptSuggestionStrip(
+            state: suggestions,
+            onPick: { [weak self] in self?.pick($0) },
+            onDismiss: { [weak view] in view?.resignFirstResponder() }
+        ))
+        let height = PromptSuggestionStrip.barHeight(for: typeSize)
+        host.view.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: height)
+        host.view.autoresizingMask = [.flexibleWidth]
+        accessory = host
+        accessoryHeight = height
+        view.inputAccessoryView = host.view
+    }
+
+    func update(_ view: UITextView, text: String, model: StudioModel?, typeSize: DynamicTypeSize) {
+        self.model = model
+        applyStyle(to: view)
+        updateAccessoryHeight(typeSize, in: view)
+        if view.markedTextRange == nil, view.text != text {
+            let selection = view.selectedRange
+            view.attributedText = NSAttributedString(string: text, attributes: attributes)
+            if selection.location <= (text as NSString).length { view.selectedRange = selection }
+            view.typingAttributes = attributes
+            scheduleSearch()
+        }
+    }
+
+    /// Font size tracks Dynamic Type through the SwiftUI environment, so attributes are reapplied
+    /// only when the style key changes (never on every keystroke).
+    private func applyStyle(to view: UITextView) {
+        let key = "\(negative)-\(view.traitCollection.preferredContentSizeCategory.rawValue)"
+        guard key != appliedStyleKey else { return }
+        appliedStyleKey = key
+        let font = UIFont.preferredFont(forTextStyle: negative ? .subheadline : .body)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 2
+        let color = UIColor(negative ? Palette.ink2 : Palette.ink)
+        attributes = [.font: font, .foregroundColor: color, .paragraphStyle: paragraph]
+        view.font = font
+        view.textColor = color
+        let plain = view.text ?? ""
+        let selection = view.selectedRange
+        if view.markedTextRange == nil {
+            view.attributedText = NSAttributedString(string: plain, attributes: attributes)
+            if selection.location <= (plain as NSString).length { view.selectedRange = selection }
+        }
+        view.typingAttributes = attributes
+    }
+
+    private func updateAccessoryHeight(_ typeSize: DynamicTypeSize, in view: UITextView) {
+        let height = PromptSuggestionStrip.barHeight(for: typeSize)
+        guard height != accessoryHeight else { return }
+        accessoryHeight = height
+        accessory?.view.frame.size.height = height
+        if view.isFirstResponder { view.reloadInputViews() }
+    }
+
+    // MARK: Plain text only
+
+    func textView(
+        _ textView: UITextView,
+        shouldChangeTextIn range: NSRange,
+        replacementText text: String
+    ) -> Bool {
+        // A paste (or dictation) can carry attributes; rebuild it as plain text in didChange.
+        if text.count > 1, textView.markedTextRange == nil { cleanupPaste = true }
+        return true
+    }
+
+    func textViewDidChange(_ textView: UITextView) {
+        if cleanupPaste, textView.markedTextRange == nil {
+            cleanupPaste = false
+            let full = NSRange(location: 0, length: textView.textStorage.length)
+            if full.length > 0 { textView.textStorage.setAttributes(attributes, range: full) }
+            textView.typingAttributes = attributes
+        }
+        let value = textView.text ?? ""
+        if text.wrappedValue != value { text.wrappedValue = value }
+        scheduleSearch()
+    }
+
+    func textViewDidChangeSelection(_ textView: UITextView) {
+        scheduleSearch()
+    }
+
+    // MARK: Suggestions
+
+    /// Starts at 2 characters and debounces for 150ms, so the strip only reacts to a pause.
+    private func scheduleSearch() {
+        searchTask?.cancel()
+        searchTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled, let self else { return }
+            await self.performSearch()
+        }
+    }
+
+    private func performSearch() async {
+        guard let view = textView,
+              let model, model.settings.tagSuggestions, !model.tags.isEmpty,
+              let token = currentToken(in: view)
+        else {
+            suggestions.suggestions = []
+            suggestions.token = nil
+            return
+        }
+        let tags = model.tags
+        let used = TagIndex.usedTags(view.text ?? "")
+        let results = await Task.detached { TagIndex.search(tags, query: token.query, limit: 12) }.value
+        guard !Task.isCancelled, currentToken(in: view) == token else { return }
+        suggestions.style = model.settings.tagStyle
+        suggestions.used = used
+        suggestions.token = token
+        suggestions.suggestions = results
+        if !results.isEmpty { haptics.prepare() }
+    }
+
+    private func currentToken(in view: UITextView) -> TagIndex.TagToken? {
+        let text = view.text ?? ""
+        guard let caret = PromptCaret.characterIndex(in: text, utf16Offset: view.selectedRange.location) else { return nil }
+        // Suggestions start at two typed characters.
+        guard let token = TagIndex.tokenAt(text, caret: caret),
+              token.query.trimmingCharacters(in: .whitespaces).count >= 2 else { return nil }
+        return token
+    }
+
+    /// Inserts the tag at the caret, writes back through the binding and clears the strip.
+    private func pick(_ suggestion: TagSuggestion) {
+        guard let view = textView, let stored = suggestions.token else { return }
+        guard let token = currentToken(in: view),
+              TagIndex.searchKey(token.query) == TagIndex.searchKey(stored.query)
+        else {
+            suggestions.suggestions = []
+            suggestions.token = nil
+            return
+        }
+        let style = model?.settings.tagStyle ?? .spaces
+        let plain = view.text ?? ""
+        let result = TagIndex.insert(plain, token: token, name: suggestion.tag.name, style: style)
+        view.attributedText = NSAttributedString(string: result.text, attributes: attributes)
+        if let offset = PromptCaret.utf16Offset(in: result.text, characterIndex: result.caret) {
+            view.selectedRange = NSRange(location: offset, length: 0)
+        }
+        view.typingAttributes = attributes
+        view.scrollRangeToVisible(view.selectedRange)
+        if text.wrappedValue != result.text { text.wrappedValue = result.text }
+        suggestions.suggestions = []
+        suggestions.token = nil
+        haptics.selectionChanged()
     }
 }

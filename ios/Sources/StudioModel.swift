@@ -207,6 +207,8 @@ final class StudioModel {
             progressNodeTitle = nil
             frames = []
             if let id = event.data["prompt_id"]?.stringValue { progressPromptId = id }
+            // The submit-time status event used up the refresh window; the queue must show this run.
+            refreshClock = .distantPast
             Task { await refresh() }
         case "executing":
             if let node = event.data["node"]?.stringValue {

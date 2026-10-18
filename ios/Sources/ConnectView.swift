@@ -24,7 +24,12 @@ struct MainTabs: View {
     @State var model: StudioModel
 
     var body: some View {
-        TabView(selection: $model.selectedTab) {
+        tabs.environment(model)
+    }
+
+    @ViewBuilder
+    private var tabs: some View {
+        let tabs = TabView(selection: $model.selectedTab) {
             Tab("Studio", systemImage: "camera.filters", value: 0) {
                 StudioView(model: model)
             }
@@ -35,6 +40,83 @@ struct MainTabs: View {
                 SettingsView(model: model)
             }
         }
+        if #available(iOS 26.1, *) {
+            tabs.tabViewBottomAccessory(isEnabled: developing) {
+                DevelopingAccessory(model: model)
+            }
+        } else {
+            // iOS 26.0 has no way to disable the accessory, so it is left out there.
+            tabs
+        }
+    }
+
+    /// The preview follows you out of Studio while a run is active (spec section 5.5).
+    private var developing: Bool { model.isRunning && model.selectedTab != 0 }
+}
+
+/// Compact live preview in the tab bar accessory: thumb, step count and progress line.
+private struct DevelopingAccessory: View {
+    @Bindable var model: StudioModel
+
+    var body: some View {
+        Button {
+            model.selectedTab = 0
+        } label: {
+            HStack(spacing: 10) {
+                thumbnail
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Developing")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(Palette.ink)
+                    Text(stepText)
+                        .font(.footnote.monospacedDigit())
+                        .foregroundStyle(Palette.ink3)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .overlay(alignment: .bottom) { progressLine }
+        .accessibilityLabel("Developing, \(stepText)")
+        .accessibilityHint("Opens Studio")
+    }
+
+    @ViewBuilder
+    private var thumbnail: some View {
+        Group {
+            if let image = model.latestImage {
+                Image(uiImage: image).resizable().aspectRatio(contentMode: .fill)
+            } else {
+                Palette.well
+            }
+        }
+        .frame(width: 32, height: 32)
+        .clipShape(.rect(cornerRadius: 8, style: .continuous))
+        .overlay {
+            if model.latestImage == nil {
+                Image(systemName: "sparkle")
+                    .font(.system(size: 14))
+                    .foregroundStyle(Palette.spark)
+            }
+        }
+    }
+
+    private var progressLine: some View {
+        GeometryReader { proxy in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Palette.spark.opacity(0.18))
+                Capsule().fill(Palette.spark).frame(width: proxy.size.width * min(max(model.progress, 0), 1))
+            }
+        }
+        .frame(height: 2)
+        .padding(.horizontal, 12)
+    }
+
+    private var stepText: String {
+        model.progressMax > 0 ? "\(Int(model.progressValue)) of \(Int(model.progressMax))" : "Waiting"
     }
 }
 

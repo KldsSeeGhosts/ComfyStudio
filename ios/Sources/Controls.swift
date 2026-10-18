@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - Controls area (Prompt / Model / Sampling)
 
@@ -21,6 +22,8 @@ struct ControlsArea: View {
         }
         .scrollDismissesKeyboard(.interactively)
     }
+
+    // MARK: Prompt
 
     private var promptControls: [Control] {
         model.controls.filter { $0.group == .prompt }
@@ -46,43 +49,61 @@ struct ControlsArea: View {
         )
     }
 
+    // MARK: Model (design spec 4.3.1)
+
     private var modelTab: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            let modelControls = model.controls.filter {
-                $0.group == .sampling && ["ckpt_name", "unet_name", "clip_name", "vae_name", "lora_name", "model_name"].contains($0.key)
-            }
-            if !modelControls.isEmpty {
+        let models = ControlGrouping.modelControls(model.controls)
+        let loras = ControlGrouping.loras(model.controls)
+        return VStack(alignment: .leading, spacing: 12) {
+            if !models.isEmpty {
                 SectionLabel(text: "Model")
-                ForEach(modelControls) { control in
-                    ChoiceRow(model: model, control: control)
+                Card {
+                    VStack(spacing: 20) {
+                        ForEach(models) { control in
+                            ChoiceRow(model: model, control: control)
+                        }
+                    }
                 }
             }
-            let loras = model.controls.filter { $0.key == "lora_name" }
             if !loras.isEmpty {
                 SectionLabel(text: "LoRAs", count: "\(loras.count)")
                 ForEach(loras) { lora in
-                    LoraCard(model: model, nameControl: lora)
+                    LoraCard(model: model, nameControl: lora.name)
                 }
             }
         }
     }
 
+    // MARK: Sampling (design spec 4.3.1)
+
     private var samplingTab: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let groups = ControlGrouping.sampling(model.controls)
+        return VStack(alignment: .leading, spacing: 12) {
             SectionLabel(text: "Sampling")
             Card {
                 VStack(spacing: 20) {
-                    let sampling = model.controls.filter {
-                        $0.group == .sampling && !["ckpt_name", "unet_name", "clip_name", "vae_name", "lora_name", "model_name"].contains($0.key) && $0.kind == .number
+                    if let size = groups.size {
+                        AspectRatioRow(model: model, width: size.width, height: size.height)
+                        StepperRow(model: model, control: size.width, range: ControlRange.size(size.width), step: 64)
+                        StepperRow(model: model, control: size.height, range: ControlRange.size(size.height), step: 64)
+                        if let batch = size.batch {
+                            StepperRow(model: model, control: batch, range: ControlRange.batch(batch), step: 1)
+                        }
                     }
-                    ForEach(sampling) { control in
-                        SliderRow(model: model, control: control)
+                    ForEach(groups.numbers) { control in
+                        NumericControlRow(model: model, control: control)
                     }
-                    let choices = model.controls.filter {
-                        $0.group == .sampling && $0.kind == .select && !["ckpt_name", "unet_name", "clip_name", "vae_name", "lora_name", "model_name"].contains($0.key)
-                    }
-                    ForEach(choices) { control in
+                    ForEach(groups.choices) { control in
                         ChoiceRow(model: model, control: control)
+                    }
+                    if let seed = groups.seed {
+                        SeedRow(model: model, control: seed)
+                    }
+                    ForEach(groups.booleans) { control in
+                        BooleanRow(model: model, control: control)
+                    }
+                    if !groups.more.isEmpty {
+                        MoreSection(model: model, controls: groups.more)
                     }
                 }
             }
@@ -90,137 +111,489 @@ struct ControlsArea: View {
     }
 }
 
-// MARK: - Slider row (design spec 6.5)
+// MARK: - More (design spec 4.3.1)
+
+/// Controls the sampling card does not show elsewhere, collapsed by default.
+struct MoreSection: View {
+    @Bindable var model: StudioModel
+    let controls: [Control]
+    @State private var expanded = false
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $expanded) {
+            VStack(spacing: 20) {
+                ForEach(controls) { control in
+                    switch control.kind {
+                    case .number:
+                        NumericControlRow(model: model, control: control, label: title(for: control))
+                    case .select:
+                        ChoiceRow(model: model, control: control, label: title(for: control))
+                    default:
+                        BooleanRow(model: model, control: control, label: title(for: control))
+                    }
+                }
+            }
+            .padding(.top, 20)
+        } label: {
+            Text("More")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Palette.ink2)
+        }
+        .tint(Palette.ink2)
+    }
+
+    private func title(for control: Control) -> String {
+        let shared = controls.contains { $0.id != control.id && $0.label == control.label }
+        return shared ? "\(control.label), \(control.nodeTitle)" : control.label
+    }
+}
+
+// MARK: - Numeric rows (design spec 6.5)
+
+/// A numeric control as a slider, or as a type-to-enter field when it has no sane range.
+struct NumericControlRow: View {
+    @Bindable var model: StudioModel
+    let control: Control
+    var label: String? = nil
+
+    var body: some View {
+        if let config = ControlRange.slider(for: control) {
+            SliderRow(model: model, control: control, range: config.range, step: config.step, label: label)
+        } else {
+            NumberFieldRow(model: model, control: control, label: label)
+        }
+    }
+}
 
 struct SliderRow: View {
     @Bindable var model: StudioModel
     let control: Control
-    @State private var editing = false
-    @State private var draft = ""
+    let range: ClosedRange<Double>
+    let step: Double
+    var label: String? = nil
 
     var body: some View {
         VStack(spacing: 8) {
             HStack {
-                Text(control.label).font(.body).foregroundStyle(Palette.ink)
-                Spacer()
-                if editing {
-                    TextField("", text: $draft)
-                        .font(.numeric)
-                        .keyboardType(.decimalPad)
-                        .multilineTextAlignment(.trailing)
-                        .frame(width: 90)
-                        .onSubmit(commit)
-                        .submitLabel(.done)
-                } else {
-                    Text(format(value))
-                        .font(.numeric)
-                        .foregroundStyle(Palette.ink2)
-                        .onTapGesture {
-                            draft = format(value)
-                            editing = true
-                        }
+                Text(label ?? control.label).font(.body).foregroundStyle(Palette.ink)
+                Spacer(minLength: 8)
+                NumericValueEditor(text: ControlNumber.format(value, step: step)) { parsed in
+                    model.setValue(control: control, value: .number(ControlNumber.snap(parsed, to: range, step: step)))
                 }
             }
-            Slider(
-                value: Binding(
-                    get: { value },
-                    set: { model.setValue(control: control, value: .number($0)) }
-                ),
-                in: range,
-                step: control.step ?? 1
-            )
-            .tint(Palette.clayText)
+            Slider(value: binding, in: range, step: step)
+                .tint(Palette.clayText)
         }
         .frame(minHeight: 64)
     }
 
+    private var value: Double { control.value.numberValue ?? range.lowerBound }
+
+    private var binding: Binding<Double> {
+        Binding(
+            get: { Swift.min(Swift.max(value, range.lowerBound), range.upperBound) },
+            set: { model.setValue(control: control, value: .number($0)) }
+        )
+    }
+}
+
+struct NumberFieldRow: View {
+    @Bindable var model: StudioModel
+    let control: Control
+    var label: String? = nil
+
+    var body: some View {
+        HStack {
+            Text(label ?? control.label).font(.body).foregroundStyle(Palette.ink)
+            Spacer(minLength: 8)
+            NumericValueEditor(text: ControlNumber.format(value, step: control.step)) { parsed in
+                model.setValue(control: control, value: .number(clamped(parsed)))
+            }
+        }
+        .frame(minHeight: 44)
+    }
+
     private var value: Double { control.value.numberValue ?? 0 }
-    private var range: ClosedRange<Double> {
-        (control.min ?? 0)...(control.max ?? 100)
+
+    private func clamped(_ number: Double) -> Double {
+        guard let min = control.min, let max = control.max, max > min else { return number }
+        return Swift.min(Swift.max(number, min), max)
+    }
+}
+
+struct StepperRow: View {
+    @Bindable var model: StudioModel
+    let control: Control
+    let range: ClosedRange<Double>
+    let step: Double
+    var label: String? = nil
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(label ?? control.label).font(.body).foregroundStyle(Palette.ink)
+            Spacer(minLength: 8)
+            NumericValueEditor(
+                text: ControlNumber.format(value, step: step),
+                keyboard: .numberPad,
+                width: 90
+            ) { parsed in
+                model.setValue(control: control, value: .number(ControlNumber.snap(parsed, to: range, step: step)))
+            }
+            Stepper("", value: binding, in: range, step: step)
+                .labelsHidden()
+                .accessibilityLabel(label ?? control.label)
+        }
+        .frame(minHeight: 44)
     }
 
-    private func format(_ number: Double) -> String {
-        control.step.map { $0 < 1 } == true ? String(format: "%.2f", number) : String(Int(number))
+    private var value: Double {
+        Swift.min(Swift.max(control.value.numberValue ?? range.lowerBound, range.lowerBound), range.upperBound)
     }
 
-    private func commit() {
-        if let parsed = Double(draft) {
-            let clamped = min(max(parsed, range.lowerBound), range.upperBound)
-            model.setValue(control: control, value: .number(clamped))
+    private var binding: Binding<Double> {
+        Binding(
+            get: { value },
+            set: { model.setValue(control: control, value: .number($0)) }
+        )
+    }
+}
+
+struct BooleanRow: View {
+    @Bindable var model: StudioModel
+    let control: Control
+    var label: String? = nil
+
+    var body: some View {
+        Toggle(label ?? control.label, isOn: Binding(
+            get: { control.value.boolValue ?? false },
+            set: { model.setValue(control: control, value: .bool($0)) }
+        ))
+        .font(.body)
+        .foregroundStyle(Palette.ink)
+        .tint(Palette.clayText)
+        .frame(minHeight: 44)
+    }
+}
+
+/// A tap-to-type numeric value: shows the formatted number, becomes a field while editing.
+struct NumericValueEditor: View {
+    let text: String
+    var font: Font = .numeric
+    var color: Color = Palette.ink2
+    var keyboard: UIKeyboardType = .decimalPad
+    var width: CGFloat = 110
+    let commit: (Double) -> Void
+
+    @State private var editing = false
+    @State private var draft = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        if editing {
+            TextField("", text: $draft)
+                .font(font)
+                .foregroundStyle(Palette.ink)
+                .keyboardType(keyboard)
+                .multilineTextAlignment(.trailing)
+                .frame(width: width)
+                .focused($focused)
+                .task { focused = true }
+                .onSubmit { finish() }
+                .onChange(of: focused) { _, isFocused in
+                    if !isFocused && editing { finish() }
+                }
+                .toolbar {
+                    ToolbarItemGroup(placement: .keyboard) {
+                        Spacer()
+                        Button("Done") { finish() }
+                    }
+                }
+        } else {
+            Text(text)
+                .font(font)
+                .foregroundStyle(color)
+                .onTapGesture {
+                    draft = text
+                    editing = true
+                }
+        }
+    }
+
+    private func finish() {
+        if let parsed = Double(draft.trimmingCharacters(in: .whitespaces)) {
+            commit(parsed)
         }
         editing = false
     }
 }
 
-// MARK: - Choice row (design spec 6.5)
+// MARK: - Aspect ratio row (design spec 4.3.1)
 
-struct ChoiceRow: View {
+struct AspectRatioRow: View {
     @Bindable var model: StudioModel
-    let control: Control
+    let width: Control
+    let height: Control
+    @State private var applied = 0
+
+    private struct Ratio: Identifiable {
+        var name: String
+        var width: Double
+        var height: Double
+        var id: String { name }
+    }
+
+    private static let ratios: [Ratio] = [
+        Ratio(name: "1:1", width: 1, height: 1),
+        Ratio(name: "4:3", width: 4, height: 3),
+        Ratio(name: "3:4", width: 3, height: 4),
+        Ratio(name: "2:3", width: 2, height: 3),
+        Ratio(name: "3:2", width: 3, height: 2),
+        Ratio(name: "16:9", width: 16, height: 9),
+        Ratio(name: "9:16", width: 9, height: 16),
+    ]
 
     var body: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(control.label).font(.footnote).foregroundStyle(Palette.ink3)
-                Text(control.value.stringValue ?? "Not set")
-                    .font(.body)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-            Spacer()
-            Menu {
-                ForEach(choices, id: \.self) { choice in
-                    Button {
-                        model.setValue(control: control, value: .string(choice))
-                    } label: {
-                        if choice == control.value.stringValue ?? "" {
-                            Label(choice, systemImage: "checkmark")
-                        } else {
-                            Text(choice)
-                        }
+        Menu {
+            ForEach(Self.ratios) { ratio in
+                Button {
+                    apply(ratio)
+                } label: {
+                    if ratio.name == current {
+                        Label(ratio.name, systemImage: "checkmark")
+                    } else {
+                        Text(ratio.name)
                     }
                 }
-            } label: {
+            }
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Aspect ratio").font(.footnote).foregroundStyle(Palette.ink3)
+                    Text(current).font(.body).foregroundStyle(Palette.ink)
+                }
+                Spacer(minLength: 8)
                 Image(systemName: "chevron.up.chevron.down")
                     .font(.caption2)
                     .foregroundStyle(Palette.ink3)
-                    .frame(minWidth: 44, minHeight: 44)
             }
+            .frame(minHeight: 52)
+            .contentShape(.rect)
         }
-        .frame(minHeight: 52)
+        .sensoryFeedback(.selection, trigger: applied)
     }
 
-    private var choices: [String] {
-        (control.choices ?? []).compactMap(\.stringValue)
+    private var widthValue: Double { width.value.numberValue ?? 1024 }
+    private var heightValue: Double { height.value.numberValue ?? 1024 }
+
+    private var current: String {
+        guard widthValue > 0, heightValue > 0 else { return "Custom" }
+        let value = widthValue / heightValue
+        return Self.ratios.first { abs(value - $0.width / $0.height) < 0.01 }?.name ?? "Custom"
+    }
+
+    /// Keeps the current long edge, rounds both sides to multiples of 64 and stays in range.
+    private func apply(_ ratio: Ratio) {
+        let long = max(widthValue, heightValue)
+        var newWidth = long
+        var newHeight = long
+        if ratio.width >= ratio.height {
+            newHeight = long * ratio.height / ratio.width
+        } else {
+            newWidth = long * ratio.width / ratio.height
+        }
+        newWidth = clamp(roundedTo64(newWidth), to: ControlRange.size(width))
+        newHeight = clamp(roundedTo64(newHeight), to: ControlRange.size(height))
+        model.setValue(control: width, value: .number(newWidth))
+        model.setValue(control: height, value: .number(newHeight))
+        applied += 1
+    }
+
+    private func roundedTo64(_ value: Double) -> Double {
+        max(64, (value / 64).rounded() * 64)
+    }
+
+    private func clamp(_ value: Double, to range: ClosedRange<Double>) -> Double {
+        Swift.min(Swift.max(value, range.lowerBound), range.upperBound)
     }
 }
 
-// MARK: - LoRA card (design spec 6.2)
+// MARK: - Number formatting
 
-struct LoraCard: View {
-    @Bindable var model: StudioModel
-    let nameControl: Control
+enum ControlNumber {
+    static func format(_ number: Double, step: Double? = nil) -> String {
+        if let step, step > 0, step < 1 { return String(format: "%.2f", number) }
+        if step == nil, number != number.rounded() { return String(format: "%.2f", number) }
+        return String(format: "%.0f", number)
+    }
 
-    var body: some View {
-        Card {
-            HStack {
-                Text(nameControl.value.stringValue ?? "LoRA")
-                    .font(.headline)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Spacer()
-                Toggle("", isOn: Binding(
-                    get: { !(model.workflow?.bypassed.contains(nameControl.nodeId) ?? false) },
-                    set: { on in
-                        var bypassed = model.workflow?.bypassed ?? []
-                        if on { bypassed.removeAll { $0 == nameControl.nodeId } }
-                        else if !bypassed.contains(nameControl.nodeId) { bypassed.append(nameControl.nodeId) }
-                        model.workflow?.bypassed = bypassed
-                    }
-                ))
-                .labelsHidden()
-                .tint(Palette.clayText)
+    /// Clamps into the range and snaps to the step, the way a slider commit does.
+    static func snap(_ number: Double, to range: ClosedRange<Double>, step: Double) -> Double {
+        let clamped = Swift.min(Swift.max(number, range.lowerBound), range.upperBound)
+        guard step > 0 else { return clamped }
+        let snapped = (clamped / step).rounded() * step
+        return Swift.min(Swift.max(snapped, range.lowerBound), range.upperBound)
+    }
+}
+
+// MARK: - Grouping (design spec 4.3.1)
+
+enum ControlGrouping {
+    static let modelKeys: Set<String> = ["ckpt_name", "unet_name", "clip_name", "clip_name1", "clip_name2", "vae_name", "model_name"]
+    static let sizeKeys: Set<String> = ["width", "height", "batch_size"]
+    static let seedKeys: Set<String> = ["seed", "noise_seed"]
+
+    struct Lora: Identifiable {
+        var name: Control
+        var strengths: [Control]
+        var id: String { name.nodeId }
+    }
+
+    struct Size {
+        var width: Control
+        var height: Control
+        var batch: Control?
+    }
+
+    struct Sampling {
+        var size: Size?
+        var numbers: [Control] = []
+        var choices: [Control] = []
+        var seed: Control?
+        var booleans: [Control] = []
+        var more: [Control] = []
+    }
+
+    /// The Model card: checkpoint, UNet, text encoders and VAE, never a LoRA name.
+    static func modelControls(_ controls: [Control]) -> [Control] {
+        controls.filter { modelKeys.contains($0.key) }
+    }
+
+    /// One entry per node with a `lora_name` control. Its strength controls belong to this card.
+    static func loras(_ controls: [Control]) -> [Lora] {
+        controls.filter { $0.key == "lora_name" }
+            .map { name in
+                let strengths = controls.filter {
+                    $0.nodeId == name.nodeId && $0.kind == .number && $0.key.contains("strength")
+                }
+                .sorted { strengthRank($0.key) < strengthRank($1.key) }
+                return Lora(name: name, strengths: strengths)
             }
+            .sorted { $0.id < $1.id }
+    }
+
+    static func sampling(_ controls: [Control]) -> Sampling {
+        let loraNodes = Set(controls.filter { $0.key == "lora_name" }.map(\.nodeId))
+        func isLoraPart(_ control: Control) -> Bool {
+            guard loraNodes.contains(control.nodeId) else { return false }
+            return control.key == "lora_name" || (control.kind == .number && control.key.contains("strength"))
         }
+
+        var groups = Sampling()
+        let width = controls.first { $0.key == "width" && $0.kind == .number }
+        let height = controls.first { $0.key == "height" && $0.kind == .number }
+        if let width, let height {
+            groups.size = Size(width: width, height: height, batch: controls.first { $0.key == "batch_size" && $0.kind == .number })
+        }
+
+        groups.numbers = controls.filter {
+            $0.group == .sampling && $0.kind == .number
+                && !modelKeys.contains($0.key) && !isLoraPart($0)
+                && !sizeKeys.contains($0.key) && !seedKeys.contains($0.key)
+        }
+        .sorted { (numberRank($0.key), $0.label, $0.id) < (numberRank($1.key), $1.label, $1.id) }
+
+        groups.choices = controls.filter {
+            $0.group == .sampling && $0.kind == .select && !modelKeys.contains($0.key) && !isLoraPart($0)
+        }
+        .sorted { (choiceRank($0.key), $0.label, $0.id) < (choiceRank($1.key), $1.label, $1.id) }
+
+        groups.seed = controls.first { seedKeys.contains($0.key) && $0.kind == .number && !isLoraPart($0) }
+
+        groups.booleans = controls.filter {
+            $0.group == .sampling && $0.kind == .boolean && !isLoraPart($0)
+        }
+
+        var shown = Set<String>()
+        if let size = groups.size {
+            shown.insert(size.width.id)
+            shown.insert(size.height.id)
+            if let batch = size.batch { shown.insert(batch.id) }
+        }
+        shown.formUnion(groups.numbers.map(\.id))
+        shown.formUnion(groups.choices.map(\.id))
+        shown.formUnion(groups.booleans.map(\.id))
+        if let seed = groups.seed { shown.insert(seed.id) }
+
+        groups.more = controls.filter { control in
+            guard [.number, .select, .boolean].contains(control.kind) else { return false }
+            guard control.group != .prompt else { return false }
+            guard !modelKeys.contains(control.key), !isLoraPart(control) else { return false }
+            guard !sizeKeys.contains(control.key) else { return false }
+            return !shown.contains(control.id)
+        }
+        return groups
+    }
+
+    private static func strengthRank(_ key: String) -> Int {
+        if key.contains("model") { return 0 }
+        if key.contains("clip") { return 1 }
+        return 2
+    }
+
+    private static func numberRank(_ key: String) -> Int {
+        if key == "steps" { return 0 }
+        if key == "cfg" { return 1 }
+        return 2
+    }
+
+    private static func choiceRank(_ key: String) -> Int {
+        if key.hasPrefix("sampler") { return 0 }
+        if key.hasPrefix("scheduler") { return 1 }
+        return 2
+    }
+}
+
+// MARK: - Ranges (design spec 6.5)
+
+enum ControlRange {
+    /// Slider range and step, or nil when the control should be typed instead.
+    /// Known sampling keys use the spec's range, clamped to what the workflow declares.
+    static func slider(for control: Control) -> (range: ClosedRange<Double>, step: Double)? {
+        if let preferred = preferred[control.key] {
+            return (clamped(preferred.range, to: control), preferred.step)
+        }
+        guard let min = control.min, let max = control.max, max > min, max - min <= 10_000 else { return nil }
+        let declared = control.step ?? 1
+        return (min...max, declared > 0 ? declared : 1)
+    }
+
+    static func size(_ control: Control) -> ClosedRange<Double> {
+        let lower = max(8, control.min ?? 64)
+        let upper = control.max ?? 8192
+        return lower < upper ? lower...upper : lower...(lower + 64)
+    }
+
+    static func batch(_ control: Control) -> ClosedRange<Double> {
+        1...min(max(1, control.max ?? 16), 16)
+    }
+
+    /// -2 to 2, or the workflow's declared range when it is tighter.
+    static func loraStrength(_ control: Control) -> ClosedRange<Double> {
+        let lower = max(-2, control.min ?? -2)
+        let upper = min(2, control.max ?? 2)
+        return lower < upper ? lower...upper : -2...2
+    }
+
+    private static let preferred: [String: (range: ClosedRange<Double>, step: Double)] = [
+        "steps": (1...150, 1),
+        "cfg": (1...30, 0.5),
+        "denoise": (0...1, 0.01),
+        "guidance": (0...30, 0.5),
+    ]
+
+    private static func clamped(_ range: ClosedRange<Double>, to control: Control) -> ClosedRange<Double> {
+        let lower = max(range.lowerBound, control.min ?? range.lowerBound)
+        let upper = min(range.upperBound, control.max ?? range.upperBound)
+        return lower < upper ? lower...upper : range
     }
 }

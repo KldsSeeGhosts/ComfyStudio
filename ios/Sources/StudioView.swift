@@ -5,13 +5,14 @@ import SwiftUI
 struct StudioView: View {
     @Bindable var model: StudioModel
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Namespace private var zoom
     @State private var tab = 0
-    @State private var viewerActive = false
+    @State private var viewerResultId: String?
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                Well(model: model)
+                Well(model: model, zoom: zoom, onOpen: openViewer)
                     .frame(height: wellHeight)
                     .padding(.horizontal, 16)
                 StatusLine(model: model)
@@ -41,10 +42,16 @@ struct StudioView: View {
                     ConnectionButton(model: model)
                 }
             }
-            .navigationDestination(isPresented: $viewerActive) {
-                ViewerView(model: model)
+            .navigationDestination(item: $viewerResultId) { id in
+                ViewerView(model: model, resultId: id, zoom: zoom)
             }
         }
+    }
+
+    /// The newest finished image, which is the one the well is showing.
+    private func openViewer() {
+        guard let id = model.results.first(where: { $0.media == "image" })?.id else { return }
+        viewerResultId = id
     }
 
     private var wellHeight: CGFloat {
@@ -82,18 +89,19 @@ struct StudioView: View {
 
 struct Well: View {
     @Bindable var model: StudioModel
+    var zoom: Namespace.ID
+    var onOpen: () -> Void
 
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 28, style: .continuous)
                 .fill(Palette.well)
             if let image = model.latestImage {
-                Image(uiImage: image)
-                    .resizable()
-                    .aspectRatio(contentMode: .fit)
-                    .clipShape(.rect(cornerRadius: 10, style: .continuous))
-                    .padding(16)
-                    .animation(Motion.easeOut, value: image)
+                if let id = newestImageId {
+                    wellImage(image).matchedTransitionSource(id: id, in: zoom)
+                } else {
+                    wellImage(image)
+                }
             } else if model.runState == .running {
                 VStack(spacing: 8) {
                     Image(systemName: "sparkle")
@@ -105,21 +113,7 @@ struct Well: View {
                         .foregroundStyle(Palette.onWellDim)
                 }
             } else {
-                VStack(spacing: 6) {
-                    Text("Your next image appears here")
-                        .font(.displayM)
-                        .foregroundStyle(Palette.onWell)
-                    Text("832 × 1216")
-                        .font(.footnote.monospacedDigit())
-                        .foregroundStyle(Palette.onWellDim)
-                }
-                .padding(10)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
-                        .foregroundStyle(.white.opacity(0.18))
-                        .padding(16)
-                )
+                placeholder
             }
             if model.isRunning {
                 VStack {
@@ -134,7 +128,51 @@ struct Well: View {
         }
         .frame(maxHeight: .infinity)
         .contentShape(.rect)
-        .onTapGesture {}
+        .onTapGesture { onOpen() }
+    }
+
+    private func wellImage(_ image: UIImage) -> some View {
+        Image(uiImage: image)
+            .resizable()
+            .aspectRatio(contentMode: .fit)
+            .clipShape(.rect(cornerRadius: 10, style: .continuous))
+            .padding(16)
+            .animation(Motion.easeOut, value: image)
+    }
+
+    /// The dashed frame waiting for the first image, at the size the workflow will produce.
+    private var placeholder: some View {
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .strokeBorder(style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
+            .foregroundStyle(.white.opacity(0.18))
+            .aspectRatio(targetSize.map { $0.width / $0.height }, contentMode: .fit)
+            .overlay {
+                VStack(spacing: 6) {
+                    Text("Your next image appears here")
+                        .font(.displayM)
+                        .foregroundStyle(Palette.onWell)
+                    if let targetSize {
+                        Text(verbatim: "\(Int(targetSize.width)) × \(Int(targetSize.height))")
+                            .font(.footnote.monospacedDigit())
+                            .foregroundStyle(Palette.onWellDim)
+                    }
+                }
+                .padding(10)
+            }
+            .padding(16)
+    }
+
+    /// The newest finished image, which is the one the viewer opens on.
+    private var newestImageId: String? {
+        model.results.first { $0.media == "image" }?.id
+    }
+
+    /// The workflow's own width and height inputs, so the frame matches the image to come.
+    private var targetSize: (width: Double, height: Double)? {
+        guard let width = model.controls.first(where: { $0.key == "width" })?.value.numberValue,
+              let height = model.controls.first(where: { $0.key == "height" })?.value.numberValue,
+              width > 0, height > 0 else { return nil }
+        return (width, height)
     }
 }
 

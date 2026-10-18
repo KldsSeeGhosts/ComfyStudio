@@ -76,7 +76,10 @@ struct SettingsView: View {
                 Section("Prompt") {
                     Toggle("Tag suggestions", isOn: Binding(
                         get: { model.settings.tagSuggestions },
-                        set: { model.settings.tagSuggestions = $0 }
+                        set: {
+                            model.settings.tagSuggestions = $0
+                            if $0 { Task { await model.loadTags() } }
+                        }
                     ))
                     Picker("Insert tags with", selection: Binding(
                         get: { model.settings.tagStyle },

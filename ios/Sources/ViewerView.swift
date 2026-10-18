@@ -6,25 +6,231 @@ import UIKit
 struct ViewerView: View {
     @Bindable var model: StudioModel
     var resultId: String?
+    var zoom: Namespace.ID
+
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var currentId: String?
+    @State private var zoomed = false
+    @State private var chrome = true
+    @State private var confirmingDelete = false
+    @State private var photoSave = PhotoSave()
+    @State private var preview: UIImage?
+    @State private var banner: String?
+    @State private var deletions = 0
+
+    init(model: StudioModel, resultId: String? = nil, zoom: Namespace.ID) {
+        self.model = model
+        self.resultId = resultId
+        self.zoom = zoom
+        let images = model.results.filter { $0.media == "image" }
+        _currentId = State(initialValue: images.contains { $0.id == resultId } ? resultId : images.first?.id)
+    }
+
+    private var pages: [ResultItem] { model.results.filter { $0.media == "image" } }
+    private var current: ResultItem? { pages.first { $0.id == currentId } ?? pages.first }
 
     var body: some View {
-        Group {
-            if let image = model.latestImage {
-                ScrollView([.horizontal, .vertical]) {
-                    Image(uiImage: image)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        ZStack {
+            Color.black.ignoresSafeArea()
+            pager
+        }
+        .overlay(alignment: .top) { bannerView }
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarVisibility(chrome ? .visible : .hidden, for: .navigationBar, .bottomBar)
+        .toolbarVisibility(.hidden, for: .tabBar)
+        .toolbarColorScheme(.dark, for: .navigationBar, .bottomBar)
+        .toolbar { toolbarContent }
+        .navigationTransition(.zoom(sourceID: current?.id ?? "", in: zoom))
+        .confirmDelete(isPresented: $confirmingDelete) { await deleteCurrent() }
+        .photoSave(photoSave)
+        .sensoryFeedback(.warning, trigger: deletions)
+        .onChange(of: currentId) {
+            zoomed = false
+            preview = nil
+            banner = nil
+        }
+    }
+
+    // MARK: Pager
+
+    private var pager: some View {
+        ScrollView(.horizontal) {
+            LazyHStack(spacing: 0) {
+                ForEach(pages) { result in
+                    ViewerPage(
+                        model: model,
+                        result: result,
+                        isCurrent: result.id == current?.id,
+                        zoomed: $zoomed,
+                        onToggleChrome: toggleChrome,
+                        onImage: { preview = $0 }
+                    )
+                    .containerRelativeFrame([.horizontal, .vertical])
                 }
-                .background(.black)
-            } else {
-                ContentUnavailableView("No image yet", systemImage: "photo")
-                    .background(.black)
+            }
+            .scrollTargetLayout()
+        }
+        .scrollTargetBehavior(.paging)
+        .scrollPosition(id: $currentId)
+        .scrollDisabled(zoomed)
+        .scrollIndicators(.hidden)
+        .background(.black)
+    }
+
+    // MARK: Chrome
+
+    @ToolbarContentBuilder
+    private var toolbarContent: some ToolbarContent {
+        ToolbarItem(placement: .principal) {
+            Text(title).font(.footnote)
+        }
+        ToolbarItemGroup(placement: .bottomBar) {
+            if let current {
+                Button {
+                    Task { await saveToPhotos(current) }
+                } label: {
+                    Image(systemName: photoSave.symbol)
+                        .contentTransition(.symbolEffect(.replace))
+                }
+                .disabled(photoSave.state == .saving)
+                .accessibilityLabel("Save to Photos")
+
+                ShareLink(
+                    item: SharedResultImage(server: model.serverURL, asset: current.asset),
+                    preview: SharePreview(current.asset.filename, image: Image(uiImage: preview ?? sharePlaceholderImage))
+                ) {
+                    Image(systemName: "square.and.arrow.up")
+                }
+                .accessibilityLabel("Share")
+
+                if model.canDelete(current) {
+                    Button {
+                        confirmingDelete = true
+                    } label: {
+                        Image(systemName: "trash")
+                    }
+                    .accessibilityLabel("Delete image")
+                }
             }
         }
-        .toolbarBackground(.hidden, for: .navigationBar)
-        .toolbarColorScheme(.dark, for: .navigationBar)
-        .navigationTitle("Preview")
-        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    @ViewBuilder
+    private var bannerView: some View {
+        if let text = banner {
+            Text(text)
+                .font(.footnote)
+                .foregroundStyle(Palette.fault)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Palette.vellum, in: .capsule)
+                .padding(.top, 8)
+        }
+    }
+
+    private var title: String {
+        guard let created = current?.created else { return "Image" }
+        if Calendar.current.isDateInToday(created) {
+            return "Today \(created.formatted(date: .omitted, time: .shortened))"
+        }
+        if Calendar.current.isDateInYesterday(created) {
+            return "Yesterday \(created.formatted(date: .omitted, time: .shortened))"
+        }
+        return created.formatted(date: .abbreviated, time: .shortened)
+    }
+
+    private func toggleChrome() {
+        withAnimation(Motion.linear) { chrome.toggle() }
+    }
+
+    // MARK: Actions
+
+    private func saveToPhotos(_ result: ResultItem) async {
+        guard let data = await model.originalData(for: result) else {
+            banner = "Couldn't load this image."
+            return
+        }
+        await photoSave.save(data)
+        if photoSave.state == .failed { banner = "Couldn't save the image." }
+    }
+
+    /// Deletes the current page and moves to the next one, or leaves when it was the last.
+    private func deleteCurrent() async {
+        guard let result = current, let index = pages.firstIndex(where: { $0.id == result.id }) else { return }
+        do {
+            try await model.delete(result)
+        } catch {
+            banner = (error as? ComfyError)?.errorDescription ?? error.localizedDescription
+            return
+        }
+        deletions += 1
+        let remaining = pages
+        guard !remaining.isEmpty else {
+            dismiss()
+            return
+        }
+        withAnimation(Motion.snappy) {
+            currentId = remaining[min(index, remaining.count - 1)].id
+        }
+    }
+}
+
+// MARK: - One page
+
+/// The cached thumbnail paints at once, then the full image crossfades in over 200ms.
+private struct ViewerPage: View {
+    @Bindable var model: StudioModel
+    let result: ResultItem
+    let isCurrent: Bool
+    @Binding var zoomed: Bool
+    var onToggleChrome: () -> Void
+    var onImage: (UIImage) -> Void
+
+    @State private var thumbnail: UIImage?
+    @State private var full: UIImage?
+    @State private var failed = false
+
+    var body: some View {
+        ZStack {
+            Color.black
+            if let image = full ?? thumbnail {
+                ViewerZoomableImage(id: result.id, image: image, zoomed: $zoomed, onToggleChrome: onToggleChrome)
+            } else if failed {
+                VStack(spacing: 8) {
+                    Image(systemName: "photo").font(.title).foregroundStyle(Palette.onWellDim)
+                    Text("Couldn't load this image").font(.footnote).foregroundStyle(Palette.onWellDim)
+                }
+            } else {
+                ProgressView().tint(Palette.onWellDim)
+            }
+        }
+        .task(id: result.id) { await loadThumbnail() }
+        .task(id: isCurrent) { await loadFull() }
+    }
+
+    private func loadThumbnail() async {
+        guard thumbnail == nil else { return }
+        if let image = await model.thumbnail(for: result, maxPixel: 480) {
+            thumbnail = image
+            onImage(image)
+        } else if full == nil {
+            failed = true
+        }
+    }
+
+    /// Only the page on screen pays for the full-size decode; leaving drops it again.
+    private func loadFull() async {
+        guard isCurrent else {
+            full = nil
+            return
+        }
+        guard full == nil, let data = await model.originalData(for: result) else { return }
+        let image = await Task.detached(priority: .userInitiated) {
+            ImageDecoding.downsample(data, maxPixel: 4096)
+        }.value
+        guard let image, isCurrent else { return }
+        full = image
+        onImage(image)
     }
 }

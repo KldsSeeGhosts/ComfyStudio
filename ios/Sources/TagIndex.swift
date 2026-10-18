@@ -113,39 +113,25 @@ enum TagIndex {
         var query: String
     }
 
-    /// The comma-separated tag being typed at `caret`. Parentheses and `|` end a tag so weighted
-    /// groups work; escaped parens stay; `<lora:...>` is left alone.
+    /// The comma-separated tag being typed at `caret` (a Character offset). Mirrors `tokenAt` in
+    /// src/tags.ts: commas, newlines, `|` and unescaped parentheses end a tag, `:` ends it after the
+    /// caret so weights survive, and `<lora:...>` syntax is left alone.
     static func tokenAt(_ text: String, caret: Int) -> TagToken? {
         let characters = Array(text)
-        guard caret <= characters.count else { return nil }
-        var start = 0
-        var index = 0
-        var escaped = false
-        while index < caret {
+        guard caret >= 0, caret <= characters.count else { return nil }
+        func isSeparator(_ index: Int) -> Bool {
             let character = characters[index]
-            if escaped { escaped = false }
-            else if character == "\\" { escaped = true }
-            else if character == "," || character == "|" { start = index + 1 }
-            index += 1
+            if character == "," || character == "\n" || character == "|" { return true }
+            return (character == "(" || character == ")") && (index == 0 || characters[index - 1] != "\\")
         }
-        // Find the end: the next unescaped separator after the caret region.
-        var end = characters.count
-        index = caret
-        escaped = false
-        while index < characters.count {
-            let character = characters[index]
-            if escaped { escaped = false }
-            else if character == "\\" { escaped = true }
-            else if character == "," || character == "|" {
-                end = index
-                break
-            }
-            index += 1
-        }
-        let raw = String(characters[start..<end])
-        guard !raw.contains("<") else { return nil }
-        let query = raw.trimmingCharacters(in: .whitespaces)
-        guard !query.isEmpty, query.count >= 2 else { return nil }
+        var start = caret
+        while start > 0 && !isSeparator(start - 1) { start -= 1 }
+        while start < caret && characters[start].isWhitespace { start += 1 }
+        var end = caret
+        while end < characters.count && !isSeparator(end) && characters[end] != ":" { end += 1 }
+        let query = String(characters[start..<caret])
+        let trimmed = query.trimmingCharacters(in: .whitespaces)
+        if trimmed.hasPrefix("<") || trimmed.isEmpty { return nil }
         return TagToken(start: start, end: end, query: query)
     }
 
@@ -187,27 +173,26 @@ enum TagIndex {
         return name
     }
 
-    /// Replaces the token with the chosen tag, returning new text and caret after the tag's comma.
+    /// Replaces the token with the chosen tag, returning new text and the caret after the tag and
+    /// its comma. Mirrors `insertTag` in src/tags.ts.
     static func insert(_ text: String, token: TagToken, name: String, style: TagStyle) -> (text: String, caret: Int) {
         let characters = Array(text)
-        let prefix = String(characters[0..<token.start])
-        let suffix = String(characters[min(token.end, characters.count)...])
-        let label = Self.label(name, style: style)
-        var inserted = prefix + label
-        let caret: Int
-        let trimmedSuffix = suffix.drop { $0 == " " }
-        if trimmedSuffix.hasPrefix(",") {
-            inserted += " "
-            caret = inserted.count
-            inserted += String(trimmedSuffix)
-        } else {
-            inserted += ","
-            caret = inserted.count
-            if !trimmedSuffix.isEmpty {
-                inserted += " " + String(trimmedSuffix)
-            }
+        // Parentheses mean weights in a prompt, so a tag like `miku_(vocaloid)` is written with escapes.
+        var label = ""
+        for character in Self.label(name, style: style) {
+            if character == "(" || character == ")" { label.append("\\") }
+            label.append(character)
         }
-        return (inserted, caret)
+        let after = String(characters[min(token.end, characters.count)...])
+        // Inside a weighted group or before an existing comma there is nothing to add.
+        let separator = after.isEmpty ? ", " : after.hasPrefix("\n") ? "," : ""
+        var existing = 0
+        if after.hasPrefix(",") {
+            existing = 1
+            if let next = after.dropFirst().first, next == " " || next == "\t" { existing = 2 }
+        }
+        let prefix = String(characters[0..<token.start])
+        return (prefix + label + separator + after, token.start + label.count + separator.count + existing)
     }
 
     /// 4974288 becomes 5.0M, 651387 becomes 651k.
