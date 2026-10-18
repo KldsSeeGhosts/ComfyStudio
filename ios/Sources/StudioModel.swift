@@ -38,6 +38,12 @@ final class StudioModel {
     var runCount = 1
     var seedMode: PromptTransform.SeedMode = .random
 
+    // Tags
+    var tags: [DanbooruTag] = []
+
+    // Navigation
+    var selectedTab = 0
+
     enum RunState: Equatable, Sendable {
         case idle, queued, running, done, failed, stopped
     }
@@ -82,6 +88,7 @@ final class StudioModel {
             self.stats = stats
             self.definitions = (try? await client.objectInfo()) ?? [:]
             helperInstalled = (try? await client.helperInstalled()) ?? false
+            Task { await loadTags() }
             await loadWorkflows(client: client)
             let clientId = UUID().uuidString.lowercased()
             let socket = ComfySocket(server: client.server, clientId: clientId)
@@ -255,27 +262,36 @@ final class StudioModel {
 
     func generate() async {
         guard let client, let workflow, connection == .connected else { return }
-        var prompt = workflow.prompt
-        prompt = PromptTransform.runPrompt(prompt, seedMode: seedMode, iteration: 0)
-        prompt = (try? PromptTransform.bypassNodes(prompt, ids: workflow.bypassed, definitions: definitions)) ?? prompt
-        prompt = PromptTransform.applyOutputMode(prompt, mode: settings.outputMode, workflowName: workflow.name)
-        // ComfyUI only accepts canonical lowercase UUIDs; Swift's uuidString is uppercase.
-        let promptId = UUID().uuidString.lowercased()
-        let extra: [String: JSONValue] = [
-            "studio_workflow": .string(workflow.name),
-            "create_time": .number(Date().timeIntervalSince1970 * 1000),
-            "preview_method": .string(settings.livePreview ? settings.previewMethod.rawValue : PreviewMethod.none.rawValue),
-        ]
-        do {
-            runState = .queued
-            _ = try await client.submit(SubmittedPrompt(
-                prompt: prompt, clientId: socket?.clientId ?? UUID().uuidString.lowercased(),
-                promptId: promptId, extraData: extra
-            ))
-        } catch {
-            runState = .failed
-            errorText = (error as? ComfyError)?.errorDescription ?? error.localizedDescription
-            NSLog("ComfySocket: submit failed: %@", errorText ?? "")
+        let count = max(1, runCount)
+        runState = .queued
+        for iteration in 0..<count {
+            var prompt = workflow.prompt
+            prompt = PromptTransform.runPrompt(prompt, seedMode: seedMode, iteration: iteration)
+            prompt = (try? PromptTransform.bypassNodes(prompt, ids: workflow.bypassed, definitions: definitions)) ?? prompt
+            prompt = PromptTransform.applyOutputMode(prompt, mode: settings.outputMode, workflowName: workflow.name)
+            // ComfyUI only accepts canonical lowercase UUIDs; Swift's uuidString is uppercase.
+            let promptId = UUID().uuidString.lowercased()
+            let extra: [String: JSONValue] = [
+                "studio_workflow": .string(workflow.name),
+                "create_time": .number(Date().timeIntervalSince1970 * 1000),
+                "preview_method": .string(settings.livePreview ? settings.previewMethod.rawValue : PreviewMethod.none.rawValue),
+            ]
+            do {
+                _ = try await client.submit(SubmittedPrompt(
+                    prompt: prompt, clientId: socket?.clientId ?? UUID().uuidString.lowercased(),
+                    promptId: promptId, extraData: extra
+                ))
+            } catch {
+                runState = .failed
+                errorText = (error as? ComfyError)?.errorDescription ?? error.localizedDescription
+                NSLog("ComfySocket: submit failed: %@", errorText ?? "")
+                return
+            }
+        }
+        // +1 each run: the next batch continues after the last seed used.
+        if seedMode == .increment, let prompt = self.workflow?.prompt {
+            self.workflow?.prompt = PromptTransform.runPrompt(prompt, seedMode: .increment, iteration: count)
+            controls = PromptTransform.controlsFor(self.workflow?.prompt ?? prompt, definitions: definitions)
         }
     }
 
@@ -286,6 +302,76 @@ final class StudioModel {
         } else if let id = queue.queuePending.first?.promptId {
             try? await client.deleteQueued(promptId: id)
         }
+    }
+
+    /// Cancels one queue entry: interrupts it when running, removes it when waiting.
+    func cancel(promptId: String) async {
+        guard let client else { return }
+        if queue.queueRunning.contains(where: { $0.promptId == promptId }) {
+            try? await client.interrupt(promptId: promptId)
+        } else {
+            try? await client.deleteQueued(promptId: promptId)
+        }
+        refreshClock = .distantPast
+        await refresh()
+    }
+
+    /// Stops the running run and removes everything waiting.
+    func stopAll() async {
+        guard let client else { return }
+        for run in queue.queuePending {
+            try? await client.deleteQueued(promptId: run.promptId)
+        }
+        if let id = queue.queueRunning.first?.promptId ?? progressPromptId {
+            try? await client.interrupt(promptId: id)
+        }
+        refreshClock = .distantPast
+        await refresh()
+    }
+
+    // MARK: Result media
+
+    /// Downscaled image for lists and the viewer's first paint, cached in memory.
+    func thumbnail(for result: ResultItem, maxPixel: CGFloat = 240) async -> UIImage? {
+        let key = "\(result.id)@\(Int(maxPixel))"
+        if let cached = ResultImageCache.shared.image(for: key) { return cached }
+        guard let data = await originalData(for: result),
+              let image = ImageDecoding.downsample(data, maxPixel: maxPixel) else { return nil }
+        ResultImageCache.shared.store(image, for: key)
+        return image
+    }
+
+    /// The original file bytes, used for full-size viewing, Save to Photos and Share.
+    func originalData(for result: ResultItem) async -> Data? {
+        if let cached = ResultImageCache.shared.data(for: result.id) { return cached }
+        guard let client, let data = try? await client.fetchAsset(result.asset) else { return nil }
+        ResultImageCache.shared.store(data, for: result.id)
+        return data
+    }
+
+    /// True when this result may be deleted through the server helper.
+    func canDelete(_ result: ResultItem) -> Bool {
+        helperInstalled && result.byStudio && ["output", "temp"].contains(result.asset.type)
+    }
+
+    func delete(_ result: ResultItem) async throws {
+        guard let client, canDelete(result) else { return }
+        try await client.deleteGeneratedFile(result.asset, promptId: result.promptId)
+        ResultImageCache.shared.remove(prefix: result.id)
+        withAnimation(Motion.snappy) {
+            results.removeAll { $0.id == result.id }
+        }
+        refreshClock = .distantPast
+        await refresh()
+    }
+
+    // MARK: Tags
+
+    func loadTags() async {
+        guard settings.tagSuggestions, tags.isEmpty, let client else { return }
+        guard let csv = try? await client.tagCsv() else { return }
+        let parsed = await Task.detached { TagIndex.parse(csv: csv) }.value
+        tags = parsed
     }
 
     // MARK: Control editing

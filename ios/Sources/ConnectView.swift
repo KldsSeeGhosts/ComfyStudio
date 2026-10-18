@@ -22,10 +22,9 @@ struct ComfyStudioApp: App {
 
 struct MainTabs: View {
     @State var model: StudioModel
-    @SceneStorage("selectedTab") private var selection = 0
 
     var body: some View {
-        TabView(selection: $selection) {
+        TabView(selection: $model.selectedTab) {
             Tab("Studio", systemImage: "camera.filters", value: 0) {
                 StudioView(model: model)
             }
