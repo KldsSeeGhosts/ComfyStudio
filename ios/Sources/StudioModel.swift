@@ -36,6 +36,8 @@ final class StudioModel {
     var errorText: String?
     var auto = false
     var runCount = 1
+    /// Set by Stop and clear queue so a batch still being submitted stops submitting.
+    private var batchCancelled = false
     var seedMode: PromptTransform.SeedMode = .random
 
     // Tags
@@ -270,7 +272,9 @@ final class StudioModel {
         guard let client, let workflow, connection == .connected else { return }
         let count = max(1, runCount)
         runState = .queued
+        batchCancelled = false
         for iteration in 0..<count {
+            if batchCancelled { break }
             var prompt = workflow.prompt
             prompt = PromptTransform.runPrompt(prompt, seedMode: seedMode, iteration: iteration)
             prompt = (try? PromptTransform.bypassNodes(prompt, ids: workflow.bypassed, definitions: definitions)) ?? prompt
@@ -287,6 +291,8 @@ final class StudioModel {
                     prompt: prompt, clientId: socket?.clientId ?? UUID().uuidString.lowercased(),
                     promptId: promptId, extraData: extra
                 ))
+                // Stop and clear queue arrived while this submit was in flight.
+                if batchCancelled { try? await client.deleteQueued(promptId: promptId) }
             } catch {
                 runState = .failed
                 errorText = (error as? ComfyError)?.errorDescription ?? error.localizedDescription
@@ -325,6 +331,8 @@ final class StudioModel {
     /// Stops the running run and removes everything waiting.
     func stopAll() async {
         guard let client else { return }
+        batchCancelled = true
+        auto = false
         for run in queue.queuePending {
             try? await client.deleteQueued(promptId: run.promptId)
         }
@@ -342,7 +350,9 @@ final class StudioModel {
         let key = "\(result.id)@\(Int(maxPixel))"
         if let cached = ResultImageCache.shared.image(for: key) { return cached }
         guard let data = await originalData(for: result),
-              let image = ImageDecoding.downsample(data, maxPixel: maxPixel) else { return nil }
+              let image = await Task.detached(priority: .userInitiated, operation: {
+                  ImageDecoding.downsample(data, maxPixel: maxPixel)
+              }).value else { return nil }
         ResultImageCache.shared.store(image, for: key)
         return image
     }

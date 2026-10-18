@@ -50,21 +50,26 @@ final class PhotoSave {
 
     var symbol: String { state == .saved ? "checkmark" : "square.and.arrow.down" }
 
-    func save(_ data: Data) async {
-        guard state != .saving else { return }
+    /// Returns false when the write failed, so the caller can report it.
+    @discardableResult
+    func save(_ data: Data) async -> Bool {
+        guard state != .saving else { return true }
         state = .saving
         switch await PhotoLibrarySave.write(data) {
         case .saved:
             state = .saved
-            try? await Task.sleep(for: .seconds(1.6))
-            if state == .saved { state = .idle }
+            Task {
+                try? await Task.sleep(for: .seconds(1.6))
+                if state == .saved { state = .idle }
+            }
+            return true
         case .denied:
             state = .idle
             showsDenied = true
+            return true
         case .failed:
-            state = .failed
-            try? await Task.sleep(for: .seconds(1.6))
-            if state == .failed { state = .idle }
+            state = .idle
+            return false
         }
     }
 }

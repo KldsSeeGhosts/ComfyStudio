@@ -60,9 +60,10 @@ struct StudioView: View {
         }
     }
 
-    /// The newest finished image, which is the one the well is showing.
+    /// The newest finished image, which is the one the well is showing. During a run the well
+    /// shows a live preview that is not a result yet, so there is nothing to open.
     private func openViewer() {
-        guard let id = model.results.first(where: { $0.media == "image" })?.id else { return }
+        guard model.runState != .running, let id = model.results.first(where: { $0.media == "image" })?.id else { return }
         viewerResultId = id
     }
 

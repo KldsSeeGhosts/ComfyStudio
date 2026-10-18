@@ -66,6 +66,7 @@ private struct PromptTextView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: UITextView, context: Context) {
+        context.coordinator.text = $text
         context.coordinator.update(uiView, text: text, model: model, typeSize: typeSize)
     }
 
@@ -94,7 +95,8 @@ private struct PromptTextView: UIViewRepresentable {
 
 @MainActor
 final class PromptEditorCoordinator: NSObject, UITextViewDelegate {
-    private let text: Binding<String>
+    /// Refreshed on every update: a stale binding's getter reads an old control value.
+    var text: Binding<String>
     private let negative: Bool
     private let suggestions: PromptSuggestionState
     private let haptics = UISelectionFeedbackGenerator()
@@ -197,7 +199,7 @@ final class PromptEditorCoordinator: NSObject, UITextViewDelegate {
             textView.typingAttributes = attributes
         }
         let value = textView.text ?? ""
-        if text.wrappedValue != value { text.wrappedValue = value }
+        text.wrappedValue = value
         scheduleSearch()
     }
 
@@ -265,7 +267,7 @@ final class PromptEditorCoordinator: NSObject, UITextViewDelegate {
         }
         view.typingAttributes = attributes
         view.scrollRangeToVisible(view.selectedRange)
-        if text.wrappedValue != result.text { text.wrappedValue = result.text }
+        text.wrappedValue = result.text
         suggestions.suggestions = []
         suggestions.token = nil
         haptics.selectionChanged()

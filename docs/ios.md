@@ -5,9 +5,10 @@ A native SwiftUI client for the same remote ComfyUI server as the Mac app. It sh
 ## What it does
 
 - Connect to a server, then pick a workflow from `workflows/` on the server.
-- Edit the prompt, model and sampling controls, and LoRA cards. Generate, stop, or let Auto requeue when the queue empties.
-- Live preview frames while a run is going, replaced by the finished image when it completes.
-- History and queue, a full-size viewer, and Settings (live preview method, image output mode, tag suggestions).
+- Edit the prompt with Danbooru tag suggestions above the keyboard. The Model tab has searchable model and LoRA lists and a card per LoRA with an on/off switch and strength sliders. The Sampling tab has size with aspect ratio presets, steps, CFG, sampler, scheduler, a seed with Random, Fixed and +1 each run, and anything else under More.
+- Generate 1 to 16 runs at once, stop the current run or clear the queue, or let Auto requeue when the queue empties.
+- Live preview frames while a run is going, replaced by the finished image when it completes. Outside Studio the run shows in the tab bar accessory (iOS 26.1 and later).
+- History with thumbnails and a queue where each run can be cancelled. The viewer pages through results with pinch and double-tap zoom, Save to Photos and Share.
 - Delete generated files through the server helper node, only when `GET /comfy-studio/status` says it is installed.
 
 Not on iOS: starting, stopping or restarting ComfyUI over SSH (the phone has no `ssh`), saving workflows or recipes back to the server, and the graph view.

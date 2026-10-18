@@ -151,8 +151,7 @@ struct ViewerView: View {
             banner = "Couldn't load this image."
             return
         }
-        await photoSave.save(data)
-        if photoSave.state == .failed { banner = "Couldn't save the image." }
+        if await !photoSave.save(data) { banner = "Couldn't save the image." }
     }
 
     /// Deletes the current page and moves to the next one, or leaves when it was the last.
