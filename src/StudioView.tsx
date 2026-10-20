@@ -321,8 +321,7 @@ export function StudioView({ studio, onDetail, onDelete, recipeOpen, shelfOpen, 
     && (Boolean(studio.service.busy) || ['inactive', 'failed', 'unknown'].includes(studio.service.state));
   const recorded = studio.selected ? controlsFor(studio.selected.prompt) : [];
   const metadata = [
-    recorded.some(control => control.key === 'width') && recorded.some(control => control.key === 'height')
-      ? `${recorded.find(control => control.key === 'width')?.value} × ${recorded.find(control => control.key === 'height')?.value}` : '',
+    studio.selected?.dimensions ? `${studio.selected.dimensions.width} × ${studio.selected.dimensions.height}` : '',
     recorded.some(control => /^(seed|noise_seed)$/.test(control.key))
       ? `seed ${recorded.find(control => /^(seed|noise_seed)$/.test(control.key))?.value}` : '',
     studio.selected?.duration != null ? `${studio.selected.duration.toFixed(1)}s ${studio.settings.demo ? 'simulated' : 'on the server'}` : '',

@@ -169,6 +169,27 @@ describe('asset transfers', () => {
     expect(mocks.cacheAsset).toHaveBeenCalledOnce();
   });
 
+  it('does not reuse originals or thumbnails from another run with the same output filename', async () => {
+    const { assetKey, getAsset, getThumbnail } = await import('./client');
+    const { thumbnailKey } = await import('./thumbnails');
+    const old = { ...asset, revision: 'old-run' };
+    const current = { ...asset, revision: 'current-run' };
+    const cached = new Map([
+      [assetKey(server, old), new Blob(['old image'])],
+      [thumbnailKey(assetKey(server, old)), new Blob(['old thumbnail'])],
+    ]);
+    mocks.readAsset.mockImplementation(async (key: string) => cached.get(key));
+    const fetch = vi.fn().mockImplementation(async () => new Response('current image'));
+    vi.stubGlobal('fetch', fetch);
+    expect(await (await getAsset(server, old)).text()).toBe('old image');
+    expect(await (await getThumbnail(server, old)).text()).toBe('old thumbnail');
+    expect(await (await getAsset(server, current)).text()).toBe('current image');
+    expect(await (await getThumbnail(server, current)).text()).toBe('thumbnail');
+    expect(mocks.createThumbnail).toHaveBeenCalledOnce();
+    expect(await mocks.createThumbnail.mock.calls[0][0].text()).toBe('current image');
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it('does not recache an original deleted while its download was in flight', async () => {
     const pending = deferred<Response>();
     const fetch = vi.fn().mockReturnValue(pending.promise);

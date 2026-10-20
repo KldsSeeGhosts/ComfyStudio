@@ -91,7 +91,7 @@ export function useAsset(result: Result | null, cacheMb: number, enabled = true,
       }
     });
     return () => { disposed = true; controller.abort(); };
-  }, [result?.id, result?.server, result?.media, result?.asset.filename, result?.asset.subfolder, result?.asset.type, cacheMb, enabled, thumbnail]);
+  }, [result?.id, result?.server, result?.media, result?.asset.filename, result?.asset.subfolder, result?.asset.type, result?.asset.revision, cacheMb, enabled, thumbnail]);
   useEffect(() => () => { if (current.current) URL.revokeObjectURL(current.current); }, []);
   return { url: result && enabled && currentServer.current === result.server ? url : null, error };
 }

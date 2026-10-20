@@ -113,7 +113,7 @@ export async function uploadImage(server: string, file: File): Promise<{ name: s
 }
 
 export const assetKey = (server: string, asset: Asset) =>
-  `${server}|${asset.type}|${asset.subfolder}/${asset.filename}`;
+  `${server}|${asset.type}|${asset.subfolder}/${asset.filename}|${asset.revision ?? ''}`;
 
 function mimeFor(filename: string) {
   const extension = filename.split('.').pop()?.toLowerCase() ?? '';

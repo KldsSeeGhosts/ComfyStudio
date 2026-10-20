@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
-  applyOutputMode, bypassNodes, controlsFor, graphLayout, importWorkflow, isLink, outputKind, resultsFromHistory, runPrompt, starterWorkflow, withInput,
+  applyOutputMode, bypassNodes, controlsFor, graphLayout, importWorkflow, isLink, outputKind, patchEditorGraph, resultsFromHistory, runPrompt, starterWorkflow, withInput,
   validatePrompt, workflowProblems,
 } from './workflows';
 import { normalizeServer } from './client';
@@ -49,6 +49,22 @@ describe('workflow execution snapshots', () => {
 });
 
 describe('editor-format import', () => {
+  it('maps V3 combo widgets and checks the installed upscale models', () => {
+    const model = 'RealESRGAN_x4plus_anime_6B.pth';
+    const definitions: NodeDefinitions = { UpscaleModelLoader: {
+      input: { required: { model_name: ['COMBO', { options: [model] }] } },
+    } };
+    const workflow = importWorkflow({
+      nodes: [{ id: 1, type: 'UpscaleModelLoader', widgets_values: [model] }], links: [],
+    }, 'Upscaler', definitions);
+    expect(workflow.issues).toEqual([]);
+    expect(workflow.prompt['1'].inputs.model_name).toBe(model);
+    expect(controlsFor(workflow.prompt, definitions)[0]).toMatchObject({ kind: 'select', options: [model] });
+    expect(workflowProblems(workflow, definitions)).toEqual([]);
+    expect(workflowProblems({ ...workflow, prompt: withInput(workflow.prompt, '1', 'model_name', 'missing.pth') }, definitions))
+      .toEqual(['UpscaleModelLoader #1: missing.pth is not available on this server.']);
+    expect(patchEditorGraph(workflow.original!, workflow.prompt, definitions).verified).toBe(true);
+  });
   it('does not shift sampler values after the extra seed control', () => {
     const workflow = importWorkflow({
       nodes: [
@@ -116,7 +132,7 @@ describe('editor-format import', () => {
         if (['SDXL.json', 'Anima.json', 'Anima2.json'].includes(file)) {
           expect(workflow.issues).toEqual([]);
           expect(controlsFor(workflow.prompt).some(control => control.key === 'steps')).toBe(true);
-        } else {
+        } else if (raw.nodes.some((node: { type: string }) => /^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(node.type))) {
           expect(workflow.issues.length).toBeGreaterThan(0);
         }
       });
@@ -156,6 +172,20 @@ it('marks results by whether this app started the run, so only those can be dele
   expect(results.map(result => [result.promptId, result.byStudio, result.asset.type])).toEqual([
     ['studio', true, 'temp'], ['comfy', false, 'temp'],
   ]);
+});
+
+it('uses the final output dimensions and gives reused filenames distinct cache revisions', () => {
+  const prompt = starterWorkflow().prompt;
+  const entry = (width?: number): History[string] => ({
+    prompt: [0, 'run', prompt, {}, []],
+    outputs: { 7: { images: [{ filename: 'Anima_00001_.png', type: 'output',
+      ...(width === undefined ? {} : { metadata: { width, height: width } }) }] } },
+  });
+  const results = resultsFromHistory({ old: entry(), current: entry(4096), invalid: entry(-1) }, 'http://test');
+  expect(results.find(result => result.promptId === 'current')?.dimensions).toEqual({ width: 4096, height: 4096 });
+  expect(results.find(result => result.promptId === 'old')?.dimensions).toBeUndefined();
+  expect(results.find(result => result.promptId === 'invalid')?.dimensions).toBeUndefined();
+  expect(results.map(result => result.asset.revision)).toEqual(['old', 'current', 'invalid']);
 });
 
 it('derives a history prompt title once per run rather than once per batch image', () => {

@@ -58,6 +58,8 @@ export interface Asset {
   filename: string;
   subfolder: string;
   type: string;
+  /** Cache identity for a particular run, since output filenames can be reused. */
+  revision?: string;
 }
 export type QueueItem = [number, string, Prompt, Record<string, Json>, string[]];
 export interface Queue {
@@ -80,6 +82,7 @@ export interface Result {
   workflow: string;
   created: number;
   duration: number | null;
+  dimensions?: { width: number; height: number };
   media: 'image' | 'video' | 'audio';
   server: string;
   /** True when the run was started by this app, so its files may be deleted from here. */

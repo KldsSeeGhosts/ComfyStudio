@@ -77,7 +77,10 @@ function declaredInputs(definition: NodeDefinition | undefined) {
   const result = { ...definition?.input.required, ...definition?.input.optional };
   const order = [...(definition?.input_order?.required ?? []), ...(definition?.input_order?.optional ?? [])];
   return Object.assign(Object.create(null), Object.fromEntries([...new Set([...order, ...Object.keys(result)])]
-    .filter(key => Object.hasOwn(result, key)).map(key => [key, result[key]]))) as Record<string, [string | Json[], Record<string, Json>?]>;
+    .filter(key => Object.hasOwn(result, key)).map(key => {
+      const [type, options] = result[key];
+      return [key, type === 'COMBO' && Array.isArray(options?.options) ? [options.options, options] : result[key]];
+    }))) as Record<string, [string | Json[], Record<string, Json>?]>;
 }
 
 /** The widget names, in saved order, that a node's `widgets_values` array holds. */
@@ -453,7 +456,7 @@ export function workflowProblems(workflow: Workflow, definitions: NodeDefinition
       problems.push(`Missing node: ${node.class_type} #${id}. Install it on the server, not in this app.`);
       continue;
     }
-    const declared = { ...definition.input.required, ...definition.input.optional };
+    const declared = declaredInputs(definition);
     for (const [key, value] of Object.entries(node.inputs)) {
       const choices = declared[key]?.[0];
       if (Array.isArray(choices) && choices.length && !isLink(value, workflow.prompt) &&
@@ -483,7 +486,12 @@ export function resultsFromHistory(history: History, server: string): Result[] {
             filename: value.filename,
             subfolder: typeof value.subfolder === 'string' ? value.subfolder : '',
             type: typeof value.type === 'string' ? value.type : 'output',
+            revision: promptId,
           };
+          const metadata = isRecord(value.metadata) ? value.metadata : {};
+          const dimensions = typeof metadata.width === 'number' && Number.isSafeInteger(metadata.width) && metadata.width > 0 &&
+            typeof metadata.height === 'number' && Number.isSafeInteger(metadata.height) && metadata.height > 0
+            ? { width: metadata.width, height: metadata.height } : undefined;
           const extension = asset.filename.split('.').pop()?.toLowerCase() ?? '';
           title ??= promptText(prompt);
           results.push({
@@ -493,6 +501,7 @@ export function resultsFromHistory(history: History, server: string): Result[] {
             workflow: typeof extra.studio_workflow === 'string' ? extra.studio_workflow : 'Server history',
             created: typeof extra.create_time === 'number' ? extra.create_time : typeof start === 'number' ? start : 0,
             duration: typeof start === 'number' && typeof end === 'number' ? (end - start) / 1000 : null,
+            ...(dimensions ? { dimensions } : {}),
             media: ['mp4', 'webm', 'mov', 'mkv'].includes(extension) ? 'video'
               : ['wav', 'mp3', 'flac', 'ogg'].includes(extension) ? 'audio' : 'image',
             server,

@@ -226,6 +226,7 @@ export function ResultDetail({ studio, result, onClose, onChange, onGraph, onDel
     <aside className="result-metadata"><header><h2>{result.workflow}</h2><small><span>{dateLabel(result.created)}</span>{result.duration != null && <span>{result.duration.toFixed(1)}s{result.server === DEMO_SERVER ? ' simulated' : ' on the server'}</span>}</small></header>
       <div className="detail-prompt"><header><h3>Prompt</h3><IconButton title="Copy prompt" onClick={() => void copyPrompt()}><Copy size={14} /></IconButton></header><p>{promptText(result.prompt) || 'No text prompt in this workflow.'}</p></div>
       <div className="metadata-facts"><div><span>Seed</span><strong>{seeds.map(control => String(control.value)).join(', ') || 'Not recorded'}</strong></div>
+        {result.dimensions && <div><span>Output size</span><strong>{result.dimensions.width} × {result.dimensions.height}</strong></div>}
         <div><span>Output</span><strong>{result.asset.filename}</strong></div>
         <div><span>Storage</span><strong>{result.asset.type === 'temp' ? 'Temporary preview' : result.asset.type === 'output' ? 'Saved in output folder' : result.asset.type}</strong></div>
         <div><span>Server</span><strong>{result.server}</strong></div></div>
