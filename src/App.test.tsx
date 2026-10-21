@@ -32,6 +32,16 @@ it('does not generate or cancel runs behind the service confirmation dialog', as
   try {
     await act(async () => root.render(<App />));
     expect(container.querySelector('dialog[open]')).not.toBeNull();
+    const editing = vi.fn((_command: string) => true);
+    Object.defineProperty(document, 'execCommand', { configurable: true, value: editing });
+    const field = document.createElement('textarea');
+    container.querySelector('dialog')!.append(field);
+    for (const event of [
+      { key: 'z', ctrlKey: true }, { key: 'z', ctrlKey: true, shiftKey: true },
+      { key: 'y', ctrlKey: true }, { key: 'z', metaKey: true },
+    ]) field.dispatchEvent(new KeyboardEvent('keydown', { ...event, bubbles: true, cancelable: true }));
+    expect(editing.mock.calls.map(([command]) => command)).toEqual(['undo', 'redo', 'redo', 'undo']);
+    Reflect.deleteProperty(document, 'execCommand');
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true }));
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
@@ -45,6 +55,7 @@ it('does not generate or cancel runs behind the service confirmation dialog', as
     });
     expect(generate).toHaveBeenCalledTimes(1);
   } finally {
+    Reflect.deleteProperty(document, 'execCommand');
     await act(async () => root.unmount());
     container.remove();
   }

@@ -112,7 +112,7 @@ export function tokenAt(text: string, caret: number): TagToken | null {
   while (start > 0 && !isSeparator(text, start - 1)) start--;
   while (start < caret && /\s/.test(text[start])) start++;
   let end = caret;
-  while (end < text.length && !isSeparator(text, end) && text[end] !== ':') end++;
+  while (end < text.length && !isSeparator(text, end) && text[end] !== ':' && !/\s/.test(text[end])) end++;
   const query = text.slice(start, caret);
   if (query.trimStart().startsWith('<') || !query.trim()) return null;
   return { start, end, query };
@@ -139,14 +139,36 @@ export function tagLabel(name: string, style: TagStyle) {
 export function insertTag(text: string, token: TagToken, name: string, style: TagStyle): { text: string; caret: number } {
   // Parentheses mean weights in a prompt, so a tag like `miku_(vocaloid)` is written with escapes.
   const label = tagLabel(name, style).replace(/[()]/g, '\\$&');
-  const after = text.slice(token.end);
+  let after = text.slice(token.end);
   // Inside a weighted group or before an existing comma there is nothing to add.
-  const separator = after === '' ? ', ' : after.startsWith('\n') ? ',' : '';
+  const separator = after === '' ? ', ' : after.startsWith('\n') ? ',' : /^[ \t]/.test(after) ? ', ' : '';
+  if (separator === ', ') after = after.replace(/^[ \t]+/, '');
   const existing = /^,[ \t]?/.exec(after)?.[0].length ?? 0;
   return {
     text: text.slice(0, token.start) + label + separator + after,
     caret: token.start + label.length + separator.length + existing,
   };
+}
+
+/** Adjusts a selected phrase, retaining its selection for repeated weight shortcuts. */
+export function adjustTagWeight(text: string, start: number, end: number, delta: number) {
+  if (start === end) return null;
+  const selected = text.slice(start, end);
+  const wrapped = /^\(([\s\S]*):(-?\d+(?:\.\d+)?)\)$/.exec(selected);
+  const suffix = /^:(-?\d+(?:\.\d+)?)\)/.exec(text.slice(end));
+  let phrase = wrapped?.[1] ?? selected;
+  let weight = wrapped ? Number(wrapped[2]) : 1;
+  if (!wrapped && start > 0 && text[start - 1] === '(' && text[start - 2] !== '\\' && suffix) {
+    start--;
+    end += suffix[0].length;
+    weight = Number(suffix[1]);
+  } else if (!wrapped && selected.startsWith('(') && selected.endsWith(')')) {
+    phrase = selected.slice(1, -1);
+    weight = 1.1;
+  }
+  const nextWeight = Math.round((weight + delta) * 10) / 10;
+  const replacement = nextWeight === 1 ? phrase : `(${phrase}:${nextWeight.toFixed(1)})`;
+  return { text: text.slice(0, start) + replacement + text.slice(end), start, end: start + replacement.length };
 }
 
 /** 4974288 becomes 5.0M, 651387 becomes 651k. */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatCount, insertTag, parseTagCsv, searchTags, tokenAt, usedTags } from './tags';
+import { adjustTagWeight, formatCount, insertTag, parseTagCsv, searchTags, tokenAt, usedTags } from './tags';
 
 const csv = [
   'tag,category,count,alias',
@@ -89,12 +89,40 @@ describe('inserting a tag', () => {
     expect(insert('(long ha:1.2)', 8, 'long_hair')).toBe('(long hair|:1.2)');
     expect(insert('lon_hair, x', 3, 'long_hair')).toBe('long hair, |x');
   });
+  it('keeps text after the caret and separates the completed tag from the next phrase', () => {
+    expect(insert('long ha blue sky, solo', 7, 'long_hair')).toBe('long hair, |blue sky, solo');
+    expect(insert('long ha   blue sky', 7, 'long_hair')).toBe('long hair, |blue sky');
+    expect(insert('long ha, blue sky', 7, 'long_hair')).toBe('long hair, |blue sky');
+  });
   it('escapes parentheses and honors the underscore style', () => {
     expect(insert('miku', 4, 'miku_(vocaloid)')).toBe('miku \\(vocaloid\\), |');
     expect(insert('lon', 3, 'long_hair', 'underscores')).toBe('long_hair, |');
   });
   it('keeps emoticon underscores', () => {
     expect(insert('^_', 2, '^_^')).toBe('^_^, |');
+  });
+});
+
+describe('selected prompt weights', () => {
+  it('wraps selected text and keeps it selected for repeated increases and decreases', () => {
+    const first = adjustTagWeight('1girl, blue hair, solo', 7, 16, 0.1)!;
+    expect(first).toEqual({ text: '1girl, (blue hair:1.1), solo', start: 7, end: 22 });
+    const next = adjustTagWeight(first.text, first.start, first.end, 0.1)!;
+    expect(next.text).toBe('1girl, (blue hair:1.2), solo');
+    expect(adjustTagWeight(next.text, next.start, next.end, -0.1)?.text).toBe(first.text);
+    expect(adjustTagWeight('blue hair', 0, 9, -0.1)?.text).toBe('(blue hair:0.9)');
+    expect(adjustTagWeight(first.text, first.start, first.end, -0.1))
+      .toEqual({ text: '1girl, blue hair, solo', start: 7, end: 16 });
+    expect(adjustTagWeight('(blue hair:0.9)', 0, 15, 0.1))
+      .toEqual({ text: 'blue hair', start: 0, end: 9 });
+    expect(adjustTagWeight('(blue hair:1.1)', 1, 10, -0.1))
+      .toEqual({ text: 'blue hair', start: 0, end: 9 });
+  });
+  it('updates an existing weight when only the phrase inside is selected', () => {
+    expect(adjustTagWeight('(blue hair:1.2), solo', 1, 10, 0.1))
+      .toEqual({ text: '(blue hair:1.3), solo', start: 0, end: 15 });
+    expect(adjustTagWeight('(blue hair)', 0, 11, 0.1)?.text).toBe('(blue hair:1.2)');
+    expect(adjustTagWeight('blue hair', 4, 4, 0.1)).toBeNull();
   });
 });
 

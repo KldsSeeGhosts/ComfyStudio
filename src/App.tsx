@@ -244,6 +244,13 @@ export default function App() {
 
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
+      const key = event.key.toLowerCase();
+      if (editable(event.target) && (event.ctrlKey || event.metaKey) && !event.altKey &&
+          (key === 'z' || key === 'y')) {
+        event.preventDefault();
+        document.execCommand(key === 'y' || event.shiftKey ? 'redo' : 'undo');
+        return;
+      }
       // Confirmation dialogs must not trigger generation or cancellation behind the modal.
       if (document.querySelector('dialog[open]')) return;
       const modifier = event.metaKey || event.ctrlKey;

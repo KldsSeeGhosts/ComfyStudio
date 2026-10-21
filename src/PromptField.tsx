@@ -1,7 +1,7 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  CATEGORY_NAMES, formatCount, insertTag, searchTags, tagLabel, tokenAt, usedTags,
+  adjustTagWeight, CATEGORY_NAMES, formatCount, insertTag, searchTags, tagLabel, tokenAt, usedTags,
   type Suggestion, type Tag, type TagStyle, type TagToken,
 } from './tags';
 
@@ -55,7 +55,7 @@ interface PromptFieldProps {
 /** A prompt textarea that suggests Danbooru tags for the comma-separated tag being typed. */
 export function PromptField({ id, value, onChange, tags, style, className, placeholder, invalid }: PromptFieldProps) {
   const field = useRef<HTMLTextAreaElement>(null);
-  const pendingCaret = useRef<number | null>(null);
+  const pendingSelection = useRef<[number, number] | null>(null);
   const lastQuery = useRef<string | undefined>(undefined);
   const listId = useId();
   const [token, setToken] = useState<TagToken | null>(null);
@@ -100,9 +100,9 @@ export function PromptField({ id, value, onChange, tags, style, className, place
   }, [value]);
   // The caret can only be placed after React has written the new text into the textarea.
   useLayoutEffect(() => {
-    if (pendingCaret.current === null || !field.current) return;
-    field.current.setSelectionRange(pendingCaret.current, pendingCaret.current);
-    pendingCaret.current = null;
+    if (pendingSelection.current === null || !field.current) return;
+    field.current.setSelectionRange(...pendingSelection.current);
+    pendingSelection.current = null;
     sync(field.current);
     setDismissed(true);
   });
@@ -122,16 +122,43 @@ export function PromptField({ id, value, onChange, tags, style, className, place
     return () => { window.removeEventListener('scroll', place, true); window.removeEventListener('resize', place); };
   }, [open, tokenStart, value]);
 
+  const edit = (text: string, start: number, end = start) => {
+    const element = field.current;
+    if (!element) return;
+    let from = 0;
+    while (from < value.length && from < text.length && value[from] === text[from]) from++;
+    let oldEnd = value.length;
+    let newEnd = text.length;
+    while (oldEnd > from && newEnd > from && value[oldEnd - 1] === text[newEnd - 1]) { oldEnd--; newEnd--; }
+    element.focus();
+    element.setSelectionRange(from, oldEnd);
+    // A native edit preserves the browser's undo history; assigning value would erase it.
+    if (!document.execCommand('insertText', false, text.slice(from, newEnd))) {
+      element.setRangeText(text.slice(from, newEnd), from, oldEnd, 'end');
+    }
+    pendingSelection.current = [start, end];
+    onChange(text);
+  };
+
   const accept = (suggestion: Suggestion) => {
     if (!token) return;
     const result = insertTag(value, token, suggestion.tag.name, style);
-    pendingCaret.current = result.caret;
-    onChange(result.text);
+    edit(result.text, result.caret);
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     // Enter while composing Japanese or Chinese text confirms the composition, not a suggestion.
-    if (!open || event.nativeEvent.isComposing) return;
+    if (event.nativeEvent.isComposing) return;
+    if (event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && ['ArrowUp', 'ArrowDown'].includes(event.key)) {
+      const element = event.currentTarget;
+      const result = adjustTagWeight(value, element.selectionStart, element.selectionEnd, event.key === 'ArrowUp' ? 0.1 : -0.1);
+      if (result) {
+        event.preventDefault();
+        edit(result.text, result.start, result.end);
+        return;
+      }
+    }
+    if (!open) return;
     const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
     if (step) {
       event.preventDefault();
