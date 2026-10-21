@@ -216,6 +216,16 @@ function Recipe({ studio, onClose }: { studio: Studio; onClose: () => void }) {
         </section>}
       </>}
       {tab === 'sampling' && <>
+        <section className="control-group"><header><h3>Image outputs</h3></header>
+          <div className="control row"><div className="control-label"><label htmlFor="image-output-mode">Output mode</label></div>
+            <select id="image-output-mode" aria-label="Image output mode" value={studio.settings.outputMode ?? 'workflow'}
+              onChange={event => studio.setSettings(current => ({ ...current, outputMode: event.target.value as 'workflow' | 'save' | 'preview' }))}>
+              <option value="workflow">Follow workflow</option>
+              <option value="save">Save images</option>
+              <option value="preview">Temporary previews</option>
+            </select>
+          </div>
+        </section>
         {grouped('Image').length > 0 && <section className="control-group"><header>
           <h3>Size</h3>{width && height && <small>{String(width.value)} × {String(height.value)}</small>}</header>
           {width && height && <>
