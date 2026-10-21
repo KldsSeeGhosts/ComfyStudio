@@ -717,6 +717,9 @@ fn service_ssh_args<'a>(target: &'a str, command: &'a str) -> [&'a str; 8] {
 /// StrictHostKeyChecking refuses unknown or changed host keys even if the user's config is looser.
 #[tauri::command]
 async fn server_service(ssh: String, service: String, action: String) -> Result<String, String> {
+    if ssh.trim().eq_ignore_ascii_case("local") {
+        return local_service(service, action).await;
+    }
     let target = ssh_target(&ssh).ok_or("Enter an SSH host such as myserver or user@myserver.")?;
     let unit =
         service_unit(&service).ok_or("Enter a systemd service name such as comfyui.service.")?;
@@ -755,6 +758,94 @@ async fn server_service(ssh: String, service: String, action: String) -> Result<
         });
     }
     Ok(action)
+}
+
+/// The launcher for a ComfyUI on this same Windows PC: an existing `.bat` or `.cmd` file the user
+/// typed into the Service field. Nothing else from the field reaches a command line.
+#[cfg(windows)]
+fn local_launcher(value: &str) -> Option<std::path::PathBuf> {
+    let path = std::path::PathBuf::from(value.trim().trim_matches('"'));
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    let quote_free = !path.to_string_lossy().contains(['"', '%', '^', '&', '|', '<', '>']);
+    (path.is_absolute() && matches!(ext.as_str(), "bat" | "cmd") && quote_free && path.is_file())
+        .then_some(path)
+}
+
+/// Lists the ComfyUI processes that run from the launcher's folder (its venv's python running
+/// main.py), and optionally stops them with their children.
+#[cfg(windows)]
+async fn local_comfy_pids(dir: &std::path::Path, kill: bool) -> Result<usize, String> {
+    const SCRIPT: &str = "$d = $env:COMFY_STUDIO_DIR.TrimEnd('\\') + '\\'; \
+        $p = @(Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | Where-Object { \
+        $_.CommandLine -like '*main.py*' -and $_.ExecutablePath -and \
+        $_.ExecutablePath.StartsWith($d, [StringComparison]::OrdinalIgnoreCase) }); \
+        if ($env:COMFY_STUDIO_KILL -eq '1') { $p | ForEach-Object { taskkill /PID $_.ProcessId /T /F | Out-Null } }; \
+        $p.Count";
+    let mut cmd = tokio::process::Command::new("powershell");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+        .env("COMFY_STUDIO_DIR", dir)
+        .env("COMFY_STUDIO_KILL", if kill { "1" } else { "0" })
+        .stdin(std::process::Stdio::null())
+        .creation_flags(0x0800_0000)
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(Duration::from_secs(30), cmd.output())
+        .await
+        .map_err(|_| "Windows did not answer in time.".to_string())?
+        .map_err(|_| "Could not run PowerShell.".to_string())?;
+    String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .lines()
+        .last()
+        .and_then(|line| line.trim().parse().ok())
+        .ok_or_else(|| "Could not read the ComfyUI process list.".to_string())
+}
+
+/// Starts, stops or checks a ComfyUI on this Windows PC. The Service field holds the full path of
+/// its launcher `.bat`; ComfyUI is found by its venv python running main.py from that folder.
+#[cfg(windows)]
+async fn local_service(service: String, action: String) -> Result<String, String> {
+    use std::os::windows::process::CommandExt;
+    let launcher = local_launcher(&service)
+        .ok_or("Enter the full path of your ComfyUI launcher, such as D:\\AiStack\\ComfyUI\\run_comfyui.bat.")?;
+    let dir = launcher.parent().ok_or("The launcher has no folder.")?.to_path_buf();
+    let running = local_comfy_pids(&dir, false).await? > 0;
+    match action.as_str() {
+        "status" => Ok(if running { "active" } else { "inactive" }.to_string()),
+        "start" | "restart" => {
+            if running && action == "start" {
+                return Ok(action);
+            }
+            if running {
+                local_comfy_pids(&dir, true).await?;
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+            let log = dir.join("comfyui-studio.log");
+            let mut cmd = std::process::Command::new("cmd");
+            cmd.raw_arg(format!(
+                "/d /c \"\"{}\" >> \"{}\" 2>&1\"",
+                launcher.display(),
+                log.display()
+            ))
+            .current_dir(&dir)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            // CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP, so ComfyUI keeps running if the studio closes.
+            .creation_flags(0x0800_0000 | 0x0000_0200);
+            cmd.spawn().map_err(|e| format!("Could not start the launcher: {e}"))?;
+            Ok(action)
+        }
+        "stop" => {
+            local_comfy_pids(&dir, true).await?;
+            Ok(action)
+        }
+        _ => Err("This service action is not supported.".into()),
+    }
+}
+
+#[cfg(not(windows))]
+async fn local_service(_service: String, _action: String) -> Result<String, String> {
+    Err("A local service is only supported on Windows. Use an SSH host instead.".into())
 }
 
 fn save_blob_input<'a>(

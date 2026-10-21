@@ -111,7 +111,8 @@ function ServicePanel({ studio }: { studio: Studio }) {
         autoCapitalize="off" autoCorrect="off" spellCheck={false} /></label>
         <label>Service<input value={unit} onChange={event => setUnit(event.target.value)} placeholder="comfyui.service"
           autoCapitalize="off" autoCorrect="off" spellCheck={false} /></label></div>
-      <p className="form-help">Runs <code>systemctl --user</code> on the server with your SSH keys and config. Nothing else is run, and no password is stored.</p>
+      <p className="form-help">Runs <code>systemctl --user</code> on the server with your SSH keys and config. Nothing else is run, and no password is stored.
+        For ComfyUI on this Windows PC, enter <code>local</code> as the host and the full path of its launcher, such as <code>D:\AiStack\ComfyUI\run_comfyui.bat</code>.</p>
       <Button type="submit" disabled={!changed}><Check size={15} /> Save</Button>
     </form>
   </section>;
