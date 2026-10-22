@@ -91,7 +91,7 @@ input[type='range']:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px 
 
 /* Segmented control: a recessed track with a raised selected segment. Any group of aria-pressed buttons. */
 .segmented { display: inline-flex; align-items: stretch; gap: 0; padding: 2px; border-radius: 8px; background: var(--fill-2); }
-.segmented > button { position: relative; flex: 1; min-width: 0; height: 24px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent;
+.segmented > button { position: relative; flex: 1 0 auto; min-width: 0; height: 24px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent;
   color: var(--text-2); font-weight: 500; font-size: 12px; white-space: nowrap; }
 .segmented > button:hover:not([aria-pressed='true']):not([aria-selected='true']) { color: var(--text-1); }
 .segmented > button[aria-pressed='true'], .segmented > button[aria-selected='true'] { background: var(--surface-raised); color: var(--text-1); box-shadow: 0 0 0 .5px var(--control-edge), 0 1px 2px rgb(0 0 0 / .1); }

@@ -92,7 +92,7 @@
 /* Results strip: queued runs first, then this session's images. */
 .filmstrip { flex: none; display: flex; align-items: center; gap: 10px; min-width: 0; height: 64px; }
 .film-views { flex: none; }
-.film-views > button { padding: 0 8px; }
+.film-views > button { padding: 0 11px; }
 .film-scroll { flex: 1; display: flex; align-items: center; gap: 6px; min-width: 0; height: 100%; padding: 0 4px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
 .film-scroll::-webkit-scrollbar { display: none; }
 .film-scroll > .result-tile { flex: none; width: 42px; height: 56px; border-radius: 7px; }
@@ -123,9 +123,9 @@
 .composer .control { display: grid; gap: 2px; }
 .composer .positive-prompt > .control-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .composer .control-label label { font-size: 11px; font-weight: 500; color: var(--text-3); }
-.composer textarea.prompt-input { min-height: 46px; max-height: 32vh; padding: 2px 0; border: 0; border-radius: 0; background: transparent; box-shadow: none;
+.composer textarea.prompt-input { min-height: 46px; max-height: 109px; overflow-y: auto; overscroll-behavior: contain; padding: 2px 0; border: 0; border-radius: 0; background: transparent; box-shadow: none;
   font-size: 14px; line-height: 21px; resize: none; }
-.composer textarea.prompt-input.negative { min-height: 24px; max-height: 16vh; font-size: 13px; line-height: 20px; color: var(--text-2); }
+.composer textarea.prompt-input.negative { min-height: 24px; max-height: 64px; overflow-y: auto; overscroll-behavior: contain; font-size: 13px; line-height: 20px; color: var(--text-2); }
 .composer textarea.prompt-input:focus-visible { box-shadow: none; }
 .composer textarea.prompt-input[aria-invalid='true'] { box-shadow: inset 2px 0 var(--fault); padding-left: 8px; }
 .composer-secondary { padding-top: 6px; box-shadow: 0 -1px var(--separator); }
@@ -272,7 +272,7 @@ details[open] > summary > .section-chevron { transform: rotate(90deg); }
   .film-views { display: none; }
   .film-scroll > .result-tile, .film-queued { width: 36px; height: 48px; }
   .composer { padding: 8px 8px 6px 12px; }
-  .composer textarea.prompt-input { max-height: 22vh; }
+  .composer textarea.prompt-input { max-height: 88px; }
   .composer-chip > span { display: none; }
   .composer-chip { padding: 0 8px; }
   .studio-view > .inspector { top: auto; left: 0; width: 100%; height: min(82dvh, 100%); border-radius: var(--r-xl) var(--r-xl) 0 0; }
