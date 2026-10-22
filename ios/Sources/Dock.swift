@@ -4,6 +4,7 @@ import SwiftUI
 
 struct Dock: View {
     @Bindable var model: StudioModel
+    @State private var generatePressed = false
 
     private static let runCounts = [1, 2, 3, 4, 6, 8, 12, 16]
 
@@ -12,6 +13,7 @@ struct Dock: View {
             generateControl
             autoButton
         }
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
 
     private var isDisabled: Bool { model.connection != .connected }
@@ -20,7 +22,7 @@ struct Dock: View {
         HStack(spacing: 0) {
             generateZone
             Rectangle()
-                .fill(isDisabled ? Palette.ruleStrong : Color.white.opacity(0.2))
+                .fill(isDisabled ? Palette.separatorStrong : Palette.onStrong.opacity(0.2))
                 .frame(width: 1)
                 .padding(.vertical, 14)
             countZone
@@ -28,6 +30,9 @@ struct Dock: View {
         .frame(height: 52)
         .background(fill, in: .capsule)
         .foregroundStyle(label)
+        .clipShape(.capsule)
+        .scaleEffect(generatePressed && !isDisabled ? 0.98 : 1)
+        .animation(.easeOut(duration: Motion.fast), value: generatePressed)
         .disabled(isDisabled)
     }
 
@@ -63,15 +68,34 @@ struct Dock: View {
                 Image(systemName: model.isRunning ? "stop.fill" : "sparkle")
                 Text(model.isRunning ? "Stop" : "Generate")
                     .font(.headline)
+                    .lineLimit(1)
             }
             .frame(maxWidth: .infinity, minHeight: 52)
             .contentShape(.rect)
+            .overlay(alignment: .bottom) {
+                if model.isRunning && !isDisabled {
+                    GeometryReader { proxy in
+                        Capsule()
+                            .fill(Palette.onStrong.opacity(0.15))
+                            .overlay(alignment: .leading) {
+                                Capsule()
+                                    .fill(Palette.accent)
+                                    .frame(width: proxy.size.width * min(max(model.progress, 0), 1))
+                                    .animation(Motion.linear, value: model.progress)
+                            }
+                    }
+                    .frame(height: 3)
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 7)
+                    .allowsHitTesting(false)
+                }
+            }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(GenerateButtonStyle(pressed: $generatePressed))
         .sensoryFeedback(.impact(flexibility: .soft), trigger: model.runState == .idle)
     }
 
-    /// 72pt run count zone; its count applies to the next batch.
+    /// At least 72pt run count zone; its count applies to the next batch.
     private var countZone: some View {
         Menu {
             Picker("", selection: $model.runCount) {
@@ -83,11 +107,15 @@ struct Dock: View {
             HStack(spacing: 4) {
                 Text("×\(model.runCount)")
                     .font(.body.monospacedDigit())
+                    .lineLimit(1)
+                    .fixedSize()
                 Image(systemName: "chevron.up.chevron.down")
                     .font(.caption2)
                     .opacity(0.75)
             }
-            .frame(width: 72, height: 52)
+            .fixedSize()
+            .frame(minWidth: 72)
+            .frame(height: 52)
             .contentShape(.rect)
         }
         .sensoryFeedback(.selection, trigger: model.runCount)
@@ -96,13 +124,25 @@ struct Dock: View {
     }
 
     private var fill: Color {
-        if isDisabled { return Palette.linen }
-        return model.isRunning ? Palette.ink : Palette.clay
+        if isDisabled { return Palette.fill2 }
+        return generatePressed ? Palette.strongPressed : Palette.strong
     }
 
     private var label: Color {
-        if isDisabled { return Palette.ink3 }
-        return model.isRunning ? Palette.parchment : .white
+        if isDisabled { return Palette.text3 }
+        return Palette.onStrong
+    }
+
+    private struct GenerateButtonStyle: ButtonStyle {
+        @Binding var pressed: Bool
+
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label
+                .onChange(of: configuration.isPressed) { _, isPressed in
+                    pressed = isPressed
+                }
+                .onDisappear { pressed = false }
+        }
     }
 
     private var autoButton: some View {
@@ -111,9 +151,9 @@ struct Dock: View {
         } label: {
             Image(systemName: "arrow.triangle.2.circlepath")
                 .font(.system(size: 20))
-                .foregroundStyle(model.auto ? Palette.clayText : Palette.ink2)
+                .foregroundStyle(model.auto ? Palette.text1 : Palette.text3)
                 .frame(width: 52, height: 52)
-                .background(model.auto ? Palette.clayWash : Palette.vellum, in: .circle)
+                .glassEffect(.regular.tint(model.auto ? Palette.text1.opacity(0.12) : .clear).interactive(), in: .circle)
         }
         .accessibilityLabel("Auto")
         .accessibilityValue(model.auto ? "On" : "Off")

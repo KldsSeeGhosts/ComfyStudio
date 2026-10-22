@@ -19,17 +19,17 @@ struct SeedRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Text(control.label).font(.body).foregroundStyle(Palette.ink)
+                Text(control.label).font(.body).foregroundStyle(Palette.text1)
                 Spacer(minLength: 8)
                 if locked {
                     Image(systemName: "lock.fill")
                         .font(.caption)
-                        .foregroundStyle(Palette.ink3)
+                        .foregroundStyle(Palette.text3)
                 }
                 if editing {
                     TextField("", text: $draft)
                         .font(.body.monospaced())
-                        .foregroundStyle(Palette.ink)
+                        .foregroundStyle(Palette.text1)
                         .keyboardType(.numberPad)
                         .multilineTextAlignment(.trailing)
                         .frame(width: 160)
@@ -48,7 +48,7 @@ struct SeedRow: View {
                 } else {
                     Text(seedText)
                         .font(.body.monospaced())
-                        .foregroundStyle(Palette.ink)
+                        .foregroundStyle(Palette.text1)
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
                         .textSelection(.enabled)
@@ -65,7 +65,7 @@ struct SeedRow: View {
                 Text("+1 each run").tag(PromptTransform.SeedMode.increment)
             }
             .pickerStyle(.segmented)
-            Text(footer).font(.footnote).foregroundStyle(Palette.ink3)
+            Text(footer).font(.footnote).foregroundStyle(Palette.text3)
         }
     }
 
@@ -97,7 +97,7 @@ struct SeedRow: View {
         } label: {
             Image(systemName: "dice")
                 .font(.system(size: 22))
-                .foregroundStyle(Palette.ink2)
+                .foregroundStyle(Palette.text2)
                 .frame(width: 44, height: 44)
                 .contentShape(.rect)
         }

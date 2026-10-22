@@ -124,7 +124,7 @@ struct ViewerView: View {
                 .foregroundStyle(Palette.fault)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .background(Palette.vellum, in: .capsule)
+                .background(Palette.raised, in: .capsule)
                 .padding(.top, 8)
         }
     }

@@ -55,7 +55,7 @@ struct PromptSuggestionStrip: View {
         }
         .frame(height: Self.barHeight(for: typeSize))
         .frame(maxWidth: .infinity)
-        .background(Palette.parchment)
+        .background(Palette.ground)
     }
 
     private var chipHeight: CGFloat { typeSize.isAccessibilitySize ? 44 : 36 }
@@ -84,7 +84,7 @@ struct PromptSuggestionStrip: View {
         Button(action: onDismiss) {
             Image(systemName: "keyboard.chevron.compact.down")
                 .font(.system(size: 17))
-                .foregroundStyle(Palette.ink2)
+                .foregroundStyle(Palette.text2)
                 .frame(width: 44, height: 44)
                 .contentShape(.rect)
         }
@@ -109,19 +109,19 @@ struct PromptSuggestionChip: View {
                 .frame(width: 7, height: 7)
                 .accessibilityHidden(true)
             labelText
-                .foregroundStyle(used ? Palette.ink3 : Palette.ink)
+                .foregroundStyle(used ? Palette.text3 : Palette.text1)
             if used {
                 Image(systemName: "checkmark")
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(Palette.ink3)
+                    .foregroundStyle(Palette.text3)
             }
             Text(TagIndex.formatCount(suggestion.tag.count))
                 .font(.caption2.monospacedDigit())
-                .foregroundStyle(Palette.ink3)
+                .foregroundStyle(Palette.text3)
         }
         .padding(.horizontal, 12)
         .frame(height: height)
-        .background(Palette.vellum, in: .capsule)
+        .background(Palette.fill2, in: .capsule)
         .contentShape(.capsule)
     }
 
@@ -130,7 +130,7 @@ struct PromptSuggestionChip: View {
         switch suggestion.tag.category {
         case 0: return Palette.tagGeneral
         case 3: return Palette.tagCopyright
-        default: return Palette.ink3
+        default: return Palette.text3
         }
     }
 

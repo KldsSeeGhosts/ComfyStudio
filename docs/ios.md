@@ -37,6 +37,7 @@ xcodebuild -project comfy-studio-ios.xcodeproj -scheme comfy-studio \
 ```
 
 Debug builds include simulator test hooks (`#if DEBUG` in `ConnectView.swift`). Launch with `SIMCTL_CHILD_SIM_COMFY_SERVER=<url>`, `SIMCTL_CHILD_SIM_COMFY_AUTOCONNECT=1` and optionally `SIMCTL_CHILD_SIM_COMFY_AUTOGENERATE=1` to connect and run unattended. Release builds do not contain them.
+Use `SIMCTL_CHILD_SIM_COMFY_TAB=0|1|2` for Studio, History or Settings, and `SIMCTL_CHILD_SIM_COMFY_STUDIO_TAB=Prompt|Model|Sampling` for Studio controls (DEBUG only).
 
 ## Unsigned IPA for a signing service
 

@@ -4,20 +4,21 @@ import SwiftUI
 
 struct SettingsView: View {
     @Bindable var model: StudioModel
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("Server") {
+                Section {
                     Button {
                         Task { await model.connect() }
                     } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(model.serverName).font(.body).foregroundStyle(Palette.ink)
+                                Text(model.serverName).font(.body).foregroundStyle(Palette.text1)
                                 Text(model.serverURL)
                                     .font(.footnote.monospaced())
-                                    .foregroundStyle(Palette.ink3)
+                                    .foregroundStyle(Palette.text3)
                             }
                             Spacer()
                             switch model.connection {
@@ -28,16 +29,13 @@ struct SettingsView: View {
                         }
                     }
                     if let stats = model.stats {
-                        HStack {
-                            Text("ComfyUI").foregroundStyle(Palette.ink)
-                            Spacer()
+                        valueRow("ComfyUI") {
                             Text(stats.system?.comfyuiVersion ?? "")
                                 .font(.numeric)
-                                .foregroundStyle(Palette.ink2)
+                                .foregroundStyle(Palette.text2)
+                                .lineLimit(1)
                         }
-                        HStack {
-                            Text("Server file helper").foregroundStyle(Palette.ink)
-                            Spacer()
+                        valueRow("Server file helper") {
                             if model.helperInstalled {
                                 Label("Installed", systemImage: "checkmark.seal.fill")
                                     .font(.footnote)
@@ -45,13 +43,18 @@ struct SettingsView: View {
                             } else {
                                 Label("Not installed", systemImage: "minus.circle")
                                     .font(.footnote)
-                                    .foregroundStyle(Palette.ink3)
+                                    .foregroundStyle(Palette.text3)
                             }
                         }
                     }
+                } header: {
+                    SectionLabel(text: "Server")
                 }
-                Section("Generation") {
-                    Picker("Live preview", selection: Binding(
+                .textCase(nil)
+                .listRowBackground(Palette.raised)
+                .listRowSeparatorTint(Palette.separator)
+                Section {
+                    pickerRow("Live preview", value: previewLabel, selection: Binding(
                         get: { model.settings.previewMethod },
                         set: { model.settings.previewMethod = $0 }
                     )) {
@@ -60,7 +63,7 @@ struct SettingsView: View {
                         Text("Sharp (TAESD)").tag(PreviewMethod.taesd)
                         Text("Off").tag(PreviewMethod.none)
                     }
-                    Picker("Image outputs", selection: Binding(
+                    pickerRow("Image outputs", value: outputLabel, selection: Binding(
                         get: { model.settings.outputMode },
                         set: { model.settings.outputMode = $0 }
                     )) {
@@ -72,8 +75,14 @@ struct SettingsView: View {
                         get: { model.settings.livePreview },
                         set: { model.settings.livePreview = $0 }
                     ))
+                    .tint(Palette.controlOn)
+                } header: {
+                    SectionLabel(text: "Generation")
                 }
-                Section("Prompt") {
+                .textCase(nil)
+                .listRowBackground(Palette.raised)
+                .listRowSeparatorTint(Palette.separator)
+                Section {
                     Toggle("Tag suggestions", isOn: Binding(
                         get: { model.settings.tagSuggestions },
                         set: {
@@ -81,6 +90,7 @@ struct SettingsView: View {
                             if $0 { Task { await model.loadTags() } }
                         }
                     ))
+                    .tint(Palette.controlOn)
                     Picker("Insert tags with", selection: Binding(
                         get: { model.settings.tagStyle },
                         set: { model.settings.tagStyle = $0 }
@@ -89,10 +99,104 @@ struct SettingsView: View {
                         Text("Underscores").tag(TagStyle.underscores)
                     }
                     .pickerStyle(.segmented)
+                } header: {
+                    SectionLabel(text: "Prompt")
                 }
+                .textCase(nil)
+                .listRowBackground(Palette.raised)
+                .listRowSeparatorTint(Palette.separator)
             }
+            .foregroundStyle(Palette.text1)
+            .scrollContentBackground(.hidden)
+            .background(Palette.ground)
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.large)
+        }
+    }
+
+    private var previewLabel: String {
+        switch model.settings.previewMethod {
+        case .auto: "Automatic"
+        case .latent2rgb: "Fast color"
+        case .taesd: "Sharp (TAESD)"
+        case .none: "Off"
+        }
+    }
+
+    private var outputLabel: String {
+        switch model.settings.outputMode {
+        case .workflow: "Follow the workflow"
+        case .save: "Always save"
+        case .preview: "Preview only"
+        }
+    }
+
+    @ViewBuilder
+    private func pickerRow<Selection: Hashable, Options: View>(
+        _ title: String, value: String, selection: Binding<Selection>, @ViewBuilder options: () -> Options
+    ) -> some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    Text(title).fixedSize()
+                    Spacer()
+                    Picker(title, selection: selection, content: options)
+                        .labelsHidden()
+                        .fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(title)
+                    Menu {
+                        Picker(title, selection: selection, content: options)
+                    } label: {
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(value)
+                                .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Image(systemName: "chevron.up.chevron.down")
+                                .imageScale(.small)
+                        }
+                    }
+                    .accessibilityLabel(title)
+                    .accessibilityValue(value)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        } else {
+            Picker(title, selection: selection, content: options)
+        }
+    }
+
+    @ViewBuilder
+    private func valueRow<Value: View>(_ title: String, @ViewBuilder value: () -> Value) -> some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    Text(title)
+                        .foregroundStyle(Palette.text1)
+                        .fixedSize()
+                    Spacer()
+                    value()
+                        .labelStyle(.titleAndIcon)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(title).foregroundStyle(Palette.text1)
+                    value()
+                        .labelStyle(.titleAndIcon)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        } else {
+            HStack {
+                Text(title).foregroundStyle(Palette.text1)
+                Spacer()
+                value()
+                    .lineLimit(1)
+            }
         }
     }
 }

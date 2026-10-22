@@ -26,7 +26,7 @@ struct PromptEditor: View {
             if text.isEmpty {
                 Text(negative ? "What to avoid" : "Describe the image")
                     .font(negative ? .subheadline : .body)
-                    .foregroundStyle(Palette.ink3)
+                    .foregroundStyle(Palette.text3)
                     .allowsHitTesting(false)
             }
         }
@@ -53,7 +53,7 @@ private struct PromptTextView: UIViewRepresentable {
         view.isOpaque = false
         view.textContainerInset = .zero
         view.textContainer.lineFragmentPadding = 0
-        view.tintColor = UIColor(Palette.clayText)
+        view.tintColor = UIColor(Palette.text1)
         view.autocorrectionType = .no
         view.autocapitalizationType = .none
         view.smartQuotesType = .no
@@ -158,7 +158,7 @@ final class PromptEditorCoordinator: NSObject, UITextViewDelegate {
         let font = UIFont.preferredFont(forTextStyle: negative ? .subheadline : .body)
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = 2
-        let color = UIColor(negative ? Palette.ink2 : Palette.ink)
+        let color = UIColor(negative ? Palette.text2 : Palette.text1)
         attributes = [.font: font, .foregroundColor: color, .paragraphStyle: paragraph]
         view.font = font
         view.textColor = color

@@ -6,7 +6,13 @@ struct StudioView: View {
     @Bindable var model: StudioModel
     @Environment(\.dynamicTypeSize) private var typeSize
     @Namespace private var zoom
+    #if DEBUG
+    @State private var tab = ["prompt": 0, "model": 1, "sampling": 2][
+        ProcessInfo.processInfo.environment["SIM_COMFY_STUDIO_TAB"]?.lowercased() ?? ""
+    ] ?? 0
+    #else
     @State private var tab = 0
+    #endif
     @State private var viewerResultId: String?
 
     var body: some View {
@@ -32,13 +38,13 @@ struct StudioView: View {
                             .pickerStyle(.segmented)
                             .padding(.horizontal, 16)
                             .padding(.vertical, 12)
-                            .background(Palette.parchment)
+                            .background(Palette.ground)
                         }
                     }
                 }
             }
             .scrollDismissesKeyboard(.interactively)
-            .background(Palette.parchment)
+            .background(Palette.ground)
             .safeAreaInset(edge: .bottom) {
                 Dock(model: model)
                     .padding(.horizontal, 16)
@@ -92,7 +98,7 @@ struct StudioView: View {
                     .lineLimit(1)
                 Image(systemName: "chevron.up.chevron.down")
                     .font(.caption2)
-                    .foregroundStyle(Palette.ink3)
+                    .foregroundStyle(Palette.text3)
             }
         }
     }
@@ -107,7 +113,7 @@ struct Well: View {
 
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 28, style: .continuous)
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
                 .fill(Palette.well)
             if let image = model.latestImage {
                 if let id = newestImageId {
@@ -119,7 +125,7 @@ struct Well: View {
                 VStack(spacing: 8) {
                     Image(systemName: "sparkle")
                         .font(.system(size: 28))
-                        .foregroundStyle(Palette.spark)
+                        .foregroundStyle(Palette.accentSoft)
                         .symbolEffect(.breathe)
                     Text(model.progressNodeTitle ?? "Waiting for the first preview")
                         .font(.footnote)
@@ -133,7 +139,7 @@ struct Well: View {
                     Spacer()
                     ProgressView(value: model.progress)
                         .progressViewStyle(.linear)
-                        .tint(Palette.spark)
+                        .tint(Palette.accentSoft)
                         .padding(.horizontal, 16)
                         .padding(.bottom, 12)
                 }
@@ -148,14 +154,14 @@ struct Well: View {
         Image(uiImage: image)
             .resizable()
             .aspectRatio(contentMode: .fit)
-            .clipShape(.rect(cornerRadius: 10, style: .continuous))
+            .clipShape(.rect(cornerRadius: 8, style: .continuous))
             .padding(16)
             .animation(Motion.easeOut, value: image)
     }
 
     /// The dashed frame waiting for the first image, at the size the workflow will produce.
     private var placeholder: some View {
-        RoundedRectangle(cornerRadius: 10, style: .continuous)
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
             .strokeBorder(style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
             .foregroundStyle(.white.opacity(0.18))
             .aspectRatio(targetSize.map { $0.width / $0.height }, contentMode: .fit)
@@ -198,31 +204,32 @@ struct StatusLine: View {
         HStack(spacing: 6) {
             switch model.runState {
             case .idle:
-                Text("Ready").font(.footnote).foregroundStyle(Palette.ink3)
+                Text("Ready").font(.footnote).foregroundStyle(Palette.text3)
             case .queued:
-                Image(systemName: "clock").font(.caption).foregroundStyle(Palette.ink3)
-                Text("Queued").font(.footnote).foregroundStyle(Palette.ink3)
+                Image(systemName: "clock").font(.caption).foregroundStyle(Palette.text3)
+                Text("Queued").font(.footnote).foregroundStyle(Palette.text3)
             case .running:
+                Image(systemName: "sparkle").font(.caption).foregroundStyle(Palette.accentSoft)
                 Text("Developing \(Int(model.progressValue)) / \(Int(model.progressMax))")
                     .font(.footnote.monospacedDigit())
-                    .foregroundStyle(Palette.ink2)
+                    .foregroundStyle(Palette.text2)
                     .monospacedDigit()
             case .done:
                 Image(systemName: "checkmark.circle.fill").font(.caption).foregroundStyle(Palette.ok)
-                Text("Done").font(.footnote).foregroundStyle(Palette.ink2)
+                Text("Done").font(.footnote).foregroundStyle(Palette.text2)
             case .failed:
                 Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(Palette.fault)
                 Text(model.errorText ?? "Run failed").font(.footnote).foregroundStyle(Palette.fault)
                     .lineLimit(3)
             case .stopped:
-                Text("Stopped").font(.footnote).foregroundStyle(Palette.ink3)
+                Text("Stopped").font(.footnote).foregroundStyle(Palette.text3)
             }
             Spacer()
             if model.connection != .connected {
                 Image(systemName: model.connection == .connecting ? "arrow.triangle.2.circlepath" : "wifi.slash")
                     .font(.caption)
                     .foregroundStyle(model.connection == .connecting ? Palette.warn : Palette.fault)
-                Text("Not connected").font(.footnote).foregroundStyle(Palette.ink3)
+                Text("Not connected").font(.footnote).foregroundStyle(Palette.text3)
             }
         }
         .frame(height: 28)

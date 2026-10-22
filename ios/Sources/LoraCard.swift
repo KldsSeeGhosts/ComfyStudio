@@ -67,19 +67,19 @@ struct LoraCard: View {
                 HStack(spacing: 4) {
                     Text(displayName)
                         .font(.headline)
-                        .foregroundStyle(isOn ? Palette.ink : Palette.ink3)
+                        .foregroundStyle(isOn ? Palette.text1 : Palette.text3)
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Image(systemName: nameControl.needsChoiceList ? "chevron.right" : "chevron.up.chevron.down")
                         .font(.caption2)
-                        .foregroundStyle(Palette.ink3)
+                        .foregroundStyle(Palette.text3)
                 }
                 .contentShape(.rect)
             }
             Spacer(minLength: 8)
             Toggle("", isOn: enabled)
                 .labelsHidden()
-                .tint(Palette.clayText)
+                .tint(Palette.controlOn)
                 .accessibilityLabel("\(displayName), LoRA")
         }
         .frame(minHeight: 52)
@@ -121,7 +121,7 @@ private struct LoraStrengthRow: View {
     var body: some View {
         VStack(spacing: 8) {
             HStack {
-                Text(title).font(.footnote).foregroundStyle(Palette.ink3)
+                Text(title).font(.footnote).foregroundStyle(Palette.text3)
                 Spacer(minLength: 8)
                 NumericValueEditor(
                     text: ControlNumber.format(value, step: Self.step),
@@ -131,7 +131,7 @@ private struct LoraStrengthRow: View {
                 }
             }
             Slider(value: binding, in: range, step: Self.step)
-                .tint(Palette.clayText)
+                .tint(Palette.controlOn)
                 .accessibilityLabel(accessibilityLabel)
         }
     }

@@ -67,10 +67,10 @@ private struct DevelopingAccessory: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Developing")
                         .font(.footnote.weight(.medium))
-                        .foregroundStyle(Palette.ink)
+                        .foregroundStyle(Palette.text1)
                     Text(stepText)
                         .font(.footnote.monospacedDigit())
-                        .foregroundStyle(Palette.ink3)
+                        .foregroundStyle(Palette.text3)
                 }
                 Spacer(minLength: 0)
             }
@@ -99,7 +99,7 @@ private struct DevelopingAccessory: View {
             if model.latestImage == nil {
                 Image(systemName: "sparkle")
                     .font(.system(size: 14))
-                    .foregroundStyle(Palette.spark)
+                    .foregroundStyle(Palette.accentSoft)
             }
         }
     }
@@ -107,8 +107,8 @@ private struct DevelopingAccessory: View {
     private var progressLine: some View {
         GeometryReader { proxy in
             ZStack(alignment: .leading) {
-                Capsule().fill(Palette.spark.opacity(0.18))
-                Capsule().fill(Palette.spark).frame(width: proxy.size.width * min(max(model.progress, 0), 1))
+                Capsule().fill(Palette.fill2)
+                Capsule().fill(Palette.accentSoft).frame(width: proxy.size.width * min(max(model.progress, 0), 1))
             }
         }
         .frame(height: 2)
@@ -126,6 +126,8 @@ struct ConnectView: View {
     @Bindable var model: StudioModel
     var fullScreen: Bool
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorSchemeContrast) private var contrast
+    @GestureState private var connectPressed = false
     @State private var address = ""
     @State private var name = ""
     @State private var testing = false
@@ -142,21 +144,21 @@ struct ConnectView: View {
                         VStack(alignment: .leading, spacing: 8) {
                             Image(systemName: "sparkle")
                                 .font(.system(size: 40))
-                                .foregroundStyle(Palette.spark)
+                                .foregroundStyle(Palette.text1)
                             Text("Connect to your studio")
                                 .font(.displayL)
-                                .foregroundStyle(Palette.ink)
+                                .foregroundStyle(Palette.text1)
                             Text("Enter the address of your ComfyUI server. Over Tailscale it looks like 100.64.0.1:8188.")
                                 .font(.body)
-                                .foregroundStyle(Palette.ink2)
+                                .foregroundStyle(Palette.text2)
                         }
                         .padding(.bottom, 8)
                     }
                     Card {
                         VStack(alignment: .leading, spacing: 12) {
                             HStack(spacing: 8) {
-                                Image(systemName: "server.rack").foregroundStyle(Palette.ink3)
-                                TextField("Server address", text: $address, prompt: Text("100.x.x.x:8188").foregroundStyle(Palette.ink3))
+                                Image(systemName: "server.rack").foregroundStyle(Palette.text3)
+                                TextField("Server address", text: $address, prompt: Text("100.x.x.x:8188").foregroundStyle(Palette.text3))
                                     .font(.technical)
                                     .keyboardType(.URL)
                                     .textInputAutocapitalization(.never)
@@ -167,11 +169,11 @@ struct ConnectView: View {
                                     Button {
                                         address = ""
                                     } label: {
-                                        Image(systemName: "xmark.circle.fill").foregroundStyle(Palette.inkOff)
+                                        Image(systemName: "xmark.circle.fill").foregroundStyle(Palette.text4)
                                     }
                                 }
                             }
-                            TextField("Name", text: $name, prompt: Text(hostPlaceholder).foregroundStyle(Palette.ink3))
+                            TextField("Name", text: $name, prompt: Text(hostPlaceholder).foregroundStyle(Palette.text3))
                                 .font(.body)
                         }
                     }
@@ -182,26 +184,43 @@ struct ConnectView: View {
                             Spacer()
                             Text(testing ? "Cancel" : "Connect")
                                 .font(.headline)
-                                .foregroundStyle(canConnect && !testing ? .white : Palette.ink3)
+                                .foregroundStyle(testing ? Palette.text1 : (canConnect ? Palette.onStrong : Palette.text3))
                             Spacer()
                         }
                         .frame(height: 52)
-                        .background(canConnect && !testing ? Palette.clay : Palette.linen, in: .capsule)
+                        .background(
+                            testing ? Palette.ground : (canConnect ? (connectPressed ? Palette.strongPressed : Palette.strong) : Palette.fill2),
+                            in: .capsule
+                        )
                     }
+                    .buttonStyle(.plain)
+                    .scaleEffect(connectPressed && canConnect && !testing ? 0.98 : 1)
+                    .animation(.easeOut(duration: Motion.fast), value: connectPressed)
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 0)
+                            .updating($connectPressed) { _, pressed, _ in pressed = true }
+                    )
                     .disabled(!canConnect && !testing)
                     if testing || checks.contains(where: { $0 != .waiting }) {
                         VStack(spacing: 0) {
                             checkRow(0, title: "Device network", detail: "Your iPhone has a network path", symbol: "wifi")
-                            Divider().overlay(Palette.rule)
+                            Divider().overlay(Palette.separator)
                             checkRow(1, title: "Server port", detail: "Something answers on the port", symbol: "cable.connector")
-                            Divider().overlay(Palette.rule)
+                            Divider().overlay(Palette.separator)
                             checkRow(2, title: "ComfyUI API", detail: "The server speaks ComfyUI", symbol: "curlybraces")
                         }
-                        .background(Palette.vellum, in: .rect(cornerRadius: 20, style: .continuous))
+                        .background(Palette.raised, in: .rect(cornerRadius: 16, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .strokeBorder(contrast == .increased ? Palette.separatorStrong : Palette.separator,
+                                              lineWidth: contrast == .increased ? 1 : 0.5)
+                        }
                     }
                 }
                 .padding(20)
             }
+            .scrollContentBackground(.hidden)
+            .background(Palette.ground)
             .navigationTitle(fullScreen ? "" : "Servers")
             .navigationBarTitleDisplayMode(.large)
             .toolbar {
@@ -212,7 +231,7 @@ struct ConnectView: View {
                 }
             }
         }
-        .presentationBackground(Palette.parchment)
+        .presentationBackground(Palette.ground)
         .onAppear {
             if address.isEmpty {
                 address = model.serverURL
@@ -221,6 +240,9 @@ struct ConnectView: View {
             #if DEBUG
             // Simulator test hooks: launch with SIMCTL_CHILD_SIM_COMFY_* to connect and run unattended.
             let env = ProcessInfo.processInfo.environment
+            if let tab = env["SIM_COMFY_TAB"].flatMap(Int.init), (0...2).contains(tab) {
+                model.selectedTab = tab
+            }
             if let injected = env["SIM_COMFY_SERVER"], !injected.isEmpty {
                 address = injected
             }
@@ -301,7 +323,7 @@ struct ConnectView: View {
             Group {
                 switch checks[index] {
                 case .waiting:
-                    Image(systemName: "circle").foregroundStyle(Palette.inkOff)
+                    Image(systemName: "circle").foregroundStyle(Palette.text4)
                 case .checking:
                     ProgressView()
                 case .ok:
@@ -309,19 +331,19 @@ struct ConnectView: View {
                 case .failed:
                     Image(systemName: "xmark.circle.fill").foregroundStyle(Palette.fault)
                 case .skipped:
-                    Image(systemName: "minus.circle").foregroundStyle(Palette.inkOff)
+                    Image(systemName: "minus.circle").foregroundStyle(Palette.text4)
                 }
             }
             .frame(width: 28)
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.body).foregroundStyle(Palette.ink)
+                Text(title).font(.body).foregroundStyle(Palette.text1)
                 switch checks[index] {
                 case .ok(let result):
-                    Text(result).font(.footnote).foregroundStyle(Palette.ink3)
+                    Text(result).font(.footnote).foregroundStyle(Palette.text3)
                 case .failed(let cause):
                     Text(cause).font(.footnote).foregroundStyle(Palette.fault)
                 default:
-                    Text(detail).font(.footnote).foregroundStyle(Palette.ink3)
+                    Text(detail).font(.footnote).foregroundStyle(Palette.text3)
                 }
             }
             Spacer()

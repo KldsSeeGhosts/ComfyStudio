@@ -42,10 +42,10 @@ struct ChoiceRow: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(label ?? control.label)
                         .font(.footnote)
-                        .foregroundStyle(Palette.ink3)
+                        .foregroundStyle(Palette.text3)
                     Text(displayValue)
                         .font(.body)
-                        .foregroundStyle(Palette.ink)
+                        .foregroundStyle(Palette.text1)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
@@ -53,7 +53,7 @@ struct ChoiceRow: View {
                 if !control.choiceNames.isEmpty {
                     Image(systemName: control.needsChoiceList ? "chevron.right" : "chevron.up.chevron.down")
                         .font(.caption2)
-                        .foregroundStyle(Palette.ink3)
+                        .foregroundStyle(Palette.text3)
                 }
             }
             .frame(minHeight: 52)
@@ -162,8 +162,12 @@ struct ChoiceListSheet: View {
                             rows(section.names)
                         }
                     } else {
-                        Section(section.folder) {
+                        Section {
                             rows(section.names)
+                        } header: {
+                            Text(section.folder)
+                                .foregroundStyle(Palette.text2)
+                                .textCase(nil)
                         }
                     }
                 }
@@ -177,6 +181,8 @@ struct ChoiceListSheet: View {
                 }
             }
         }
+        .studioRoot()
+        .presentationBackground(Palette.ground)
         .presentationDetents([.large])
     }
 
@@ -190,18 +196,19 @@ struct ChoiceListSheet: View {
                 HStack(spacing: 8) {
                     Text(ChoiceNames.base(name))
                         .font(.body)
-                        .foregroundStyle(Palette.ink)
+                        .foregroundStyle(Palette.text1)
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Spacer(minLength: 8)
                     if name == current {
                         Image(systemName: "checkmark")
                             .font(.body.weight(.semibold))
-                            .foregroundStyle(Palette.clayText)
+                            .foregroundStyle(Palette.text1)
                     }
                 }
                 .contentShape(.rect)
             }
+            .listRowBackground(Palette.raised)
         }
     }
 }

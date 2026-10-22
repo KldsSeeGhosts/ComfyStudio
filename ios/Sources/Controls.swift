@@ -6,6 +6,7 @@ import UIKit
 struct ControlsArea: View {
     @Bindable var model: StudioModel
     @Binding var tab: Int
+    @Environment(\.colorSchemeContrast) private var contrast
 
     /// Content only; StudioView owns the scroll view so the well can scroll away on small screens.
     var body: some View {
@@ -31,12 +32,17 @@ struct ControlsArea: View {
         ForEach(promptControls) { control in
             VStack(alignment: .leading, spacing: 8) {
                 if control.label == "Negative prompt" {
-                    Text("Avoid").font(.footnote).foregroundStyle(Palette.ink3)
+                    Text("Avoid").font(.footnote).foregroundStyle(Palette.text3)
                 }
                 PromptEditor(text: binding(for: control), negative: control.label == "Negative prompt")
             }
             .padding(16)
-            .background(Palette.vellum, in: .rect(cornerRadius: 20, style: .continuous))
+            .background(Palette.raised, in: .rect(cornerRadius: 12, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(contrast == .increased ? Palette.separatorStrong : Palette.separator,
+                                  lineWidth: contrast == .increased ? 1 : 0.5)
+            }
         }
     }
 
@@ -133,9 +139,9 @@ struct MoreSection: View {
         } label: {
             Text("More")
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Palette.ink2)
+                .foregroundStyle(Palette.text2)
         }
-        .tint(Palette.ink2)
+        .tint(Palette.text2)
     }
 
     private func title(for control: Control) -> String {
@@ -171,14 +177,14 @@ struct SliderRow: View {
     var body: some View {
         VStack(spacing: 8) {
             HStack {
-                Text(label ?? control.label).font(.body).foregroundStyle(Palette.ink)
+                Text(label ?? control.label).font(.body).foregroundStyle(Palette.text1)
                 Spacer(minLength: 8)
                 NumericValueEditor(text: ControlNumber.format(value, step: step)) { parsed in
                     model.setValue(control: control, value: .number(ControlNumber.snap(parsed, to: range, step: step)))
                 }
             }
             Slider(value: binding, in: range, step: step)
-                .tint(Palette.clayText)
+                .tint(Palette.controlOn)
         }
         .frame(minHeight: 64)
     }
@@ -200,7 +206,7 @@ struct NumberFieldRow: View {
 
     var body: some View {
         HStack {
-            Text(label ?? control.label).font(.body).foregroundStyle(Palette.ink)
+            Text(label ?? control.label).font(.body).foregroundStyle(Palette.text1)
             Spacer(minLength: 8)
             NumericValueEditor(text: ControlNumber.format(value, step: control.step)) { parsed in
                 model.setValue(control: control, value: .number(clamped(parsed)))
@@ -226,7 +232,7 @@ struct StepperRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Text(label ?? control.label).font(.body).foregroundStyle(Palette.ink)
+            Text(label ?? control.label).font(.body).foregroundStyle(Palette.text1)
             Spacer(minLength: 8)
             NumericValueEditor(
                 text: ControlNumber.format(value, step: step),
@@ -265,8 +271,8 @@ struct BooleanRow: View {
             set: { model.setValue(control: control, value: .bool($0)) }
         ))
         .font(.body)
-        .foregroundStyle(Palette.ink)
-        .tint(Palette.clayText)
+        .foregroundStyle(Palette.text1)
+        .tint(Palette.controlOn)
         .frame(minHeight: 44)
     }
 }
@@ -275,7 +281,7 @@ struct BooleanRow: View {
 struct NumericValueEditor: View {
     let text: String
     var font: Font = .numeric
-    var color: Color = Palette.ink2
+    var color: Color = Palette.text2
     var keyboard: UIKeyboardType = .decimalPad
     var width: CGFloat = 110
     let commit: (Double) -> Void
@@ -288,7 +294,7 @@ struct NumericValueEditor: View {
         if editing {
             TextField("", text: $draft)
                 .font(font)
-                .foregroundStyle(Palette.ink)
+                .foregroundStyle(Palette.text1)
                 .keyboardType(keyboard)
                 .multilineTextAlignment(.trailing)
                 .frame(width: width)
@@ -364,13 +370,13 @@ struct AspectRatioRow: View {
         } label: {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Aspect ratio").font(.footnote).foregroundStyle(Palette.ink3)
-                    Text(current).font(.body).foregroundStyle(Palette.ink)
+                    Text("Aspect ratio").font(.footnote).foregroundStyle(Palette.text3)
+                    Text(current).font(.body).foregroundStyle(Palette.text1)
                 }
                 Spacer(minLength: 8)
                 Image(systemName: "chevron.up.chevron.down")
                     .font(.caption2)
-                    .foregroundStyle(Palette.ink3)
+                    .foregroundStyle(Palette.text3)
             }
             .frame(minHeight: 52)
             .contentShape(.rect)

@@ -25,6 +25,7 @@ struct HistoryView: View {
                     list
                 }
             }
+            .background(Palette.ground)
             .navigationTitle("History")
             .navigationBarTitleDisplayMode(.large)
             .searchable(text: $searchText, prompt: "Search prompts")
@@ -42,11 +43,11 @@ struct HistoryView: View {
         ContentUnavailableView {
             Text("Nothing here yet").font(.displayM)
         } description: {
-            Text("Images you generate appear here.")
+            Text("Images you generate appear here.").foregroundStyle(Palette.text2)
         } actions: {
             Button("Go to Studio") { model.selectedTab = 0 }
                 .buttonStyle(.bordered)
-                .tint(Palette.clayText)
+                .tint(Palette.text1)
         }
     }
 
@@ -69,6 +70,7 @@ struct HistoryView: View {
                     NavigationLink(value: result.id) {
                         HistoryRow(model: model, result: result, zoom: zoom) { deleting = result }
                     }
+                    .listRowBackground(Palette.raised)
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                         if model.canDelete(result) {
                             Button("Delete", systemImage: "trash", role: .destructive) {
@@ -81,6 +83,7 @@ struct HistoryView: View {
                 SectionLabel(text: "This session", count: "\(model.results.count)")
             }
         }
+        .scrollContentBackground(.hidden)
     }
 
     private var queueItems: [(number: Double, promptId: String, position: Int, running: Bool)] {
@@ -107,41 +110,41 @@ struct QueueRow: View {
                 ring
             } else {
                 ZStack {
-                    Circle().fill(Palette.linen).frame(width: 40, height: 40)
+                    Circle().fill(Palette.fill2).frame(width: 40, height: 40)
                     Text("\(position)")
                         .font(.numeric)
-                        .foregroundStyle(Palette.ink2)
+                        .foregroundStyle(Palette.accentText)
                 }
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(running ? "Running" : "Waiting").font(.subheadline)
                 Text(running ? "Step \(Int(model.progressValue)) of \(Int(model.progressMax))" : "In the queue")
                     .font(.footnote)
-                    .foregroundStyle(Palette.ink3)
+                    .foregroundStyle(Palette.text3)
             }
             Spacer()
             Button {
                 Task { await model.cancel(promptId: promptId) }
             } label: {
                 Image(systemName: "xmark.circle.fill")
-                    .foregroundStyle(Palette.inkOff)
+                    .foregroundStyle(Palette.text4)
                     .frame(minWidth: 44, minHeight: 44)
             }
         }
-        .listRowBackground(running ? Palette.clayWash : Palette.vellum)
+        .listRowBackground(running ? Palette.accentWash : Palette.raised)
     }
 
-    /// Running progress: 3pt ring, Spark over a Linen track, with the percentage inside.
+    /// Running progress: 3pt accent ring over a neutral track, with the percentage inside.
     private var ring: some View {
         ZStack {
-            Circle().stroke(Palette.linen, lineWidth: 3)
+            Circle().stroke(Palette.fill2, lineWidth: 3)
             Circle()
                 .trim(from: 0, to: min(max(model.progress, 0.02), 1))
-                .stroke(Palette.spark, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                .stroke(Palette.accent, style: StrokeStyle(lineWidth: 3, lineCap: .round))
                 .rotationEffect(.degrees(-90))
             Text("\(Int((model.progress * 100).rounded()))%")
                 .font(.caption.monospacedDigit())
-                .foregroundStyle(Palette.ink2)
+                .foregroundStyle(Palette.text2)
         }
         .frame(width: 40, height: 40)
     }
@@ -163,11 +166,11 @@ struct HistoryRow: View {
                 Text(result.title)
                     .font(.subheadline)
                     .lineLimit(2)
-                    .foregroundStyle(Palette.ink)
+                    .foregroundStyle(Palette.text1)
                 HStack(spacing: 6) {
                     Text("\(result.workflow), \(result.media)")
                         .font(.footnote)
-                        .foregroundStyle(Palette.ink3)
+                        .foregroundStyle(Palette.text3)
                     if result.asset.type == "temp" { tempBadge }
                 }
             }
@@ -205,21 +208,21 @@ struct HistoryRow: View {
             if let image {
                 Image(uiImage: image).resizable().aspectRatio(contentMode: .fill)
             } else {
-                Palette.linen
+                Palette.fill2
             }
         }
         .frame(width: 72, height: 72)
-        .clipShape(.rect(cornerRadius: 14, style: .continuous))
+        .clipShape(.rect(cornerRadius: 12, style: .continuous))
         .matchedTransitionSource(id: result.id, in: zoom)
     }
 
     private var tempBadge: some View {
         Text("Temp")
             .font(.caption2)
-            .foregroundStyle(Palette.clayText)
+            .foregroundStyle(Palette.text2)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .background(Palette.clayWash, in: .capsule)
+            .background(Palette.fill2, in: .capsule)
     }
 
     private func saveToPhotos() async {
