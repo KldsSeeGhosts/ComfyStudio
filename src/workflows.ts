@@ -7,20 +7,32 @@ interface UiInput {
   link?: number | string | null;
   widget?: { name?: string } | null;
 }
+interface UiOutput {
+  name?: string;
+  type?: string;
+  links?: (number | string)[] | null;
+}
 interface UiNode {
   id: number | string;
   type: string;
   title?: string;
   mode?: number;
   inputs?: UiInput[];
+  outputs?: UiOutput[];
+  pos?: unknown;
+  size?: unknown;
   widgets_values?: Json[] | Record<string, Json> | null;
 }
+type UiLink = [number | string, number | string, number, number | string, number, string?] | {
+  id: number | string; origin_id: number | string; origin_slot: number; target_id: number | string; target_slot: number; type?: string;
+};
 interface UiGraph {
   nodes: UiNode[];
-  links: ([number, number, number, number, number, string] | {
-    id: number; origin_id: number; origin_slot: number; target_id: number; target_slot: number;
-  })[];
+  links: UiLink[];
   definitions?: Json;
+  last_node_id?: unknown;
+  last_link_id?: unknown;
+  state?: unknown;
 }
 
 const FIELD_LABELS: Record<string, string> = {
@@ -220,6 +232,112 @@ export function hasUnsavedEdits(workflow: Workflow | undefined): boolean {
   catch { return true; }
 }
 
+const LORA_CLASSES = new Set(['LoraLoader', 'LoraLoaderModelOnly']);
+const isLoraType = (type: string, definitions: NodeDefinitions) =>
+  LORA_CLASSES.has(type) || Object.hasOwn(declaredInputs(definitionFor(definitions, type)), 'lora_name');
+const linkParts = (link: UiLink) => Array.isArray(link)
+  ? { id: link[0], origin_id: link[1], origin_slot: link[2], target_id: link[3], target_slot: link[4] }
+  : link;
+const counter = (value: unknown) => Number.isSafeInteger(Number(value)) && value !== null && value !== '' ? Number(value) : 0;
+const point = (value: unknown, fallback: [number, number]): [number, number] => {
+  const item = value as Record<number, unknown> | null | undefined;
+  const x = Number(item?.[0]), y = Number(item?.[1]);
+  return Number.isFinite(x) && Number.isFinite(y) ? [x, y] : fallback;
+};
+
+/**
+ * Mirrors LoRA loaders added or removed in `prompt` into the editor graph: new nodes with their links, removed
+ * nodes with theirs, and the consumers rewired. Anything else that differs is left alone, so the round-trip
+ * check in `patchEditorGraph` fails and the workflow stays recipe-only.
+ */
+function mirrorLoraStructure(graph: UiGraph, prompt: Prompt, definitions: NodeDefinitions) {
+  const present = new Set(graph.nodes.map(node => String(node.id)));
+  const added = new Set(Object.keys(prompt).filter(id => !present.has(id) && isLoraType(prompt[id].class_type, definitions)));
+  const removed = new Set(graph.nodes.filter(node => !Object.hasOwn(prompt, String(node.id)) && !node.mode &&
+    isLoraType(node.type, definitions)).map(node => String(node.id)));
+  if (!added.size && !removed.size) return;
+  const byId = () => new Map(graph.nodes.map(node => [String(node.id), node]));
+  const asObjects = graph.links.length > 0 && !Array.isArray(graph.links[0]);
+  let nextLink = Math.max(counter(graph.last_link_id), counter(isRecord(graph.state) ? graph.state.lastLinkId : 0),
+    ...graph.links.map(link => counter(linkParts(link).id))) + 1;
+  const dropLink = (linkId: number | string, nodes: Map<string, UiNode>) => {
+    const index = graph.links.findIndex(link => String(linkParts(link).id) === String(linkId));
+    if (index < 0) return;
+    const link = linkParts(graph.links[index]);
+    graph.links.splice(index, 1);
+    const output = nodes.get(String(link.origin_id))?.outputs?.[link.origin_slot];
+    if (output?.links) output.links = output.links.filter(item => String(item) !== String(linkId));
+    const input = nodes.get(String(link.target_id))?.inputs?.[link.target_slot];
+    if (input && String(input.link) === String(linkId)) input.link = null;
+  };
+
+  // Removed loaders take every link that touches them along.
+  let nodes = byId();
+  const detached = new Set<string>();
+  for (const link of [...graph.links].map(linkParts)) {
+    if (removed.has(String(link.target_id)) || removed.has(String(link.origin_id))) {
+      if (removed.has(String(link.origin_id))) detached.add(`${link.target_id}:${link.target_slot}`);
+      dropLink(link.id, nodes);
+    }
+  }
+  graph.nodes = graph.nodes.filter(node => !removed.has(String(node.id)));
+
+  // New loaders sit below the node their model comes from.
+  let stacked = 0;
+  for (const id of added) {
+    const node = prompt[id];
+    const definition = definitionFor(definitions, node.class_type);
+    if (!definition) continue;
+    const declared = declaredInputs(definition);
+    const widgets = widgetKeys({ id, type: node.class_type }, definitions);
+    const sockets = Object.keys(declared).filter(key => !widgets.includes(key));
+    const model = node.inputs.model;
+    const source = isLink(model, prompt) ? nodes.get(model[0]) : undefined;
+    const [x, y] = point(source?.pos, [0, 0]);
+    const [, height] = point(source?.size, [315, 98]);
+    graph.nodes.push({
+      id: /^\d+$/.test(id) ? Number(id) : id, type: node.class_type, title: node._meta?.title ?? node.class_type,
+      pos: [x, y + height + 60 + stacked++ * 160], size: [315, sockets.length > 1 ? 126 : 82], flags: {},
+      order: graph.nodes.length, mode: 0,
+      inputs: sockets.map(key => ({ name: key, type: String(declared[key][0]), link: null })),
+      outputs: (definition.output ?? []).map((type, slot) => ({ name: type, type, links: [], slot_index: slot })),
+      properties: { 'Node name for S&R': node.class_type },
+      widgets_values: widgets.map(key => structuredClone(node.inputs[key] ?? null)),
+    } as UiNode);
+  }
+
+  // Inputs that now read from a new loader, belong to one, or lost their source are reconnected as the prompt says.
+  nodes = byId();
+  for (const [id, node] of Object.entries(prompt)) {
+    const target = nodes.get(id);
+    if (!target?.inputs) continue;
+    target.inputs.forEach((input, slot) => {
+      const value = node.inputs[input.name];
+      if (!isLink(value, prompt)) return;
+      if (!added.has(id) && !added.has(value[0]) && !detached.has(`${target.id}:${slot}`)) return;
+      const origin = nodes.get(value[0]);
+      if (!origin) return;
+      if (input.link != null) dropLink(input.link, nodes);
+      const linkId = nextLink++;
+      const type = origin.outputs?.[value[1]]?.type ?? input.type ?? '*';
+      graph.links.push(asObjects
+        ? { id: linkId, origin_id: origin.id, origin_slot: value[1], target_id: target.id, target_slot: slot, type }
+        : [linkId, origin.id, value[1], target.id, slot, type]);
+      input.link = linkId;
+      const output = origin.outputs?.[value[1]];
+      if (output) output.links = [...(output.links ?? []), linkId];
+    });
+  }
+
+  const lastNode = Math.max(counter(graph.last_node_id), ...graph.nodes.map(node => counter(node.id)));
+  if (graph.last_node_id !== undefined) graph.last_node_id = lastNode;
+  if (graph.last_link_id !== undefined) graph.last_link_id = nextLink - 1;
+  if (isRecord(graph.state)) {
+    if (graph.state.lastNodeId !== undefined) graph.state.lastNodeId = Math.max(counter(graph.state.lastNodeId), lastNode);
+    if (graph.state.lastLinkId !== undefined) graph.state.lastLinkId = nextLink - 1;
+  }
+}
+
 /**
  * Writes the current input values back into a copy of the original editor workflow, keeping its
  * layout, groups and notes. `verified` is true only when converting the patched graph reproduces
@@ -230,6 +348,7 @@ export function patchEditorGraph(original: Json, prompt: Prompt, definitions: No
   catch { return { graph: original, verified: false }; }
   if (!isEditorGraph(original)) return { graph: original, verified: false };
   const graph = structuredClone(original) as unknown as UiGraph;
+  mirrorLoraStructure(graph, prompt, definitions);
   const nodes = new Map(graph.nodes.map(node => [String(node.id), node]));
   const links = new Map(graph.links.map(link => {
     const parsed = Array.isArray(link) ? { id: link[0], origin_id: link[1] } : link;
@@ -410,6 +529,134 @@ export function bypassNodes(prompt: Prompt, ids: string[] = [], definitions: Nod
       [key, isLink(value, prompt) ? passThrough(value) : value])) };
   }
   return result;
+}
+
+export interface LoraTarget {
+  /** `LoraLoader` when the text encoders' CLIP comes from the same model loader, else `LoraLoaderModelOnly`. */
+  type: 'LoraLoader' | 'LoraLoaderModelOnly';
+  /** The outputs a new LoRA goes after: the last LoRA in each chain, or the loader itself. */
+  model: [string, number];
+  clip?: [string, number];
+}
+
+/**
+ * Where a new LoRA would go: walks back from every sampler's model and every prompt encoder's clip, through
+ * nodes with a single input of that type, to the loader. Throws instead of guessing when the paths disagree.
+ */
+export function loraTarget(prompt: Prompt, definitions: NodeDefinitions): LoraTarget {
+  const typeOf = (node: Prompt[string], key: string) => {
+    const definition = definitionFor(definitions, node.class_type);
+    if (definition) { const type = declaredInputs(definition)[key]?.[0]; return typeof type === 'string' ? type : undefined; }
+    return key === 'model' ? 'MODEL' : key === 'clip' ? 'CLIP' : undefined;
+  };
+  const linksOf = (id: string, type: string) => Object.entries(prompt[id].inputs)
+    .filter(([key, value]) => isLink(value, prompt) && typeOf(prompt[id], key) === type).map(([, value]) => value as [string, number]);
+  const walk = (start: [string, number], type: string) => {
+    let link = start;
+    let after: [string, number] | undefined;
+    const seen = new Set<string>();
+    while (true) {
+      const [id] = link;
+      if (seen.has(id)) throw new Error(`The ${type} connections loop back on themselves, so a LoRA can't be placed.`);
+      seen.add(id);
+      if (!after && isLoraType(prompt[id].class_type, definitions)) after = link;
+      const upstream = linksOf(id, type);
+      if (upstream.length > 1) throw new Error(`${prompt[id]._meta?.title || prompt[id].class_type} #${id} combines several ${type} inputs, so it's unclear where a LoRA goes.`);
+      if (!upstream.length) return { root: id, after: after ?? link };
+      link = upstream[0];
+    }
+  };
+  const chain = (sinks: string[], type: string) => {
+    const paths = sinks.flatMap(id => linksOf(id, type)).map(link => walk(link, type));
+    const places = new Set(paths.map(path => JSON.stringify(path.after)));
+    if (new Set(paths.map(path => path.root)).size > 1) throw new Error(`The samplers use more than one ${type} loader, so it's unclear which one gets the LoRA.`);
+    if (places.size > 1) throw new Error(`The samplers take ${type} through different LoRA chains, so it's unclear where a LoRA goes.`);
+    return paths[0] as (typeof paths)[number] | undefined;
+  };
+  const samplers = Object.keys(prompt).filter(id => /sampler|guider/i.test(prompt[id].class_type));
+  const model = chain(samplers, 'MODEL');
+  if (!model) throw new Error('No sampler takes a model here, so there is nowhere to add a LoRA.');
+  // Text encoders are whatever turns CLIP into something else upstream of a sampler: CLIPTextEncode, its SDXL
+  // and Flux variants, or encoders behind a guider. LoRAs and CLIP patches only pass CLIP along.
+  const upstream = new Set<string>();
+  for (const pending = [...samplers]; pending.length;) {
+    const id = pending.pop()!;
+    if (upstream.has(id)) continue;
+    upstream.add(id);
+    for (const value of Object.values(prompt[id].inputs)) if (isLink(value, prompt)) pending.push(value[0]);
+  }
+  const encoders = [...upstream].filter(id => {
+    const node = prompt[id];
+    const definition = definitionFor(definitions, node.class_type);
+    if (!linksOf(id, 'CLIP').length || isLoraType(node.class_type, definitions)) return false;
+    return definition?.output ? !definition.output.includes('CLIP') : Object.values(node.inputs).some(value => typeof value === 'string');
+  });
+  const clip = chain(encoders, 'CLIP');
+  const type = clip?.root === model.root ? 'LoraLoader' : 'LoraLoaderModelOnly';
+  const definition = definitionFor(definitions, type);
+  if (!definition) throw new Error(`This server has no ${type} node.`);
+  for (const output of type === 'LoraLoader' ? ['MODEL', 'CLIP'] : ['MODEL']) {
+    if (definition.output && !definition.output.includes(output)) throw new Error(`${type} on this server has no ${output} output.`);
+  }
+  return type === 'LoraLoader' ? { type, model: model.after, clip: clip!.after } : { type, model: model.after };
+}
+
+/** LoRA files the server offers for a loader type, from its `lora_name` choices. */
+export function loraChoices(definitions: NodeDefinitions, type = 'LoraLoader'): string[] {
+  const [choices] = declaredInputs(definitionFor(definitions, type)).lora_name ?? [];
+  return Array.isArray(choices) ? choices.filter((choice): choice is string => typeof choice === 'string') : [];
+}
+
+/** The next node id that is free in the prompt and, for editor workflows, in the editor graph too (notes, reroutes). */
+function nextNodeId(prompt: Prompt, original?: Json): string {
+  const graph = isRecord(original) ? original : {};
+  const taken = [...Object.keys(prompt), graph.last_node_id, isRecord(graph.state) ? graph.state.lastNodeId : 0,
+    ...(Array.isArray(graph.nodes) ? graph.nodes.map(node => isRecord(node) ? node.id : 0) : [])];
+  return String(Math.max(0, ...taken.map(counter)) + 1);
+}
+
+/**
+ * Adds a LoRA after the last one feeding the samplers and prompt encoders, or after the model loader, and moves
+ * every reader of those outputs onto it. Pass the editor graph so the new id is free there too.
+ */
+export function addLora(prompt: Prompt, definitions: NodeDefinitions, loraName: string, original?: Json): { prompt: Prompt; id: string } {
+  const target = loraTarget(prompt, definitions);
+  const definition = definitionFor(definitions, target.type)!;
+  const id = nextNodeId(prompt, original);
+  const slot = (type: string, fallback: number) => definition.output ? definition.output.indexOf(type) : fallback;
+  const model: [string, number] = [id, slot('MODEL', 0)];
+  const clip: [string, number] = [id, slot('CLIP', 1)];
+  const same = (value: Json, link?: [string, number]) => Boolean(link) && isLink(value, prompt) && value[0] === link![0] && value[1] === link![1];
+  const result: Prompt = Object.create(null);
+  for (const [key, node] of Object.entries(prompt)) {
+    result[key] = { ...node, inputs: Object.fromEntries(Object.entries(node.inputs).map(([name, value]) =>
+      [name, same(value, target.model) ? model : same(value, target.clip) ? clip : value])) };
+  }
+  result[id] = {
+    class_type: target.type,
+    inputs: target.clip
+      ? { model: target.model, clip: target.clip, lora_name: loraName, strength_model: 1, strength_clip: 1 }
+      : { model: target.model, lora_name: loraName, strength_model: 1 },
+    _meta: { title: definition.display_name || 'LoRA' },
+  };
+  // A model chain and clip chain that cross (one LoRA's model feeding another whose clip is used) would loop.
+  const seen = new Set<string>();
+  for (const pending = Object.values(result[id].inputs).filter(value => isLink(value, result)).map(value => (value as [string, number])[0]); pending.length;) {
+    const node = pending.pop()!;
+    if (node === id) throw new Error('The model and text encoder chains cross here, so it\'s unclear where a LoRA goes.');
+    if (seen.has(node)) continue;
+    seen.add(node);
+    for (const value of Object.values(result[node].inputs)) if (isLink(value, result)) pending.push(value[0]);
+  }
+  return { prompt: result, id };
+}
+
+/** Takes a LoRA out for good: whatever read its outputs reads its own inputs again, as with the bypass. */
+export function removeLora(prompt: Prompt, nodeId: string, definitions: NodeDefinitions = {}): Prompt {
+  if (!Object.hasOwn(prompt, nodeId) || !isLoraType(prompt[nodeId].class_type, definitions)) {
+    throw new Error(`Node #${nodeId} is not a LoRA loader.`);
+  }
+  return bypassNodes(prompt, [nodeId], definitions);
 }
 
 /**

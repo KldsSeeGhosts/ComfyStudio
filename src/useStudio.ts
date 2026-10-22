@@ -7,8 +7,8 @@ import {
   type Settings, type Workflow,
 } from './types';
 import {
-  applyOutputMode, bypassNodes, errorMessage, hasUnsavedEdits, hashWorkflowState, importWorkflow, patchEditorGraph, resultsFromHistory, runPrompt,
-  starterWorkflow, withInput, workflowProblems,
+  addLora as withLora, applyOutputMode, bypassNodes, errorMessage, hasUnsavedEdits, hashWorkflowState, importWorkflow, patchEditorGraph, resultsFromHistory, runPrompt,
+  removeLora as withoutLora, starterWorkflow, withInput, workflowProblems,
 } from './workflows';
 import {
   backupPath, listServerFiles, readServerFile, readServerFileAtRevision, recipeFile, RECIPE_DIR, safeName, serverFileRevision, workflowFromRecipe,
@@ -96,10 +96,16 @@ export function useStudio() {
   const profile = settings.profiles.find(item => item.id === settings.activeProfile) ?? settings.profiles[0] ?? DEFAULT_SETTINGS.profiles[0];
   const server = settings.demo ? DEMO_SERVER : profile.url;
   const active = workflows.find(workflow => workflow.id === activeId) ?? workflows[0];
-  const effective = useMemo(() => settings.demo && active?.source === 'starter'
-    ? { ...active, name: 'Light studies (demo)', prompt: { ...demoPrompt(), ...active.prompt,
-      '1': demoPrompt()['1'], '2': active.prompt['2'].inputs.text ? active.prompt['2'] : demoPrompt()['2'],
-    } } : active, [settings.demo, active]);
+  const effective = useMemo(() => {
+    if (!settings.demo || active?.source !== 'starter') return active;
+    const named = { ...active, name: 'Light studies (demo)' };
+    // An untouched starter is shown as the sample graph, LoRA included. The first edit stores that graph.
+    if (active.prompt['1']?.inputs.ckpt_name) return named;
+    const demo = demoPrompt();
+    return { ...named, prompt: Object.fromEntries(Object.entries(demo).map(([id, node]) => [id, { ...node, inputs: { ...node.inputs,
+      ...Object.fromEntries(Object.entries(active.prompt[id]?.inputs ?? {}).filter(([key, value]) =>
+        !Array.isArray(value) && !(value === '' && node.inputs[key]))) } }])) as Prompt };
+  }, [settings.demo, active]);
   const currentServer = useRef(server);
   currentServer.current = server;
   const isCurrent = (token: number) => token === epoch.current && server === currentServer.current;
@@ -425,20 +431,46 @@ export function useStudio() {
   const selectWorkflow = (workflow: Workflow) => {
     setActiveId(workflow.id); setPage('studio'); setNodeErrors({}); setLastRecipe(null);
   };
-  const changeInput = (nodeId: string, key: string, value: Json) => {
+  /** Changes the active workflow as shown, so the first edit in the demo stores the sample graph it was made on. */
+  const editActive = (change: (workflow: Workflow) => Workflow) => {
     if (!active) return;
+    const sample = settings.demo && active.source === 'starter' ? effective?.prompt : undefined;
     setWorkflows(items => items.map(workflow => workflow.id === active.id
-      ? { ...workflow, prompt: withInput(workflow.prompt, nodeId, key, value), updated: Date.now() } : workflow));
-    setNodeErrors(current => { const next = { ...current }; delete next[nodeId]; return next; });
+      ? change(sample && !workflow.prompt['1']?.inputs.ckpt_name ? { ...workflow, prompt: sample } : workflow) : workflow));
+  };
+  const clearNodeError = (nodeId: string) => setNodeErrors(current => { const next = { ...current }; delete next[nodeId]; return next; });
+  const changeInput = (nodeId: string, key: string, value: Json) => {
+    editActive(workflow => ({ ...workflow, prompt: withInput(workflow.prompt, nodeId, key, value), updated: Date.now() }));
+    clearNodeError(nodeId);
   };
   /** Leaves a node out of runs (a LoRA set to None) or puts it back. */
   const setBypassed = (nodeId: string, on: boolean) => {
-    if (!active) return;
-    setWorkflows(items => items.map(workflow => workflow.id === active.id ? {
+    editActive(workflow => ({
       ...workflow, updated: Date.now(),
       bypassed: on ? [...new Set([...(workflow.bypassed ?? []), nodeId])] : (workflow.bypassed ?? []).filter(id => id !== nodeId),
-    } : workflow));
-    setNodeErrors(current => { const next = { ...current }; delete next[nodeId]; return next; });
+    }));
+    clearNodeError(nodeId);
+  };
+  /** Adds a LoRA to the active workflow's model chain. Returns its node id, or nothing when the chain is unclear. */
+  const addLora = (loraName: string): string | undefined => {
+    if (!effective) return;
+    try {
+      const added = withLora(effective.prompt, definitions, loraName, effective.original);
+      editActive(workflow => ({ ...workflow, prompt: added.prompt, updated: Date.now() }));
+      return added.id;
+    } catch (cause) { setError(errorMessage(cause)); }
+  };
+  /** Takes a LoRA out of the active workflow for good, along with its None setting and pins. */
+  const removeLora = (nodeId: string) => {
+    if (!effective) return;
+    try {
+      const prompt = withoutLora(effective.prompt, nodeId, definitions);
+      editActive(workflow => ({
+        ...workflow, prompt, updated: Date.now(), bypassed: (workflow.bypassed ?? []).filter(id => id !== nodeId),
+        pinned: workflow.pinned.filter(id => !id.startsWith(`${nodeId}:`)),
+      }));
+      clearNodeError(nodeId);
+    } catch (cause) { setError(errorMessage(cause)); }
   };
   const togglePin = (id: string) => {
     if (!active) return;
@@ -869,7 +901,7 @@ export function useStudio() {
     selected, setSelected, favorites, toggleFavorite, hidden, setHidden,
     error, setError, clearError, workflowStorageWarning, notice, notify, count, setCount, auto, setAuto, finishing, livePreview, setLivePreview, seedMode, setSeedMode,
     submitting, importing, problems, nodeErrors, portOpen, lastRecipe, sessionIds, lostRuns, recallLostRun, dismissLostRun,
-    changeInput, setBypassed, togglePin, importFile, importRaw, loadServerWorkflows, generate, cancelRun, stopRuns,
+    changeInput, setBypassed, addLora, removeLora, togglePin, importFile, importRaw, loadServerWorkflows, generate, cancelRun, stopRuns,
     reuse, saveRecipe, saveToServer, unsaved, download, uploadReference, referenceFromResult, testConnection, saveProfile,
     removeWorkflow, hideResult, deleteResult, canDelete, helper, refresh: () => refreshRef.current(true),
     tags: tagState, reloadTags: () => setTagRetry(value => value + 1),

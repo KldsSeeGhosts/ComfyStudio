@@ -1,10 +1,10 @@
 import { memo, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import {
   AlertTriangle, ArrowDownToLine, ArrowUp, ChevronDown, ChevronRight, Columns2, Expand, Eye, EyeOff, ImageIcon, LayoutGrid, Maximize2,
-  Minimize2, Play, Repeat, RotateCcw, SlidersHorizontal, Square, Star, Trash2, WifiOff, Workflow as WorkflowIcon, X,
+  Minimize2, Play, Plus, Repeat, RotateCcw, SlidersHorizontal, Square, Star, Trash2, WifiOff, Workflow as WorkflowIcon, X,
 } from 'lucide-react';
 import { Button, ControlInput, IconButton, Media, shortcut, SparkMark } from './components';
-import { controlsFor, promptText } from './workflows';
+import { addLora, controlsFor, loraChoices, loraTarget, promptText } from './workflows';
 import { DEMO_SERVER } from './demo';
 import { usePersisted, type Studio } from './useStudio';
 import { serviceStatus } from './ServerViews';
@@ -76,6 +76,8 @@ function LoraCard({ control, strengths, studio }: { control: Control; strengths:
       </select>
       <button type="button" className="switch" role="switch" aria-checked={!off} aria-label={`Use ${fileStem(control.value)}`}
         title={off ? 'Off: left out of runs' : 'On'} onClick={() => studio.setBypassed(control.nodeId, !off)}><span /></button>
+      <IconButton className="lora-remove" title={`Remove ${fileStem(control.value) || 'LoRA'}`}
+        onClick={() => studio.removeLora(control.nodeId)}><X size={14} /></IconButton>
     </div>
     {strengths.length > 0 && <fieldset className="lora-strengths" disabled={off}>
       {strengths.map(strength => <ControlInput key={strength.id} studio={studio} control={{
@@ -84,6 +86,28 @@ function LoraCard({ control, strengths, studio }: { control: Control; strengths:
       }} />)}
     </fieldset>}
   </div>;
+}
+
+/** Adds a LoRA from the server's list. Disabled, with the reason, when the model chain is unclear. */
+function AddLora({ studio }: { studio: Studio }) {
+  let reason = '';
+  let choices: string[] = [];
+  try {
+    const prompt = studio.active?.prompt ?? {};
+    choices = loraChoices(studio.definitions, loraTarget(prompt, studio.definitions).type);
+    if (choices.length) addLora(prompt, studio.definitions, choices[0]); // A trial run catches chains that would loop.
+  }
+  catch (cause) { reason = cause instanceof Error ? cause.message : String(cause); }
+  if (!reason && !choices.length) reason = 'The server lists no LoRA files.';
+  return <label className={`lora-add ${reason ? 'disabled' : ''}`} title={reason || 'Add a LoRA'}>
+    <Plus size={14} /><span>Add LoRA</span>
+    <select aria-label="Add LoRA" value="" disabled={Boolean(reason)} onChange={event => {
+      if (event.target.value) studio.addLora(event.target.value);
+    }}>
+      <option value="" disabled>Add LoRA</option>
+      {choices.map(choice => <option key={choice} value={choice}>{fileStem(choice)}</option>)}
+    </select>
+  </label>;
 }
 
 type SectionId = 'reference' | 'model' | 'size' | 'sampling' | 'output' | 'pinned' | 'inputs';
@@ -124,7 +148,11 @@ function Inspector({ studio, onClose }: { studio: Studio; onClose: () => void })
   const changes = studio.lastRecipe ? controls.filter(control => control.group !== 'Prompt' &&
     JSON.stringify(studio.lastRecipe?.[control.nodeId]?.inputs[control.key]) !== JSON.stringify(control.value)) : [];
   // A seed that moves on by itself each run is not an edit worth flagging.
-  const edited = (id: SectionId) => changes.some(control => sectionOf(control) === id && (studio.seedMode === 'fixed' || !/seed/.test(control.key)));
+  // A LoRA that ran last time and has since been removed leaves no control behind, so it is checked by node.
+  const lorasRemoved = Object.entries(studio.lastRecipe ?? {}).some(([id, node]) => 'lora_name' in node.inputs && !studio.active?.prompt[id]);
+  const edited = (id: SectionId) => (id === 'model' && lorasRemoved) ||
+    changes.some(control => sectionOf(control) === id && (studio.seedMode === 'fixed' || !/seed/.test(control.key)));
+  const canAddLora = ['LoraLoader', 'LoraLoaderModelOnly'].some(type => Object.hasOwn(studio.definitions, type));
   const [stored, setStored] = usePersisted<Partial<Record<SectionId, boolean>>>('inspector-sections', {});
   const isOpen = (id: SectionId) => stored[id] ?? !CLOSED_BY_DEFAULT.includes(id);
   const setOpen = (id: SectionId, open: boolean) => setStored(current => ({ ...current, [id]: open }));
@@ -177,9 +205,10 @@ function Inspector({ studio, onClose }: { studio: Studio; onClose: () => void })
       {models.length + loras.length > 0 && <Section id="model" title="Model" open={isOpen('model')} edited={edited('model')} {...section}
         summary={loras.length ? `${activeLoras} of ${loras.length} LoRA${loras.length === 1 ? '' : 's'} on` : undefined}>
         {models.map(control => <ControlInput key={control.id} control={control} studio={studio} />)}
-        {loras.length > 0 && <div className="lora-group"><h4>LoRAs</h4>
+        {(loras.length > 0 || canAddLora) && <div className="lora-group"><h4>LoRAs</h4>
           {loras.map(control => <LoraCard key={control.id} control={control} studio={studio}
-            strengths={controls.filter(item => item.nodeId === control.nodeId && item.kind === 'number')} />)}</div>}
+            strengths={controls.filter(item => item.nodeId === control.nodeId && item.kind === 'number')} />)}
+          {canAddLora && <AddLora studio={studio} />}</div>}
       </Section>}
       {grouped('Image').length > 0 && <Section id="size" title="Size" open={isOpen('size')} edited={edited('size')} {...section}
         summary={width && height ? <span className="num">{String(width.value)} × {String(height.value)}</span> : undefined}>

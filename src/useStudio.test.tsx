@@ -353,3 +353,30 @@ describe('demo simulation', () => {
     expect(studio.progress.state).toBe('done');
   });
 });
+
+describe('adding and removing LoRAs', () => {
+  it('adds and removes a LoRA in the active workflow, dropping its None setting and pins', async () => {
+    await mount(makeWorkflow({ bypassed: ['8'], pinned: ['8:strength_model', '5:cfg'] }));
+    let added: string | undefined;
+    await act(async () => { added = studio.addLora('demo-film-grain.safetensors'); });
+    expect(added).toBe('9');
+    expect(studio.active?.prompt['9'].inputs).toMatchObject({ model: ['8', 0], clip: ['8', 1] });
+    expect(studio.active?.prompt['5'].inputs.model).toEqual(['9', 0]);
+    await act(async () => { studio.removeLora('8'); });
+    expect(studio.active?.prompt['8']).toBeUndefined();
+    expect(studio.active?.prompt['9'].inputs).toMatchObject({ model: ['1', 0], clip: ['1', 1] });
+    expect(studio.active?.bypassed).toEqual([]);
+    expect(studio.active?.pinned).toEqual(['5:cfg']);
+  });
+  it('keeps every edit made together on the untouched demo starter', async () => {
+    const starter: Workflow = { ...makeWorkflow(), id: 'starter-sdxl', source: 'starter', prompt: (await import('./workflows')).starterWorkflow().prompt };
+    await mount(starter, { ...settings, demo: true });
+    expect(studio.active?.prompt['8']?.class_type).toBe('LoraLoader');
+    await act(async () => { studio.changeInput('4', 'width', 1344); studio.changeInput('4', 'height', 768); });
+    expect([studio.active?.prompt['4'].inputs.width, studio.active?.prompt['4'].inputs.height]).toEqual([1344, 768]);
+    expect(studio.active?.prompt['5'].inputs.model).toEqual(['8', 0]);
+    await act(async () => { studio.removeLora('8'); });
+    expect(studio.active?.prompt['8']).toBeUndefined();
+    expect(studio.active?.prompt['5'].inputs.model).toEqual(['1', 0]);
+  });
+});

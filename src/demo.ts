@@ -23,7 +23,11 @@ export const demoDefinitions: NodeDefinitions = {
   LoraLoader: { display_name: 'Load LoRA', input: { required: {
     model: ['MODEL'], clip: ['CLIP'], lora_name: [['demo-detail.safetensors', 'demo-film-grain.safetensors']],
     strength_model: ['FLOAT', { min: -100, max: 100, step: 0.01 }], strength_clip: ['FLOAT', { min: -100, max: 100, step: 0.01 }],
-  } } },
+  } }, output: ['MODEL', 'CLIP'] },
+  LoraLoaderModelOnly: { display_name: 'Load LoRA (model only)', input: { required: {
+    model: ['MODEL'], lora_name: [['demo-detail.safetensors', 'demo-film-grain.safetensors']],
+    strength_model: ['FLOAT', { min: -100, max: 100, step: 0.01 }],
+  } }, output: ['MODEL'] },
   VAEDecode: { input: { required: { samples: ['LATENT'], vae: ['VAE'] } } },
   SaveImage: { output_node: true, input: { required: { images: ['IMAGE'], filename_prefix: ['STRING'] } } },
 };

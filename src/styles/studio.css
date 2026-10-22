@@ -215,6 +215,13 @@ details[open] > summary > .section-chevron { transform: rotate(90deg); }
 .lora-head { display: flex; align-items: center; gap: 8px; }
 .lora-strengths { display: grid; gap: 6px; min-width: 0; margin: 0; padding: 0; border: 0; }
 .lora-strengths .control.row { grid-template-columns: 60px minmax(0, 1fr); }
+.lora-head .lora-remove { width: 24px; height: 24px; color: var(--text-4); }
+.lora-head .lora-remove:hover:not(:disabled) { color: var(--text-1); }
+.lora-add { position: relative; display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 8px; border-radius: 8px; color: var(--text-3); font-size: 12px; }
+.lora-add:hover:not(.disabled) { background: var(--fill-1); color: var(--text-1); }
+.lora-add.disabled { color: var(--text-4); }
+.lora-add select { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; opacity: 0; border: 0; }
+.lora-add:has(select:focus-visible) { box-shadow: 0 0 0 3px var(--focus-ring); }
 .node-inputs > summary { display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 6px; margin: 0 -6px; border-radius: 6px; color: var(--text-2); font-size: 12px; }
 .node-inputs > summary:hover { background: var(--fill-1); }
 .node-inputs > summary > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
