@@ -30,17 +30,19 @@ export function Button({ children, className = '', ...props }: ButtonHTMLAttribu
 export function IconButton({ children, title, className = '', ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { title: string }) {
   return <button type="button" className={`icon-button ${className}`} title={title} aria-label={title} {...props}>{children}</button>;
 }
-export function Dialog({ title, children, onClose, wide = false }: {
-  title: string; children: ReactNode; onClose: () => void; wide?: boolean;
+export function Dialog({ title, children, onClose, wide = false, className = '' }: {
+  title: string; children: ReactNode; onClose: () => void; wide?: boolean; className?: string;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const previous = useRef<HTMLElement | null>(null);
   useEffect(() => {
     previous.current = document.activeElement as HTMLElement;
     ref.current?.showModal();
+    // showModal moves focus to the first control, so a field meant to start focused asks again afterwards.
+    ref.current?.querySelector<HTMLElement>('[data-autofocus]')?.focus();
     return () => { ref.current?.close(); previous.current?.focus(); };
   }, []);
-  return <dialog ref={ref} className={`dialog ${wide ? 'wide' : ''}`} onCancel={event => { event.preventDefault(); onClose(); }}
+  return <dialog ref={ref} className={`dialog ${wide ? 'wide' : ''} ${className}`} onCancel={event => { event.preventDefault(); onClose(); }}
     onClick={event => { if (event.target === ref.current) onClose(); }} aria-label={title}>
     <header><h2>{title}</h2><IconButton title={`Close ${title}`} onClick={onClose}><X size={18} /></IconButton></header>
     {children}

@@ -25,6 +25,7 @@ it('does not generate or cancel runs behind the service confirmation dialog', as
     queue: { queue_pending: [], queue_running: [[0, 'running', {}, {}, []]] }, progress: EMPTY_PROGRESS,
     page: 'studio', serviceConfirm: 'stop', service: { state: 'active' }, stats: null,
     error: null, notice: null, selected: null, generate, cancelRun, setServiceConfirm: vi.fn(),
+    results: [], sessionIds: [], lostRuns: [], favorites: [], connection: 'connected',
   } as unknown as Studio;
   const container = document.createElement('div');
   document.body.append(container);

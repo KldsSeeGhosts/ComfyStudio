@@ -18,10 +18,10 @@
         "height": 920,
         "minWidth": 860,
         "minHeight": 640,
-        "backgroundColor": "#f2efe7",
+        "backgroundColor": "#faf9f5",
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,
-        "trafficLightPosition": { "x": 12, "y": 26 }
+        "trafficLightPosition": { "x": 18, "y": 28 }
       }
     ],
     "security": {
