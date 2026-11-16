@@ -1,25 +1,76 @@
-use crate::icons;
+use crate::pixel_icons;
 use crate::state::{ActiveRunPhase, StudioApp};
-use crate::theme::StudioTheme;
+use crate::theme::{StudioTheme, Type};
 use comfy_core::workflows::{as_link, graph_layout};
 use rune::{
-    Cursor, El, LineCap, MagnifyEvent, Path, Phase, Shape, WheelEvent, canvas, col, el, row,
-    scene_clock, spacer, text,
+    Color, Cursor, El, LineCap, MagnifyEvent, Path, Phase, Shape, WheelEvent, canvas, col, el,
+    row, scene_clock, spacer, text,
 };
-use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Switch, TextInput,
-};
+use rune_kit::TextInput;
 use serde_json::Value;
 use std::collections::HashMap;
+
+fn px_hud_button(label: &str, primary: bool, danger: bool, t: &StudioTheme) -> El {
+    let (bg, fg, hover_bg) = if danger {
+        (t.p.danger_bg, t.p.danger, t.p.danger_bg)
+    } else if primary {
+        (t.p.coral, t.p.on_coral, t.p.coral)
+    } else {
+        (t.p.card, t.p.ink, t.p.sea_bg)
+    };
+    let inner = row()
+        .center_y()
+        .px(10.0)
+        .py(4.0)
+        .radius(4.0)
+        .cursor(Cursor::Pointer)
+        .fill(bg)
+        .hover(hover_bg)
+        .child(text(label.to_string()).font(Type::PX).color(fg));
+    if primary || danger {
+        t.framed(inner)
+    } else {
+        t.outlined(inner)
+    }
+}
+
+fn pixel_bypass_switch(
+    active: bool,
+    t: &StudioTheme,
+    on_toggle: impl Fn(&mut StudioApp) + 'static,
+) -> El {
+    row()
+        .size(30.0, 16.0)
+        .padding(2.0)
+        .radius(4.0)
+        .center_y()
+        .cursor(Cursor::Pointer)
+        .fill(if active { t.p.coral } else { t.p.deep })
+        .border(1.0, t.p.frame)
+        .on_press(on_toggle)
+        .child(if active { spacer() } else { el() })
+        .child(
+            el().size(10.0, 10.0)
+                .radius(2.0)
+                .fill(if active { t.p.on_coral } else { t.p.muted }),
+        )
+        .child(if active { el() } else { spacer() })
+}
 
 pub fn build_node_graph_mode(s: &StudioApp, t: &StudioTheme) -> El {
     let k = &t.kit;
     let Some(wf) = s.active_workflow() else {
-        return col().w_full().h_full().center().child(
-            text("Open or create a workflow to inspect its node graph.")
-                .font(k.ty.body)
-                .color(k.c.text_muted),
-        );
+        return col()
+            .key("node-graph-page")
+            .w_full()
+            .h_full()
+            .fill(t.p.deep)
+            .center()
+            .child(
+                text("Open or create a workflow to inspect its node graph.")
+                    .font(Type::BODY)
+                    .color(t.p.muted),
+            );
     };
 
     let (base_positions, edges) = graph_layout(wf, &s.definitions);
@@ -32,16 +83,19 @@ pub fn build_node_graph_mode(s: &StudioApp, t: &StudioTheme) -> El {
         pos_map.insert(p.id.clone(), (p.x + off[0], p.y + off[1], p.width, p.height));
     }
 
-    // Build GPU vector Shape for background grid + typed cubic Bezier wires
+    // Build GPU vector Shape for 3 px dot grid in `t.p.line` + typed cubic Bezier wires
     let mut wire_shape = Shape::new();
-    let step = 48.0f32;
-    for gx in 0..48 {
+    let step = 36.0f32;
+    let dot = 3.0f32;
+    for gx in 0..67 {
         let x = gx as f32 * step;
-        wire_shape = wire_shape.line([x, 0.0], [x, 1800.0], 0.5, LineCap::Butt, t.canvas_grid);
-    }
-    for gy in 0..38 {
-        let y = gy as f32 * step;
-        wire_shape = wire_shape.line([0.0, y], [2400.0, y], 0.5, LineCap::Butt, t.canvas_grid);
+        for gy in 0..50 {
+            let y = gy as f32 * step;
+            wire_shape = wire_shape.fill(
+                [[x, y], [x + dot, y], [x + dot, y + dot], [x, y + dot]],
+                t.p.line,
+            );
+        }
     }
 
     for edge in &edges {
@@ -60,16 +114,14 @@ pub fn build_node_graph_mode(s: &StudioApp, t: &StudioTheme) -> El {
         let bypassed =
             wf.bypassed.contains(&edge.from_node) || wf.bypassed.contains(&edge.to_node);
         let color = if bypassed {
-            k.c.text_faint.alpha(0.35)
+            t.p.faint.alpha(0.35)
         } else {
             t.wire_color(&edge.data_type)
         };
-        let path = Path::new()
-            .move_to(p0)
-            .cubic_to(p1, p2, p3);
+        let path = Path::new().move_to(p0).cubic_to(p1, p2, p3);
         wire_shape = wire_shape.stroke_path(
             &path,
-            if bypassed { 1.2 } else { 2.1 },
+            if bypassed { 1.2 } else { 2.2 },
             LineCap::Round,
             color,
         );
@@ -111,34 +163,32 @@ pub fn build_node_graph_mode(s: &StudioApp, t: &StudioTheme) -> El {
         let is_executing = executing_node == Some(pos.id.as_str());
         let is_bypassed = wf.bypassed.contains(&pos.id);
 
-        let border_color = if is_executing {
-            t.live
-        } else if is_selected {
-            k.c.text_base
+        let border_color: Color = if is_executing || is_selected {
+            t.p.coral
         } else if !query.is_empty() && matches_search {
-            t.ok
+            t.p.sea
         } else {
-            k.c.border_base
+            t.p.frame
         };
 
         let nid_press = pos.id.clone();
         let nid_drag = pos.id.clone();
         let nid_bypass = pos.id.clone();
 
-        // Header bar (draggable to reposition node in world space)
+        // Header bar (`sea_bg` normally, `coral_bg` while executing; draggable)
         let header = row()
             .key(format!("node-hdr-{}", pos.id))
             .w_full()
             .h(32.0)
             .px(10.0)
-            .gap(6.0)
+            .gap(7.0)
             .center_y()
             .fill(if is_executing {
-                t.live_wash
+                t.p.coral_bg
             } else {
-                t.node_header
+                t.p.sea_bg
             })
-            .border_sides([0.0, 0.0, 0.5, 0.0], k.c.border_weak)
+            .border_sides([0.0, 0.0, 1.0, 0.0], t.p.line)
             .cursor(Cursor::Grab)
             .on_press(move |s: &mut StudioApp| {
                 s.selected_node_id = Some(nid_press.clone());
@@ -161,31 +211,23 @@ pub fn build_node_graph_mode(s: &StudioApp, t: &StudioTheme) -> El {
                     }
                 }
             })
-            .child(
-                el().size(7.0, 7.0)
-                    .radius(3.5)
-                    .fill(if is_executing {
-                        t.live
-                    } else if is_bypassed {
-                        k.c.text_faint
-                    } else {
-                        t.ok
-                    }),
-            )
+            .child(el().size(7.0, 7.0).radius(1.0).fill(if is_executing {
+                t.p.coral
+            } else if is_bypassed {
+                t.p.faint
+            } else {
+                t.p.sea
+            }))
             .child(
                 text(title.to_string())
-                    .font(k.ty.small_medium)
-                    .color(if is_bypassed {
-                        k.c.text_faint
-                    } else {
-                        k.c.text_base
-                    }),
+                    .font(Type::LABEL)
+                    .color(if is_bypassed { t.p.faint } else { t.p.ink }),
             )
             .child(spacer())
             .child(
                 text(format!("#{}", pos.id))
-                    .font(k.ty.small)
-                    .color(k.c.text_faint),
+                    .font(Type::PX)
+                    .color(t.p.faint),
             );
 
         // Connected input & output socket rows
@@ -199,9 +241,7 @@ pub fn build_node_graph_mode(s: &StudioApp, t: &StudioTheme) -> El {
         let linked_inputs: Vec<(&String, String)> = node
             .inputs
             .iter()
-            .filter_map(|(k_in, v_in)| {
-                as_link(v_in, &wf.prompt).map(|(src, _)| (k_in, src))
-            })
+            .filter_map(|(k_in, v_in)| as_link(v_in, &wf.prompt).map(|(src, _)| (k_in, src)))
             .collect();
 
         let slot_rows = linked_inputs.len().max(outputs.len()).max(1);
@@ -210,8 +250,12 @@ pub fn build_node_graph_mode(s: &StudioApp, t: &StudioTheme) -> El {
                 row()
                     .center_y()
                     .gap(5.0)
-                    .child(el().size(7.0, 7.0).radius(3.5).fill(k.c.text_muted))
-                    .child(text((*inp_name).clone()).font(k.ty.small).color(k.c.text_muted))
+                    .child(el().size(7.0, 7.0).radius(1.5).fill(t.p.muted))
+                    .child(
+                        text((*inp_name).clone())
+                            .font(Type::SMALL)
+                            .color(t.p.muted),
+                    )
             } else {
                 row()
             };
@@ -221,8 +265,8 @@ pub fn build_node_graph_mode(s: &StudioApp, t: &StudioTheme) -> El {
                 row()
                     .center_y()
                     .gap(5.0)
-                    .child(text(out_type.clone()).font(k.ty.small).color(k.c.text_muted))
-                    .child(el().size(7.0, 7.0).radius(3.5).fill(c))
+                    .child(text(out_type.clone()).font(Type::PX).color(t.p.muted))
+                    .child(el().size(7.0, 7.0).radius(1.5).fill(c))
             } else {
                 row()
             };
@@ -238,14 +282,14 @@ pub fn build_node_graph_mode(s: &StudioApp, t: &StudioTheme) -> El {
             );
         }
 
-        // Inline widget values (Nodes 2.0 style card pills)
+        // Inline widget values
         let mut widgets_col = col().w_full().px(10.0).pb(8.0).gap(4.0);
         for (inp_key, inp_val) in &node.inputs {
             if as_link(inp_val, &wf.prompt).is_some() {
                 continue;
             }
             let display_val: String = match inp_val {
-                Value::String(st) => st.chars().take(26).collect(),
+                Value::String(st) => st.chars().take(24).collect(),
                 Value::Number(num) => num.to_string(),
                 Value::Bool(b) => b.to_string(),
                 other => other.to_string().chars().take(20).collect(),
@@ -256,15 +300,16 @@ pub fn build_node_graph_mode(s: &StudioApp, t: &StudioTheme) -> El {
                     .h(22.0)
                     .px(7.0)
                     .radius(4.0)
-                    .fill(k.c.layer_02)
+                    .fill(t.p.deep)
+                    .border(1.0, t.p.line)
                     .center_y()
-                    .child(text(inp_key.clone()).font(k.ty.small).color(k.c.text_faint))
+                    .child(text(inp_key.clone()).font(Type::SMALL).color(t.p.faint))
                     .child(spacer())
-                    .child(text(display_val).font(k.ty.small_medium).color(k.c.text_base)),
+                    .child(text(display_val).font(Type::PX).color(t.p.ink)),
             );
         }
 
-        // Footer with bypass toggle
+        // Footer with pixel bypass switch
         let card_footer = row()
             .w_full()
             .px(10.0)
@@ -272,24 +317,23 @@ pub fn build_node_graph_mode(s: &StudioApp, t: &StudioTheme) -> El {
             .center_y()
             .child(
                 text(node.class_type.clone())
-                    .font(k.ty.small)
-                    .color(k.c.text_faint),
+                    .font(Type::PX)
+                    .color(t.p.faint),
             )
             .child(spacer())
-            .child(
-                Switch::new(!is_bypassed)
-                    .on_toggle(move |s: &mut StudioApp| s.toggle_node_bypass(&nid_bypass))
-                    .build(k),
-            );
+            .child(pixel_bypass_switch(!is_bypassed, t, move |s: &mut StudioApp| {
+                s.toggle_node_bypass(&nid_bypass);
+            }));
 
         let mut card = col()
             .key(format!("graph-node-{}", pos.id))
             .absolute(nx, ny)
             .w(nw)
-            .radius(10.0)
-            .clip_rounded(10.0)
-            .fill(t.node_bg)
-            .border(if is_selected || is_executing { 1.5 } else { 1.0 }, border_color)
+            .radius(6.0)
+            .clip_rounded(6.0)
+            .fill(t.p.card)
+            .border(2.0, border_color)
+            .box_shadow(t.hard_shadow())
             .child(header)
             .child(sockets_col)
             .child(widgets_col)
@@ -304,61 +348,64 @@ pub fn build_node_graph_mode(s: &StudioApp, t: &StudioTheme) -> El {
         world = world.child(card);
     }
 
-    // Floating canvas toolbar (Comfy Desktop Nodes 2.0 controls: search, zoom, fit, queue run)
+    // Floating canvas HUD bar
     let zoom_pct = (s.graph_zoom_val * 100.0).round() as i32;
+    let is_running = matches!(s.run_phase, ActiveRunPhase::Running { .. });
     let hud_bar = row()
         .key("graph-hud")
         .w_full()
-        .h(42.0)
+        .h(44.0)
         .px(14.0)
         .gap(8.0)
         .center_y()
-        .fill(k.c.layer_01)
-        .border_sides([0.0, 0.0, 0.5, 0.0], k.c.border_weak)
+        .fill(t.p.bg)
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.p.line)
         .child(
             TextInput::new(&s.graph_search)
-                .leading_icon(&icons::SEARCH)
-                .placeholder("Search nodes by title or class…")
+                .leading_icon(&pixel_icons::SEARCH)
+                .placeholder("Search nodes by title or class...")
                 .width(Some(240.0))
                 .on_edit(|s: &mut StudioApp| &mut s.graph_search)
                 .build(k)
                 .key("graph-search-input"),
         )
         .child(
-            Badge::new(format!("{} nodes · {} links", base_positions.len(), edges.len()))
-                .variant(BadgeVariant::Neutral)
-                .build(k),
+            t.outlined(
+                el().px(8.0)
+                    .py(3.0)
+                    .radius(4.0)
+                    .fill(t.p.card)
+                    .child(
+                        text(format!(
+                            "{} NODES · {} LINKS",
+                            base_positions.len(),
+                            edges.len()
+                        ))
+                        .font(Type::PX)
+                        .color(t.p.muted),
+                    ),
+            ),
         )
         .child(spacer())
         .child(
-            Button::new("−")
-                .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
-                .on_press(|s: &mut StudioApp| {
-                    s.graph_zoom_val = (s.graph_zoom_val - 0.15).clamp(0.35, 2.2);
-                    s.graph_zoom.set(s.graph_zoom_val);
-                })
-                .build(k),
+            px_hud_button("-", false, false, t).on_press(|s: &mut StudioApp| {
+                s.graph_zoom_val = (s.graph_zoom_val - 0.15).clamp(0.35, 2.2);
+                s.graph_zoom.set(s.graph_zoom_val);
+            }),
         )
         .child(
             text(format!("{zoom_pct}%"))
-                .font(k.ty.small_medium)
-                .color(k.c.text_muted),
+                .font(Type::PX)
+                .color(t.p.muted),
         )
         .child(
-            Button::new("+")
-                .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
-                .on_press(|s: &mut StudioApp| {
-                    s.graph_zoom_val = (s.graph_zoom_val + 0.15).clamp(0.35, 2.2);
-                    s.graph_zoom.set(s.graph_zoom_val);
-                })
-                .build(k),
+            px_hud_button("+", false, false, t).on_press(|s: &mut StudioApp| {
+                s.graph_zoom_val = (s.graph_zoom_val + 0.15).clamp(0.35, 2.2);
+                s.graph_zoom.set(s.graph_zoom_val);
+            }),
         )
         .child(
-            Button::new("Reset view")
-                .variant(ButtonVariant::Ghost)
-                .control_size(ControlSize::Small)
+            px_hud_button("RESET", false, false, t)
                 .on_press(|s: &mut StudioApp| {
                     s.graph_pan_val = [24.0, 24.0];
                     s.graph_zoom_val = 1.0;
@@ -366,17 +413,15 @@ pub fn build_node_graph_mode(s: &StudioApp, t: &StudioTheme) -> El {
                     s.graph_zoom.set(1.0);
                     s.node_offsets.clear();
                 })
-                .build(k)
                 .key("graph-reset-view"),
         )
         .child(
-            Button::new(if matches!(s.run_phase, ActiveRunPhase::Running { .. }) {
-                "Stop"
-            } else {
-                "Queue Prompt ⌘↵"
-            })
-            .variant(ButtonVariant::Contrast)
-            .control_size(ControlSize::Small)
+            px_hud_button(
+                if is_running { "STOP" } else { "GENERATE" },
+                !is_running,
+                is_running,
+                t,
+            )
             .on_press(|s: &mut StudioApp| {
                 if matches!(s.run_phase, ActiveRunPhase::Running { .. }) {
                     s.stop_runs();
@@ -384,7 +429,6 @@ pub fn build_node_graph_mode(s: &StudioApp, t: &StudioTheme) -> El {
                     s.generate(scene_clock().now);
                 }
             })
-            .build(k)
             .key("graph-queue-btn"),
         );
 
@@ -393,7 +437,7 @@ pub fn build_node_graph_mode(s: &StudioApp, t: &StudioTheme) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .fill(t.canvas_bg)
+        .fill(t.p.deep)
         .clip_rounded(0.0)
         .on_wheel(|s: &mut StudioApp, e: WheelEvent, tx| {
             if e.mods.cmd || e.mods.ctrl {

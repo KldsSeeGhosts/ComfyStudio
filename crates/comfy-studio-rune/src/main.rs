@@ -1,50 +1,56 @@
 // Hide the console window on Windows release builds while keeping `--snap` / `--tree` CLI output in debug builds.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+#[allow(dead_code)]
+mod brand;
+#[allow(dead_code)]
+mod pixel_icons;
 mod dialogs;
 mod graph_view;
 mod icons;
 mod library_views;
 mod manager_views;
+mod scenes;
+mod settings;
 mod shell_ui;
 mod state;
 mod studio_view;
 mod theme;
+mod viewer;
 
 use dialogs::mount_dialogs;
 use graph_view::build_node_graph_mode;
 use library_views::{build_gallery_page, build_workflows_page};
 use manager_views::{build_manager_page, build_server_page};
-use rune::{App, AppSpec, Chrome, Cx, El, KeyEvent, Spring, Tx, col, row, scene_clock, text};
-use rune_kit::ControlSize;
-use rune_kit::shell::{self, PaneMotion, SidebarPeek, SidebarToggle, SplitView};
-use shell_ui::{build_sidebar, build_toolbar, build_workflow_tab_bar};
+use rune::{App, AppSpec, Chrome, Cx, El, Key, KeyEvent, Tx, col, row, scene_clock, text};
+use rune_kit::shell;
+use shell_ui::{build_sidebar, build_topbar};
 use state::{ActiveRunPhase, ManagerSection, Page, StudioApp, WorkspaceMode};
-use studio_view::{build_inspector, build_studio_app_mode};
-use theme::{AppearanceMode, StudioTheme};
+use studio_view::build_studio_app_mode;
+use theme::{AppearanceMode, StudioTheme, Type};
 
 fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
     let dark = s.appearance.resolve(cx.system_dark());
     let t = StudioTheme::build(dark);
-    let k = &t.kit;
+    let p = &t.p;
     let mut layer: Vec<El> = Vec::new();
-
-    let tab_viewport_w = cx.layout_size("main-pane").map(|sz| sz[0]);
 
     let main_body = match s.page {
         Page::Studio => {
-            let tab_bar = build_workflow_tab_bar(s, &t, tab_viewport_w, &mut layer);
             let inner = match s.workspace_mode {
                 WorkspaceMode::App => build_studio_app_mode(s, &t, &mut layer),
                 WorkspaceMode::Graph => build_node_graph_mode(s, &t),
             };
-            col()
+            let mut pane = row()
                 .key("main-pane")
                 .w_full()
-                .h_full()
+                .grow(1.0)
                 .min_h(0.0)
-                .child(tab_bar)
-                .child(inner)
+                .child(col().grow(1.0).min_w(0.0).h_full().min_h(0.0).child(inner));
+            if s.workspace_mode == WorkspaceMode::App && s.inspector.is_open() {
+                pane = pane.child(studio_view::build_controls_panel(s, &t, &mut layer));
+            }
+            pane
         }
         Page::Gallery => build_gallery_page(s, &t),
         Page::Workflows => build_workflows_page(s, &t),
@@ -55,67 +61,87 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
     let main_with_banner = if let Some(msg) = &s.status_banner {
         col()
             .w_full()
+            .grow(1.0)
+            .min_w(0.0)
             .h_full()
             .min_h(0.0)
+            .fill(p.panel)
             .child(
                 row()
                     .key("status-banner")
                     .w_full()
                     .px(14.0)
                     .py(6.0)
-                    .fill(k.c.layer_02)
-                    .border_sides([0.0, 0.0, 0.5, 0.0], k.c.border_base)
+                    .fill(p.card)
+                    .border_sides([0.0, 0.0, 1.0, 0.0], p.line)
                     .center_y()
-                    .child(text(msg.clone()).font(k.ty.small).color(k.c.text_base)),
+                    .child(text(msg.clone()).font(Type::SMALL).color(p.ink)),
             )
-            .child(main_body)
+            // The page takes what the banner leaves, so nothing runs off the bottom.
+            .child(col().w_full().grow(1.0).min_h(0.0).child(main_body))
     } else {
-        main_body
+        col()
+            .w_full()
+            .grow(1.0)
+            .min_w(0.0)
+            .h_full()
+            .min_h(0.0)
+            .fill(p.panel)
+            .child(main_body)
     };
 
-    let toolbar = build_toolbar(s, &t, &mut layer);
-    let sidebar = build_sidebar(s, &t);
+    let topbar = build_topbar(s, &t, cx.chrome_insets(), &mut layer);
 
-    let mut split = SplitView::new(main_with_banner)
-        .sidebar(&s.sidebar, |s: &mut StudioApp| &mut s.sidebar, sidebar)
-        .toolbar(toolbar)
-        .titlebar_inset(cx.titlebar_inset())
-        .frame_inset(8.0)
-        .toolbar_in_panel()
-        .sidebar_padding(18.0, 10.0)
-        .sidebar_toggle(
-            SidebarToggle::new()
-                .size(ControlSize::Large)
-                .past_lights(16.0)
-                .edge(18.0)
-                .gap(4.0)
-                .in_header(),
-        )
-        .pane_motion(
-            PaneMotion::new()
-                .spring(Spring::new(0.28, 0.0))
-                .scale_with_width(480.0, 0.15, 0.28)
-                .fade_tail(0.15),
-        )
-        .sidebar_peek(
-            SidebarPeek::new()
-                .edge(16.0, std::time::Duration::from_millis(40))
-                .toggle_delay(std::time::Duration::from_millis(80))
-                .below(56.0),
-        )
-        .reduced_motion(cx.is_reduced_motion());
-
-    if s.page == Page::Studio {
-        let inspector = build_inspector(s, &t, &mut layer);
-        split = split.inspector(&s.inspector, |s: &mut StudioApp| &mut s.inspector, inspector);
+    let mut workspace = row().w_full().grow(1.0).min_h(0.0);
+    if s.sidebar.is_open() {
+        workspace = workspace.child(build_sidebar(s, &t));
     }
+    workspace = workspace.child(main_with_banner);
 
-    let base = split.build(k);
+    let base = col()
+        .w_full()
+        .h_full()
+        .fill(p.bg)
+        .child(topbar)
+        .child(workspace);
+
     mount_dialogs(s, &t, &mut layer);
+    viewer::mount_fullscreen_viewer(s, &t, cx.is_reduced_motion(), &mut layer);
     rune_kit::root(base, layer)
 }
 
-fn on_key(s: &mut StudioApp, ev: &KeyEvent, _tx: &mut Tx) -> bool {
+fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.viewer_fullscreen {
+        if ev.key == Key::Escape {
+            viewer::close_fullscreen_viewer(s, tx);
+            return true;
+        }
+        if ev.key == Key::Left {
+            viewer::step_fullscreen_result(s, -1);
+            return true;
+        }
+        if ev.key == Key::Right {
+            viewer::step_fullscreen_result(s, 1);
+            return true;
+        }
+        if (ev.is_command('f') && ev.mods.shift)
+            || matches!(&ev.key, Key::Text(t) if t.eq_ignore_ascii_case("f") && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt)
+        {
+            viewer::close_fullscreen_viewer(s, tx);
+            return true;
+        }
+    }
+    if (ev.is_command('f') && ev.mods.shift)
+        || (matches!(&ev.key, Key::Text(t) if t.eq_ignore_ascii_case("f") && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt)
+            && s.page == Page::Studio
+            && s.workspace_mode == WorkspaceMode::App
+            && !s.palette_open
+            && !s.settings_open
+            && !s.save_dialog_open)
+    {
+        viewer::open_fullscreen_viewer(s, tx);
+        return true;
+    }
     if shell::is_sidebar_toggle(ev) || (ev.is_command('s') && ev.mods.alt) {
         s.sidebar.toggle();
         return true;
@@ -224,9 +250,57 @@ fn scene_server(s: &mut StudioApp) {
     s.page = Page::Server;
 }
 
+fn scene_studio_fullscreen(s: &mut StudioApp) {
+    s.appearance = AppearanceMode::Dark;
+    s.select_workflow("starter-anima");
+    s.viewer_fullscreen = true;
+    s.follow_latest = true;
+    s.queue.push(state::QueuedJob {
+        prompt_id: "live-fs-01".into(),
+        workflow_name: "Anima Portrait + LoRA".into(),
+        summary: "1girl, solo, observatory dome, starlight, brass telescope".into(),
+        running: true,
+    });
+    s.run_phase = ActiveRunPhase::Running {
+        prompt_id: "live-fs-01".into(),
+        step: 16,
+        max_steps: 24,
+        node_id: Some("5".into()),
+        started_at: 0.0,
+    };
+}
+
+fn scene_studio_empty(s: &mut StudioApp) {
+    s.appearance = AppearanceMode::Dark;
+    s.page = Page::Studio;
+    s.workspace_mode = WorkspaceMode::App;
+    s.results.clear();
+    s.selected_result_id = None;
+}
+
+fn scene_studio_tune(s: &mut StudioApp) {
+    s.appearance = AppearanceMode::Dark;
+    s.select_workflow("starter-anima");
+    s.page = Page::Studio;
+    s.workspace_mode = WorkspaceMode::App;
+    s.tune_drawer_open = true;
+}
+
+fn scene_studio_chip(s: &mut StudioApp) {
+    s.appearance = AppearanceMode::Dark;
+    s.select_workflow("starter-anima");
+    s.page = Page::Studio;
+    s.workspace_mode = WorkspaceMode::App;
+    s.open_chip = Some("size".into());
+}
+
 const SCENES: &[(&str, fn(&mut StudioApp))] = &[
     ("studio-live", scene_studio_live),
     ("studio-light", scene_studio_light),
+    ("studio-fullscreen", scene_studio_fullscreen),
+    ("studio-empty", scene_studio_empty),
+    ("studio-tune", scene_studio_tune),
+    ("studio-chip", scene_studio_chip),
     ("node-graph", scene_node_graph),
     ("gallery", scene_gallery),
     ("manager", scene_manager),
@@ -241,15 +315,75 @@ fn poll(s: &mut StudioApp, now: f64, tx: &mut Tx) -> bool {
     s.poll(now, tx)
 }
 
+fn rgba_to_png(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffffu32;
+        for &b in data {
+            crc ^= b as u32;
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 };
+            }
+        }
+        !crc
+    }
+    fn adler32(data: &[u8]) -> u32 {
+        let (mut a, mut b) = (1u32, 0u32);
+        for &byte in data {
+            a = (a + byte as u32) % 65521;
+            b = (b + a) % 65521;
+        }
+        (b << 16) | a
+    }
+    fn chunk(out: &mut Vec<u8>, tag: &[u8; 4], body: &[u8]) {
+        out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        let start = out.len();
+        out.extend_from_slice(tag);
+        out.extend_from_slice(body);
+        let crc = crc32(&out[start..]);
+        out.extend_from_slice(&crc.to_be_bytes());
+    }
+
+    let mut raw = Vec::with_capacity((w as usize * 4 + 1) * h as usize);
+    for row in rgba.chunks_exact(w as usize * 4) {
+        raw.push(0); // filter type None
+        raw.extend_from_slice(row);
+    }
+    let mut zlib = Vec::with_capacity(raw.len() + 11);
+    zlib.extend_from_slice(&[0x78, 0x01, 0x01]);
+    let len = raw.len() as u16;
+    zlib.extend_from_slice(&len.to_le_bytes());
+    zlib.extend_from_slice(&(!len).to_le_bytes());
+    zlib.extend_from_slice(&raw);
+    zlib.extend_from_slice(&adler32(&raw).to_be_bytes());
+
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&w.to_be_bytes());
+    ihdr.extend_from_slice(&h.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]); // 8-bit RGBA
+
+    let mut png = Vec::with_capacity(zlib.len() + 64);
+    png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    chunk(&mut png, b"IHDR", &ihdr);
+    chunk(&mut png, b"IDAT", &zlib);
+    chunk(&mut png, b"IEND", &[]);
+    png
+}
+
 fn main() {
     rune::set_app_id("com.kidsseeghosts.comfy-studio");
-    let _ = rune::set_app_icon(include_bytes!("../../../src-tauri/icons/icon.png").to_vec());
+    let _ = rune::set_app_icon(rgba_to_png(
+        brand::SIZE as u32,
+        brand::SIZE as u32,
+        &brand::pixels(true),
+    ));
     let chrome = Chrome {
         full_size_content: true,
-        traffic_lights: Some((16.0, 25.0)),
+        traffic_lights: None,
         drag_regions: true,
     };
     let spec = AppSpec {
+        fonts: theme::FONTS,
+        families: (theme::SANS_FAMILY, "Cascadia Mono, Consolas"),
         min_size: Some((920.0, 640.0)),
         scenes: SCENES,
         setup: Some(setup),
@@ -257,7 +391,10 @@ fn main() {
         on_key: Some(on_key),
         ..AppSpec::new("Comfy Studio", (1440.0, 900.0), StudioApp::init, view)
     };
-    App::new(spec).chrome(chrome).run();
+    App::new(spec)
+        .chrome(chrome)
+        .titlebar(rune::Titlebar::new(theme::TITLEBAR_HEIGHT))
+        .run();
 }
 
 #[cfg(test)]
@@ -330,5 +467,63 @@ mod tests {
             rt.frame(0.02);
             assert!(rt.find(expected_key).is_some(), "missing {expected_key}");
         }
+    }
+
+    #[test]
+    fn fullscreen_viewer_follows_new_results_and_steps_with_arrows() {
+        let mut rt = test_runtime();
+        assert!(!rt.state.viewer_fullscreen);
+        assert!(rt.find("fullscreen-viewer").is_none());
+
+        // Open full screen viewer with F
+        rt.key(KeyEvent {
+            key: Key::Text("f".into()),
+            mods: Mods::default(),
+        });
+        rt.frame(0.05);
+        assert!(rt.state.viewer_fullscreen);
+        assert!(rt.find("fullscreen-viewer").is_some());
+        assert!(rt.find("fullscreen-controls").is_some());
+        assert!(rt.find("fullscreen-new-image").is_none());
+
+        // Push a new result while full screen is open and follow_latest is on
+        let mut new_res = rt.state.results.first().unwrap().clone();
+        new_res.id = "test-new-1".into();
+        new_res.prompt_id = "run-new-1".into();
+        new_res.title = "Fresh observatory render".into();
+        rt.state.push_new_result(new_res);
+        rt.frame(0.05);
+
+        assert_eq!(rt.state.selected_result_id.as_deref(), Some("test-new-1"));
+        assert!(rt.find("fullscreen-viewer").is_some());
+
+        // Step right to an older result: follow_latest turns off and "New image" pill appears
+        rt.key(KeyEvent {
+            key: Key::Right,
+            mods: Mods::default(),
+        });
+        rt.frame(0.05);
+        assert!(!rt.state.follow_latest);
+        assert_ne!(rt.state.selected_result_id.as_deref(), Some("test-new-1"));
+        assert!(rt.find("fullscreen-new-image").is_some());
+
+        // Step left back to the newest result: follow_latest turns back on
+        rt.key(KeyEvent {
+            key: Key::Left,
+            mods: Mods::default(),
+        });
+        rt.frame(0.05);
+        assert!(rt.state.follow_latest);
+        assert_eq!(rt.state.selected_result_id.as_deref(), Some("test-new-1"));
+        assert!(rt.find("fullscreen-new-image").is_none());
+
+        // Close with Esc
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(0.05);
+        assert!(!rt.state.viewer_fullscreen);
+        assert!(rt.find("fullscreen-viewer").is_none());
     }
 }
