@@ -1,0 +1,874 @@
+use crate::types::{Asset, ConnectionState, SocketEvent};
+use futures_util::{
+    SinkExt, StreamExt,
+    future::{AbortHandle, AbortRegistration, Abortable},
+};
+use reqwest::{Client, Method, multipart};
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Mutex,
+    time::Duration,
+};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
+use url::Url;
+
+pub const USER_DIRS: [&str; 2] = ["workflows", "comfy-studio"];
+pub const MAX_JSON_REQUEST_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_JSON_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_UPLOAD_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_ASSET_BYTES: usize = 128 * 1024 * 1024;
+pub const ASSET_TOO_LARGE: &str =
+    "This original is too large to display (128 MiB maximum). Use Download original to save it.";
+pub const ASSET_CANCELLED: &str = "Asset transfer cancelled.";
+pub const TAG_CSV_ROUTE: &str = "/autocomplete-plus/csv/danbooru/tags/base";
+pub const HELPER_STATUS_ROUTE: &str = "/comfy-studio/status";
+pub const HELPER_DELETE_ROUTE: &str = "/comfy-studio/delete";
+
+const MAX_PENDING_CANCELLATIONS: usize = 1024;
+
+#[derive(Default)]
+pub struct AssetTransfers {
+    active: HashMap<String, AbortHandle>,
+    cancelled: HashSet<String>,
+    exhausted: bool,
+}
+
+impl AssetTransfers {
+    pub fn valid_id(id: &str) -> bool {
+        !id.is_empty()
+            && id.len() <= 64
+            && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    }
+
+    pub fn begin(&mut self, id: &str) -> Result<AbortRegistration, String> {
+        if !Self::valid_id(id) {
+            return Err("Invalid asset transfer id.".into());
+        }
+        if self.cancelled.remove(id) {
+            return Err(ASSET_CANCELLED.into());
+        }
+        if self.exhausted {
+            return Err(
+                "Too many pending asset cancellations. Restart the app to load originals.".into(),
+            );
+        }
+        if self.active.contains_key(id) {
+            return Err("This asset transfer is already running.".into());
+        }
+        let (handle, registration) = AbortHandle::new_pair();
+        self.active.insert(id.to_string(), handle);
+        Ok(registration)
+    }
+
+    pub fn cancel(&mut self, id: &str) -> Result<(), String> {
+        if !Self::valid_id(id) {
+            return Err("Invalid asset transfer id.".into());
+        }
+        if let Some(handle) = self.active.get(id) {
+            handle.abort();
+        } else if !self.exhausted {
+            if self.cancelled.len() >= MAX_PENDING_CANCELLATIONS {
+                self.exhausted = true;
+            } else {
+                self.cancelled.insert(id.to_string());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn finish(&mut self, id: &str) {
+        self.active.remove(id);
+    }
+}
+
+pub fn server_url(value: &str) -> Result<Url, String> {
+    let mut url =
+        Url::parse(value.trim()).map_err(|_| "Enter a complete http:// or https:// server URL.")?;
+    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+        return Err("The server must use HTTP or HTTPS.".into());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("Do not put credentials in the server URL.".into());
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err("The server URL must not contain a query or fragment.".into());
+    }
+    url.set_path(&format!("{}/", url.path().trim_end_matches('/')));
+    Ok(url)
+}
+
+pub fn percent_decode(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let hex = value.get(index + 1..index + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn safe_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && !segment.starts_with('.')
+        && !segment.contains('\\')
+        && !segment.chars().any(char::is_control)
+}
+
+pub fn user_file(route: &str) -> Option<String> {
+    let encoded = route.strip_prefix("/userdata/")?;
+    if !encoded
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "-_.~%()!*'".contains(c))
+    {
+        return None;
+    }
+    let decoded = percent_decode(encoded)?;
+    let mut parts = decoded.split('/');
+    let first = parts.next()?;
+    let rest: Vec<&str> = parts.collect();
+    (decoded.len() <= 240
+        && decoded.ends_with(".json")
+        && USER_DIRS.contains(&first)
+        && !rest.is_empty()
+        && rest.iter().all(|part| safe_segment(part)))
+    .then_some(decoded)
+}
+
+fn query_pairs(path: &str) -> Vec<(String, String)> {
+    path.split_once('?')
+        .map(|(_, query)| {
+            url::form_urlencoded::parse(query.as_bytes())
+                .map(|(key, value)| (key.into_owned(), value.into_owned()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn user_directory_listing(path: &str) -> bool {
+    let mut directory = None;
+    let mut keys = HashSet::new();
+    for (key, value) in query_pairs(path) {
+        if !keys.insert(key.clone()) {
+            return false;
+        }
+        match key.as_str() {
+            "dir" => directory = Some(value),
+            "recurse" | "full_info" | "split" if matches!(value.as_str(), "true" | "false") => {}
+            _ => return false,
+        }
+    }
+    directory.is_some_and(|directory| {
+        let mut parts = directory.split('/');
+        USER_DIRS.contains(&parts.next().unwrap_or("")) && parts.all(safe_segment)
+    })
+}
+
+fn user_write_query(path: &str) -> bool {
+    let mut keys = HashSet::new();
+    query_pairs(path).iter().all(|(key, value)| {
+        keys.insert(key.clone())
+            && matches!(key.as_str(), "overwrite" | "full_info")
+            && matches!(value.as_str(), "true" | "false")
+    })
+}
+
+pub fn helper_delete_body(body: Option<&Value>) -> bool {
+    let Some(map) = body.and_then(Value::as_object) else {
+        return false;
+    };
+    let subfolder = match map.get("subfolder") {
+        None => "",
+        Some(Value::String(value)) => value.as_str(),
+        Some(_) => return false,
+    };
+    map.keys().all(|key| {
+        matches!(
+            key.as_str(),
+            "filename" | "subfolder" | "type" | "prompt_id"
+        )
+    }) && matches!(
+        map.get("type").and_then(Value::as_str),
+        Some("output" | "temp")
+    ) && map
+        .get("filename")
+        .and_then(Value::as_str)
+        .is_some_and(|name| !name.contains('/') && safe_segment(name))
+        && !subfolder.starts_with('/')
+        && subfolder
+            .split('/')
+            .filter(|part| !part.is_empty())
+            .all(safe_segment)
+        && map.get("prompt_id").is_some_and(|id| {
+            id.as_str().is_some_and(|id| {
+                !id.is_empty()
+                    && id.len() <= 64
+                    && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            })
+        })
+}
+
+/// Strictly allowlisted ComfyUI endpoint builder (`AGENTS.md` network rules).
+pub fn endpoint(base: &str, path: &str, method: &str) -> Result<Url, String> {
+    let base = server_url(base)?;
+    if !path.starts_with('/')
+        || path.starts_with("//")
+        || path.contains('\\')
+        || path.contains('#')
+        || path.chars().any(char::is_control)
+    {
+        return Err("Invalid ComfyUI endpoint.".into());
+    }
+    let route = path.split('?').next().unwrap_or("");
+    let allowed = match method {
+        "GET" => {
+            matches!(
+                route,
+                "/system_stats"
+                    | "/object_info"
+                    | "/history"
+                    | "/queue"
+                    | "/models"
+                    | "/view"
+                    | TAG_CSV_ROUTE
+            ) || path == HELPER_STATUS_ROUTE
+                || (route == "/userdata" && user_directory_listing(path))
+                || user_file(route).is_some()
+                || route.strip_prefix("/models/").is_some_and(|name| {
+                    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                })
+                || route.strip_prefix("/history/").is_some_and(|id| {
+                    !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                })
+        }
+        "POST" => {
+            matches!(route, "/prompt" | "/queue" | "/interrupt" | "/upload/image")
+                || path == HELPER_DELETE_ROUTE
+                || (user_file(route).is_some() && user_write_query(path))
+        }
+        _ => false,
+    };
+    if !allowed {
+        return Err("This operation is not supported by the studio.".into());
+    }
+    base.join(path.trim_start_matches('/'))
+        .map_err(|e| e.to_string())
+}
+
+pub fn decode_preview_frame(bytes: &[u8]) -> Option<(String, Vec<u8>)> {
+    if bytes.len() < 8 {
+        return None;
+    }
+    let event = u32::from_be_bytes(bytes[..4].try_into().ok()?);
+    if event == 1 {
+        let format = u32::from_be_bytes(bytes[4..8].try_into().ok()?);
+        let mime = match format {
+            1 => "image/jpeg",
+            2 => "image/png",
+            _ => return None,
+        };
+        Some((mime.to_string(), bytes[8..].to_vec()))
+    } else if event == 4 {
+        let length = u32::from_be_bytes(bytes[4..8].try_into().ok()?) as usize;
+        if length > bytes.len() - 8 {
+            return None;
+        }
+        let metadata = serde_json::from_slice::<Value>(&bytes[8..8 + length]).ok()?;
+        let mime = metadata.get("image_type")?.as_str()?;
+        if !matches!(mime, "image/png" | "image/jpeg" | "image/webp") {
+            return None;
+        }
+        Some((mime.to_string(), bytes[8 + length..].to_vec()))
+    } else {
+        None
+    }
+}
+
+pub fn ssh_target(value: &str) -> Option<&str> {
+    let value = value.trim();
+    let part = |part: &str| {
+        !part.is_empty()
+            && !part.starts_with('-')
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+    };
+    let valid = match value.split_once('@') {
+        Some((user, host)) => part(user) && part(host),
+        None => part(value),
+    };
+    (valid && value.len() <= 253).then_some(value)
+}
+
+pub fn service_unit(value: &str) -> Option<&str> {
+    let value = value.trim();
+    (!value.is_empty()
+        && value.len() <= 128
+        && value
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric())
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "@._:-".contains(c)))
+    .then_some(value)
+}
+
+pub fn service_command(action: &str, unit: &str) -> Option<String> {
+    match action {
+        "status" => Some(format!("systemctl --user is-active {unit}")),
+        "start" | "stop" | "restart" => Some(format!("systemctl --user {action} {unit}")),
+        _ => None,
+    }
+}
+
+pub fn service_ssh_args<'a>(target: &'a str, command: &'a str) -> [&'a str; 8] {
+    [
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "StrictHostKeyChecking=yes",
+        "-o",
+        "ConnectTimeout=8",
+        target,
+        command,
+    ]
+}
+
+pub async fn server_service(ssh: &str, service: &str, action: &str) -> Result<String, String> {
+    if ssh.trim().eq_ignore_ascii_case("local") {
+        return local_service(service, action).await;
+    }
+    let target = ssh_target(ssh).ok_or("Enter an SSH host such as myserver or user@myserver.")?;
+    let unit =
+        service_unit(service).ok_or("Enter a systemd service name such as comfyui.service.")?;
+    let command = service_command(action, unit).ok_or("This service action is not supported.")?;
+    let mut child = tokio::process::Command::new("ssh");
+    child
+        .args(service_ssh_args(target, &command))
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(Duration::from_secs(120), child.output())
+        .await
+        .map_err(|_| "The server did not answer in time.".to_string())?
+        .map_err(|_| "Could not run ssh on this machine.".to_string())?;
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    if output.status.code() == Some(255) {
+        return Err(if stderr.contains("Host key verification failed") {
+            format!(
+                "SSH could not verify {target}'s host key. Connect once with ssh {target} in Terminal and check the key. The studio will not bypass it."
+            )
+        } else if stderr.contains("Permission denied") {
+            format!(
+                "SSH login to {target} was refused. The studio uses your SSH keys and will not retry."
+            )
+        } else {
+            format!("Cannot reach {target} over SSH. {stderr}")
+                .trim()
+                .to_string()
+        });
+    }
+    if action == "status" && !stdout.is_empty() {
+        return Ok(stdout.lines().next().unwrap_or("unknown").to_string());
+    }
+    if !output.status.success() {
+        return Err(if stderr.is_empty() {
+            format!("systemctl {action} failed.")
+        } else {
+            stderr
+        });
+    }
+    Ok(action.to_string())
+}
+
+#[cfg(windows)]
+fn local_launcher(value: &str) -> Option<std::path::PathBuf> {
+    let path = std::path::PathBuf::from(value.trim().trim_matches('"'));
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    let quote_free = !path
+        .to_string_lossy()
+        .contains(['"', '%', '^', '&', '|', '<', '>']);
+    (path.is_absolute() && matches!(ext.as_str(), "bat" | "cmd") && quote_free && path.is_file())
+        .then_some(path)
+}
+
+#[cfg(windows)]
+async fn local_comfy_pids(dir: &std::path::Path, kill: bool) -> Result<usize, String> {
+    use std::os::windows::process::CommandExt;
+    const SCRIPT: &str = "$d = $env:COMFY_STUDIO_DIR.TrimEnd('\\') + '\\'; \
+        $p = @(Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | Where-Object { \
+        $_.CommandLine -like '*main.py*' -and $_.ExecutablePath -and \
+        $_.ExecutablePath.StartsWith($d, [StringComparison]::OrdinalIgnoreCase) }); \
+        if ($env:COMFY_STUDIO_KILL -eq '1') { $p | ForEach-Object { taskkill /PID $_.ProcessId /T /F | Out-Null } }; \
+        $p.Count";
+    let mut cmd = tokio::process::Command::new("powershell");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+        .env("COMFY_STUDIO_DIR", dir)
+        .env("COMFY_STUDIO_KILL", if kill { "1" } else { "0" })
+        .stdin(std::process::Stdio::null())
+        .creation_flags(0x0800_0000)
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(Duration::from_secs(30), cmd.output())
+        .await
+        .map_err(|_| "Windows did not answer in time.".to_string())?
+        .map_err(|_| "Could not run PowerShell.".to_string())?;
+    String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .lines()
+        .last()
+        .and_then(|line| line.trim().parse().ok())
+        .ok_or_else(|| "Could not read the ComfyUI process list.".to_string())
+}
+
+#[cfg(windows)]
+async fn local_service(service: &str, action: &str) -> Result<String, String> {
+    use std::os::windows::process::CommandExt;
+    let launcher = local_launcher(service).ok_or(
+        "Enter the full path of your ComfyUI launcher, such as D:\\AiStack\\ComfyUI\\run_comfyui.bat.",
+    )?;
+    let dir = launcher
+        .parent()
+        .ok_or("The launcher has no folder.")?
+        .to_path_buf();
+    let running = local_comfy_pids(&dir, false).await? > 0;
+    match action {
+        "status" => Ok(if running { "active" } else { "inactive" }.to_string()),
+        "start" | "restart" => {
+            if running && action == "start" {
+                return Ok(action.to_string());
+            }
+            if running {
+                local_comfy_pids(&dir, true).await?;
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+            let log = dir.join("comfyui-studio.log");
+            let mut cmd = std::process::Command::new("cmd");
+            cmd.raw_arg(format!(
+                "/d /c \"\"{}\" >> \"{}\" 2>&1\"",
+                launcher.display(),
+                log.display()
+            ))
+            .current_dir(&dir)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(0x0800_0000 | 0x0000_0200);
+            cmd.spawn()
+                .map_err(|e| format!("Could not start the launcher: {e}"))?;
+            Ok(action.to_string())
+        }
+        "stop" => {
+            local_comfy_pids(&dir, true).await?;
+            Ok(action.to_string())
+        }
+        _ => Err("This service action is not supported.".into()),
+    }
+}
+
+#[cfg(not(windows))]
+async fn local_service(_service: &str, _action: &str) -> Result<String, String> {
+    Err("A local service is only supported on Windows. Use an SSH host instead.".into())
+}
+
+pub async fn check_port(server: &str) -> Result<bool, String> {
+    let url = server_url(server)?;
+    let host = url.host_str().ok_or("Missing server hostname.")?;
+    let port = url.port_or_known_default().ok_or("Missing server port.")?;
+    Ok(matches!(
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            tokio::net::TcpStream::connect((host, port))
+        )
+        .await,
+        Ok(Ok(_))
+    ))
+}
+
+async fn response_bytes(
+    mut response: reqwest::Response,
+    limit: usize,
+    too_large: &str,
+) -> Result<Vec<u8>, String> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > limit as u64)
+    {
+        return Err(too_large.into());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+        if chunk.len() > limit.saturating_sub(bytes.len()) {
+            return Err(too_large.into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+async fn json_response(response: reqwest::Response) -> Result<Value, String> {
+    let status = response.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+        return Err(format!(
+            "Authentication denied ({status}). Check your server's access policy; the studio will not retry."
+        ));
+    }
+    let bytes = response_bytes(
+        response,
+        MAX_JSON_RESPONSE_BYTES,
+        "ComfyUI returned a response that is too large.",
+    )
+    .await?;
+    let text = String::from_utf8_lossy(&bytes);
+    let mut value =
+        serde_json::from_str::<Value>(&text).unwrap_or_else(|_| json!({ "message": text }));
+    if !status.is_success() {
+        if let Value::Object(map) = &mut value {
+            map.insert("status".into(), json!(status.as_u16()));
+        }
+        return Err(
+            serde_json::to_string(&value).unwrap_or_else(|_| format!("ComfyUI returned {status}"))
+        );
+    }
+    Ok(value)
+}
+
+pub struct ComfyClient {
+    http: Client,
+    transfers: Mutex<AssetTransfers>,
+}
+
+impl ComfyClient {
+    pub fn new() -> Result<Self, String> {
+        let http = Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(60))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            http,
+            transfers: Mutex::new(AssetTransfers::default()),
+        })
+    }
+
+    pub async fn request_json(
+        &self,
+        server: &str,
+        path: &str,
+        method: &str,
+        body: Option<&Value>,
+    ) -> Result<Value, String> {
+        let url = endpoint(server, path, method)?;
+        if method == "POST" && path == HELPER_DELETE_ROUTE && !helper_delete_body(body) {
+            return Err("The studio can only delete one output or temp file at a time.".into());
+        }
+        let bytes = body
+            .map(serde_json::to_vec)
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        if bytes
+            .as_ref()
+            .is_some_and(|b| b.len() > MAX_JSON_REQUEST_BYTES)
+        {
+            return Err(
+                "This JSON request is too large to send to the server (8 MiB maximum).".into(),
+            );
+        }
+        let mut req = self.http.request(
+            Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?,
+            url,
+        );
+        if let Some(bytes) = bytes {
+            req = req
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(bytes);
+        }
+        let resp = req.send().await.map_err(|_| {
+            "Cannot reach ComfyUI. Check that the server is running and reachable.".to_string()
+        })?;
+        json_response(resp).await
+    }
+
+    pub async fn fetch_text(&self, server: &str, path: &str) -> Result<Option<String>, String> {
+        let url = endpoint(server, path, "GET")?;
+        let resp = self
+            .http
+            .get(url)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !resp.status().is_success() {
+            return Err(format!("Server returned {}", resp.status()));
+        }
+        let bytes = response_bytes(resp, MAX_JSON_RESPONSE_BYTES, "Tag CSV is too large.").await?;
+        Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+    }
+
+    pub async fn upload_image(
+        &self,
+        server: &str,
+        filename: String,
+        mime: &str,
+        bytes: Vec<u8>,
+    ) -> Result<Value, String> {
+        if bytes.len() > MAX_UPLOAD_BYTES {
+            return Err("This reference image is too large to upload (64 MiB maximum).".into());
+        }
+        let part = multipart::Part::bytes(bytes)
+            .file_name(filename)
+            .mime_str(mime)
+            .map_err(|e| e.to_string())?;
+        let form = multipart::Form::new()
+            .part("image", part)
+            .text("type", "input");
+        let resp = self
+            .http
+            .post(endpoint(server, "/upload/image", "POST")?)
+            .multipart(form)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        json_response(resp).await
+    }
+
+    pub fn asset_url(server: &str, asset: &Asset) -> Result<Url, String> {
+        let mut url = endpoint(server, "/view", "GET")?;
+        url.query_pairs_mut()
+            .append_pair("filename", &asset.filename)
+            .append_pair("subfolder", &asset.subfolder)
+            .append_pair("type", &asset.kind);
+        Ok(url)
+    }
+
+    pub async fn fetch_asset(
+        &self,
+        server: &str,
+        asset: &Asset,
+        transfer_id: &str,
+    ) -> Result<Vec<u8>, String> {
+        let registration = self
+            .transfers
+            .lock()
+            .map_err(|e| e.to_string())?
+            .begin(transfer_id)?;
+        let url = Self::asset_url(server, asset)?;
+        let fut = async {
+            let resp = self
+                .http
+                .get(url)
+                .send()
+                .await
+                .map_err(|e| e.to_string())?
+                .error_for_status()
+                .map_err(|e| e.to_string())?;
+            response_bytes(resp, MAX_ASSET_BYTES, ASSET_TOO_LARGE).await
+        };
+        let res = Abortable::new(fut, registration).await;
+        if let Ok(mut guard) = self.transfers.lock() {
+            guard.finish(transfer_id);
+        }
+        res.map_err(|_| ASSET_CANCELLED.to_string())?
+    }
+
+    pub fn cancel_asset(&self, transfer_id: &str) -> Result<(), String> {
+        self.transfers
+            .lock()
+            .map_err(|e| e.to_string())?
+            .cancel(transfer_id)
+    }
+}
+
+async fn open_socket(
+    url: &str,
+    timeout: Duration,
+) -> Result<
+    WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>,
+    tokio_tungstenite::tungstenite::Error,
+> {
+    tokio::time::timeout(timeout, connect_async(url))
+        .await
+        .map_err(|_| {
+            tokio_tungstenite::tungstenite::Error::Io(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "ComfyUI WebSocket handshake timed out.",
+            ))
+        })?
+        .map(|(stream, _)| stream)
+}
+
+fn parse_text_socket_event(raw: &str) -> Option<SocketEvent> {
+    let val: Value = serde_json::from_str(raw).ok()?;
+    let kind = val.get("type")?.as_str()?;
+    let data = val.get("data");
+    match kind {
+        "execution_start" => {
+            let prompt_id = data?.get("prompt_id")?.as_str()?.to_string();
+            Some(SocketEvent::ExecutionStart { prompt_id })
+        }
+        "executing" => {
+            let prompt_id = data
+                .and_then(|d| d.get("prompt_id"))
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            let node_id = data
+                .and_then(|d| d.get("node"))
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            Some(SocketEvent::Executing { prompt_id, node_id })
+        }
+        "progress" => {
+            let value = data?.get("value")?.as_u64()? as u32;
+            let max = data?.get("max")?.as_u64()? as u32;
+            let node_id = data
+                .and_then(|d| d.get("node"))
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            Some(SocketEvent::Progress { value, max, node_id })
+        }
+        "execution_success" => {
+            let prompt_id = data
+                .and_then(|d| d.get("prompt_id"))
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            Some(SocketEvent::ExecutionSuccess { prompt_id })
+        }
+        "execution_error" => {
+            let prompt_id = data
+                .and_then(|d| d.get("prompt_id"))
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            let node_id = data
+                .and_then(|d| d.get("node_id"))
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            let message = data
+                .and_then(|d| d.get("exception_message"))
+                .and_then(Value::as_str)
+                .unwrap_or("Execution error on server.")
+                .to_string();
+            Some(SocketEvent::ExecutionError {
+                prompt_id,
+                node_id,
+                message,
+            })
+        }
+        "execution_interrupted" => {
+            let prompt_id = data
+                .and_then(|d| d.get("prompt_id"))
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            Some(SocketEvent::ExecutionInterrupted { prompt_id })
+        }
+        "status" | "executed" => Some(SocketEvent::StatusChanged),
+        _ => None,
+    }
+}
+
+pub fn spawn_socket_listener(
+    runtime: &tokio::runtime::Handle,
+    server: &str,
+    client_id: &str,
+    mut on_event: impl FnMut(SocketEvent) + Send + 'static,
+) -> Result<tokio::task::JoinHandle<()>, String> {
+    let mut url = server_url(server)?.join("ws").map_err(|e| e.to_string())?;
+    let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
+    url.set_scheme(scheme)
+        .map_err(|_| "Invalid WebSocket URL.")?;
+    url.query_pairs_mut().append_pair("clientId", client_id);
+
+    Ok(runtime.spawn(async move {
+        let mut delay = 1u64;
+        loop {
+            match open_socket(url.as_str(), Duration::from_secs(5)).await {
+                Ok(mut stream) => {
+                    delay = 1;
+                    on_event(SocketEvent::Connection {
+                        state: ConnectionState::Connected,
+                        message: None,
+                    });
+                    while let Some(message) = stream.next().await {
+                        match message {
+                            Ok(Message::Text(text)) => {
+                                if let Some(ev) = parse_text_socket_event(&text) {
+                                    on_event(ev);
+                                }
+                            }
+                            Ok(Message::Binary(bytes)) => {
+                                if let Some((mime, img_bytes)) = decode_preview_frame(&bytes) {
+                                    on_event(SocketEvent::Preview {
+                                        mime,
+                                        bytes: img_bytes,
+                                    });
+                                }
+                            }
+                            Ok(Message::Ping(data)) => {
+                                if stream.send(Message::Pong(data)).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Ok(Message::Close(_)) | Err(_) => break,
+                            _ => {}
+                        }
+                    }
+                }
+                Err(tokio_tungstenite::tungstenite::Error::Http(response))
+                    if response.status() == 401 || response.status() == 403 =>
+                {
+                    on_event(SocketEvent::Connection {
+                        state: ConnectionState::Denied,
+                        message: Some(
+                            "Authentication denied. Check the server access policy.".into(),
+                        ),
+                    });
+                    break;
+                }
+                Err(_) => {}
+            }
+            on_event(SocketEvent::Connection {
+                state: ConnectionState::Connecting,
+                message: None,
+            });
+            tokio::time::sleep(Duration::from_secs(delay)).await;
+            delay = (delay * 2).min(15);
+        }
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allowlist_matches_comfy_studio_contract() {
+        let base = "http://localhost:8188";
+        assert!(endpoint(base, "/system_stats", "GET").is_ok());
+        assert!(endpoint(base, "/userdata?dir=workflows&recurse=true", "GET").is_ok());
+        assert!(endpoint(base, "/userdata/workflows%2FSDXL.json?overwrite=true", "POST").is_ok());
+        assert!(endpoint(base, "/userdata/workflows%2F..%2Fsecret.json", "GET").is_err());
+        assert!(endpoint(base, "/free", "POST").is_err());
+        assert!(endpoint(base, TAG_CSV_ROUTE, "GET").is_ok());
+        assert!(endpoint(base, TAG_CSV_ROUTE, "POST").is_err());
+        assert!(endpoint(base, HELPER_STATUS_ROUTE, "GET").is_ok());
+        assert!(endpoint(base, HELPER_DELETE_ROUTE, "POST").is_ok());
+        assert!(server_url("https://user:pass@example.com").is_err());
+    }
+
+    #[test]
+    fn binary_preview_decodes_both_protocol_tags() {
+        let raw = [0, 0, 0, 1, 0, 0, 0, 2, 9, 8, 7];
+        let (mime, payload) = decode_preview_frame(&raw).unwrap();
+        assert_eq!(mime, "image/png");
+        assert_eq!(payload, vec![9, 8, 7]);
+    }
+}

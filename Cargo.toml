@@ -1,0 +1,26 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/comfy-core",
+    "crates/comfy-studio-rune",
+]
+exclude = ["src-tauri"]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2024"
+license = "MIT"
+
+[patch.crates-io]
+wgpu-hal = { git = "https://github.com/KldsSeeGhosts/rune.git", rev = "9a486a4608c06973b52c2388fe213ff6cc175590" }
+winit = { git = "https://github.com/KldsSeeGhosts/rune.git", rev = "9a486a4608c06973b52c2388fe213ff6cc175590" }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+codegen-units = 16
+incremental = true

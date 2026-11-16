@@ -1,0 +1,136 @@
+name: Rune Installers
+
+on:
+  push:
+    branches:
+      - rune-rewrite
+    tags:
+      - 'v*'
+  pull_request:
+    branches:
+      - rune-rewrite
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publish or update GitHub Release with DMG and EXE installers'
+        required: false
+        default: false
+        type: boolean
+      release_tag:
+        description: 'Release tag when publish_release is true (e.g. v0.2.0-rune)'
+        required: false
+        default: 'v0.2.0-rune'
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: rune-installers-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos-dmg:
+    name: macOS arm64 (.dmg)
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run workspace tests
+        run: cargo test -p comfy-core --locked
+      - name: Build signed .app and .dmg
+        run: ./scripts/package-macos-dmg.sh dist-installers
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Comfy-Studio-macOS-arm64-dmg
+          path: dist-installers/Comfy-Studio-macOS-arm64.dmg
+          if-no-files-found: error
+
+  windows-exe:
+    name: Windows x64 (.exe + setup.exe)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run workspace tests
+        run: cargo test -p comfy-core --locked
+      - name: Build release executable
+        run: |
+          cargo build --release --locked --bin comfy-studio
+          New-Item -ItemType Directory -Force -Path dist-installers | Out-Null
+          Copy-Item target\release\comfy-studio.exe dist-installers\Comfy-Studio-Windows-x64.exe
+      - name: Build NSIS setup.exe installer
+        shell: pwsh
+        run: |
+          $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
+          if (-not (Test-Path $makensis)) {
+            choco install nsis -y --no-progress
+          }
+          & $makensis packaging\windows\installer.nsi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Comfy-Studio-Windows-x64-exe
+          path: |
+            dist-installers/Comfy-Studio-Windows-x64.exe
+            dist-installers/Comfy-Studio-Windows-x64-setup.exe
+          if-no-files-found: error
+
+  linux-app:
+    name: Linux x64 binary
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Linux X11/Wayland headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libx11-dev libxcb1-dev libxkbcommon-dev libwayland-dev libdbus-1-dev libasound2-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binary
+        run: |
+          cargo build --release --locked --bin comfy-studio
+          mkdir -p dist-installers
+          cp target/release/comfy-studio dist-installers/comfy-studio-linux-x64
+          chmod +x dist-installers/comfy-studio-linux-x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Comfy-Studio-Linux-x64
+          path: dist-installers/comfy-studio-linux-x64
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [macos-dmg, windows-exe, linux-app]
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.release_tag }}
+        run: |
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" artifacts/* --clobber --repo "${{ github.repository }}"
+          else
+            gh release create "$TAG" artifacts/* \
+              --repo "${{ github.repository }}" \
+              --title "Comfy Studio $TAG (Rune)" \
+              --prerelease \
+              --generate-notes
+          fi

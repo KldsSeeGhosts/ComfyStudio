@@ -1,0 +1,21 @@
+[package]
+name = "comfy-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Core ComfyUI protocol, allowlisted client, workflow graph engine, and tag search for Comfy Studio."
+
+[dependencies]
+base64 = "0.22"
+futures-util = "0.3"
+rand = "0.9"
+reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+tokio = { version = "1", features = ["sync", "time", "fs", "net", "macros", "process", "io-util", "rt-multi-thread"] }
+tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
+unicode-normalization = "0.1"
+url = "2"
+uuid = { version = "1", features = ["v4"] }
