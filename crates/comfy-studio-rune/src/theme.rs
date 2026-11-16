@@ -1,0 +1,278 @@
+//! Pixel Voyage for Comfy Studio: the palette, type and frame language shared with Shina and the
+//! CPA dashboard. See `design/pixel-voyage-studio.md` for how each token is used.
+//!
+//! Pixel treatment is for chrome and identity: section labels, counts, step timers, status
+//! chips, keycaps, frames, scene art and the wordmark. Prompt text, workflow names and body
+//! copy stay Inter; page titles and greetings use Source Serif 4.
+
+use rune::color::hex;
+use rune::{Color, El, Family, Shadow, TextStyle};
+use rune_kit::{Kit, PaletteSeed};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppearanceMode {
+    System,
+    Dark,
+    Light,
+}
+
+impl AppearanceMode {
+    pub fn resolve(self, system_dark: bool) -> bool {
+        match self {
+            Self::System => system_dark,
+            Self::Dark => true,
+            Self::Light => false,
+        }
+    }
+}
+
+pub const SANS_FAMILY: &str = "Inter Variable";
+pub const PIXEL_FAMILY: &str = "Departure Mono";
+pub const SERIF_FAMILY: &str = "Source Serif 4";
+
+/// Bundled faces, passed to `AppSpec::fonts`.
+pub const FONTS: &[&[u8]] = &[
+    include_bytes!("../assets/fonts/InterVariable.ttf"),
+    include_bytes!("../assets/fonts/SourceSerif4Variable.ttf"),
+    include_bytes!("../assets/fonts/DepartureMono-Regular.otf"),
+];
+
+/// Height of the app-drawn titlebar (`rune::Titlebar`). The top bar fills it.
+pub const TITLEBAR_HEIGHT: f32 = 44.0;
+
+const fn pixel(size: f32) -> TextStyle {
+    TextStyle::new(size, 400.0)
+        .lh(size + 3.0)
+        .family(Family::Named(PIXEL_FAMILY))
+}
+
+/// Departure Mono is drawn on an 11 px grid: use it at 11 or 22 only.
+pub struct Type;
+impl Type {
+    /// Counts, values on chips, status words, keycaps.
+    pub const PX: TextStyle = pixel(11.0).features("'tnum' 1");
+    /// Section labels: uppercase text with a little air between letters.
+    pub const PX_LABEL: TextStyle = pixel(11.0).tracking(0.6);
+    /// The wordmark and big counters.
+    pub const PX_BIG: TextStyle = pixel(22.0).tracking(-1.0);
+    /// Page titles (Gallery, Server, ...).
+    pub const TITLE: TextStyle = TextStyle::new(30.0, 500.0)
+        .lh(36.0)
+        .tracking(-0.45)
+        .family(Family::Named(SERIF_FAMILY));
+    /// The studio greeting over an empty stage.
+    pub const HERO: TextStyle = TextStyle::new(34.0, 500.0)
+        .lh(40.0)
+        .tracking(-0.5)
+        .family(Family::Named(SERIF_FAMILY));
+    /// Card and dialog titles.
+    pub const HEADING: TextStyle = TextStyle::new(18.0, 600.0)
+        .lh(24.0)
+        .tracking(-0.2)
+        .family(Family::Named(SERIF_FAMILY));
+    pub const BODY: TextStyle = TextStyle::new(14.0, 400.0).lh(21.0).tracking(-0.10);
+    pub const LABEL: TextStyle = TextStyle::new(13.0, 500.0).lh(18.0).tracking(-0.08);
+    pub const SMALL: TextStyle = TextStyle::new(12.0, 420.0).lh(16.0);
+    /// The prompt: the one large reading field in the app.
+    pub const PROMPT: TextStyle = TextStyle::new(16.0, 400.0).lh(24.0).tracking(-0.12);
+}
+
+/// The Pixel Voyage colours. Night is the dark theme, day the light theme.
+#[derive(Clone, Copy, Debug)]
+pub struct Palette {
+    /// Window, sidebar, top bar.
+    pub bg: Color,
+    /// Main pane surface.
+    pub panel: Color,
+    /// Composer, menus, popovers, cards.
+    pub card: Color,
+    /// Deepest surface: the image well, code and logs.
+    pub deep: Color,
+    pub ink: Color,
+    pub muted: Color,
+    /// Paths, node ids, secondary metadata. Opaque, 4.5:1 or better.
+    pub faint: Color,
+    /// Hairlines.
+    pub line: Color,
+    /// 2 px pixel borders.
+    pub frame: Color,
+    /// 1 px resting edge of text fields.
+    pub field_line: Color,
+    /// The hard 2 px offset shadow.
+    pub shadow: Color,
+    /// Primary accent: Generate, active markers, live progress, focus.
+    pub coral: Color,
+    pub coral_bg: Color,
+    pub on_coral: Color,
+    /// Needs attention: queued counts, warnings, favourites.
+    pub brass: Color,
+    pub on_brass: Color,
+    /// Working, connected, links, done.
+    pub sea: Color,
+    pub sea_bg: Color,
+    pub danger: Color,
+    pub danger_bg: Color,
+    /// Scene art.
+    pub sky_top: Color,
+    pub sky_bottom: Color,
+    pub star: Color,
+    pub water: Color,
+    pub water_deep: Color,
+    pub crest: Color,
+}
+
+fn h(s: &str) -> Color {
+    hex(s).unwrap()
+}
+
+impl Palette {
+    pub fn night() -> Self {
+        Self {
+            bg: h("#101727"),
+            panel: h("#162036"),
+            card: h("#1d2a45"),
+            deep: h("#0c1220"),
+            ink: h("#f4efe3"),
+            muted: h("#b8c7e0"),
+            faint: h("#98aac5"),
+            line: h("#f4efe31f"),
+            frame: h("#52688e"),
+            field_line: h("#3a4a6c"),
+            shadow: h("#060a13"),
+            coral: h("#e07a54"),
+            coral_bg: h("#e07a5429"),
+            on_coral: h("#1a0f0a"),
+            brass: h("#d3ba6b"),
+            on_brass: h("#1a0f0a"),
+            sea: h("#7ab4d2"),
+            sea_bg: h("#24406a"),
+            danger: h("#f0a39c"),
+            danger_bg: h("#2f2126"),
+            sky_top: h("#2d3c5f"),
+            sky_bottom: h("#121a2b"),
+            star: h("#f4efe3"),
+            water: h("#2e5488"),
+            water_deep: h("#203d68"),
+            crest: h("#8cc0d8"),
+        }
+    }
+
+    pub fn day() -> Self {
+        Self {
+            bg: h("#d5e8ef"),
+            panel: h("#f8f4ea"),
+            card: h("#fffdf7"),
+            deep: h("#ebe6d3"),
+            ink: h("#1f2538"),
+            muted: h("#565d71"),
+            faint: h("#595f73"),
+            line: h("#1f253824"),
+            frame: h("#1f2538"),
+            field_line: h("#a5a6aa"),
+            shadow: h("#1f25384d"),
+            coral: h("#d2643c"),
+            coral_bg: h("#d2643c1f"),
+            on_coral: h("#1a0f0a"),
+            brass: h("#7e602b"),
+            on_brass: h("#fffdf7"),
+            sea: h("#1f6d62"),
+            sea_bg: h("#d6ebe4"),
+            danger: h("#a33e38"),
+            danger_bg: h("#f3ddd6"),
+            sky_top: h("#7fbfe0"),
+            sky_bottom: h("#b9e0ee"),
+            star: h("#fffdf7"),
+            water: h("#3f9a8c"),
+            water_deep: h("#2b7a6e"),
+            crest: h("#d6f1ea"),
+        }
+    }
+}
+
+pub struct StudioTheme {
+    pub kit: Kit,
+    pub dark: bool,
+    pub p: Palette,
+    // Older names, kept so every view reads the same palette.
+    pub well: Color,
+    pub well_border: Color,
+    pub live: Color,
+    pub live_wash: Color,
+    pub ok: Color,
+    pub warn: Color,
+    pub fault: Color,
+    pub canvas_bg: Color,
+    pub canvas_grid: Color,
+    pub node_bg: Color,
+    pub node_header: Color,
+}
+
+impl StudioTheme {
+    pub fn build(dark: bool) -> Self {
+        let p = if dark { Palette::night() } else { Palette::day() };
+
+        let mut kit = Kit::from_palette(PaletteSeed {
+            bg: p.panel,
+            fg: p.ink,
+            accent: p.coral,
+        });
+        kit.c.border_focus = p.coral;
+        kit.radius.sm = 4.0;
+        kit.radius.md = 6.0;
+        kit.radius.lg = 6.0;
+
+        Self {
+            kit,
+            dark,
+            p,
+            well: p.deep,
+            well_border: p.frame,
+            live: p.coral,
+            live_wash: p.coral_bg,
+            ok: p.sea,
+            warn: p.brass,
+            fault: p.danger,
+            canvas_bg: p.deep,
+            canvas_grid: p.line,
+            node_bg: p.card,
+            node_header: p.sea_bg,
+        }
+    }
+
+    pub fn wire_color(&self, dtype: &str) -> Color {
+        let p = &self.p;
+        match dtype {
+            "MODEL" => h(if self.dark { "#b39ddb" } else { "#5b4a8a" }),
+            "CLIP" => p.brass,
+            "VAE" => p.danger,
+            "CONDITIONING" => p.coral,
+            "LATENT" => h(if self.dark { "#e08fb5" } else { "#9a3f6a" }),
+            "IMAGE" => p.sea,
+            _ => p.muted,
+        }
+    }
+
+    /// A hard 2 px shadow below and to the right, never blurred.
+    pub fn hard_shadow(&self) -> Shadow {
+        Shadow {
+            x: 2.0,
+            y: 2.0,
+            blur: 0.0,
+            spread: 0.0,
+            color: self.p.shadow,
+            inset: false,
+        }
+    }
+
+    /// The pixel frame for things you can press or that float: a 2 px `frame` border and the
+    /// hard shadow. Buttons, the composer, menus, dialogs, the image frame.
+    pub fn framed(&self, el: El) -> El {
+        el.border(2.0, self.p.frame).box_shadow(self.hard_shadow())
+    }
+
+    /// The frame for things that only inform (a keycap, a count, a status chip): 1 px outline,
+    /// no shadow.
+    pub fn outlined(&self, el: El) -> El {
+        el.border(1.0, self.p.frame)
+    }
+}

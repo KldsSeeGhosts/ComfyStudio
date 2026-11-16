@@ -1,5 +1,7 @@
 node_modules/
 dist/
+dist-installers/
+target/
 src-tauri/target/
 target-installer/
 *.log
