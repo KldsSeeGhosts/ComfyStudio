@@ -1,10 +1,10 @@
 // Hide the console window on Windows release builds while keeping `--snap` / `--tree` CLI output in debug builds.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod actions;
 #[allow(dead_code)]
 mod brand;
-#[allow(dead_code)]
-mod pixel_icons;
+mod compare;
 mod composer;
 mod controls;
 mod dialogs;
@@ -12,13 +12,18 @@ mod graph_view;
 mod icons;
 mod library_views;
 mod manager_views;
-mod scenes;
+mod media;
+#[cfg(test)]
+mod perf_tests;
+mod projects;
 mod settings;
 mod shell_ui;
 mod shortcuts;
+mod source;
 mod stage;
 mod state;
 mod studio_view;
+mod take_index;
 mod theme;
 mod ui;
 mod viewer;
@@ -36,10 +41,19 @@ use theme::{AppearanceMode, StudioTheme, Type};
 use ui::{ToastAction, ToastItem, ToastTone};
 
 fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
-    let dark = s.appearance.resolve(cx.system_dark());
+    s.reduced_motion.set(cx.is_reduced_motion());
+    let dark = if s.scene_theme_override {
+        cx.system_dark()
+    } else {
+        s.appearance.resolve(cx.system_dark())
+    };
     let t = StudioTheme::build(dark);
+    cx.caption_color(t.p.ink);
     let p = &t.p;
     let mut layer: Vec<El> = Vec::new();
+    if s.icon_sheet {
+        return icons::sheet(&t, s);
+    }
 
     let main_body = match s.page {
         Page::Studio => {
@@ -56,7 +70,7 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
                 .min_h(0.0)
                 .child(col().grow(1.0).min_w(0.0).h_full().min_h(0.0).child(inner))
         }
-        Page::Gallery => build_gallery_page(s, &t),
+        Page::Gallery => build_gallery_page(s, &t, cx.is_reduced_motion()),
         Page::Workflows => build_workflows_page(s, &t),
         Page::Manager => build_manager_page(s, &t),
         Page::Server => build_server_page(s, &t),
@@ -69,18 +83,16 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
             .min_w(0.0)
             .h_full()
             .min_h(0.0)
-            .fill(p.panel)
+            .fill(p.canvas)
             .child(
                 row()
                     .key("status-banner")
                     .w_full()
                     .px(16.0)
                     .py(8.0)
-                    .fill(p.deep)
+                    .fill(p.well)
                     .center_y()
-                    .child(
-                        rune::el().size(6.0, 6.0).radius(3.0).fill(p.brass).mr(10.0),
-                    )
+                    .child(rune::el().size(6.0, 6.0).radius(3.0).fill(p.warn).mr(10.0))
                     .child(text(msg.clone()).font(Type::SMALL).color(p.muted)),
             )
             // The page takes what the banner leaves, so nothing runs off the bottom.
@@ -92,7 +104,7 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
             .min_w(0.0)
             .h_full()
             .min_h(0.0)
-            .fill(p.panel)
+            .fill(p.canvas)
             .child(main_body)
     };
 
@@ -109,7 +121,7 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
     let base = col()
         .w_full()
         .h_full()
-        .fill(p.bg)
+        .fill(p.canvas)
         .child(topbar)
         .child(workspace);
 
@@ -117,7 +129,64 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
     if let Some(switcher) = build_sidebar_overlay(s, &t) {
         layer.push(switcher);
     }
+    if let Some(id) = s.tile_menu.as_ref()
+        && let Some(r) = s.results.iter().find(|r| &r.id == id)
+    {
+        layer.push(rune_kit::scrim("tile-more-scrim", |s: &mut StudioApp| {
+            s.tile_menu = None
+        }));
+        let mut menu = col().w(210.).padding(8.).gap(2.).radius(12.);
+        for name in [
+            "Upscale",
+            "Reuse prompt",
+            "Reuse seed",
+            "Reuse all settings",
+            "Open in graph",
+            "Delete",
+        ] {
+            if name == "Delete" && !s.can_delete_result(r) || name == "Upscale" && r.animated {
+                continue;
+            }
+            let id = id.clone();
+            let disabled = name == "Upscale"
+                && s.choices(comfy_core::types::ActionKind::Upscale, Some(&id))
+                    .is_empty();
+            menu = menu.child(ui::button(
+                name,
+                ui::ButtonVariant::Ghost,
+                ui::ButtonSize::Md,
+                disabled,
+                &t,
+                move |s: &mut StudioApp| {
+                    s.tile_menu = None;
+                    match name {
+                        "Upscale" => {
+                            s.arm_action(comfy_core::types::ActionKind::Upscale, &id, true)
+                        }
+                        "Reuse prompt" => s.reuse_result_prompt(&id),
+                        "Reuse seed" => s.reuse_result_seed(&id),
+                        "Reuse all settings" => s.reuse_result_all(&id),
+                        "Open in graph" => s.open_result_in_graph(&id),
+                        _ => s.delete_confirm_id = Some(id.clone()),
+                    }
+                },
+            ))
+        }
+        layer.push(
+            t.floating(menu)
+                .anchored("tile-more", rune::Side::Bottom, rune::Align::End, 6.),
+        )
+    }
     viewer::mount_fullscreen_viewer(s, &t, cx.is_reduced_motion(), &mut layer);
+    if !s.viewer_fullscreen
+        && matches!(s.page, Page::Gallery | Page::Studio)
+        && let Some(tray) = compare::tray(s, &t)
+    {
+        layer.push(tray)
+    }
+    if let Some(view) = compare::view(s, &t, cx.chrome_insets()) {
+        layer.push(view)
+    }
     mount_dialogs(s, &t, &mut layer);
 
     if !s.toasts.is_empty() {
@@ -140,6 +209,7 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
                             state::NoticeAction::OpenServer => ToastAction::OpenServer,
                             state::NoticeAction::ViewLogs => ToastAction::ViewLogs,
                             state::NoticeAction::OpenGallery => ToastAction::OpenGallery,
+                            state::NoticeAction::OpenWorkflows => ToastAction::OpenWorkflows,
                         },
                     )
                 }),
@@ -158,6 +228,7 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
                             ToastAction::OpenServer => state::NoticeAction::OpenServer,
                             ToastAction::ViewLogs => state::NoticeAction::ViewLogs,
                             ToastAction::OpenGallery => state::NoticeAction::OpenGallery,
+                            ToastAction::OpenWorkflows => state::NoticeAction::OpenWorkflows,
                         };
                         s.run_toast_action(mapped);
                     },
@@ -182,6 +253,13 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
     }
     if s.viewer_fullscreen {
+        if matches!(&ev.key,Key::Text(k) if k==" ")
+            && let Some(id) = s.selected_result_id.clone()
+            && s.results.iter().any(|r| r.id == id && r.animated)
+        {
+            s.toggle_transport(&[id]);
+            return true;
+        }
         if ev.key == Key::Escape {
             viewer::close_fullscreen_viewer(s, tx);
             return true;
@@ -203,6 +281,52 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if ev.key == Key::Escape {
         if s.dismiss_top_overlay() {
+            return true;
+        }
+        if s.source.is_some() {
+            s.detach_source();
+            return true;
+        }
+    }
+    let tray_size = s.tray().len();
+    if !modal_open && let Some(v) = &mut s.compare_view {
+        return v.press(&ev.key, tray_size);
+    }
+    if !modal_open
+        && !s.viewer_fullscreen
+        && !s.project_open
+        && !s.sidebar.is_open()
+        && !s.tune_drawer_open
+        && s.open_chip.is_none()
+        && !s.queue_popover_open
+        && !s.prompt_edit.focused
+        && !s.negative_edit.focused
+        && !s.gallery_search.focused
+        && !s.controls_filter.focused
+        && !ev.mods.cmd
+        && !ev.mods.ctrl
+        && matches!(s.page, Page::Studio | Page::Gallery)
+        && s.workspace_mode == WorkspaceMode::App
+        && let Key::Text(ch) = &ev.key
+        && let Some(id) = s.selected_result_id.clone()
+    {
+        use comfy_core::types::ActionKind::*;
+        match ch.to_ascii_lowercase().as_str() {
+            "v" => s.arm_action(Vary, &id, !ev.mods.alt),
+            "e" => s.arm_action(Edit, &id, false),
+            "a" => s.arm_action(Animate, &id, false),
+            "u" => s.arm_action(Upscale, &id, !ev.mods.alt),
+            "r" => s.rerun(&id),
+            "s" => s.toggle_favorite(&id),
+            "c" if ev.mods.shift => compare::open(s),
+            "c" => s.toggle_compare(&id),
+            "g" => s.open_result_in_graph(&id),
+            _ => {}
+        }
+        if matches!(
+            ch.to_ascii_lowercase().as_str(),
+            "v" | "e" | "a" | "u" | "r" | "s" | "c" | "g"
+        ) {
             return true;
         }
     }
@@ -338,6 +462,7 @@ fn scene_studio_live(s: &mut StudioApp) {
         workflow_name: "Anima Portrait + LoRA".into(),
         summary: "1girl, solo, observatory dome, starlight, brass telescope".into(),
         running: true,
+        ..Default::default()
     });
     s.run_phase = ActiveRunPhase::Running {
         prompt_id: "live-01".into(),
@@ -396,6 +521,7 @@ fn scene_studio_fullscreen(s: &mut StudioApp) {
         workflow_name: "Anima Portrait + LoRA".into(),
         summary: "1girl, solo, observatory dome, starlight, brass telescope".into(),
         running: true,
+        ..Default::default()
     });
     s.run_phase = ActiveRunPhase::Running {
         prompt_id: "live-fs-01".into(),
@@ -411,6 +537,7 @@ fn scene_studio_empty(s: &mut StudioApp) {
     s.page = Page::Studio;
     s.workspace_mode = WorkspaceMode::App;
     s.results.clear();
+    s.invalidate_takes();
     s.selected_result_id = None;
 }
 
@@ -439,6 +566,31 @@ fn scene_studio_settings(s: &mut StudioApp) {
 }
 
 const SCENES: &[(&str, fn(&mut StudioApp))] = &[
+    ("studio-vary", scene_vary),
+    ("studio-animate", |s| {
+        scene_arm(s, comfy_core::types::ActionKind::Animate, "run-05");
+        scene_select(s, "run-07");
+        s.demo_group = s.selected_result_id.iter().cloned().collect();
+        s.demo_frame = 8;
+        s.update_demo_frames()
+    }),
+    ("studio-compare", |s| {
+        scene_tray(s, &["run-04", "run-05"]);
+        compare::open(s)
+    }),
+    ("studio-tray", |s| {
+        scene_tray(s, &["run-04", "run-05", "run-07"])
+    }),
+    ("studio-detail", |s| {
+        scene_select(s, "run-05");
+        s.viewer_fullscreen = true;
+        s.follow_latest = false
+    }),
+    ("studio-actions-light", |s| {
+        scene_vary(s);
+        s.appearance = AppearanceMode::Light
+    }),
+    ("icon-sheet", |s| s.icon_sheet = true),
     ("studio-live", scene_studio_live),
     ("studio-light", scene_studio_light),
     ("studio-sidebar", scene_studio_sidebar),
@@ -452,6 +604,53 @@ const SCENES: &[(&str, fn(&mut StudioApp))] = &[
     ("manager", scene_manager),
     ("server", scene_server),
 ];
+fn scene_select(s: &mut StudioApp, pid: &str) {
+    let id = s
+        .results
+        .iter()
+        .find(|r| r.prompt_id == pid)
+        .unwrap()
+        .id
+        .clone();
+    s.select_result(&id)
+}
+fn scene_arm(s: &mut StudioApp, a: comfy_core::types::ActionKind, pid: &str) {
+    scene_select(s, pid);
+    let id = s.selected_result_id.clone().unwrap();
+    s.arm_action(a, &id, false)
+}
+fn scene_tray(s: &mut StudioApp, ids: &[&str]) {
+    for pid in ids {
+        let id = s
+            .results
+            .iter()
+            .find(|r| &r.prompt_id == pid)
+            .unwrap()
+            .id
+            .clone();
+        s.toggle_compare(&id)
+    }
+}
+fn scene_vary(s: &mut StudioApp) {
+    use comfy_core::types::ActionKind;
+    scene_arm(s, ActionKind::Vary, "run-04");
+    s.queue.push(state::QueuedJob {
+        prompt_id: "vary-live".into(),
+        workflow_name: "Image variation".into(),
+        action: ActionKind::Vary,
+        parent: s.source.clone(),
+        running: true,
+        ..Default::default()
+    });
+    s.run_phase = ActiveRunPhase::Running {
+        prompt_id: "vary-live".into(),
+        step: 9,
+        max_steps: 24,
+        node_id: Some("5".into()),
+        started_at: 0.,
+    };
+    s.live_preview_image = None;
+}
 
 fn setup(s: &mut StudioApp, waker: rune::Waker) {
     s.setup_runtime(waker);
@@ -462,23 +661,20 @@ fn poll(s: &mut StudioApp, now: f64, tx: &mut Tx) -> bool {
 }
 
 fn rgba_to_png(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
+    use std::io::Write;
     fn crc32(data: &[u8]) -> u32 {
         let mut crc = 0xffff_ffffu32;
         for &b in data {
             crc ^= b as u32;
             for _ in 0..8 {
-                crc = if crc & 1 != 0 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 };
+                crc = if crc & 1 != 0 {
+                    (crc >> 1) ^ 0xedb8_8320
+                } else {
+                    crc >> 1
+                };
             }
         }
         !crc
-    }
-    fn adler32(data: &[u8]) -> u32 {
-        let (mut a, mut b) = (1u32, 0u32);
-        for &byte in data {
-            a = (a + byte as u32) % 65521;
-            b = (b + a) % 65521;
-        }
-        (b << 16) | a
     }
     fn chunk(out: &mut Vec<u8>, tag: &[u8; 4], body: &[u8]) {
         out.extend_from_slice(&(body.len() as u32).to_be_bytes());
@@ -489,18 +685,12 @@ fn rgba_to_png(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
         out.extend_from_slice(&crc.to_be_bytes());
     }
 
-    let mut raw = Vec::with_capacity((w as usize * 4 + 1) * h as usize);
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
     for row in rgba.chunks_exact(w as usize * 4) {
-        raw.push(0); // filter type None
-        raw.extend_from_slice(row);
+        let _ = encoder.write_all(&[0]); // filter type None
+        let _ = encoder.write_all(row);
     }
-    let mut zlib = Vec::with_capacity(raw.len() + 11);
-    zlib.extend_from_slice(&[0x78, 0x01, 0x01]);
-    let len = raw.len() as u16;
-    zlib.extend_from_slice(&len.to_le_bytes());
-    zlib.extend_from_slice(&(!len).to_le_bytes());
-    zlib.extend_from_slice(&raw);
-    zlib.extend_from_slice(&adler32(&raw).to_be_bytes());
+    let zlib = encoder.finish().expect("in-memory zlib compression");
 
     let mut ihdr = Vec::with_capacity(13);
     ihdr.extend_from_slice(&w.to_be_bytes());
@@ -516,12 +706,24 @@ fn rgba_to_png(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
 }
 
 fn main() {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() == Some(std::ffi::OsStr::new("--export-brand")) {
+        let Some(dir) = args.next() else {
+            eprintln!("Expected a directory after --export-brand");
+            std::process::exit(2)
+        };
+        if let Err(error) = brand::export(std::path::Path::new(&dir)) {
+            eprintln!("Brand export failed: {error}");
+            std::process::exit(1)
+        }
+        return;
+    }
     rune::set_app_id("com.kidsseeghosts.comfy-studio");
-    let _ = rune::set_app_icon(rgba_to_png(
-        brand::SIZE as u32,
-        brand::SIZE as u32,
-        &brand::pixels(true),
-    ));
+    #[cfg(not(target_os = "macos"))]
+    let icon = include_bytes!("../assets/icons/128x128@2x.png").to_vec();
+    #[cfg(target_os = "macos")]
+    let icon = brand::mac_runtime_icon();
+    let _ = rune::set_app_icon(icon);
     let chrome = Chrome {
         full_size_content: true,
         traffic_lights: None,
@@ -535,9 +737,11 @@ fn main() {
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
+
         ..AppSpec::new("Comfy Studio", (1440.0, 900.0), StudioApp::init, view)
     };
     App::new(spec)
+        .on_modifiers(|s, mods, _| s.alt_held = mods.alt)
         .chrome(chrome)
         .titlebar(rune::Titlebar::new(theme::TITLEBAR_HEIGHT))
         .run();
@@ -547,6 +751,145 @@ fn main() {
 mod tests {
     use super::*;
     use rune::{Env, Key, Mods, Runtime};
+
+    #[test]
+    fn png_compressed_idat_covers_large_image() {
+        use std::io::Read;
+        let data = vec![255; 256 * 256 * 4];
+        let png = rgba_to_png(256, 256, &data);
+        assert!(
+            png.len() < 4096,
+            "expected compressed PNG, got {} bytes",
+            png.len()
+        );
+        let len = u32::from_be_bytes(png[33..37].try_into().unwrap()) as usize;
+        let stream = &png[41..41 + len];
+        assert_eq!(&png[37..41], b"IDAT");
+        let mut raw = Vec::new();
+        flate2::read::ZlibDecoder::new(stream)
+            .read_to_end(&mut raw)
+            .unwrap();
+        assert_eq!(raw.len(), 256 * 1025);
+        for row in raw.chunks_exact(1025) {
+            assert_eq!(row[0], 0);
+            assert!(row[1..].iter().all(|b| *b == 255));
+        }
+    }
+    #[test]
+    fn milestone_one_loop_runs_in_demo() {
+        use comfy_core::types::ActionKind::*;
+        let mut rt = test_runtime();
+        let mut now = 0.01;
+        fn press(rt: &mut Runtime<StudioApp>, key: &str, now: &mut f64) {
+            rt.frame(*now);
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("Missing {key}"));
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            *now += 0.1;
+            rt.frame(*now);
+        }
+        fn finish(rt: &mut Runtime<StudioApp>, now: &mut f64) {
+            for _ in 0..120 {
+                if rt.state.queue.is_empty() {
+                    return;
+                }
+                *now += 0.15;
+                rt.frame(*now);
+            }
+            panic!("Demo queue did not finish")
+        }
+        press(&mut rt, "positive-prompt-field", &mut now);
+        rt.key(KeyEvent {
+            key: Key::Command('a'),
+            mods: Mods {
+                ctrl: true,
+                ..Default::default()
+            },
+        });
+        rt.paste("An ink drawing of a city");
+        press(&mut rt, "generate-button", &mut now);
+        finish(&mut rt, &mut now);
+        let base = rt.state.results[0].id.clone();
+        assert_eq!(rt.state.results[0].title, "An ink drawing of a city");
+        assert_eq!(rt.state.results[0].action, Create);
+        rt.state.select_result(&base);
+        press(&mut rt, "tile-vary", &mut now);
+        assert_eq!(rt.state.source.as_ref(), Some(&base));
+        assert!(!rt.state.queue.is_empty());
+        finish(&mut rt, &mut now);
+        let variation = rt.state.results[0].clone();
+        assert_eq!(variation.action, Vary);
+        assert_eq!(variation.parent.as_ref(), Some(&base));
+        rt.state.select_result(&variation.id);
+        press(&mut rt, "tile-favorite", &mut now);
+        assert!(rt.state.favorites.contains(&variation.id));
+        press(&mut rt, "tile-animate", &mut now);
+        assert_eq!(rt.state.action, Animate);
+        assert!(rt.state.queue.is_empty());
+        press(&mut rt, "generate-button", &mut now);
+        finish(&mut rt, &mut now);
+        let clip = &rt.state.results[0];
+        assert_eq!(clip.action, Animate);
+        assert!(clip.animated);
+        assert_eq!(clip.parent.as_ref(), Some(&variation.id));
+        press(
+            &mut rt,
+            &format!("filmstrip-{}", variation.prompt_id),
+            &mut now,
+        );
+        press(&mut rt, "tile-compare", &mut now);
+        let base_pid = rt
+            .state
+            .results
+            .iter()
+            .find(|r| r.id == base)
+            .unwrap()
+            .prompt_id
+            .clone();
+        press(&mut rt, &format!("filmstrip-{base_pid}"), &mut now);
+        press(&mut rt, "tile-compare", &mut now);
+        assert!(rt.find("compare-tray").is_some());
+        press(&mut rt, "compare-open", &mut now);
+        assert!(rt.find("compare-view").is_some());
+        assert!(rt.find("compare-diff").is_some());
+        assert_eq!(rt.state.tray(), [variation.id.clone(), base.clone()]);
+        assert!(matches!(
+            rt.state.compare_view.as_ref().unwrap().mode,
+            compare::Mode::Split
+        ));
+        press(&mut rt, "segment-Toggle", &mut now);
+        assert!(rt.find("compare-toggle").is_some());
+        let space = KeyEvent {
+            key: Key::Text(" ".into()),
+            mods: Mods::default(),
+        };
+        rt.key(space.clone());
+        now += 0.02;
+        rt.frame(now);
+        assert!(rt.state.compare_view.as_ref().unwrap().space_held);
+        rt.key_up(space);
+        now += 0.02;
+        rt.frame(now);
+        assert!(!rt.state.compare_view.as_ref().unwrap().space_held);
+        press(&mut rt, "segment-Split", &mut now);
+        let (x, y) = rt.find("compare-wipe").unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_move(x + 50., y);
+        rt.pointer_up(x + 50., y);
+        rt.frame(now + 0.1);
+        assert_ne!(rt.state.compare_view.as_ref().unwrap().split, 0.5);
+        press(&mut rt, "compare-close", &mut now);
+        assert_eq!(rt.state.workspace_mode, WorkspaceMode::App);
+        assert!(rt.state.feed_results().any(|r| r.id == base));
+        assert!(rt.state.feed_results().any(|r| r.id == variation.id));
+        assert!(
+            rt.state
+                .feed_results()
+                .any(|r| r.action == Animate && r.parent.as_ref() == Some(&variation.id))
+        );
+    }
 
     fn test_runtime() -> Runtime<StudioApp> {
         let mut rt = Runtime::new(
@@ -717,7 +1060,7 @@ mod tests {
         assert!(rt.find("fullscreen-new-image").is_none());
 
         // Push a new result while full screen is open and follow_latest is on
-        let mut new_res = rt.state.results.first().unwrap().clone();
+        let mut new_res = rt.state.results.first().unwrap().as_ref().clone();
         new_res.id = "test-new-1".into();
         new_res.prompt_id = "run-new-1".into();
         new_res.title = "Fresh observatory render".into();

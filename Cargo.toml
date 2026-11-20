@@ -11,8 +11,10 @@ edition = "2024"
 license = "MIT"
 
 [patch.crates-io]
-wgpu-hal = { git = "https://github.com/KldsSeeGhosts/rune.git", rev = "9a486a4608c06973b52c2388fe213ff6cc175590" }
-winit = { git = "https://github.com/KldsSeeGhosts/rune.git", rev = "9a486a4608c06973b52c2388fe213ff6cc175590" }
+wgpu-hal = { git = "https://github.com/KldsSeeGhosts/rune.git", rev = "6ba947e580f2d864bb333d913ba843284e57f427" }
+winit = { git = "https://github.com/KldsSeeGhosts/rune.git", rev = "6ba947e580f2d864bb333d913ba843284e57f427" }
+parley_engine = { git = "https://github.com/KldsSeeGhosts/rune.git", rev = "6ba947e580f2d864bb333d913ba843284e57f427" }
+accesskit_windows = { git = "https://github.com/KldsSeeGhosts/rune.git", rev = "6ba947e580f2d864bb333d913ba843284e57f427" }
 
 [profile.dev]
 debug = "line-tables-only"

@@ -1,14 +1,9 @@
-//! The Pixel Voyage component kit: the one place shared chrome (buttons, chips, badges,
-//! switches, keycaps, cards, toasts) is drawn, so every page looks and behaves the same.
-//!
-//! Builders are generic over the app state `S` and take plain data, so this module never
-//! imports `crate::state`. Colours come from `StudioTheme`; coral stays reserved for act,
-//! live, selection and focus.
+//! Shared desktop controls. Builders accept plain data and callbacks.
 
-use crate::pixel_icons;
+use crate::icons;
 use crate::shortcuts::format_chord;
 use crate::theme::{StudioTheme, Type};
-use rune::{col, el, icon, row, spacer, text, Color, Cursor, El, Icon};
+use rune::{Color, Cursor, El, Icon, col, el, icon, row, spacer, text};
 
 // Toasts --------------------------------------------------------------------
 
@@ -24,6 +19,7 @@ pub enum ToastTone {
 /// app state.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToastAction {
+    OpenWorkflows,
     RetryConnect,
     OpenServer,
     ViewLogs,
@@ -42,7 +38,7 @@ pub struct ToastItem {
 
 // Buttons -------------------------------------------------------------------
 
-/// Visual weight of a button. Only `Primary` gets the solid coral fill.
+/// Visual weight of a button.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonVariant {
     Primary,
@@ -56,14 +52,33 @@ pub enum ButtonVariant {
 pub enum ButtonSize {
     /// 28 px tall.
     Sm,
-    /// 34 px tall.
+    /// 32 px tall.
     Md,
 }
 
-/// A pressable labelled button with hover, a disabled state and a focus ring. `Primary`
-/// fills coral with `on_coral` text; `Secondary` is a `card` fill with a hairline; `Ghost`
-/// is transparent until hovered; `Danger` uses `p.danger`.
 pub fn button<S: 'static>(
+    label: &str,
+    variant: ButtonVariant,
+    size: ButtonSize,
+    disabled: bool,
+    t: &StudioTheme,
+    on_press: impl Fn(&mut S) + 'static,
+) -> El {
+    button_content(None, label, variant, size, disabled, t, on_press)
+}
+pub fn button_icon<S: 'static>(
+    glyph: &'static Icon,
+    label: &str,
+    variant: ButtonVariant,
+    size: ButtonSize,
+    disabled: bool,
+    t: &StudioTheme,
+    on_press: impl Fn(&mut S) + 'static,
+) -> El {
+    button_content(Some(glyph), label, variant, size, disabled, t, on_press)
+}
+fn button_content<S: 'static>(
+    glyph: Option<&'static Icon>,
     label: &str,
     variant: ButtonVariant,
     size: ButtonSize,
@@ -73,31 +88,31 @@ pub fn button<S: 'static>(
 ) -> El {
     let p = &t.p;
     let (h, px) = match size {
-        ButtonSize::Sm => (28.0_f32, 12.0_f32),
-        ButtonSize::Md => (34.0, 16.0),
+        ButtonSize::Sm => (28.0_f32, 10.0_f32),
+        ButtonSize::Md => (32.0, 12.0),
     };
     let (fill, border_w, border_c, fg, hover) = match variant {
         ButtonVariant::Primary => (
-            p.coral,
+            p.accent,
             0.0,
             Color::TRANSPARENT,
-            p.on_coral,
-            p.coral.mix(p.ink, 0.12),
+            p.on_accent,
+            p.accent_hover,
         ),
-        ButtonVariant::Secondary => (p.card, 1.0, p.line, p.ink, p.card.mix(p.ink, 0.06)),
+        ButtonVariant::Secondary => (p.raised, 1.0, p.line_strong, p.ink, p.hover),
         ButtonVariant::Ghost => (
             Color::TRANSPARENT,
             0.0,
             Color::TRANSPARENT,
             p.muted,
-            p.ink.alpha(0.06),
+            p.hover,
         ),
         ButtonVariant::Danger => (
             p.danger_bg,
-            1.0,
+            0.0,
             p.danger,
             p.danger,
-            p.danger_bg.mix(p.danger, 0.15),
+            p.danger_bg.mix(p.danger, 0.12),
         ),
     };
 
@@ -107,11 +122,19 @@ pub fn button<S: 'static>(
         .h(h)
         .px(px)
         .center()
-        .radius(10.0)
+        .radius(8.0)
+        .press(if variant == ButtonVariant::Primary {
+            p.accent_press
+        } else {
+            p.press
+        })
         .fill(fill)
         .hover(if disabled { fill } else { hover })
-        .focus_ring(2.0, 1.0, p.coral)
-        .child(text(label.to_string()).font(Type::LABEL).color(fg));
+        .focus_ring(2.0, 2.0, p.accent_text);
+    if let Some(g) = glyph {
+        el = el.gap(6.).child(icon(g, 16.).color(fg))
+    }
+    el = el.child(text(label).font(Type::LABEL).color(fg));
 
     if border_w > 0.0 {
         el = el.border(border_w, border_c);
@@ -135,14 +158,16 @@ pub fn icon_button<S: 'static>(
     on_press: impl Fn(&mut S) + 'static,
 ) -> El {
     let p = &t.p;
-    let fg = if active {
+    let fg = if std::ptr::eq(glyph, &crate::icons::STAR) {
+        p.favorite
+    } else if active {
         p.ink
     } else if disabled {
         p.faint
     } else {
         p.muted
     };
-    let bg = if active { p.card } else { Color::TRANSPARENT };
+    let bg = if active { p.press } else { Color::TRANSPARENT };
 
     let el = row()
         .role("button")
@@ -150,10 +175,10 @@ pub fn icon_button<S: 'static>(
         .help(tip.to_string())
         .size(32.0, 32.0)
         .center()
-        .radius(10.0)
+        .radius(8.0)
         .fill(bg)
-        .hover(if disabled { bg } else { p.ink.alpha(0.08) })
-        .focus_ring(2.0, 1.0, p.coral)
+        .hover(if disabled { bg } else { p.hover })
+        .focus_ring(2.0, 2.0, p.accent_text)
         .child(icon(glyph, 16.0).color(fg));
 
     if disabled {
@@ -163,8 +188,7 @@ pub fn icon_button<S: 'static>(
     }
 }
 
-/// A quiet 28 px pill chip: label plus an optional value, sentence case in the body font.
-/// `open` or `active` gives it the `coral_bg` fill and coral text.
+/// Composer chip with an optional value.
 pub fn chip<S: 'static>(
     label: &str,
     value: &str,
@@ -176,9 +200,8 @@ pub fn chip<S: 'static>(
 ) -> El {
     let p = &t.p;
     let lit = active || open;
-    let fg = if lit { p.coral } else { p.ink };
-    let border = if lit { Color::TRANSPARENT } else { p.line };
-    let fill = if lit { p.coral_bg } else { p.card };
+    let fg = if lit { p.accent_text } else { p.muted };
+    let fill = if lit { p.accent_bg } else { Color::TRANSPARENT };
 
     let text_content = if value.is_empty() {
         label.to_string()
@@ -189,15 +212,14 @@ pub fn chip<S: 'static>(
     let el = row()
         .role("button")
         .label(text_content.clone())
-        .h(28.0)
-        .px(12.0)
-        .gap(5.0)
+        .h(30.0)
+        .px(9.0)
+        .gap(6.0)
         .center_y()
-        .radius(14.0)
+        .radius(8.0)
         .fill(fill)
-        .border(1.0, border)
-        .hover(if disabled { fill } else { fill.mix(p.ink, 0.05) })
-        .focus_ring(2.0, 1.0, p.coral)
+        .hover(if disabled { fill } else { p.hover })
+        .focus_ring(2.0, 2.0, p.accent_text)
         .child(text(text_content).font(Type::SMALL).color(fg));
 
     if disabled {
@@ -224,18 +246,19 @@ pub enum BadgeTone {
 /// A small soft status pill.
 pub fn badge(label: &str, tone: BadgeTone, t: &StudioTheme) -> El {
     let p = &t.p;
+    let alpha = if t.dark { 0.16 } else { 0.10 };
     let (fg, bg) = match tone {
-        BadgeTone::Neutral => (p.muted, p.card),
-        BadgeTone::Live => (p.coral, p.coral_bg),
-        BadgeTone::Ok => (p.ok, p.ok.alpha(0.12)),
-        BadgeTone::Warn => (p.warn, p.warn.alpha(0.15)),
-        BadgeTone::Danger => (p.danger, p.danger_bg),
+        BadgeTone::Neutral => (p.muted, p.hover),
+        BadgeTone::Live => (p.live, p.accent_bg),
+        BadgeTone::Ok => (p.ok, p.ok.alpha(alpha)),
+        BadgeTone::Warn => (p.warn, p.warn.alpha(alpha)),
+        BadgeTone::Danger => (p.danger, p.danger.alpha(alpha)),
     };
     row()
         .h(20.0)
-        .px(9.0)
+        .px(8.0)
         .center_y()
-        .radius(10.0)
+        .radius(6.0)
         .fill(bg)
         .child(text(label).font(Type::SMALL).color(fg))
 }
@@ -244,21 +267,21 @@ pub fn badge(label: &str, tone: BadgeTone, t: &StudioTheme) -> El {
 
 /// The one canonical switch: a rounded track with a sliding thumb. Coral track when on;
 /// `disabled` dims and drops the handler.
-pub fn pixel_switch<S: 'static>(
+pub fn switch<S: 'static>(
     on: bool,
     disabled: bool,
     t: &StudioTheme,
     on_toggle: impl Fn(&mut S) + 'static,
 ) -> El {
     let p = &t.p;
-    let track_fill = if on { p.coral } else { p.card };
-    let thumb_fill = if on { p.on_coral } else { p.faint };
+    let track_fill = if on { p.accent } else { p.line_strong };
+    let thumb_fill = p.on_accent;
 
     let track = row()
-        .w(34.0)
-        .h(20.0)
-        .padding(3.0)
-        .radius(10.0)
+        .w(32.0)
+        .h(18.0)
+        .padding(2.0)
+        .radius(9.0)
         .fill(track_fill)
         .center_y()
         .child(if on { spacer() } else { el() })
@@ -270,7 +293,7 @@ pub fn pixel_switch<S: 'static>(
         .checked(on)
         .min_h(20.0)
         .center_y()
-        .focus_ring(2.0, 1.0, p.coral)
+        .focus_ring(2.0, 2.0, p.accent_text)
         .child(track);
 
     if disabled {
@@ -284,9 +307,214 @@ pub fn pixel_switch<S: 'static>(
 
 /// A quiet section heading in `faint`, sentence case Inter.
 pub fn section_label(label: &str, t: &StudioTheme) -> El {
-    text(label.to_string())
-        .font(Type::SECTION)
-        .color(t.p.faint)
+    text(label.to_string()).font(Type::SECTION).color(t.p.faint)
+}
+
+pub fn media_pill<S: 'static>(
+    g: &'static Icon,
+    label: &str,
+    icon_only: bool,
+    disabled: bool,
+    t: &StudioTheme,
+    press: impl Fn(&mut S) + 'static,
+) -> El {
+    let hover_fg = t.p.glass_hover_ink;
+    let mut e = row()
+        .h(28.)
+        .radius(14.)
+        .gap(5.)
+        .center()
+        .role("button")
+        .label(label)
+        .help(label.to_owned())
+        .fill(t.p.glass)
+        .hover_group()
+        .hover(t.p.glass_hover)
+        .focus_ring(2., 2., t.p.glass_ink)
+        .child(icon(g, 14.).color(t.p.glass_ink).group_color(hover_fg));
+    if icon_only {
+        e = e.w(28.)
+    } else {
+        e = e.px(10.).child(
+            text(label.to_string())
+                .font(Type::LABEL)
+                .color(t.p.glass_ink)
+                .group_color(hover_fg),
+        )
+    }
+    if disabled {
+        e.disabled(true).opacity(0.45).cursor(Cursor::NotAllowed)
+    } else {
+        e.cursor(Cursor::Pointer).on_press(press)
+    }
+}
+pub fn media_badge(label: &str, dot: Option<Color>, t: &StudioTheme) -> El {
+    let mut e = row()
+        .h(20.)
+        .px(7.)
+        .gap(4.)
+        .center_y()
+        .radius(6.)
+        .fill(t.p.glass);
+    if let Some(c) = dot {
+        e = e.child(el().size(6., 6.).radius(3.).fill(c))
+    }
+    e.child(
+        text(label.to_string())
+            .font(Type::NUM_SM)
+            .color(t.p.glass_ink),
+    )
+}
+pub fn menu_row<S: 'static>(
+    label: &str,
+    detail: &str,
+    selected: bool,
+    t: &StudioTheme,
+    pick: impl Fn(&mut S) + 'static,
+) -> El {
+    let mut r = row()
+        .role("button")
+        .label(label)
+        .w_full()
+        .h(32.)
+        .px(8.)
+        .radius(6.)
+        .center_y()
+        .gap(6.)
+        .cursor(Cursor::Pointer)
+        .focus_ring(2., 2., t.p.accent_text)
+        .hover(t.p.hover)
+        .on_press(pick)
+        .child(text(label).font(Type::LABEL).color(t.p.ink).truncate())
+        .child(spacer())
+        .child(text(detail).font(Type::SMALL).color(t.p.muted));
+    if selected {
+        r = r.child(icon(&icons::CHECK, 14.).color(t.p.ink))
+    }
+    r
+}
+pub fn action_badge(a: comfy_core::types::ActionKind, t: &StudioTheme) -> El {
+    let (fg, bg) = t.tint(a);
+    row()
+        .h(20.)
+        .px(8.)
+        .gap(4.)
+        .radius(6.)
+        .center_y()
+        .fill(bg)
+        .child(icon(icons::action(a), 14.).color(fg))
+        .child(text(a.lineage_label()).font(Type::SMALL).color(fg))
+}
+
+pub fn progress(frac: f32, width: f32, t: &StudioTheme) -> El {
+    el().size(width, 3.)
+        .radius(1.5)
+        .fill(t.p.line_strong)
+        .child(
+            el().size(width * frac.clamp(0., 1.), 3.)
+                .radius(1.5)
+                .fill(t.p.live),
+        )
+}
+pub fn slider<S: 'static>(
+    label: &str,
+    value: f64,
+    lo: f64,
+    hi: f64,
+    step: f64,
+    t: &StudioTheme,
+    change: impl Fn(&mut S, f64) + Clone + 'static,
+) -> El {
+    let hi = hi.max(lo + step.max(f64::EPSILON));
+    let step = step.max(f64::EPSILON);
+    let f = ((value - lo) / (hi - lo)).clamp(0., 1.) as f32;
+    let drag = change.clone();
+    let snap = move |v: f64| (lo + ((v - lo) / step).round() * step).clamp(lo, hi);
+    row()
+        .role("slider")
+        .label(label)
+        .focusable(true)
+        .focus_ring(2., 2., t.p.accent_text)
+        .cursor(Cursor::Pointer)
+        .h(20.)
+        .w_full()
+        .center_y()
+        .on_drag(move |s: &mut S, d, _| {
+            if !d.cancelled() {
+                drag(
+                    s,
+                    snap(lo + f64::from((d.x / d.w.max(1.)).clamp(0., 1.)) * (hi - lo)),
+                )
+            }
+        })
+        .on_step(move |s: &mut S, delta, _| change(s, snap(value + delta as f64 * step)))
+        .child(el().h(4.).grow(f).radius(2.).fill(t.p.ink))
+        .child(
+            el().size(14., 14.)
+                .radius(7.)
+                .fill(t.p.on_accent)
+                .border(1., t.p.line_strong),
+        )
+        .child(el().h(4.).grow(1. - f).radius(2.).fill(t.p.line_strong))
+}
+pub fn segmented<S: 'static>(
+    labels: &[&str],
+    selected: usize,
+    t: &StudioTheme,
+    pick: impl Fn(&mut S, usize) + Clone + 'static,
+) -> El {
+    segmented_options(labels, &[], None, selected, t, pick)
+}
+pub fn segmented_options<S: 'static>(
+    labels: &[&str],
+    glyphs: &[&'static Icon],
+    disabled: Option<(usize, &str)>,
+    selected: usize,
+    t: &StudioTheme,
+    pick: impl Fn(&mut S, usize) + Clone + 'static,
+) -> El {
+    let mut r = row()
+        .w_full()
+        .h(28.)
+        .padding(2.)
+        .radius(8.)
+        .fill(if t.dark { t.p.well } else { t.p.press });
+    for (i, label) in labels.iter().enumerate() {
+        let cb = pick.clone();
+        let active = i == selected;
+        let fg = if active { t.p.ink } else { t.p.muted };
+        let mut seg = row()
+            .key(format!("segment-{label}"))
+            .role("button")
+            .label(*label)
+            .h(24.)
+            .grow(1.)
+            .radius(6.)
+            .center()
+            .gap(4.)
+            .focus_ring(2., 2., t.p.accent_text);
+        if let Some(g) = glyphs.get(i) {
+            seg = seg.child(icon(g, 14.).color(fg))
+        }
+        seg = seg.child(text(label.to_string()).font(Type::LABEL).color(fg));
+        seg = if let Some((_, reason)) = disabled.filter(|(index, _)| *index == i) {
+            seg.disabled(true)
+                .opacity(0.45)
+                .help(reason.to_owned())
+                .cursor(Cursor::NotAllowed)
+        } else {
+            seg.cursor(Cursor::Pointer)
+                .on_press(move |s: &mut S| cb(s, i))
+        };
+        if active {
+            seg = seg
+                .fill(t.p.floating)
+                .border(1., t.p.line)
+                .box_shadow(t.small_shadow())
+        }
+        r = r.child(seg)
+    }
+    r
 }
 
 /// A keycap showing a chord in the platform's own glyphs.
@@ -296,9 +524,26 @@ pub fn keycap(chord: &str, t: &StudioTheme) -> El {
         .h(20.0)
         .center()
         .radius(5.0)
-        .fill(t.p.card)
-        .border(1.0, t.p.line)
-        .child(text(format_chord(chord)).font(Type::SMALL).color(t.p.muted))
+        .fill(t.p.hover)
+        .child(
+            text(format_chord(chord))
+                .font(Type::NUM_SM)
+                .color(t.p.muted),
+        )
+}
+
+pub fn stepper<S: 'static>(
+    value: El,
+    t: &StudioTheme,
+    decrement: impl Fn(&mut S) + 'static,
+    increment: impl Fn(&mut S) + 'static,
+) -> El {
+    row()
+        .center_y()
+        .gap(4.)
+        .child(icon_button(&icons::MINUS, "Decrease", false, false, t, decrement).size(28., 28.))
+        .child(value.min_w(44.))
+        .child(icon_button(&icons::PLUS, "Increase", false, false, t, increment).size(28., 28.))
 }
 
 /// A plain card: `card` fill, a 1 px hairline and `R_MD` corners, no shadow. Float it with `t.floating` when it
@@ -306,7 +551,7 @@ pub fn keycap(chord: &str, t: &StudioTheme) -> El {
 pub fn card_surface(t: &StudioTheme, child: El) -> El {
     col()
         .radius(StudioTheme::R_MD)
-        .fill(t.p.card)
+        .fill(t.p.raised)
         .border(1.0, t.p.line)
         .child(child)
 }
@@ -323,11 +568,11 @@ pub fn toast_stack<S: 'static>(
     on_action: impl Fn(&mut S, ToastAction) + Clone + 'static,
 ) -> El {
     let p = &t.p;
-    let mut stack = col().gap(8.0).items_end().w(320.0);
+    let mut stack = col().gap(8.0).items_end().w(340.0);
 
     for toast in toasts {
         let accent = match toast.tone {
-            ToastTone::Info => p.sea,
+            ToastTone::Info => p.accent_text,
             ToastTone::Success => p.ok,
             ToastTone::Error => p.danger,
         };
@@ -338,12 +583,23 @@ pub fn toast_stack<S: 'static>(
             .key(format!("toast-{id}"))
             .w_full()
             .center_y()
-            .fill(p.card)
+            .fill(p.floating)
             .border(1.0, p.line)
             .box_shadow(t.soft_shadow())
             .radius(StudioTheme::R_MD)
             .clip_rounded(StudioTheme::R_MD)
-            .child(el().w(3.0).h_full().fill(accent).radius(2.0))
+            .pl(12.)
+            .child(
+                icon(
+                    match toast.tone {
+                        ToastTone::Info => &icons::INFO,
+                        ToastTone::Success => &icons::CHECK,
+                        ToastTone::Error => &icons::ALERT,
+                    },
+                    16.,
+                )
+                .color(accent),
+            )
             .child(
                 col()
                     .grow(1.0)
@@ -351,11 +607,7 @@ pub fn toast_stack<S: 'static>(
                     .pl(10.0)
                     .pr(6.0)
                     .gap(6.0)
-                    .child(
-                        text(toast.message.clone())
-                            .font(Type::SMALL)
-                            .color(p.ink),
-                    ),
+                    .child(text(toast.message.clone()).font(Type::SMALL).color(p.ink)),
             );
 
         let mut trailing = col().center().py(9.0).pr(10.0).gap(6.0);
@@ -371,14 +623,10 @@ pub fn toast_stack<S: 'static>(
                     .h(22.0)
                     .center()
                     .radius(11.0)
-                    .fill(p.coral_bg)
-                    .focus_ring(2.0, 1.0, p.coral)
+                    .fill(p.accent_bg)
+                    .focus_ring(2.0, 2.0, p.accent_text)
                     .on_press(move |s: &mut S| on_action(s, act.clone()))
-                    .child(
-                        text(label.clone())
-                            .font(Type::SMALL)
-                            .color(p.coral),
-                    ),
+                    .child(text(label.clone()).font(Type::SMALL).color(p.accent_text)),
             );
         }
         trailing = trailing.child(
@@ -390,9 +638,9 @@ pub fn toast_stack<S: 'static>(
                 .center()
                 .radius(10.0)
                 .hover(p.ink.alpha(0.08))
-                .focus_ring(2.0, 1.0, p.coral)
+                .focus_ring(2.0, 2.0, p.accent_text)
                 .on_press(move |s: &mut S| dismiss(s, id))
-                .child(icon(&pixel_icons::CLOSE, 11.0).color(p.muted)),
+                .child(icon(&icons::CLOSE, 11.0).color(p.muted)),
         );
 
         card = card.child(trailing);

@@ -1,5 +1,7 @@
 # Pixel Voyage for Comfy Studio
 
+This design is historical. The current desktop specification is [Comfy Studio redesign](studio-redesign.md).
+
 Status: the design spec for the Rune app (`crates/comfy-studio-rune`). Implementers follow
 this file and raise conflicts instead of improvising.
 

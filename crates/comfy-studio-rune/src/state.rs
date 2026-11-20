@@ -1,5 +1,7 @@
+use crate::actions::demo_steps;
 use crate::settings::{AppSettings, SavedProfile, ServerProfile};
 use crate::theme::AppearanceMode;
+use comfy_core::capabilities::*;
 use comfy_core::client::{
     ComfyClient, HELPER_DELETE_ROUTE, ServiceOutcome, TAG_CSV_ROUTE, check_port,
     read_local_launcher_log_tail, server_service, server_url, spawn_socket_listener,
@@ -18,14 +20,16 @@ use comfy_core::types::{
     ConnectionProfile, ConnectionState, GenerationResult, NodeDefinitions, OutputMode,
     PreviewMethod, SeedMode, ServerStats, ServiceState, SocketEvent, Workflow, WorkflowSource,
 };
+use comfy_core::types::{MediaKind, Project, Prompt};
 use comfy_core::workflows::{
-    add_lora, anime_lora_workflow, apply_output_mode, bypass_nodes, graph_layout,
-    import_workflow, negative_prompt_text, patch_editor_graph, primary_prompt_target,
-    prompt_text, remove_lora, results_from_history, run_prompt, starter_workflow, with_input,
+    add_lora, anime_lora_workflow, apply_output_mode_owned, bypass_nodes, import_workflow,
+    negative_prompt_text, patch_editor_graph, primary_prompt_target, prompt_text, remove_lora,
+    results_from_history, run_prompt, starter_workflow, with_input,
 };
 use rune::{Image, ImageCache, Live, TextEdit, Waker};
 use rune_kit::PaneState;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
@@ -76,12 +80,16 @@ pub struct EnvironmentSnapshot {
     pub active: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct QueuedJob {
     pub prompt_id: String,
     pub workflow_name: String,
     pub summary: String,
     pub running: bool,
+    pub action: ActionKind,
+    pub parent: Option<String>,
+    pub project: String,
+    pub prompt: Prompt,
 }
 
 #[derive(Clone, Debug)]
@@ -133,6 +141,7 @@ pub enum NoticeTone {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NoticeAction {
+    OpenWorkflows,
     RetryConnect,
     OpenServer,
     ViewLogs,
@@ -148,6 +157,13 @@ pub struct NoticeToast {
 }
 
 pub enum WorkerMessage {
+    DemoPixels(String, Option<usize>, Image),
+    SourcePrepared(String, Result<String, String>),
+    SourceRejected(crate::source::Retry),
+    StatsRefreshed(ServerStats),
+    AssetFailed(String, String),
+    ClipReady(String, Result<PathBuf, String>),
+    ProjectsLoaded(Result<Vec<Project>, String>),
     Connected {
         stats: ServerStats,
         definitions: NodeDefinitions,
@@ -169,9 +185,10 @@ pub enum WorkerMessage {
         prompt_id: String,
         message: String,
     },
-    AssetBytes {
+    AssetReady {
         result_id: String,
-        bytes: Vec<u8>,
+        image: Image,
+        _permit: tokio::sync::OwnedSemaphorePermit,
     },
     ServiceStatus {
         request: u64,
@@ -210,10 +227,48 @@ pub struct NumberTarget {
 }
 
 pub struct StudioApp {
+    pub sources: crate::source::Sources,
+    pub action: ActionKind,
+    pub source: Option<String>,
+    pub drafts: HashMap<ActionKind, String>,
+    pub action_workflows: BTreeMap<ActionKind, String>,
+    pub workflow_actions: Overrides,
+    pub run_on_press: bool,
+    pub vary_count: u32,
+    pub active_project: String,
+    pub projects: Vec<Project>,
+    pub project_writer: Option<crate::projects::Writer>,
+    pub projects_loaded: bool,
+    pub clip_paths: HashMap<String, PathBuf>,
+    pub players: HashMap<String, rune::Player>,
+    pub player_order: std::collections::VecDeque<String>,
+    pub missing_files: HashSet<String>,
+    pub all_model_files: bool,
+    pub alt_held: bool,
+    pub demo_art: HashMap<String, comfy_core::demo::DemoArt>,
+    pub demo_frames: HashMap<String, (usize, Image)>,
+    pub demo_pending: HashSet<(String, Option<usize>)>,
+    pub playing_demo: Option<f64>,
+    pub demo_group: Vec<String>,
+    pub autoplay_clip: Option<String>,
+    pub focus_composer: bool,
+    pub clock: f64,
+    pub reduced_motion: std::cell::Cell<bool>,
+    pub demo_frame: usize,
+    pub project_open: bool,
+    pub project_rename: Option<String>,
+    pub project_edit: TextEdit,
+    pub compare_view: Option<crate::compare::CompareView>,
+    pub feed_favorites: bool,
+    pub tile_menu: Option<String>,
+    pub icon_sheet: bool,
+    pub route_cache: std::cell::RefCell<HashMap<String, crate::actions::CachedRoute>>,
+    pub choice_cache: std::cell::RefCell<crate::actions::Choices>,
     pub page: Page,
     pub workspace_mode: WorkspaceMode,
     pub manager_section: ManagerSection,
     pub appearance: AppearanceMode,
+    pub scene_theme_override: bool,
 
     pub sidebar: PaneState,
     pub inspector: PaneState,
@@ -250,7 +305,11 @@ pub struct StudioApp {
     pub queue: Vec<QueuedJob>,
     pub demo_next_tick: Option<f64>,
 
-    pub results: Vec<GenerationResult>,
+    pub results: Vec<Arc<GenerationResult>>,
+    pub takes_revision: u64,
+    pub take_index: crate::take_index::LazyIndex,
+    pub graph_revision: u64,
+    pub model_revision: u64,
     pub selected_result_id: Option<String>,
     pub favorites: HashSet<String>,
 
@@ -261,8 +320,11 @@ pub struct StudioApp {
     pub follow_latest: bool,
 
     // Bounded decoded image cache + live preview handle
-    pub image_cache: Option<ImageCache>,
+    pub image_cache: Option<Arc<ImageCache>>,
     pub result_images: HashMap<String, Image>,
+    pub image_recency: std::collections::VecDeque<String>,
+    pub visible_images: HashSet<String>,
+    asset_permits: Arc<tokio::sync::Semaphore>,
     pub live_preview_image: Option<Image>,
 
     // Interactive Node Graph state (live pan/zoom + node position overrides + selection)
@@ -309,7 +371,6 @@ pub struct StudioApp {
     pub chip_number_edit: TextEdit,
     pub lora_add_open: bool,
     pub tune_drawer_open: bool,
-    pub stage_hovered: bool,
     pub hovered_tune_ctrl: Option<String>,
     pub queue_popover_open: bool,
     pub palette_open: bool,
@@ -324,8 +385,6 @@ pub struct StudioApp {
     next_toast_id: u64,
     pub gallery_filter: GalleryFilter,
     pub gallery_detail_id: Option<String>,
-    pub compare_open: bool,
-    pub compare_pair: (Option<String>, Option<String>),
     pub shortcut_sheet_open: bool,
     pub delete_confirm_id: Option<String>,
     pub service_confirm_action: Option<&'static str>,
@@ -362,6 +421,8 @@ pub struct StudioApp {
 
     // Persistence & reconnect state
     pub last_saved_settings: Option<AppSettings>,
+    pub preferences_dirty: bool,
+    tag_suggestions: std::cell::RefCell<Option<(String, usize, std::rc::Rc<[Suggestion]>)>>,
     pub last_demo_mode: bool,
     pub reconnect_at: Option<f64>,
     /// While set, failed connects retry every few seconds until this time. Only Start and
@@ -461,9 +522,10 @@ fn demo_snapshots() -> Vec<EnvironmentSnapshot> {
 fn demo_server_logs() -> Vec<String> {
     vec![
         "[ComfyUI 0.45.0] Total VRAM 24564 MB, total RAM 65536 MB".into(),
-        "[ComfyUI] pytorch version: 2.6.0+cu126 \u{2014} xformers & sdpa enabled".into(),
+        "[ComfyUI] pytorch version: 2.6.0+cu126, xformers & sdpa enabled".into(),
         "[ComfyUI-Manager] V4.2.2 registry channel ready (local + tailnet)".into(),
-        "[comfy-studio-files] Registered GET /comfy-studio/status, POST /comfy-studio/delete".into(),
+        "[comfy-studio-files] Registered GET /comfy-studio/status, POST /comfy-studio/delete"
+            .into(),
         "[Server] Starting server at http://0.0.0.0:8188 (preview-method: auto)".into(),
     ]
 }
@@ -512,6 +574,7 @@ impl StudioApp {
                 ..AppSettings::default()
             });
             app.persist_settings = false;
+            app.scene_theme_override = std::env::args_os().any(|a| a == "--theme");
             return app;
         }
         Self::init_with_settings(AppSettings::load())
@@ -587,9 +650,11 @@ impl StudioApp {
 
         Self {
             page: Page::Studio,
+            sources: Default::default(),
             workspace_mode: WorkspaceMode::App,
             manager_section: ManagerSection::Extensions,
             appearance: settings.appearance,
+            scene_theme_override: false,
 
             sidebar,
             inspector,
@@ -620,7 +685,50 @@ impl StudioApp {
                 NodeDefinitions::new()
             },
 
-            workflows: vec![wf1, wf2],
+            workflows: comfy_core::workflows::starter_workflows()
+                .into_iter()
+                .chain([wf2])
+                .collect(),
+            action: Default::default(),
+            source: None,
+            drafts: HashMap::new(),
+            action_workflows: settings.action_workflows.clone(),
+            clip_paths: Default::default(),
+            players: Default::default(),
+            player_order: Default::default(),
+            missing_files: Default::default(),
+            all_model_files: false,
+            alt_held: false,
+            demo_art: Default::default(),
+            demo_frames: Default::default(),
+            demo_pending: Default::default(),
+            playing_demo: None,
+            demo_frame: 0,
+            demo_group: vec![],
+            autoplay_clip: None,
+            focus_composer: false,
+            clock: 0.,
+            reduced_motion: Default::default(),
+            workflow_actions: settings.workflow_actions.clone(),
+            run_on_press: settings.run_on_press,
+            vary_count: settings.vary_count,
+            active_project: settings.active_project.clone(),
+            projects: vec![crate::projects::main_project(if demo {
+                DEMO_SERVER
+            } else {
+                &settings.profile.url
+            })],
+            project_open: false,
+            project_rename: None,
+            project_edit: TextEdit::new(""),
+            compare_view: None,
+            feed_favorites: false,
+            tile_menu: None,
+            icon_sheet: false,
+            route_cache: Default::default(),
+            choice_cache: Default::default(),
+            project_writer: None,
+            projects_loaded: false,
             open_tabs,
             active_workflow_id: active_id,
 
@@ -642,7 +750,11 @@ impl StudioApp {
             queue: Vec::new(),
             demo_next_tick: None,
 
-            results,
+            results: results.into_iter().map(Arc::new).collect(),
+            takes_revision: 0,
+            take_index: Default::default(),
+            graph_revision: 0,
+            model_revision: 0,
             selected_result_id,
             favorites,
             viewer_fullscreen: false,
@@ -650,6 +762,9 @@ impl StudioApp {
 
             image_cache: None,
             result_images: HashMap::new(),
+            image_recency: Default::default(),
+            visible_images: Default::default(),
+            asset_permits: Arc::new(tokio::sync::Semaphore::new(4)),
             live_preview_image: None,
 
             graph_pan: Live::new([24.0, 24.0]),
@@ -676,27 +791,15 @@ impl StudioApp {
             } else {
                 String::new()
             },
-            model_files: if demo {
-                demo_model_files()
-            } else {
-                Vec::new()
-            },
+            model_files: if demo { demo_model_files() } else { Vec::new() },
             model_search: TextEdit::new(""),
             extension_packs: if demo {
                 demo_extension_packs()
             } else {
                 Vec::new()
             },
-            snapshots: if demo {
-                demo_snapshots()
-            } else {
-                Vec::new()
-            },
-            server_logs: if demo {
-                demo_server_logs()
-            } else {
-                Vec::new()
-            },
+            snapshots: if demo { demo_snapshots() } else { Vec::new() },
+            server_logs: if demo { demo_server_logs() } else { Vec::new() },
 
             open_select: None,
             open_chip: None,
@@ -709,7 +812,6 @@ impl StudioApp {
             chip_number_edit: TextEdit::new(""),
             lora_add_open: false,
             tune_drawer_open: false,
-            stage_hovered: false,
             hovered_tune_ctrl: None,
             queue_popover_open: false,
             palette_open: false,
@@ -723,8 +825,6 @@ impl StudioApp {
             next_toast_id: 1,
             gallery_filter,
             gallery_detail_id: None,
-            compare_open: false,
-            compare_pair: (None, None),
             shortcut_sheet_open: false,
             delete_confirm_id: None,
             service_confirm_action: None,
@@ -758,6 +858,8 @@ impl StudioApp {
             socket_task: None,
 
             last_saved_settings: Some(settings),
+            preferences_dirty: false,
+            tag_suggestions: Default::default(),
             last_demo_mode: demo,
             reconnect_at: None,
             retry_until: None,
@@ -770,16 +872,14 @@ impl StudioApp {
 
     pub fn setup_runtime(&mut self, waker: Waker) {
         let cache = ImageCache::new(waker.clone());
-        if self.demo_mode {
-            for (idx, res) in self.results.iter().enumerate() {
-                let rgba = procedural_artwork_rgba(320, 320, idx, 1.0);
-                let img = cache.rgba(320, 320, rgba);
-                self.result_images.insert(res.id.clone(), img);
-            }
-        }
-        self.image_cache = Some(cache);
+        self.image_cache = Some(Arc::new(cache));
 
         let (tx, rx) = mpsc::channel();
+        if self.persist_settings
+            && let Some(dir) = self.projects_dir()
+        {
+            self.project_writer = Some(crate::projects::writer(dir, tx.clone(), waker.clone()));
+        }
         self.tx = Some(tx);
         self.rx = Some(rx);
         self.waker = Some(waker);
@@ -795,13 +895,20 @@ impl StudioApp {
             self.client = Some(Arc::new(client));
         }
 
-        if !self.demo_mode {
+        if self.demo_mode {
+            self.load_demo_art();
+        } else {
             self.connect_live_server();
         }
     }
 
     pub fn settings_snapshot(&self) -> AppSettings {
         AppSettings {
+            active_project: self.active_project.clone(),
+            action_workflows: self.action_workflows.clone(),
+            workflow_actions: self.workflow_actions.clone(),
+            vary_count: self.vary_count,
+            run_on_press: self.run_on_press,
             profile: SavedProfile {
                 name: self.profile.name.clone(),
                 url: self.profile.url.clone(),
@@ -848,6 +955,7 @@ impl StudioApp {
     }
 
     pub fn save_settings(&mut self) {
+        self.preferences_dirty = false;
         let snap = self.settings_snapshot();
         if !self.persist_settings {
             self.last_saved_settings = Some(snap);
@@ -865,10 +973,25 @@ impl StudioApp {
     }
 
     pub fn enter_demo(&mut self) {
+        self.tag_suggestions.get_mut().take();
+        self.demo_pending.clear();
+        self.stop_playback();
+        self.missing_files.clear();
+        self.clip_paths.clear();
+        self.players.clear();
+        self.player_order.clear();
+        self.projects = vec![crate::projects::main_project(DEMO_SERVER)];
+        self.active_project = "default".into();
+        self.projects_loaded = false;
+        self.action = ActionKind::Create;
+        self.source = None;
+        self.compare_view = None;
+        self.route_cache.get_mut().clear();
         if let Some(old) = self.socket_task.take() {
             old.abort();
         }
         self.connection_gen = self.connection_gen.wrapping_add(1).max(1);
+        self.sources = Default::default();
         self.demo_mode = true;
         self.last_demo_mode = true;
         self.reconnect_at = None;
@@ -888,16 +1011,13 @@ impl StudioApp {
         self.demo_next_tick = None;
         self.live_preview_image = None;
 
-        self.results = demo_results();
+        self.results = demo_results().into_iter().map(Arc::new).collect();
+        self.invalidate_takes();
         self.selected_result_id = self.results.first().map(|r| r.id.clone());
         self.result_images.clear();
-        if let Some(cache) = &self.image_cache {
-            for (idx, res) in self.results.iter().enumerate() {
-                let rgba = procedural_artwork_rgba(320, 320, idx, 1.0);
-                self.result_images
-                    .insert(res.id.clone(), cache.rgba(320, 320, rgba));
-            }
-        }
+        self.image_recency.clear();
+        self.visible_images.clear();
+        self.load_demo_art();
         if self.favorites.is_empty() {
             self.favorites.insert(DEMO_FAVORITE_ID.to_string());
         }
@@ -924,9 +1044,33 @@ impl StudioApp {
     /// Drop server-scoped results, queue, workflows and metadata so switching servers
     /// cannot leak stale data or route mutations to the wrong host.
     fn clear_server_state(&mut self) {
+        self.demo_pending.clear();
+        self.tag_suggestions.get_mut().take();
+        self.invalidate_takes();
+        self.missing_files.clear();
+        self.demo_art.clear();
+        self.demo_frames.clear();
+        self.playing_demo = None;
+        self.demo_frame = 0;
+        self.demo_group.clear();
+        self.autoplay_clip = None;
+        self.focus_composer = false;
+        self.clip_paths.clear();
+        self.players.clear();
+        self.player_order.clear();
+        self.projects = vec![crate::projects::main_project(&self.profile.url)];
+        self.active_project = "default".into();
+        self.projects_loaded = false;
+        self.source = None;
+        self.action = ActionKind::Create;
+        self.compare_view = None;
+        self.route_cache.get_mut().clear();
         self.results.clear();
         self.selected_result_id = None;
         self.result_images.clear();
+        self.image_recency.clear();
+        self.visible_images.clear();
+        self.asset_fetch_limit = 24;
         self.fetching_assets.clear();
         self.live_preview_image = None;
         self.queue.clear();
@@ -947,8 +1091,6 @@ impl StudioApp {
         self.service_message = None;
         self.delete_confirm_id = None;
         self.service_confirm_action = None;
-        self.compare_pair = (None, None);
-        self.compare_open = false;
 
         self.workflows
             .retain(|w| w.server.is_none() && w.source != WorkflowSource::Server);
@@ -957,7 +1099,11 @@ impl StudioApp {
         }
         self.open_tabs
             .retain(|id| self.workflows.iter().any(|w| &w.id == id));
-        if !self.workflows.iter().any(|w| w.id == self.active_workflow_id) {
+        if !self
+            .workflows
+            .iter()
+            .any(|w| w.id == self.active_workflow_id)
+        {
             if let Some(first_id) = self.workflows.first().map(|w| w.id.clone()) {
                 self.select_workflow(&first_id);
             }
@@ -971,8 +1117,11 @@ impl StudioApp {
     }
 
     pub fn active_workflow_mut(&mut self) -> Option<&mut Workflow> {
-        let id = self.active_workflow_id.clone();
-        self.workflows.iter_mut().find(|w| w.id == id)
+        self.graph_revision += 1;
+        self.route_cache.get_mut().remove(&self.active_workflow_id);
+        self.workflows
+            .iter_mut()
+            .find(|w| w.id == self.active_workflow_id)
     }
 
     /// Add a freshly generated result at the front of the list. When
@@ -983,8 +1132,10 @@ impl StudioApp {
             return;
         }
         let id = res.id.clone();
-        self.results.insert(0, res);
-        if self.follow_latest || self.selected_result_id.is_none() {
+        let visible = res.project.as_deref().unwrap_or("default") == self.active_project;
+        self.results.insert(0, Arc::new(res));
+        self.invalidate_takes();
+        if visible && (self.follow_latest || self.selected_result_id.is_none()) {
             self.selected_result_id = Some(id);
         }
     }
@@ -992,13 +1143,17 @@ impl StudioApp {
     /// Select a result by hand. Picking anything but the newest image stops
     /// following; picking the newest resumes it.
     pub fn select_result(&mut self, id: &str) {
-        self.follow_latest = self.results.first().map(|r| r.id.as_str()) == Some(id);
+        let latest = self.feed_results().next().map(|r| r.id.as_str()) == Some(id);
+        self.follow_latest = latest;
         self.selected_result_id = Some(id.to_string());
         self.ensure_result_asset_loaded(id);
     }
 
     pub fn select_workflow(&mut self, workflow_id: &str) {
-        let Some(wf) = self.workflows.iter().find(|w| w.id == workflow_id).cloned() else {
+        if self.active_workflow_id != workflow_id {
+            self.change_source_intent();
+        }
+        let Some(wf) = self.workflows.iter().find(|w| w.id == workflow_id) else {
             return;
         };
         if !self.open_tabs.iter().any(|id| id == workflow_id) {
@@ -1013,6 +1168,9 @@ impl StudioApp {
         self.save_name_edit
             .replace_text(&format!("{} recipe", wf.name));
         self.editing_control_id = None;
+        if self.source.is_some() {
+            self.prepare_source(false);
+        }
     }
 
     pub fn close_tab(&mut self, workflow_id: &str) {
@@ -1045,24 +1203,36 @@ impl StudioApp {
         let neg_text = self.negative_edit.text.clone();
         if let Some(wf) = self.active_workflow_mut() {
             if let Some((nid, key, _)) = primary_prompt_target(&wf.prompt) {
-                wf.prompt = with_input(&wf.prompt, &nid, &key, json!(pos_text));
+                if let Some(n) = wf.prompt.get_mut(&nid) {
+                    n.inputs.insert(key, pos_text.into());
+                }
             }
             if let Some((nid, key, _)) = negative_prompt_text(&wf.prompt) {
-                wf.prompt = with_input(&wf.prompt, &nid, &key, json!(neg_text));
+                if let Some(n) = wf.prompt.get_mut(&nid) {
+                    n.inputs.insert(key, neg_text.into());
+                }
             }
         }
     }
 
-    pub fn current_tag_suggestions(&self) -> Vec<Suggestion> {
+    pub fn current_tag_suggestions(&self) -> std::rc::Rc<[Suggestion]> {
         if !self.prompt_edit.focused {
-            return Vec::new();
+            return Default::default();
         }
         let caret = self.prompt_edit.focus.min(self.prompt_edit.text.len());
-        let Some(tok) = token_at(&self.prompt_edit.text, caret) else {
-            return Vec::new();
-        };
-        let used = used_tags(&self.prompt_edit.text);
-        search_tags(&self.tags, &tok.query, 6, &used)
+        let mut cache = self.tag_suggestions.borrow_mut();
+        if let Some((text, pos, items)) = cache.as_ref()
+            && *text == self.prompt_edit.text
+            && *pos == caret
+        {
+            return items.clone();
+        }
+        let items: std::rc::Rc<[Suggestion]> = token_at(&self.prompt_edit.text, caret)
+            .map(|t| search_tags(&self.tags, &t.query, 6, &used_tags(&self.prompt_edit.text)))
+            .unwrap_or_default()
+            .into();
+        *cache = Some((self.prompt_edit.text.clone(), caret, items.clone()));
+        items
     }
 
     pub fn accept_tag_suggestion(&mut self, index: usize) -> bool {
@@ -1075,8 +1245,12 @@ impl StudioApp {
         let Some(chosen) = suggestions.get(index) else {
             return false;
         };
-        let (next_text, next_caret) =
-            insert_tag(&self.prompt_edit.text, &tok, &chosen.tag.name, self.tag_style);
+        let (next_text, next_caret) = insert_tag(
+            &self.prompt_edit.text,
+            &tok,
+            &chosen.tag.name,
+            self.tag_style,
+        );
         self.prompt_edit.replace_text(&next_text);
         self.prompt_edit.focus = next_caret;
         self.prompt_edit.anchor = next_caret;
@@ -1086,8 +1260,11 @@ impl StudioApp {
     }
 
     pub fn update_control_value(&mut self, node_id: &str, key: &str, value: Value) {
-        if let Some(wf) = self.active_workflow_mut() {
-            wf.prompt = with_input(&wf.prompt, node_id, key, value);
+        if let Some(n) = self
+            .active_workflow_mut()
+            .and_then(|w| w.prompt.get_mut(node_id))
+        {
+            n.inputs.insert(key.into(), value);
         }
         if let Some(wf) = self.active_workflow() {
             let p = prompt_text(&wf.prompt);
@@ -1144,24 +1321,126 @@ impl StudioApp {
     }
 
     pub fn generate(&mut self, now: f64) {
+        let now = now.max(self.clock);
+        if self.run_disabled().is_some() {
+            return;
+        }
+        if self
+            .source
+            .as_ref()
+            .and_then(|id| self.take(id))
+            .is_some_and(|r| r.input_ref.is_none())
+            && self
+                .active_workflow()
+                .and_then(|w| self.capabilities(w).source_slot)
+                .is_some_and(|slot| self.needs_upload(&slot))
+        {
+            self.prepare_source(true);
+            return;
+        }
         self.sync_prompt_edits_to_workflow();
         self.record_prompt_history(&self.prompt_edit.text.clone());
         let Some(wf) = self.active_workflow().cloned() else {
             return;
         };
-        let defs = self.definitions.clone();
-        let count = self.batch_runs.max(1);
+        let Some(wf) = self.build_run(wf) else { return };
+        self.submit_run(
+            wf,
+            self.action,
+            self.source.clone(),
+            self.seed_mode,
+            self.batch_runs.max(1),
+            now,
+        );
+    }
 
+    fn build_run(&self, mut wf: Workflow) -> Option<Workflow> {
+        if self.action.needs_source() {
+            let id = self.source.as_ref()?;
+            let r = self.take(id)?;
+            let caps = self.capabilities(&wf);
+            let slot = caps.source_slot?;
+            let value = if self.needs_upload(&slot) || self.missing_files.contains(id) {
+                r.input_ref.clone()
+            } else {
+                source_value(&r.asset)
+            }?;
+            wf.prompt
+                .get_mut(&slot.node_id)?
+                .inputs
+                .insert(slot.key, value.into());
+        }
+        Some(wf)
+    }
+    pub fn open_composer_in_graph(&mut self) {
+        self.sync_prompt_edits_to_workflow();
+        if self.source.is_some() {
+            let Some(mut copy) = self
+                .active_workflow()
+                .cloned()
+                .and_then(|w| self.build_run(w))
+            else {
+                return;
+            };
+            copy.id = Uuid::new_v4().to_string();
+            copy.original = None;
+            copy.server_file = None;
+            copy.source = WorkflowSource::Result;
+            let id = copy.id.clone();
+            self.workflows.push(copy);
+            self.select_workflow(&id);
+        }
+        self.open_chip = None;
+        self.workspace_mode = WorkspaceMode::Graph;
+    }
+
+    pub fn rerun(&mut self, id: &str) {
+        let Some(r) = self
+            .results
+            .iter()
+            .find(|r| r.id == id && !r.prompt.is_empty())
+            .cloned()
+        else {
+            return;
+        };
+        let wf = Workflow {
+            name: r.workflow.clone(),
+            prompt: r.prompt.clone(),
+            ..starter_workflow()
+        };
+        self.submit_run(
+            wf,
+            r.action,
+            r.parent.clone(),
+            SeedMode::Random,
+            1,
+            self.clock,
+        );
+    }
+
+    fn submit_run(
+        &mut self,
+        wf: Workflow,
+        action: ActionKind,
+        parent: Option<String>,
+        seed_mode: SeedMode,
+        count: u32,
+        now: f64,
+    ) {
         for i in 0..count {
-            let seeded = run_prompt(&wf.prompt, self.seed_mode, i as u64);
-            let unbypassed = match bypass_nodes(&seeded, &wf.bypassed, &defs) {
+            let seeded = run_prompt(&wf.prompt, seed_mode, i as u64);
+            let unbypassed = match if wf.bypassed.is_empty() {
+                Ok(seeded)
+            } else {
+                bypass_nodes(&seeded, &wf.bypassed, &self.definitions)
+            } {
                 Ok(p) => p,
                 Err(err) => {
                     self.status_banner = Some(err);
                     return;
                 }
             };
-            let final_prompt = apply_output_mode(&unbypassed, self.output_mode, &wf.name);
+            let final_prompt = apply_output_mode_owned(unbypassed, self.output_mode, &wf.name);
             let prompt_id = Uuid::new_v4().to_string();
             let summary = prompt_text(&final_prompt);
 
@@ -1173,12 +1452,16 @@ impl StudioApp {
                     workflow_name: wf.name.clone(),
                     summary,
                     running: start_now,
+                    action,
+                    parent: parent.clone(),
+                    project: self.active_project.clone(),
+                    prompt: final_prompt,
                 });
                 if start_now {
                     self.run_phase = ActiveRunPhase::Running {
                         prompt_id,
                         step: 1,
-                        max_steps: 24,
+                        max_steps: demo_steps(action),
                         node_id: Some("5".into()),
                         started_at: now,
                     };
@@ -1204,7 +1487,8 @@ impl StudioApp {
                     "prompt_id": prompt_id,
                     "extra_data": {
                         "studio_workflow": wf.name,
-                        "create_time": (now * 1000.0) as u64,
+                        "studio_action": action, "studio_parent":parent, "studio_project":self.active_project,
+                        "create_time": SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64,
                         "preview_method": preview,
                     }
                 });
@@ -1213,9 +1497,14 @@ impl StudioApp {
                     workflow_name: wf.name.clone(),
                     summary,
                     running: self.queue.is_empty(),
+                    action,
+                    parent: parent.clone(),
+                    project: self.active_project.clone(),
+                    prompt: final_prompt,
                 });
                 let pid_err = prompt_id.clone();
                 let epoch = self.connection_gen;
+                let retry = self.retry_context(parent.as_deref(), &payload);
                 rt.spawn(async move {
                     if let Err(err) = client
                         .request_json(&server, "/prompt", "POST", Some(&payload))
@@ -1223,10 +1512,9 @@ impl StudioApp {
                     {
                         let _ = tx.send(WorkerMessage::Scoped(
                             epoch,
-                            Box::new(WorkerMessage::PromptSubmitFailed {
-                                prompt_id: pid_err,
-                                message: err,
-                            }),
+                            Box::new(crate::source::submission_failure(
+                                err, pid_err, retry, payload,
+                            )),
                         ));
                         waker();
                     }
@@ -1249,9 +1537,16 @@ impl StudioApp {
         let Some(wf) = self.active_workflow().cloned() else {
             return;
         };
-        let defs = self.definitions.clone();
+        if self.run_disabled().is_some() {
+            return;
+        }
+        let Some(wf) = self.build_run(wf) else { return };
         let seeded = run_prompt(&wf.prompt, self.seed_mode, 0);
-        let unbypassed = match bypass_nodes(&seeded, &wf.bypassed, &defs) {
+        let unbypassed = match if wf.bypassed.is_empty() {
+            Ok(seeded)
+        } else {
+            bypass_nodes(&seeded, &wf.bypassed, &self.definitions)
+        } {
             Ok(p) => p,
             Err(err) => {
                 self.status_banner = Some(err.clone());
@@ -1259,7 +1554,7 @@ impl StudioApp {
                 return;
             }
         };
-        let final_prompt = apply_output_mode(&unbypassed, self.output_mode, &wf.name);
+        let final_prompt = apply_output_mode_owned(unbypassed, self.output_mode, &wf.name);
         let prompt_id = Uuid::new_v4().to_string();
         let summary = prompt_text(&final_prompt);
         let pending: Vec<String> = self
@@ -1274,6 +1569,10 @@ impl StudioApp {
             workflow_name: wf.name.clone(),
             summary,
             running: true,
+            action: self.action,
+            parent: self.source.clone(),
+            project: self.active_project.clone(),
+            prompt: final_prompt.clone(),
         });
         self.run_phase = ActiveRunPhase::Idle;
 
@@ -1296,16 +1595,23 @@ impl StudioApp {
                 "prompt_id": prompt_id,
                 "extra_data": {
                     "studio_workflow": wf.name,
-                    "create_time": (now * 1000.0) as u64,
+                    "studio_action": self.action, "studio_parent":self.source, "studio_project":self.active_project,
+                    "create_time": SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64,
                     "preview_method": preview,
                 }
             });
             let pid_err = prompt_id.clone();
             let epoch = self.connection_gen;
+            let retry = self.retry_context(self.source.as_deref(), &payload);
             rt.spawn(async move {
                 if !pending.is_empty() {
                     let _ = client
-                        .request_json(&server, "/queue", "POST", Some(&json!({ "delete": pending })))
+                        .request_json(
+                            &server,
+                            "/queue",
+                            "POST",
+                            Some(&json!({ "delete": pending })),
+                        )
                         .await;
                 }
                 let _ = client
@@ -1317,10 +1623,9 @@ impl StudioApp {
                 {
                     let _ = tx.send(WorkerMessage::Scoped(
                         epoch,
-                        Box::new(WorkerMessage::PromptSubmitFailed {
-                            prompt_id: pid_err,
-                            message: err,
-                        }),
+                        Box::new(crate::source::submission_failure(
+                            err, pid_err, retry, payload,
+                        )),
                     ));
                     waker();
                 }
@@ -1329,6 +1634,7 @@ impl StudioApp {
     }
 
     pub fn stop_runs(&mut self) {
+        self.change_source_intent();
         self.auto_queue = false;
         if self.demo_mode {
             self.queue.clear();
@@ -1359,7 +1665,12 @@ impl StudioApp {
                     .await;
                 if !pending.is_empty() {
                     let _ = client
-                        .request_json(&server, "/queue", "POST", Some(&json!({ "delete": pending })))
+                        .request_json(
+                            &server,
+                            "/queue",
+                            "POST",
+                            Some(&json!({ "delete": pending })),
+                        )
                         .await;
                 }
                 let _ = tx.send(WorkerMessage::Scoped(
@@ -1418,7 +1729,9 @@ impl StudioApp {
         if url_changed {
             self.clear_server_state();
         }
+        self.change_source_intent();
         self.connection_gen = self.connection_gen.wrapping_add(1).max(1);
+        self.sources = Default::default();
         let epoch = self.connection_gen;
         self.demo_mode = false;
         self.last_demo_mode = false;
@@ -1446,21 +1759,41 @@ impl StudioApp {
         let tx_ws = tx.clone();
         let waker_ws = waker.clone();
         if let Ok(handle) = spawn_socket_listener(rt.handle(), &server, &client_id, move |ev| {
-            let _ = tx_ws.send(WorkerMessage::Scoped(epoch, Box::new(WorkerMessage::Socket(ev))));
+            let _ = tx_ws.send(WorkerMessage::Scoped(
+                epoch,
+                Box::new(WorkerMessage::Socket(ev)),
+            ));
             waker_ws();
         }) {
             self.socket_task = Some(handle);
         }
 
         // Initial HTTP handshake & hydration
+        let pending_projects = self
+            .project_writer
+            .as_ref()
+            .filter(|_| self.persist_settings && !self.projects_loaded)
+            .map(|w| w.reload(server.clone()));
         rt.spawn(async move {
+            if let Some(pending) = pending_projects {
+                let loaded = pending
+                    .await
+                    .unwrap_or_else(|_| Err("The project store stopped".into()));
+                let _ = tx.send(WorkerMessage::Scoped(
+                    epoch,
+                    Box::new(WorkerMessage::ProjectsLoaded(loaded)),
+                ));
+                waker();
+            }
             if let Ok(port_ok) = check_port(&server).await {
                 let _ = tx.send(WorkerMessage::Scoped(
                     epoch,
                     Box::new(WorkerMessage::PortStatus(port_ok)),
                 ));
             }
-            let stats_res = client.request_json(&server, "/system_stats", "GET", None).await;
+            let stats_res = client
+                .request_json(&server, "/system_stats", "GET", None)
+                .await;
             let stats: ServerStats = match stats_res {
                 Ok(val) => serde_json::from_value(val).unwrap_or_default(),
                 Err(err) => {
@@ -1516,15 +1849,21 @@ impl StudioApp {
             // Load server workflows & recipes
             let mut loaded = Vec::new();
             for dir in [WORKFLOW_DIR, RECIPE_DIR] {
-                let route = format!("/userdata?dir={}&recurse=true", comfy_core::server_files::percent_encode_component(dir));
-                if let Ok(Value::Array(files)) = client.request_json(&server, &route, "GET", None).await {
+                let route = format!(
+                    "/userdata?dir={}&recurse=true",
+                    comfy_core::server_files::percent_encode_component(dir)
+                );
+                if let Ok(Value::Array(files)) =
+                    client.request_json(&server, &route, "GET", None).await
+                {
                     for f in files.iter().filter_map(Value::as_str) {
                         if !f.ends_with(".json") {
                             continue;
                         }
                         let full = format!("{dir}/{f}");
                         let get_route = userdata_route(&full, None);
-                        if let Ok(raw) = client.request_json(&server, &get_route, "GET", None).await {
+                        if let Ok(raw) = client.request_json(&server, &get_route, "GET", None).await
+                        {
                             if dir == RECIPE_DIR {
                                 if let Some(wf) = workflow_from_recipe(&raw, &full, &server) {
                                     loaded.push(wf);
@@ -1551,13 +1890,18 @@ impl StudioApp {
                 waker();
             }
 
-            if let Ok(Value::Array(folders_val)) = client.request_json(&server, "/models", "GET", None).await {
+            if let Ok(Value::Array(folders_val)) =
+                client.request_json(&server, "/models", "GET", None).await
+            {
                 let folders: Vec<String> = folders_val
                     .iter()
                     .filter_map(Value::as_str)
                     .map(ToOwned::to_owned)
                     .collect();
-                let first = folders.first().cloned().unwrap_or_else(|| "checkpoints".into());
+                let first = folders
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "checkpoints".into());
                 let files: Vec<String> = client
                     .request_json(&server, &format!("/models/{first}"), "GET", None)
                     .await
@@ -1600,7 +1944,13 @@ impl StudioApp {
             return;
         };
         self.number_edit.focused = false;
-        let Ok(mut v) = self.number_edit.text.trim().replace(',', ".").parse::<f64>() else {
+        let Ok(mut v) = self
+            .number_edit
+            .text
+            .trim()
+            .replace(',', ".")
+            .parse::<f64>()
+        else {
             return;
         };
         if let Some(lo) = target.min {
@@ -1668,7 +2018,7 @@ impl StudioApp {
         };
         // ComfyUI takes a while to load its nodes and models: keep trying to connect for two
         // minutes after Start or Restart, and stop trying after Stop.
-        let now = rune::scene_clock().now;
+        let now = self.clock;
         match action {
             "start" | "restart" => {
                 self.retry_until = Some(now + STARTUP_WINDOW.as_secs_f64());
@@ -1751,11 +2101,20 @@ impl StudioApp {
             NoticeAction::OpenGallery => {
                 self.page = Page::Gallery;
             }
+            NoticeAction::OpenWorkflows => self.page = Page::Workflows,
         }
     }
 
     /// Close whichever overlay sits on top. Returns true when one closed.
     pub fn dismiss_top_overlay(&mut self) -> bool {
+        if self.tile_menu.take().is_some() {
+            return true;
+        }
+        if self.project_open {
+            self.project_open = false;
+            self.project_rename = None;
+            return true;
+        }
         if self.service_confirm_action.is_some() {
             self.service_confirm_action = None;
             return true;
@@ -1788,8 +2147,8 @@ impl StudioApp {
             self.viewer_fullscreen = false;
             return true;
         }
-        if self.compare_open {
-            self.compare_open = false;
+        if self.compare_view.is_some() {
+            crate::compare::close(self);
             return true;
         }
         if self.gallery_detail_id.is_some() {
@@ -1835,12 +2194,7 @@ impl StudioApp {
         };
         self.delete_confirm_id = None;
         if self.demo_mode {
-            self.results.retain(|r| r.id != result_id);
-            self.result_images.remove(result_id);
-            self.favorites.remove(result_id);
-            if self.selected_result_id.as_deref() == Some(result_id) {
-                self.selected_result_id = self.results.first().map(|r| r.id.clone());
-            }
+            self.remove_local_take(result_id);
             self.push_toast(NoticeTone::Success, "Deleted image.", None);
             return;
         }
@@ -1901,18 +2255,6 @@ impl StudioApp {
         });
     }
 
-    pub fn save_result_as(&mut self, result_id: &str) {
-        let Some(res) = self.results.iter().find(|r| r.id == result_id) else {
-            return;
-        };
-        let filename = res.asset.filename.clone();
-        self.push_toast(
-            NoticeTone::Info,
-            format!("Use your file browser to save {filename} from the server output folder."),
-            Some(("Open gallery".into(), NoticeAction::OpenGallery)),
-        );
-    }
-
     pub fn copy_result_prompt(&mut self, result_id: &str) {
         let Some(res) = self.results.iter().find(|r| r.id == result_id) else {
             return;
@@ -1923,27 +2265,16 @@ impl StudioApp {
         self.push_toast(NoticeTone::Success, "Prompt copied to the composer.", None);
     }
 
-    #[allow(dead_code)]
-    pub fn copy_result_image(&mut self, result_id: &str) {
-        if self.result_images.contains_key(result_id) {
-            self.push_toast(
-                NoticeTone::Info,
-                "Image is in the viewer. Use Save to copy the file.",
-                None,
-            );
-        } else {
-            self.push_toast(NoticeTone::Info, "The image is still loading.", None);
-        }
-    }
-
     pub fn reuse_result_seed(&mut self, result_id: &str) {
         let Some(res) = self.results.iter().find(|r| r.id == result_id) else {
             return;
         };
-        let seed = res
-            .prompt
-            .values()
-            .find_map(|n| n.inputs.get("seed").or_else(|| n.inputs.get("noise_seed")).cloned());
+        let seed = res.prompt.values().find_map(|n| {
+            n.inputs
+                .get("seed")
+                .or_else(|| n.inputs.get("noise_seed"))
+                .cloned()
+        });
         if let (Some(seed), Some(wf)) = (seed, self.active_workflow_mut()) {
             let target = wf
                 .prompt
@@ -1980,47 +2311,6 @@ impl StudioApp {
     pub fn reuse_result_all(&mut self, result_id: &str) {
         self.reuse_result_prompt(result_id);
         self.reuse_result_seed(result_id);
-    }
-
-    pub fn generate_variations(&mut self, result_id: &str) {
-        self.reuse_result_all(result_id);
-        self.seed_mode = SeedMode::Increment;
-        self.batch_runs = self.batch_runs.max(2);
-        self.push_toast(
-            NoticeTone::Info,
-            format!("Queued {} variations.", self.batch_runs),
-            None,
-        );
-        self.generate(rune::scene_clock().now);
-    }
-
-    /// Point the first `LoadImage` node of the active workflow at this result's file.
-    pub fn use_result_as_input(&mut self, result_id: &str) {
-        let Some(res) = self.results.iter().find(|r| r.id == result_id) else {
-            return;
-        };
-        let image_value = if res.asset.subfolder.is_empty() {
-            res.asset.filename.clone()
-        } else {
-            format!("{}/{}", res.asset.subfolder, res.asset.filename)
-        };
-        if let Some(wf) = self.active_workflow_mut() {
-            let target = wf
-                .prompt
-                .iter()
-                .find(|(_, n)| n.class_type == "LoadImage")
-                .map(|(id, _)| id.clone());
-            if let Some(nid) = target {
-                wf.prompt = with_input(&wf.prompt, &nid, "image", json!(image_value));
-                self.push_toast(NoticeTone::Success, "Set as the LoadImage input.", None);
-            } else {
-                self.push_toast(
-                    NoticeTone::Error,
-                    "This workflow has no LoadImage node.",
-                    None,
-                );
-            }
-        }
     }
 
     #[allow(dead_code)]
@@ -2074,7 +2364,7 @@ impl StudioApp {
         rt.spawn(async move {
             let result = match std::fs::read(&path) {
                 Ok(bytes) => client
-                    .upload_image(&server, filename, mime, bytes)
+                    .upload_image(&server, filename, mime, bytes, None)
                     .await
                     .and_then(|v| {
                         v.get("name")
@@ -2106,7 +2396,11 @@ impl StudioApp {
         {
             Ok(v) => v,
             Err(err) => {
-                self.push_toast(NoticeTone::Error, format!("Could not import {name}: {err}"), None);
+                self.push_toast(
+                    NoticeTone::Error,
+                    format!("Could not import {name}: {err}"),
+                    None,
+                );
                 return;
             }
         };
@@ -2127,7 +2421,11 @@ impl StudioApp {
                 self.push_toast(NoticeTone::Success, format!("Imported {name}."), None);
             }
             Err(err) => {
-                self.push_toast(NoticeTone::Error, format!("Could not import {name}: {err}"), None);
+                self.push_toast(
+                    NoticeTone::Error,
+                    format!("Could not import {name}: {err}"),
+                    None,
+                );
             }
         }
     }
@@ -2156,6 +2454,7 @@ impl StudioApp {
         }
         if let Some(wf) = self.workflows.iter_mut().find(|w| w.id == workflow_id) {
             wf.name = name;
+            self.graph_revision += 1;
         }
         self.rename_tab_id = None;
         if self.active_workflow_id == workflow_id {
@@ -2201,7 +2500,9 @@ impl StudioApp {
                 let _ = client
                     .request_json(&server, "/interrupt", "POST", Some(&json!({})))
                     .await;
-                let _ = tx.send(WorkerMessage::SavedMessage("Stopped the current run.".into()));
+                let _ = tx.send(WorkerMessage::SavedMessage(
+                    "Stopped the current run.".into(),
+                ));
                 waker();
             });
         }
@@ -2253,22 +2554,67 @@ impl StudioApp {
         }
     }
 
-    /// Raise the gallery fetch window and pull assets for everything already listed.
+    /// Mount the next page. Tiles request their assets when they become visible.
     pub fn load_more_assets(&mut self) {
         self.asset_fetch_limit = self.asset_fetch_limit.saturating_add(24);
-        self.fetch_assets_for(&self.results.clone(), self.asset_fetch_limit);
     }
 
     /// Fetch one result's asset on demand instead of capping at the first 12.
     pub fn ensure_result_asset_loaded(&mut self, result_id: &str) {
-        if self.result_images.contains_key(result_id) || self.fetching_assets.contains(result_id) {
+        if self.result_images.contains_key(result_id) {
+            self.image_recency.retain(|x| x != result_id);
+            self.image_recency.push_back(result_id.into());
+            return;
+        }
+        if self.missing_files.contains(result_id) {
+            return;
+        }
+        if self.clip_paths.contains_key(result_id) || self.fetching_assets.contains(result_id) {
             return;
         }
         let Some(res) = self.results.iter().find(|r| r.id == result_id).cloned() else {
             return;
         };
-        self.fetching_assets.insert(result_id.to_string());
+        if self.demo_mode {
+            if let Some(art) = self.demo_art.get(result_id).copied() {
+                self.render_demo_poster(&res, art)
+            }
+            return;
+        }
         self.fetch_assets_for(&[res], 1);
+    }
+
+    pub fn cache_image(&mut self, id: String, image: Image) {
+        const LIMIT: usize = 48;
+        // Approximate a still image's RGBA mip chain. Selected, source and tray
+        // images stay resident even if one of them alone exceeds the byte target.
+        const TARGET_BYTES: u64 = 192 * 1024 * 1024;
+        let footprint = |img: &Image| {
+            img.size()
+                .map_or(0, |[w, h]| u64::from(w) * u64::from(h) * 16 / 3)
+        };
+        self.image_recency.retain(|x| x != &id);
+        self.image_recency.push_back(id.clone());
+        self.result_images.insert(id, image);
+        let mut bytes: u64 = self.result_images.values().map(footprint).sum();
+        while self.result_images.len() > LIMIT || bytes > TARGET_BYTES {
+            let pinned = |id: &String| {
+                self.selected_result_id.as_ref() == Some(id)
+                    || self.source.as_ref() == Some(id)
+                    || self.tray().contains(id)
+            };
+            let i = self
+                .image_recency
+                .iter()
+                .position(|id| !pinned(id) && !self.visible_images.contains(id))
+                .or_else(|| self.image_recency.iter().position(|id| !pinned(id)));
+            let Some(id) = i.and_then(|i| self.image_recency.remove(i)) else {
+                break;
+            };
+            if let Some(image) = self.result_images.remove(&id) {
+                bytes -= footprint(&image).min(bytes);
+            }
+        }
     }
 
     pub fn switch_server_profile(&mut self, index: usize) {
@@ -2336,6 +2682,7 @@ impl StudioApp {
             return;
         }
         self.prompt_history.push(text.to_string());
+        self.preferences_dirty = true;
         if self.prompt_history.len() > 50 {
             self.prompt_history.remove(0);
         }
@@ -2537,7 +2884,10 @@ impl StudioApp {
                     }
                 }
             }
-            match client.request_json(&server, &route, "POST", Some(&body)).await {
+            match client
+                .request_json(&server, &route, "POST", Some(&body))
+                .await
+            {
                 Ok(_) => {
                     let _ = tx.send(WorkerMessage::Scoped(
                         epoch,
@@ -2557,7 +2907,7 @@ impl StudioApp {
         });
     }
 
-    pub(crate) fn fetch_assets_for(&self, results: &[GenerationResult], limit: usize) {
+    fn fetch_assets_for(&mut self, results: &[Arc<GenerationResult>], limit: usize) {
         let (Some(rt), Some(client), Some(sender), Some(waker)) = (
             self.tokio_rt.clone(),
             self.client.clone(),
@@ -2569,6 +2919,18 @@ impl StudioApp {
         let server = self.profile.url.clone();
         let epoch = self.connection_gen;
         for res in results.iter().take(limit) {
+            if self.result_images.contains_key(&res.id)
+                || self.clip_paths.contains_key(&res.id)
+                || self.missing_files.contains(&res.id)
+                || !self.fetching_assets.insert(res.id.clone())
+            {
+                continue;
+            }
+            let clip = if res.media == MediaKind::Video {
+                crate::media::path(&res.id, &res.asset.filename)
+            } else {
+                None
+            };
             let asset = res.asset.clone();
             let rid = res.id.clone();
             let tid = Uuid::new_v4().to_string();
@@ -2576,17 +2938,60 @@ impl StudioApp {
             let s = server.clone();
             let snd = sender.clone();
             let wk = waker.clone();
+            let permits = self.asset_permits.clone();
+            let cache = self.image_cache.clone();
             rt.spawn(async move {
-                if let Ok(bytes) = c.fetch_asset(&s, &asset, &tid).await {
+                let Ok(permit) = permits.acquire_owned().await else {
+                    return;
+                };
+                if let Some(path) = clip {
+                    let result = async {
+                        let target = path.clone();
+                        if !tokio::task::spawn_blocking(move || crate::media::hit(&target))
+                            .await
+                            .map_err(|e| e.to_string())?
+                        {
+                            let bytes = c.fetch_asset(&s, &asset, &tid).await?;
+                            let target = path.clone();
+                            tokio::task::spawn_blocking(move || {
+                                crate::media::store(&target, &bytes)
+                            })
+                            .await
+                            .map_err(|e| e.to_string())?
+                            .map_err(|e| e.to_string())?;
+                        }
+                        Ok(path)
+                    }
+                    .await;
                     let _ = snd.send(WorkerMessage::Scoped(
                         epoch,
-                        Box::new(WorkerMessage::AssetBytes {
-                            result_id: rid,
-                            bytes,
-                        }),
+                        Box::new(WorkerMessage::ClipReady(rid, result)),
                     ));
                     wk();
+                    return;
                 }
+                let result = async {
+                    let cache = cache.ok_or("Image cache is unavailable.")?;
+                    let bytes = c.fetch_asset(&s, &asset, &tid).await?;
+                    tokio::task::spawn_blocking(move || {
+                        let image = cache.load(bytes);
+                        image.wait().map_err(|e| e.0.clone())?;
+                        Ok::<_, String>(image)
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?
+                }
+                .await;
+                let msg = match result {
+                    Ok(image) => WorkerMessage::AssetReady {
+                        result_id: rid,
+                        image,
+                        _permit: permit,
+                    },
+                    Err(e) => WorkerMessage::AssetFailed(rid, e),
+                };
+                let _ = snd.send(WorkerMessage::Scoped(epoch, Box::new(msg)));
+                wk();
             });
         }
     }
@@ -2604,7 +3009,8 @@ impl StudioApp {
         let epoch = self.connection_gen;
         let route = match prompt_id.as_deref() {
             Some(pid)
-                if !pid.is_empty() && pid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') =>
+                if !pid.is_empty()
+                    && pid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') =>
             {
                 format!("/history/{pid}")
             }
@@ -2633,17 +3039,67 @@ impl StudioApp {
         });
     }
 
-    pub(crate) fn apply_history_results(&mut self, results: Vec<GenerationResult>) -> Vec<GenerationResult> {
+    pub(crate) fn apply_history_results(
+        &mut self,
+        results: Vec<GenerationResult>,
+    ) -> Vec<Arc<GenerationResult>> {
         let mut added = Vec::new();
-        for res in results.into_iter().rev() {
-            if !self.results.iter().any(|r| r.id == res.id) {
+        let mut changed = false;
+        let removed: HashSet<&str> = self
+            .projects
+            .iter()
+            .flat_map(|p| p.removed.iter().map(String::as_str))
+            .collect();
+        let projects: HashSet<&str> = self.projects.iter().map(|p| p.id.as_str()).collect();
+        let mut index: HashMap<String, usize> = self
+            .results
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (r.id.clone(), i))
+            .collect();
+        for mut res in results.into_iter().rev() {
+            if removed.contains(res.id.as_str()) {
+                continue;
+            }
+            if res
+                .project
+                .as_ref()
+                .is_some_and(|id| !projects.contains(id.as_str()))
+            {
+                res.project = None
+            }
+            if let Some(i) = index.get(&res.id) {
+                let old = &mut self.results[*i];
+                res.input_ref = old.input_ref.clone();
+                res.dimensions = res.dimensions.or(old.dimensions);
+                if **old != res {
+                    *old = Arc::new(res);
+                    changed = true
+                }
+            } else {
+                if res.project.as_deref().unwrap_or("default") == self.active_project
+                    && (self.follow_latest || self.selected_result_id.is_none())
+                {
+                    self.selected_result_id = Some(res.id.clone());
+                }
+                index.insert(res.id.clone(), self.results.len());
+                let res = Arc::new(res);
                 added.push(res.clone());
-                self.push_new_result(res);
+                self.results.push(res);
             }
         }
-        if !added.is_empty() {
-            self.fetch_assets_for(&added, added.len());
+        if changed || !added.is_empty() {
+            // Stable order for sibling outputs that share a timestamp. This
+            // replaces one front insertion per new take with a single rotation.
+            let old_len = self.results.len() - added.len();
+            self.results[old_len..].reverse();
+            self.results.rotate_right(added.len());
+            self.results.sort_by_key(|r| std::cmp::Reverse(r.created));
+            self.invalidate_takes();
+            self.mark_projects_changed()
         }
+        let recent: Vec<_> = self.results.iter().take(12).cloned().collect();
+        self.fetch_assets_for(&recent, 12);
         added
     }
 
@@ -2661,7 +3117,22 @@ impl StudioApp {
     }
 
     pub fn poll(&mut self, now: f64, tx: &mut rune::Tx) -> bool {
+        self.clock = now;
         let mut changed = false;
+        if std::mem::take(&mut self.focus_composer) {
+            tx.scroll_into_view("prompt-composer");
+            tx.focus("positive-prompt-field", false);
+            changed = true
+        }
+        if let Some(start) = self.playing_demo {
+            let frame = ((now - start).max(0.) * 12.) as usize;
+            changed |= self.demo_frame != frame;
+            self.demo_frame = frame;
+            tx.wake_after(Duration::from_millis(80));
+        }
+        if !self.demo_group.is_empty() {
+            self.update_demo_frames();
+        }
 
         // Drain background worker messages
         while let Some(msg) = self.rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
@@ -2674,9 +3145,82 @@ impl StudioApp {
                 }
                 other => other,
             };
+            if matches!(msg, WorkerMessage::Socket(SocketEvent::StatusChanged)) {
+                continue;
+            }
             changed = true;
             match msg {
+                WorkerMessage::DemoPixels(id, frame, image) => {
+                    self.demo_pending.remove(&(id.clone(), frame));
+                    if self.demo_mode && self.demo_art.contains_key(&id) {
+                        match frame {
+                            Some(n) if self.demo_group.contains(&id) => {
+                                self.demo_frames.insert(id, (n, image));
+                            }
+                            None => self.cache_image(id, image),
+                            _ => {}
+                        }
+                    }
+                }
+                WorkerMessage::SourceRejected(retry) => self.source_rejected(retry),
+                WorkerMessage::SourcePrepared(id, result) => self.source_prepared(id, result),
                 WorkerMessage::Scoped(_, _) => {}
+                WorkerMessage::StatsRefreshed(stats) => self.stats = Some(stats),
+                WorkerMessage::AssetFailed(id, error) => {
+                    self.fetching_assets.remove(&id);
+                    if error.contains("404") {
+                        if self.source.as_ref() == Some(&id) {
+                            self.push_toast(
+                                NoticeTone::Error,
+                                "The source image is no longer on the server.",
+                                None,
+                            );
+                        }
+                        self.missing_files.insert(id);
+                    }
+                }
+                WorkerMessage::ClipReady(id, result) => {
+                    self.fetching_assets.remove(&id);
+                    match result {
+                        Ok(path) => {
+                            self.clip_paths.insert(id.clone(), path);
+                            let play = self.autoplay_clip.as_ref() == Some(&id);
+                            if play
+                                || self.players.len() < 4
+                                    && (self.visible_images.contains(&id)
+                                        || self.selected_result_id.as_ref() == Some(&id))
+                                || self.compare_view.is_some() && self.tray().contains(&id)
+                            {
+                                self.activate_player(&id, play)
+                            }
+                        }
+                        Err(e) if e.contains("404") => {
+                            self.missing_files.insert(id);
+                        }
+                        Err(e) => self.push_toast(NoticeTone::Error, e, None),
+                    }
+                }
+                WorkerMessage::ProjectsLoaded(Ok(projects)) => {
+                    self.invalidate_takes();
+                    self.results = projects
+                        .iter()
+                        .flat_map(|p| p.takes.iter().cloned())
+                        .collect();
+                    self.results.sort_by_key(|r| std::cmp::Reverse(r.created));
+                    self.projects = projects;
+                    self.projects_loaded = true;
+                    if self.project().is_none() {
+                        self.active_project = "default".into()
+                    }
+                }
+                WorkerMessage::ProjectsLoaded(Err(e)) => {
+                    self.projects_loaded = false;
+                    self.push_toast(
+                        NoticeTone::Error,
+                        format!("Could not load projects: {e}"),
+                        None,
+                    );
+                }
                 WorkerMessage::Connected {
                     stats,
                     definitions,
@@ -2695,15 +3239,19 @@ impl StudioApp {
                     self.stats = Some(stats);
                     if !definitions.is_empty() {
                         self.definitions = definitions;
+                        self.graph_revision += 1;
+                        self.route_cache.get_mut().clear();
                     }
                     self.helper_installed = helper_installed;
                     self.result_images.clear();
+                    self.image_recency.clear();
                     self.fetching_assets.clear();
-                    self.selected_result_id = results.first().map(|r| r.id.clone());
-                    if !results.is_empty() {
-                        self.fetch_assets_for(&results, 12);
+                    self.apply_history_results(results);
+                    let first = self.feed_results().next().map(|r| r.id.clone());
+                    self.selected_result_id = first;
+                    if self.source.is_some() {
+                        self.prepare_source(false);
                     }
-                    self.results = results;
                 }
                 WorkerMessage::ConnectFailed(err) => {
                     if let Some(old) = self.socket_task.take() {
@@ -2728,8 +3276,9 @@ impl StudioApp {
                     if retrying {
                         self.status_banner = Some("Waiting for ComfyUI to start...".into());
                     } else if self.retry_until.is_none() && self.service_message.is_none() {
-                        self.status_banner =
-                            Some(format!("{err} Start ComfyUI, or press Connect once it is running."));
+                        self.status_banner = Some(format!(
+                            "{err} Start ComfyUI, or press Connect once it is running."
+                        ));
                     }
                     if !self.demo_mode && retrying && self.reconnect_at.is_none() {
                         self.reconnect_at = Some(now + 5.0);
@@ -2741,10 +3290,16 @@ impl StudioApp {
                 }
                 WorkerMessage::TagsLoaded(tags) => {
                     self.tags = tags;
+                    self.tag_suggestions.get_mut().take();
                 }
                 WorkerMessage::WorkflowsLoaded(mut loaded) => {
+                    self.route_cache.get_mut().clear();
                     for wf in loaded.drain(..) {
-                        if !self.workflows.iter().any(|w| w.server_file == wf.server_file) {
+                        if !self
+                            .workflows
+                            .iter()
+                            .any(|w| w.server_file == wf.server_file)
+                        {
                             self.workflows.push(wf);
                         }
                     }
@@ -2757,6 +3312,7 @@ impl StudioApp {
                     self.model_folders = folders;
                     self.active_model_folder = folder;
                     self.model_files = files;
+                    self.model_revision += 1;
                 }
                 WorkerMessage::HistoryResults(results) => {
                     self.apply_history_results(results);
@@ -2766,11 +3322,12 @@ impl StudioApp {
                     self.status_banner = Some(message.clone());
                     self.push_toast(NoticeTone::Error, message, None);
                 }
-                WorkerMessage::AssetBytes { result_id, bytes } => {
+                WorkerMessage::AssetReady {
+                    result_id, image, ..
+                } => {
                     self.fetching_assets.remove(&result_id);
-                    if let Some(cache) = &self.image_cache {
-                        let img = cache.load(bytes);
-                        self.result_images.insert(result_id, img);
+                    if self.take(&result_id).is_some() {
+                        self.cache_image(result_id, image);
                     }
                 }
                 WorkerMessage::Socket(ev) => match ev {
@@ -2846,6 +3403,7 @@ impl StudioApp {
                         }
                     }
                     SocketEvent::ExecutionSuccess { prompt_id } => {
+                        self.refresh_stats();
                         let dur = if let ActiveRunPhase::Running { started_at, .. } = self.run_phase
                         {
                             (now - started_at).max(0.1)
@@ -2918,12 +3476,7 @@ impl StudioApp {
                 }
                 WorkerMessage::ResultDeleted { result_id, result } => match result {
                     Ok(()) => {
-                        self.results.retain(|r| r.id != result_id);
-                        self.result_images.remove(&result_id);
-                        self.favorites.remove(&result_id);
-                        if self.selected_result_id.as_deref() == Some(result_id.as_str()) {
-                            self.selected_result_id = self.results.first().map(|r| r.id.clone());
-                        }
+                        self.remove_local_take(&result_id);
                         self.push_toast(NoticeTone::Success, "Deleted image.", None);
                     }
                     Err(err) => {
@@ -2941,11 +3494,7 @@ impl StudioApp {
                             if let Some(wf) = self.active_workflow_mut() {
                                 wf.prompt = with_input(&wf.prompt, &node_id, &key, json!(name));
                             }
-                            self.push_toast(
-                                NoticeTone::Success,
-                                "Reference image uploaded.",
-                                None,
-                            );
+                            self.push_toast(NoticeTone::Success, "Reference image uploaded.", None);
                         }
                         Err(err) => {
                             self.push_toast(NoticeTone::Error, err, None);
@@ -2991,22 +3540,37 @@ impl StudioApp {
                         // Finish demo run and append generated result
                         let duration = (now - started_at).max(0.8);
                         if !self.queue.is_empty() {
-                            self.queue.remove(0);
-                        }
-                        if let Some(wf) = self.active_workflow().cloned() {
+                            let job = self.queue.remove(0);
+                            let dims = job.parent.as_ref().and_then(|id| {
+                                self.results.iter().find(|r| &r.id == id)?.dimensions
+                            });
+                            let (frame_rate, frame_count) = video_meta(&job.prompt);
+                            let animated = job.action == ActionKind::Animate;
                             let idx = self.results.len() + 1;
-                            let rid = format!("demo|run-{idx:02}|7|/studio_{idx:04}.png");
-                            if let Some(cache) = &self.image_cache {
-                                let rgba = procedural_artwork_rgba(320, 320, idx, 1.0);
-                                self.result_images
-                                    .insert(rid.clone(), cache.rgba(320, 320, rgba));
-                            }
+                            let filename =
+                                format!("studio_{idx:04}.{}", if animated { "mp4" } else { "png" });
+                            let rid = format!("demo|run-{idx:02}|7|/{filename}");
+                            let dims = match job.action {
+                                ActionKind::Upscale => {
+                                    dims.map(|d| comfy_core::types::Dimensions {
+                                        width: d.width.saturating_mul(2),
+                                        height: d.height.saturating_mul(2),
+                                    })
+                                }
+                                ActionKind::Animate => job.prompt.values().find_map(|n| {
+                                    Some(comfy_core::types::Dimensions {
+                                        width: n.inputs.get("width")?.as_u64()? as u32,
+                                        height: n.inputs.get("height")?.as_u64()? as u32,
+                                    })
+                                }),
+                                _ => dims,
+                            };
                             let new_res = GenerationResult {
                                 id: rid.clone(),
                                 prompt_id: format!("run-{idx:02}"),
                                 node_id: "7".into(),
                                 asset: comfy_core::types::Asset {
-                                    filename: format!("studio_{idx:04}.png"),
+                                    filename,
                                     subfolder: "ComfyStudio".into(),
                                     kind: if self.output_mode == OutputMode::Preview {
                                         "temp".into()
@@ -3015,20 +3579,31 @@ impl StudioApp {
                                     },
                                     revision: Some(format!("run-{idx:02}")),
                                 },
-                                prompt: wf.prompt.clone(),
-                                title: prompt_text(&wf.prompt),
-                                workflow: wf.name,
+                                title: prompt_text(&job.prompt),
+                                prompt: job.prompt,
+                                workflow: job.workflow_name,
                                 created: 1_763_201_000_000 + (idx as u64 * 1000),
                                 duration_secs: Some(duration),
-                                dimensions: Some(comfy_core::types::Dimensions {
+                                dimensions: dims.or(Some(comfy_core::types::Dimensions {
                                     width: 1024,
                                     height: 1024,
-                                }),
-                                media: comfy_core::types::MediaKind::Image,
+                                })),
+                                media: if animated {
+                                    MediaKind::Video
+                                } else {
+                                    MediaKind::Image
+                                },
                                 server: DEMO_SERVER.into(),
                                 by_studio: true,
+                                action: job.action,
+                                parent: job.parent,
+                                project: Some(job.project),
+                                animated,
+                                frame_rate,
+                                frame_count,
+                                input_ref: None,
                             };
-                            let _ = rid;
+                            self.render_demo_take(&new_res, idx);
                             self.push_new_result(new_res);
                         }
                         self.live_preview_image = None;
@@ -3039,7 +3614,7 @@ impl StudioApp {
                             self.run_phase = ActiveRunPhase::Running {
                                 prompt_id: pid,
                                 step: 1,
-                                max_steps: 24,
+                                max_steps: demo_steps(next_job.action),
                                 node_id: Some("5".into()),
                                 started_at: now,
                             };
@@ -3123,12 +3698,45 @@ impl StudioApp {
         }
 
         // Persist settings whenever any tracked preference changed (e.g. appearance, sidebar, inspector)
-        let snap = self.settings_snapshot();
-        if self.last_saved_settings.as_ref() != Some(&snap) {
+        // Collection edits flag themselves at the mutation site. Compare only small
+        // preferences here, since Rune can poll on every drag and playback frame.
+        if self.preferences_dirty
+            || self.last_saved_settings.as_ref().is_none_or(|old| {
+                old.demo_mode != self.demo_mode
+                    || old.appearance != self.appearance
+                    || old.active_project != self.active_project
+                    || old.run_on_press != self.run_on_press
+                    || old.vary_count != self.vary_count
+                    || old.seed_mode != self.seed_mode
+                    || old.preview_method != self.preview_method
+                    || old.live_preview != self.live_preview
+                    || old.output_mode != self.output_mode
+                    || old.show_negative != self.show_negative
+                    || old.sidebar_open != self.sidebar.is_open()
+                    || old.inspector_open != self.inspector.is_open()
+                    || old.image_count != self.batch_runs
+                    || old.batch_mode
+                        != match self.batch_mode {
+                            BatchMode::Queue => "queue",
+                            BatchMode::Latent => "latent",
+                        }
+                    || old.tag_style
+                        != match self.tag_style {
+                            TagStyle::Underscores => "underscores",
+                            TagStyle::Spaces => "spaces",
+                        }
+                    || old.gallery_filter
+                        != match self.gallery_filter {
+                            GalleryFilter::All => "all",
+                            GalleryFilter::Favorites => "favorites",
+                            GalleryFilter::Saved => "saved",
+                            GalleryFilter::Temp => "temp",
+                        }
+            })
+        {
             self.save_settings();
         }
 
-        let _ = graph_layout;
         changed
     }
 }
@@ -3227,7 +3835,9 @@ mod tests {
             integer: false,
         };
         let cfg = |app: &StudioApp| {
-            app.active_workflow().unwrap().prompt[&nid].inputs["cfg"].as_f64().unwrap()
+            app.active_workflow().unwrap().prompt[&nid].inputs["cfg"]
+                .as_f64()
+                .unwrap()
         };
 
         app.begin_number_edit(target("a"), "6.5");
@@ -3286,7 +3896,10 @@ mod tests {
         let added = app.apply_history_results(parsed.clone());
         assert_eq!(added.len(), 1);
         assert_eq!(app.results.len(), 1);
-        assert_eq!(app.selected_result_id.as_deref(), Some(app.results[0].id.as_str()));
+        assert_eq!(
+            app.selected_result_id.as_deref(),
+            Some(app.results[0].id.as_str())
+        );
         assert_eq!(app.results[0].prompt_id, "prompt-123");
         assert_eq!(app.results[0].asset.filename, "ComfyUI_00001_.png");
         assert_eq!(app.results[0].duration_secs, Some(2.5));
@@ -3323,18 +3936,21 @@ mod tests {
                 workflow_name: "WF".into(),
                 summary: "one".into(),
                 running: true,
+                ..Default::default()
             },
             QueuedJob {
                 prompt_id: "p2".into(),
                 workflow_name: "WF".into(),
                 summary: "two".into(),
                 running: false,
+                ..Default::default()
             },
             QueuedJob {
                 prompt_id: "p3".into(),
                 workflow_name: "WF".into(),
                 summary: "three".into(),
                 running: false,
+                ..Default::default()
             },
         ];
 
@@ -3372,7 +3988,13 @@ mod tests {
         app.queue_popover_open = true;
         app.generate_menu_open = true;
         app.gallery_detail_id = Some("r1".into());
-        app.compare_open = true;
+        app.results = comfy_core::demo::demo_results()
+            .into_iter()
+            .map(Arc::new)
+            .collect();
+        app.projects = vec![crate::projects::main_project(comfy_core::demo::DEMO_SERVER)];
+        app.projects[0].compare = app.results.iter().take(2).map(|r| r.id.clone()).collect();
+        crate::compare::open(&mut app);
         app.viewer_fullscreen = true;
         app.palette_open = true;
         app.settings_open = true;
@@ -3398,9 +4020,9 @@ mod tests {
         assert!(app.dismiss_top_overlay());
         assert!(!app.palette_open && app.viewer_fullscreen);
         assert!(app.dismiss_top_overlay());
-        assert!(!app.viewer_fullscreen && app.compare_open);
+        assert!(!app.viewer_fullscreen && app.compare_view.is_some());
         assert!(app.dismiss_top_overlay());
-        assert!(!app.compare_open && app.gallery_detail_id.is_some());
+        assert!(app.compare_view.is_none() && app.gallery_detail_id.is_some());
         assert!(app.dismiss_top_overlay());
         assert!(app.gallery_detail_id.is_none() && app.generate_menu_open);
         assert!(app.dismiss_top_overlay());
@@ -3490,10 +4112,11 @@ mod tests {
         assert!(!app.results.iter().any(|r| r.id == first.id));
         assert!(!app.favorites.contains(&first.id));
         assert_ne!(app.selected_result_id.as_deref(), Some(first.id.as_str()));
-        assert!(app
-            .toasts
-            .iter()
-            .any(|t| t.tone == NoticeTone::Success && t.message == "Deleted image."));
+        assert!(
+            app.toasts
+                .iter()
+                .any(|t| t.tone == NoticeTone::Success && t.message == "Deleted image.")
+        );
 
         // Unknown ids are ignored.
         let count = app.results.len();
@@ -3504,11 +4127,15 @@ mod tests {
     /// Definitions for the starter SDXL graph, with `input_order` so widget keys
     /// line up with `widgets_values` the way the server's object_info does.
     fn sdxl_defs() -> NodeDefinitions {
-        use std::collections::BTreeMap;
         use comfy_core::types::{NodeDefinition, NodeInputOrder, NodeInputsSpec};
+        use std::collections::BTreeMap;
         let spec = |required: &[(&str, Value)], order: &[&str]| NodeDefinition {
             input: NodeInputsSpec {
-                required: required.iter().cloned().map(|(k, v)| (k.to_string(), v)).collect(),
+                required: required
+                    .iter()
+                    .cloned()
+                    .map(|(k, v)| (k.to_string(), v))
+                    .collect(),
                 optional: BTreeMap::new(),
             },
             input_order: Some(NodeInputOrder {
@@ -3534,7 +4161,10 @@ mod tests {
         defs.insert(
             "CLIPTextEncode".into(),
             spec(
-                &[("text", json!(["STRING", { "multiline": true }])), ("clip", json!(["CLIP"]))],
+                &[
+                    ("text", json!(["STRING", { "multiline": true }])),
+                    ("clip", json!(["CLIP"])),
+                ],
                 &["clip", "text"],
             ),
         );
@@ -3570,8 +4200,16 @@ mod tests {
                         ("denoise", json!(["FLOAT", { "default": 1.0 }])),
                     ],
                     &[
-                        "model", "positive", "negative", "latent_image", "seed", "steps",
-                        "cfg", "sampler_name", "scheduler", "denoise",
+                        "model",
+                        "positive",
+                        "negative",
+                        "latent_image",
+                        "seed",
+                        "steps",
+                        "cfg",
+                        "sampler_name",
+                        "scheduler",
+                        "denoise",
                     ],
                 )
             },
@@ -3586,7 +4224,10 @@ mod tests {
         defs.insert(
             "SaveImage".into(),
             spec(
-                &[("images", json!(["IMAGE"])), ("filename_prefix", json!(["STRING"]))],
+                &[
+                    ("images", json!(["IMAGE"])),
+                    ("filename_prefix", json!(["STRING"])),
+                ],
                 &["images", "filename_prefix"],
             ),
         );
@@ -3664,7 +4305,10 @@ mod tests {
         let before = app.prompt_history.len();
         let text = app.prompt_edit.text.clone();
         app.generate(0.0);
-        assert_eq!(app.prompt_history.last().map(|s| s.as_str()), Some(text.as_str()));
+        assert_eq!(
+            app.prompt_history.last().map(|s| s.as_str()),
+            Some(text.as_str())
+        );
         assert!(app.prompt_history.len() > before);
     }
 
@@ -3683,11 +4327,11 @@ mod tests {
         wf.server = Some(server_url);
         wf.server_file = Some("workflows/SDXL Studio.json".into());
         app.save_recipe_to_server_or_local();
-        assert!(app
-            .toasts
-            .iter()
-            .any(|t| t.tone == NoticeTone::Error
-                && t.message.contains("no editor file")));
+        assert!(
+            app.toasts
+                .iter()
+                .any(|t| t.tone == NoticeTone::Error && t.message.contains("no editor file"))
+        );
 
         // A workflow whose server file is outside `workflows/` is rejected before patching.
         app.toasts.clear();
@@ -3695,11 +4339,8 @@ mod tests {
         wf.original = Some(sdxl_editor_graph());
         wf.server_file = Some("comfy-studio/recipes/SDXL Studio.json".into());
         app.save_recipe_to_server_or_local();
-        assert!(app
-            .toasts
-            .iter()
-            .any(|t| t.tone == NoticeTone::Error
-                && t.message.contains("did not come from a server file")));
+        assert!(app.toasts.iter().any(|t| t.tone == NoticeTone::Error
+            && t.message.contains("did not come from a server file")));
     }
 
     #[test]
@@ -3714,11 +4355,11 @@ mod tests {
         let wf = app.active_workflow_mut().unwrap();
         wf.original = Some(json!({ "nodes": "not an array" }));
         app.save_recipe_to_server_or_local();
-        assert!(app
-            .toasts
-            .iter()
-            .any(|t| t.tone == NoticeTone::Error
-                && t.message.contains("cannot be written back")));
+        assert!(
+            app.toasts.iter().any(
+                |t| t.tone == NoticeTone::Error && t.message.contains("cannot be written back")
+            )
+        );
     }
 
     #[test]
@@ -3776,7 +4417,11 @@ mod tests {
         ];
         app.switch_server_profile(1);
         assert!(app.results.is_empty());
-        assert!(app.workflows.iter().all(|w| w.source != WorkflowSource::Server));
+        assert!(
+            app.workflows
+                .iter()
+                .all(|w| w.source != WorkflowSource::Server)
+        );
         assert_ne!(app.connection_gen, old_gen);
 
         // A stale response stamped with the old generation is ignored.
@@ -3797,6 +4442,7 @@ mod tests {
             workflow_name: "SDXL Studio".into(),
             summary: "test".into(),
             running: true,
+            ..Default::default()
         });
         app.service_state = ServiceState::Active;
         app.trigger_service_action("stop");
@@ -3822,10 +4468,11 @@ mod tests {
         wf.server_file = Some("workflows/SDXL Studio.json".into());
         wf.server = Some("http://server-a:8188".into());
         app.save_recipe_to_server_or_local();
-        assert!(app
-            .toasts
-            .iter()
-            .any(|t| t.tone == NoticeTone::Error && t.message.contains("different server")));
+        assert!(
+            app.toasts
+                .iter()
+                .any(|t| t.tone == NoticeTone::Error && t.message.contains("different server"))
+        );
 
         // Bypassed nodes force recipe-only even on the same server.
         app.toasts.clear();
@@ -3833,10 +4480,11 @@ mod tests {
         wf.server = Some("http://server-b:8188".into());
         wf.bypassed.push("8".into());
         app.save_recipe_to_server_or_local();
-        assert!(app
-            .toasts
-            .iter()
-            .any(|t| t.tone == NoticeTone::Error && t.message.contains("recipe-only")));
+        assert!(
+            app.toasts
+                .iter()
+                .any(|t| t.tone == NoticeTone::Error && t.message.contains("recipe-only"))
+        );
     }
 
     #[test]
@@ -3848,12 +4496,14 @@ mod tests {
                 workflow_name: "SDXL Studio".into(),
                 summary: "live".into(),
                 running: true,
+                ..Default::default()
             },
             QueuedJob {
                 prompt_id: "pending-2".into(),
                 workflow_name: "SDXL Studio".into(),
                 summary: "queued".into(),
                 running: false,
+                ..Default::default()
             },
         ];
         app.clear_queued_jobs();

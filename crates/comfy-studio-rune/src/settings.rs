@@ -87,6 +87,11 @@ fn default_batch_mode() -> String {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
+    pub active_project: String,
+    pub action_workflows: std::collections::BTreeMap<comfy_core::types::ActionKind, String>,
+    pub workflow_actions: comfy_core::capabilities::Overrides,
+    pub run_on_press: bool,
+    pub vary_count: u32,
     pub profile: SavedProfile,
     pub demo_mode: bool,
     #[serde(
@@ -119,6 +124,11 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             profile: SavedProfile::default(),
+            active_project: "default".into(),
+            action_workflows: Default::default(),
+            workflow_actions: Default::default(),
+            run_on_press: true,
+            vary_count: 2,
             demo_mode: false,
             appearance: AppearanceMode::Dark,
             seed_mode: SeedMode::Random,
@@ -168,7 +178,11 @@ pub fn settings_path() -> Option<PathBuf> {
     #[cfg(windows)]
     {
         if let Some(appdata) = std::env::var_os("APPDATA") {
-            return Some(PathBuf::from(appdata).join("Comfy Studio").join("settings.json"));
+            return Some(
+                PathBuf::from(appdata)
+                    .join("Comfy Studio")
+                    .join("settings.json"),
+            );
         }
         std::env::var_os("USERPROFILE").map(|home| {
             PathBuf::from(home)
@@ -190,7 +204,11 @@ pub fn settings_path() -> Option<PathBuf> {
     #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
-            return Some(PathBuf::from(xdg).join("Comfy Studio").join("settings.json"));
+            return Some(
+                PathBuf::from(xdg)
+                    .join("Comfy Studio")
+                    .join("settings.json"),
+            );
         }
         std::env::var_os("HOME").map(|home| {
             PathBuf::from(home)
@@ -260,7 +278,8 @@ mod tests {
 
     #[test]
     fn settings_round_trip_and_partial_fallback() {
-        let dir = std::env::temp_dir().join(format!("comfy-studio-settings-{}", uuid::Uuid::new_v4()));
+        let dir =
+            std::env::temp_dir().join(format!("comfy-studio-settings-{}", uuid::Uuid::new_v4()));
         let path = dir.join("settings.json");
 
         let mut s = AppSettings::default();
@@ -272,7 +291,8 @@ mod tests {
         s.live_preview = false;
         s.sidebar_open = false;
         s.inspector_open = false;
-        s.favorites.insert("http://127.0.0.1:8188|abc|7|/out.png".into());
+        s.favorites
+            .insert("http://127.0.0.1:8188|abc|7|/out.png".into());
         s.profile.name = "Workstation".into();
         s.profile.url = "http://10.0.0.2:8188".into();
         s.profile.ssh = "gpu-box".into();

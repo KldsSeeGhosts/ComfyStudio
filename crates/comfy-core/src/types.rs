@@ -245,6 +245,77 @@ pub struct GenerationResult {
     pub media: MediaKind,
     pub server: String,
     pub by_studio: bool,
+    #[serde(default)]
+    pub action: ActionKind,
+    #[serde(default)]
+    pub parent: Option<String>,
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub animated: bool,
+    #[serde(default)]
+    pub frame_rate: Option<f32>,
+    #[serde(default)]
+    pub frame_count: Option<u32>,
+    #[serde(default)]
+    pub input_ref: Option<String>,
+}
+
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum ActionKind {
+    #[default]
+    Create,
+    Vary,
+    Edit,
+    Upscale,
+    Animate,
+}
+
+impl ActionKind {
+    pub const ALL: [Self; 5] = [
+        Self::Create,
+        Self::Vary,
+        Self::Edit,
+        Self::Upscale,
+        Self::Animate,
+    ];
+    pub fn label(self) -> &'static str {
+        ["Create", "Vary", "Edit", "Upscale", "Animate"][self as usize]
+    }
+    pub fn cta(self) -> &'static str {
+        if self == Self::Create {
+            "Generate"
+        } else {
+            self.label()
+        }
+    }
+    pub fn lineage_label(self) -> &'static str {
+        ["", "Variation", "Edit", "Upscaled", "Animated"][self as usize]
+    }
+    pub fn running_label(self) -> &'static str {
+        ["Generating", "Varying", "Editing", "Upscaling", "Animating"][self as usize]
+    }
+    pub fn needs_source(self) -> bool {
+        self != Self::Create
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Project {
+    pub version: u32,
+    pub id: String,
+    pub name: String,
+    pub server: String,
+    pub created: u64,
+    pub updated: u64,
+    pub takes: std::sync::Arc<[std::sync::Arc<GenerationResult>]>,
+    pub compare: Vec<String>,
+    /// History can outlive a deleted output. Do not re-import removed takes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -330,13 +401,36 @@ pub enum ServiceState {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SocketEvent {
-    Connection { state: ConnectionState, message: Option<String> },
-    ExecutionStart { prompt_id: String },
-    Executing { prompt_id: Option<String>, node_id: Option<String> },
-    Progress { value: u32, max: u32, node_id: Option<String> },
-    Preview { mime: String, bytes: Vec<u8> },
-    ExecutionSuccess { prompt_id: Option<String> },
-    ExecutionError { prompt_id: Option<String>, node_id: Option<String>, message: String },
-    ExecutionInterrupted { prompt_id: Option<String> },
+    Connection {
+        state: ConnectionState,
+        message: Option<String>,
+    },
+    ExecutionStart {
+        prompt_id: String,
+    },
+    Executing {
+        prompt_id: Option<String>,
+        node_id: Option<String>,
+    },
+    Progress {
+        value: u32,
+        max: u32,
+        node_id: Option<String>,
+    },
+    Preview {
+        mime: String,
+        bytes: Vec<u8>,
+    },
+    ExecutionSuccess {
+        prompt_id: Option<String>,
+    },
+    ExecutionError {
+        prompt_id: Option<String>,
+        node_id: Option<String>,
+        message: String,
+    },
+    ExecutionInterrupted {
+        prompt_id: Option<String>,
+    },
     StatusChanged,
 }

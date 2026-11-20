@@ -1,11 +1,11 @@
-use crate::pixel_icons;
+use crate::icons;
 use crate::state::StudioApp;
 use crate::theme::{StudioTheme, Type};
 use crate::ui;
 use comfy_core::types::{Control, ControlGroup, ControlKind, OutputMode, SeedMode};
-use comfy_core::workflows::{controls_for, is_lora_class, lora_choices};
+use comfy_core::workflows::{is_lora_class, lora_choices};
 use rune::{Cursor, El, Key, ScrollSpec, col, el, icon, row, spacer, text};
-use rune_kit::{Select, SelectAppearance, SegmentedControl, scrim};
+use rune_kit::{Select, SelectAppearance, scrim};
 use serde_json::{Value, json};
 
 const TUNE_DRAWER_WIDTH: f32 = 360.0;
@@ -23,17 +23,24 @@ pub fn build_tune_drawer(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) ->
         let body = col()
             .w_full()
             .padding(14.0)
-            .child(
-                text("No workflow open.")
-                    .font(Type::SMALL)
-                    .color(t.p.faint),
-            );
+            .child(text("No workflow open.").font(Type::SMALL).color(t.p.faint));
         return Some(drawer_frame(t, "Comfy Studio", body));
     };
 
-    let controls = controls_for(&wf.prompt, &s.definitions);
+    let slot = s.capabilities(wf).source_slot;
+    let cached = s.controls(wf);
+    let controls: Vec<_> = cached
+        .iter()
+        .filter(|c| {
+            s.source.is_none()
+                || slot
+                    .as_ref()
+                    .is_none_or(|s| s.key != c.key || s.node_id != c.node_id)
+        })
+        .collect();
     let model_controls: Vec<&Control> = controls
         .iter()
+        .copied()
         .filter(|c| {
             matches!(
                 c.key.as_str(),
@@ -43,10 +50,12 @@ pub fn build_tune_drawer(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) ->
         .collect();
     let size_controls: Vec<&Control> = controls
         .iter()
+        .copied()
         .filter(|c| c.group == ControlGroup::Image)
         .collect();
     let sampling_controls: Vec<&Control> = controls
         .iter()
+        .copied()
         .filter(|c| {
             c.group == ControlGroup::Sampling
                 && !matches!(
@@ -71,6 +80,7 @@ pub fn build_tune_drawer(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) ->
         .collect();
     let pinned_controls: Vec<&Control> = controls
         .iter()
+        .copied()
         .filter(|c| wf.pinned.contains(&c.id) && !shown.contains(&c.id.as_str()))
         .collect();
 
@@ -103,7 +113,7 @@ pub fn build_tune_drawer(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) ->
         .w_full()
         .color(t.p.ink)
         .placeholder("Filter parameters", t.p.faint)
-        .caret(t.p.coral, k.selection())
+        .caret(t.p.accent_text, k.selection())
         .on_edit(|s: &mut StudioApp| &mut s.controls_filter)
         .key("controls-filter");
     let mut filter_row = row()
@@ -113,16 +123,16 @@ pub fn build_tune_drawer(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) ->
         .gap(6.0)
         .center_y()
         .radius(4.0)
-        .fill(t.p.panel)
+        .fill(t.p.canvas)
         .border(
             if s.controls_filter.focused { 2.0 } else { 1.0 },
             if s.controls_filter.focused {
-                t.p.coral
+                t.p.accent_text
             } else {
-                t.p.field_line
+                t.p.line_strong
             },
         )
-        .child(icon(&pixel_icons::SEARCH, 12.0).color(t.p.faint))
+        .child(icon(&icons::SEARCH, 12.0).color(t.p.faint))
         .child(el().grow(1.0).min_w(0.0).child(filter_input));
     let query = s.controls_filter.text.trim().to_lowercase();
     if !query.is_empty() {
@@ -131,14 +141,43 @@ pub fn build_tune_drawer(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) ->
                 .label("Clear filter")
                 .cursor(Cursor::Pointer)
                 .on_press(|s: &mut StudioApp| s.controls_filter.replace_text(""))
-                .child(icon(&pixel_icons::CLOSE, 11.0).color(t.p.muted)),
+                .child(icon(&icons::CLOSE, 11.0).color(t.p.muted)),
         );
     }
     body = body.child(filter_row);
+    if let Some(source) = s
+        .source
+        .as_ref()
+        .and_then(|id| s.results.iter().find(|r| &r.id == id))
+        && slot.is_some()
+    {
+        body = body.child(
+            row()
+                .center_y()
+                .gap(8.)
+                .child(
+                    crate::compare::media(s, source, t, rune::SurfaceFit::Fill)
+                        .size(32., 32.)
+                        .clip_rounded(8.),
+                )
+                .child(
+                    col()
+                        .min_w(0.)
+                        .child(ui::section_label("Source take", t))
+                        .child(
+                            text(source.asset.filename.clone())
+                                .font(Type::SMALL)
+                                .color(t.p.muted)
+                                .truncate(),
+                        ),
+                ),
+        );
+    }
 
     if !query.is_empty() {
         let matches: Vec<&Control> = controls
             .iter()
+            .copied()
             .filter(|c| {
                 c.label.to_lowercase().contains(&query)
                     || c.key.to_lowercase().contains(&query)
@@ -214,7 +253,7 @@ pub fn build_tune_drawer(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) ->
                     .padding(8.0)
                     .gap(6.0)
                     .radius(4.0)
-                    .fill(t.p.panel)
+                    .fill(t.p.canvas)
                     .border(1.0, t.p.line)
                     .child(
                         row()
@@ -222,7 +261,7 @@ pub fn build_tune_drawer(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) ->
                             .center_y()
                             .gap(8.0)
                             .child(
-                                ui::pixel_switch(enabled, false, t, move |s: &mut StudioApp| {
+                                ui::switch(enabled, false, t, move |s: &mut StudioApp| {
                                     s.toggle_node_bypass(&nid_t);
                                 })
                                 .label(short.clone()),
@@ -236,7 +275,7 @@ pub fn build_tune_drawer(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) ->
                                     .on_press(move |s: &mut StudioApp| {
                                         s.remove_lora_from_active(&nid_r)
                                     })
-                                    .child(icon(&pixel_icons::TRASH, 12.0).color(t.p.muted)),
+                                    .child(icon(&icons::TRASH, 12.0).color(t.p.muted)),
                             ),
                     )
                     .child(
@@ -259,7 +298,7 @@ pub fn build_tune_drawer(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) ->
                                 64.0,
                             )),
                     )
-                    .child(pixel_slider(
+                    .child(control_slider(
                         t,
                         &format!("lora-{nid_i}"),
                         strength,
@@ -281,11 +320,11 @@ pub fn build_tune_drawer(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) ->
                         .h(26.0)
                         .px(10.0)
                         .radius(4.0)
-                        .fill(t.p.panel)
+                        .fill(t.p.canvas)
                         .center()
                         .gap(5.0)
                         .on_press(move |s: &mut StudioApp| s.add_lora_to_active(&first_lora))
-                        .child(icon(&pixel_icons::PLUS, 12.0).color(t.p.ink))
+                        .child(icon(&icons::PLUS, 12.0).color(t.p.ink))
                         .child(text("Add LoRA").font(Type::SMALL).color(t.p.ink)),
                 ),
             );
@@ -333,17 +372,19 @@ pub fn build_tune_drawer(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) ->
                 .gap(4.0)
                 .child(text("Seed mode").font(Type::SMALL).color(t.p.ink))
                 .child(
-                    SegmentedControl::new(&["Random", "Fixed", "+1"], Some(seed_idx))
-                        .label("Seed behavior")
-                        .width(None)
-                        .on_pick(|s: &mut StudioApp, idx, _| {
+                    ui::segmented(
+                        &["Random", "Fixed", "+1"],
+                        seed_idx,
+                        t,
+                        |s: &mut StudioApp, idx| {
                             s.seed_mode = match idx {
                                 0 => SeedMode::Random,
                                 1 => SeedMode::Fixed,
                                 _ => SeedMode::Increment,
                             };
-                        })
-                        .build(k),
+                        },
+                    )
+                    .label("Seed behavior"),
                 ),
         );
         for ctrl in sampling_controls {
@@ -367,17 +408,19 @@ pub fn build_tune_drawer(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) ->
     };
     body = body
         .child(
-            SegmentedControl::new(&["Workflow", "Save", "Temp"], Some(out_idx))
-                .label("Image output mode")
-                .width(None)
-                .on_pick(|s: &mut StudioApp, idx, _| {
+            ui::segmented(
+                &["Workflow", "Save", "Temp"],
+                out_idx,
+                t,
+                |s: &mut StudioApp, idx| {
                     s.output_mode = match idx {
                         0 => OutputMode::Workflow,
                         1 => OutputMode::Save,
                         _ => OutputMode::Preview,
                     };
-                })
-                .build(k),
+                },
+            )
+            .label("Image output mode"),
         )
         .child(
             row()
@@ -387,7 +430,7 @@ pub fn build_tune_drawer(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) ->
                 .child(text("Live preview").font(Type::SMALL).color(t.p.ink))
                 .child(spacer())
                 .child(
-                    ui::pixel_switch(s.live_preview, false, t, |s: &mut StudioApp| {
+                    ui::switch(s.live_preview, false, t, |s: &mut StudioApp| {
                         s.live_preview = !s.live_preview;
                     })
                     .label("Live preview"),
@@ -434,8 +477,7 @@ pub fn build_tune_drawer(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) ->
             .border(1.0, t.p.line)
             .on_press(|s: &mut StudioApp| s.section_all_open = !s.section_all_open)
             .child(
-                ui::pixel_switch(all_open, true, t, |_: &mut StudioApp| {})
-                    .label("Show advanced inputs"),
+                ui::switch(all_open, true, t, |_: &mut StudioApp| {}).label("Show advanced inputs"),
             )
             .child(text("Show advanced").font(Type::SMALL).color(t.p.ink))
             .child(spacer())
@@ -492,7 +534,7 @@ fn drawer_frame(t: &StudioTheme, title: &str, body: El) -> El {
                     s.tune_drawer_open = false;
                     s.inspector.set_open(false);
                 })
-                .child(icon(&pixel_icons::PANEL, 14.0).color(t.p.muted)),
+                .child(icon(&icons::SIDEBAR, 14.0).color(t.p.muted)),
         );
 
     let panel = col()
@@ -500,16 +542,18 @@ fn drawer_frame(t: &StudioTheme, title: &str, body: El) -> El {
         .w(TUNE_DRAWER_WIDTH)
         .h_full()
         .min_h(0.0)
-        .fill(t.p.card)
-        .border_sides([1.0, 0.0, 0.0, 0.0], t.p.line)
-        .box_shadow(t.soft_shadow())
+        .fill(t.p.floating)
+        .border_sides([0.0, 0.0, 0.0, 1.0], t.p.line)
+        .box_shadow(t.large_shadow())
         .child(header)
         .child(
             el().key("inspector-scroll")
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .scroll(ScrollSpec { stick_bottom: false })
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
                 .child(body),
         );
 
@@ -549,9 +593,9 @@ fn drawer_section_header(
         .child(
             icon(
                 if open {
-                    &pixel_icons::CHEVRON_DOWN
+                    &icons::CHEVRON_DOWN
                 } else {
-                    &pixel_icons::CHEVRON_RIGHT
+                    &icons::CHEVRON_RIGHT
                 },
                 12.0,
             )
@@ -562,10 +606,7 @@ fn drawer_section_header(
 
 /// A plain Inter group header for sections that do not collapse.
 fn drawer_section_label(t: &StudioTheme, label: &str) -> El {
-    row()
-        .w_full()
-        .pt(6.0)
-        .child(ui::section_label(label, t))
+    row().w_full().pt(6.0).child(ui::section_label(label, t))
 }
 
 fn render_tune_row(
@@ -619,7 +660,7 @@ fn render_tune_row(
         }
         ControlKind::Boolean => {
             let flag = ctrl.value.as_bool().unwrap_or(false);
-            ui::pixel_switch(flag, false, t, move |s: &mut StudioApp| {
+            ui::switch(flag, false, t, move |s: &mut StudioApp| {
                 s.update_control_value(&nid, &key_name, json!(!flag));
             })
             .label(ctrl.label.clone())
@@ -639,7 +680,7 @@ fn render_tune_row(
             // A bounded number gets SwarmUI's layout: the value on the label line and a
             // full-width slider under it. Seeds and unbounded inputs keep the stepper.
             if let Some((lo, hi)) = slider_range(ctrl) {
-                let slider = pixel_slider(
+                let slider = control_slider(
                     t,
                     &ctrl.id,
                     val,
@@ -704,14 +745,14 @@ fn render_tune_row(
                         .size(26.0, 26.0)
                         .center()
                         .radius(4.0)
-                        .border(1.0, t.p.frame)
-                        .hover(t.p.coral_bg)
+                        .border(1.0, t.p.line_strong)
+                        .hover(t.p.accent_bg)
                         .on_press(move |s: &mut StudioApp| {
                             let seed = rand_seed();
                             s.update_control_value(&nid_r, &kn_r, json!(seed));
                             s.seed_mode = SeedMode::Fixed;
                         })
-                        .child(icon(&pixel_icons::RELOAD, 12.0).color(t.p.muted)),
+                        .child(icon(&icons::RELOAD, 12.0).color(t.p.muted)),
                 );
             }
             field_row
@@ -731,7 +772,11 @@ fn render_tune_row(
 
     let pin_el = if is_pinned || hovered {
         el().role("button")
-            .label(if is_pinned { "Unpin control" } else { "Pin control" })
+            .label(if is_pinned {
+                "Unpin control"
+            } else {
+                "Pin control"
+            })
             .cursor(Cursor::Pointer)
             .size(22.0, 22.0)
             .radius(4.0)
@@ -740,13 +785,17 @@ fn render_tune_row(
             .child(
                 icon(
                     if is_pinned {
-                        &pixel_icons::PIN_ON
+                        &icons::PIN_ON
                     } else {
-                        &pixel_icons::PIN
+                        &icons::PIN
                     },
                     12.0,
                 )
-                .color(if is_pinned { t.p.coral } else { t.p.muted }),
+                .color(if is_pinned {
+                    t.p.accent_text
+                } else {
+                    t.p.muted
+                }),
             )
     } else {
         el().size(22.0, 22.0)
@@ -793,7 +842,11 @@ fn control_label(t: &StudioTheme, ctrl: &Control, show_node: bool) -> El {
         .gap(1.0)
         .child(text(ctrl.label.clone()).font(Type::SMALL).color(t.p.ink));
     if show_node {
-        c = c.child(text(ctrl.node_title.clone()).font(Type::SMALL).color(t.p.faint));
+        c = c.child(
+            text(ctrl.node_title.clone())
+                .font(Type::SMALL)
+                .color(t.p.faint),
+        );
     }
     c
 }
@@ -833,7 +886,7 @@ fn slider_range(ctrl: &Control) -> Option<(f64, f64)> {
 /// A number you can type into: shows the value; a click selects it for typing, Enter or a
 /// click elsewhere applies it (clamped to the input's bounds), Escape cancels.
 #[allow(clippy::too_many_arguments)]
-fn number_field(
+pub(crate) fn number_field(
     s: &StudioApp,
     t: &StudioTheme,
     id: &str,
@@ -853,12 +906,12 @@ fn number_field(
         .px(6.0)
         .center_y()
         .radius(4.0)
-        .fill(t.p.panel);
+        .fill(t.p.canvas);
     if editing {
-        let input = rune::text_input(&s.number_edit, Type::SMALL)
+        let input = rune::text_input(&s.number_edit, Type::NUM_LG)
             .w_full()
             .color(t.p.ink)
-            .caret(t.p.coral, t.kit.selection())
+            .caret(t.p.accent_text, t.kit.selection())
             .on_edit(|s: &mut StudioApp| &mut s.number_edit)
             .on_input_key(|s: &mut StudioApp, ev, _| match ev.key {
                 Key::Enter | Key::Tab => {
@@ -872,7 +925,7 @@ fn number_field(
                 _ => false,
             })
             .key(format!("num-input-{id}"));
-        return shell.border(2.0, t.p.coral).child(input);
+        return shell.border(2.0, t.p.accent_text).child(input);
     }
     let target = crate::state::NumberTarget {
         id: id.to_string(),
@@ -892,11 +945,14 @@ fn number_field(
         .role("textbox")
         .label(format!("{key} {shown}"))
         .cursor(Cursor::Text)
-        .border(1.0, t.p.field_line)
-        .hover(t.p.card)
-        .on_press(move |s: &mut StudioApp| s.begin_number_edit(target.clone(), &current))
+        .border(1.0, t.p.line_strong)
+        .hover(t.p.raised)
+        .on_press_tx(move |s: &mut StudioApp, tx| {
+            s.begin_number_edit(target.clone(), &current);
+            tx.focus(format!("num-input-{}", target.id), false);
+        })
         .child(spacer())
-        .child(text(shown).font(Type::SMALL).color(t.p.ink))
+        .child(text(shown).font(Type::NUM_LG).color(t.p.ink))
 }
 
 fn number_json(v: f64, step: f64) -> Value {
@@ -910,7 +966,7 @@ fn number_json(v: f64, step: f64) -> Value {
 /// A pixel slider: a 4 px track, coral up to the value, and a square thumb. Press or drag
 /// anywhere on it to set the value, snapped to `step`.
 #[allow(clippy::too_many_arguments)]
-fn pixel_slider(
+fn control_slider(
     t: &StudioTheme,
     id: &str,
     val: f64,
@@ -920,39 +976,11 @@ fn pixel_slider(
     nid: String,
     key: String,
 ) -> El {
-    let frac = ((val - lo) / (hi - lo)).clamp(0.0, 1.0) as f32;
-    let step = if step > 0.0 { step } else { 1.0 };
-    row()
-        .key(format!("slider-{id}"))
-        .role("slider")
-        .label(format!("{key} {}", format_num(val)))
-        .cursor(Cursor::Pointer)
-        .w_full()
-        .h(16.0)
-        .center_y()
-        .on_drag(
-            move |s: &mut StudioApp, d: &mut rune::Drag, _tx: &mut rune::Tx| {
-                if d.cancelled() {
-                    return;
-                }
-                let f = f64::from((d.x / d.w.max(1.0)).clamp(0.0, 1.0));
-                let v = ((lo + f * (hi - lo)) / step).round() * step;
-                s.update_control_value(&nid, &key, number_json(v.clamp(lo, hi), step));
-            },
-        )
-        .child(
-            el().grow(frac)
-                .min_w(0.0)
-                .h(4.0)
-                .fill(t.p.slider_fill),
-        )
-        .child(el().size(10.0, 12.0).fill(t.p.ink).border(1.0, t.p.frame))
-        .child(
-            el().grow(1.0 - frac)
-                .min_w(0.0)
-                .h(4.0)
-                .fill(t.p.field_line),
-        )
+    ui::slider(&key, val, lo, hi, step, t, {
+        let key = key.clone();
+        move |s: &mut StudioApp, v| s.update_control_value(&nid, &key, number_json(v, step))
+    })
+    .key(format!("slider-{id}"))
 }
 
 // Shared small widgets. The composer's chip popovers use these too, so they stay pub(crate).
@@ -983,7 +1011,7 @@ pub(crate) fn format_num(val: f64) -> String {
     }
 }
 
-pub(crate) fn pixel_step_btn(
+pub(crate) fn step_button(
     t: &StudioTheme,
     label: &str,
     on_click: impl Fn(&mut StudioApp) + 'static,
@@ -996,47 +1024,17 @@ pub(crate) fn pixel_step_btn(
         .px(8.0)
         .center()
         .radius(4.0)
-        .fill(t.p.panel)
-        .border(1.0, t.p.frame)
+        .fill(t.p.canvas)
+        .border(1.0, t.p.line_strong)
         .on_press(on_click)
         .child(text(label.to_string()).font(Type::SMALL).color(t.p.ink))
 }
 
-pub(crate) fn pixel_switch_el(
+pub(crate) fn labeled_switch(
     t: &StudioTheme,
     on: bool,
     label: &str,
     on_toggle: impl Fn(&mut StudioApp) + 'static,
 ) -> El {
-    ui::pixel_switch(on, false, t, on_toggle).label(label.to_string())
-}
-
-pub(crate) fn compact_number_row(t: &StudioTheme, ctrl: &Control, label: &str) -> El {
-    let val = ctrl.value.as_f64().unwrap_or(0.0);
-    let step = ctrl.step.unwrap_or(64.0);
-    let min = ctrl.min.unwrap_or(64.0);
-    let max = ctrl.max.unwrap_or(4096.0);
-    let nid_dec = ctrl.node_id.clone();
-    let kn_dec = ctrl.key.clone();
-    let nid_inc = ctrl.node_id.clone();
-    let kn_inc = ctrl.key.clone();
-    row()
-        .w_full()
-        .center_y()
-        .gap(6.0)
-        .child(text(label.to_string()).font(Type::SMALL).color(t.p.muted))
-        .child(spacer())
-        .child(pixel_step_btn(t, "\u{2212}", move |s| {
-            let next = (val - step).max(min);
-            s.update_control_value(&nid_dec, &kn_dec, json!(next.round() as i64));
-        }))
-        .child(
-            el().min_w(52.0)
-                .center()
-                .child(text(format_num(val)).font(Type::SMALL).color(t.p.ink)),
-        )
-        .child(pixel_step_btn(t, "+", move |s| {
-            let next = (val + step).min(max);
-            s.update_control_value(&nid_inc, &kn_inc, json!(next.round() as i64));
-        }))
+    ui::switch(on, false, t, on_toggle).label(label.to_string())
 }

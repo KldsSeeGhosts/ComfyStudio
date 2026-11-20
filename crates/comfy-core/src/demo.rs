@@ -19,10 +19,10 @@ pub fn demo_stats() -> ServerStats {
             ram_free: 44 * (1 << 30),
         },
         devices: vec![DeviceStats {
-            name: "NVIDIA GeForce RTX 4090 (Demo)".into(),
+            name: "NVIDIA GeForce RTX 5090 (Demo)".into(),
             device_type: "cuda".into(),
-            vram_total: 24 * (1 << 30),
-            vram_free: 17 * (1 << 30),
+            vram_total: 32 * (1 << 30),
+            vram_free: (20.8 * (1u64 << 30) as f64) as u64,
         }],
     }
 }
@@ -37,7 +37,11 @@ pub fn demo_definitions() -> NodeDefinitions {
             input: NodeInputsSpec {
                 required: BTreeMap::from([(
                     "ckpt_name".into(),
-                    json!([["sd_xl_base_1.0.safetensors", "anima_xl_v4.safetensors", "flux1_dev_fp8.safetensors"]]),
+                    json!([[
+                        "sd_xl_base_1.0.safetensors",
+                        "anima_xl_v4.safetensors",
+                        "flux1_dev_fp8.safetensors"
+                    ]]),
                 )]),
                 optional: BTreeMap::new(),
             },
@@ -68,9 +72,18 @@ pub fn demo_definitions() -> NodeDefinitions {
             category: Some("latent".into()),
             input: NodeInputsSpec {
                 required: BTreeMap::from([
-                    ("width".into(), json!(["INT", { "min": 64, "max": 4096, "step": 64 }])),
-                    ("height".into(), json!(["INT", { "min": 64, "max": 4096, "step": 64 }])),
-                    ("batch_size".into(), json!(["INT", { "min": 1, "max": 16, "step": 1 }])),
+                    (
+                        "width".into(),
+                        json!(["INT", { "min": 64, "max": 4096, "step": 64 }]),
+                    ),
+                    (
+                        "height".into(),
+                        json!(["INT", { "min": 64, "max": 4096, "step": 64 }]),
+                    ),
+                    (
+                        "batch_size".into(),
+                        json!(["INT", { "min": 1, "max": 16, "step": 1 }]),
+                    ),
                 ]),
                 optional: BTreeMap::new(),
             },
@@ -90,11 +103,26 @@ pub fn demo_definitions() -> NodeDefinitions {
                     ("negative".into(), json!(["CONDITIONING"])),
                     ("latent_image".into(), json!(["LATENT"])),
                     ("seed".into(), json!(["INT", { "min": 0 }])),
-                    ("steps".into(), json!(["INT", { "min": 1, "max": 100, "step": 1 }])),
-                    ("cfg".into(), json!(["FLOAT", { "min": 0.0, "max": 30.0, "step": 0.5 }])),
-                    ("sampler_name".into(), json!([["euler", "euler_ancestral", "dpmpp_2m", "dpmpp_sde", "heun"]])),
-                    ("scheduler".into(), json!([["normal", "karras", "sgm_uniform", "simple", "beta"]])),
-                    ("denoise".into(), json!(["FLOAT", { "min": 0.0, "max": 1.0, "step": 0.05 }])),
+                    (
+                        "steps".into(),
+                        json!(["INT", { "min": 1, "max": 100, "step": 1 }]),
+                    ),
+                    (
+                        "cfg".into(),
+                        json!(["FLOAT", { "min": 0.0, "max": 30.0, "step": 0.5 }]),
+                    ),
+                    (
+                        "sampler_name".into(),
+                        json!([["euler", "euler_ancestral", "dpmpp_2m", "dpmpp_sde", "heun"]]),
+                    ),
+                    (
+                        "scheduler".into(),
+                        json!([["normal", "karras", "sgm_uniform", "simple", "beta"]]),
+                    ),
+                    (
+                        "denoise".into(),
+                        json!(["FLOAT", { "min": 0.0, "max": 1.0, "step": 0.05 }]),
+                    ),
                 ]),
                 optional: BTreeMap::new(),
             },
@@ -111,9 +139,22 @@ pub fn demo_definitions() -> NodeDefinitions {
                 required: BTreeMap::from([
                     ("model".into(), json!(["MODEL"])),
                     ("clip".into(), json!(["CLIP"])),
-                    ("lora_name".into(), json!([["ink_wash_lighting.safetensors", "kodak_vision3_grain.safetensors", "architectural_detail_v2.safetensors"]])),
-                    ("strength_model".into(), json!(["FLOAT", { "min": -2.0, "max": 2.0, "step": 0.05 }])),
-                    ("strength_clip".into(), json!(["FLOAT", { "min": -2.0, "max": 2.0, "step": 0.05 }])),
+                    (
+                        "lora_name".into(),
+                        json!([[
+                            "ink_wash_lighting.safetensors",
+                            "kodak_vision3_grain.safetensors",
+                            "architectural_detail_v2.safetensors"
+                        ]]),
+                    ),
+                    (
+                        "strength_model".into(),
+                        json!(["FLOAT", { "min": -2.0, "max": 2.0, "step": 0.05 }]),
+                    ),
+                    (
+                        "strength_clip".into(),
+                        json!(["FLOAT", { "min": -2.0, "max": 2.0, "step": 0.05 }]),
+                    ),
                 ]),
                 optional: BTreeMap::new(),
             },
@@ -166,6 +207,51 @@ pub fn demo_definitions() -> NodeDefinitions {
             ..Default::default()
         },
     );
+    for workflow in crate::workflows::starter_workflows().into_iter().skip(1) {
+        for node in workflow.prompt.values() {
+            let def = defs.entry(node.class_type.clone()).or_default();
+            for (key, value) in &node.inputs {
+                let spec = match key.as_str() {
+                    "guidance" => json!(["FLOAT",{"min":0,"max":100,"step":0.1}]),
+                    "scale_by" => json!(["FLOAT",{"min":0.01,"max":8,"step":0.01}]),
+                    "shift" => json!(["FLOAT",{"min":0,"max":100,"step":0.01}]),
+                    "length" => json!(["INT",{"min":1,"max":1024,"step":4}]),
+                    "width" | "height" => json!(["INT",{"min":32,"max":4096,"step":32}]),
+                    "fps" => json!(["INT",{"min":1,"max":120,"step":1}]),
+                    "unet_name" => json!([[
+                        "flux1-dev-kontext_fp8_scaled.safetensors",
+                        "flux1-kontext-fp16.safetensors",
+                        "wan2.2_ti2v_5B_fp16.safetensors",
+                        "wan2.2_ti2v_5B_fp8.safetensors"
+                    ]]),
+                    "model_name" => json!([[
+                        "RealESRGAN_x4plus.pth",
+                        "4x-UltraSharp.pth",
+                        "anima_xl_v4.safetensors"
+                    ]]),
+                    "clip_name" | "clip_name1" | "clip_name2" | "vae_name" => json!([[value]]),
+                    "sampler_name" => {
+                        let opts = def
+                            .input
+                            .required
+                            .get_mut(key)
+                            .and_then(|v| v.get_mut(0))
+                            .and_then(|v| v.as_array_mut());
+                        if let Some(opts) = opts {
+                            if !opts.contains(value) {
+                                opts.push(value.clone())
+                            }
+                        }
+                        continue;
+                    }
+                    _ if value.is_number() => json!(["INT"]),
+                    _ if value.is_array() => json!([key.to_uppercase()]),
+                    _ => json!(["STRING"]),
+                };
+                def.input.required.entry(key.clone()).or_insert(spec);
+            }
+        }
+    }
     defs
 }
 
@@ -189,7 +275,7 @@ ink_wash,1,210000,\"sumi_e\"
 pub fn demo_results() -> Vec<GenerationResult> {
     let wf_a = starter_workflow();
     let wf_b = anime_lora_workflow();
-    vec![
+    let mut results=vec![
         GenerationResult {
             id: "demo|run-04|7|/courtyard_dusk_0004.png".into(),
             prompt_id: "run-04".into(),
@@ -209,6 +295,8 @@ pub fn demo_results() -> Vec<GenerationResult> {
             media: MediaKind::Image,
             server: DEMO_SERVER.into(),
             by_studio: true,
+            action: Default::default(), parent: None, project: None, animated: false,
+            frame_rate: None, frame_count: None, input_ref: None,
         },
         GenerationResult {
             id: "demo|run-03|7|/observatory_starlight_0003.png".into(),
@@ -229,6 +317,8 @@ pub fn demo_results() -> Vec<GenerationResult> {
             media: MediaKind::Image,
             server: DEMO_SERVER.into(),
             by_studio: true,
+            action: Default::default(), parent: None, project: None, animated: false,
+            frame_rate: None, frame_count: None, input_ref: None,
         },
         GenerationResult {
             id: "demo|run-02|7|/amber_glass_study_0002.png".into(),
@@ -249,6 +339,8 @@ pub fn demo_results() -> Vec<GenerationResult> {
             media: MediaKind::Image,
             server: DEMO_SERVER.into(),
             by_studio: true,
+            action: Default::default(), parent: None, project: None, animated: false,
+            frame_rate: None, frame_count: None, input_ref: None,
         },
         GenerationResult {
             id: "demo|run-01|7|/Alpine_ridge_0001.png".into(),
@@ -269,12 +361,95 @@ pub fn demo_results() -> Vec<GenerationResult> {
             media: MediaKind::Image,
             server: DEMO_SERVER.into(),
             by_studio: true,
+            action: Default::default(), parent: None, project: None, animated: false,
+            frame_rate: None, frame_count: None, input_ref: None,
         },
-    ]
+    ];
+    let workflows = crate::workflows::starter_workflows();
+    for (index, action, source, suffix) in [
+        (5, crate::types::ActionKind::Vary, "run-04", "png"),
+        (6, crate::types::ActionKind::Upscale, "run-03", "png"),
+        (7, crate::types::ActionKind::Animate, "run-05", "mp4"),
+    ] {
+        let parent = results.iter().find(|r| r.prompt_id == source).unwrap();
+        let wf = &workflows[action as usize];
+        let mut take = parent.clone();
+        take.parent = Some(parent.id.clone());
+        take.action = action;
+        take.prompt_id = format!("run-{index:02}");
+        take.asset.filename = format!("studio_{index:04}.{suffix}");
+        take.asset.revision = Some(take.prompt_id.clone());
+        take.id = format!("demo|{}|7|/{}", take.prompt_id, take.asset.filename);
+        take.workflow = wf.name.clone();
+        take.prompt = wf.prompt.clone();
+        if let Some(n) = take.prompt.get_mut("10") {
+            n.inputs.insert(
+                "image".into(),
+                json!(crate::capabilities::source_value(&parent.asset).unwrap()),
+            );
+        }
+        if let Some((id, key, _)) = crate::workflows::primary_prompt_target(&take.prompt) {
+            take.prompt
+                .get_mut(&id)
+                .unwrap()
+                .inputs
+                .insert(key, json!(take.title));
+        }
+        if let Some(n) = take.prompt.get_mut("5") {
+            n.inputs.insert("seed".into(), json!(918204 + index));
+        }
+        take.created = 1_763_200_400_000 + index * 1000;
+        if action == crate::types::ActionKind::Upscale {
+            take.dimensions = parent.dimensions.map(|d| Dimensions {
+                width: d.width * 2,
+                height: d.height * 2,
+            })
+        }
+        if action == crate::types::ActionKind::Animate {
+            take.dimensions = Some(Dimensions {
+                width: 1280,
+                height: 704,
+            });
+            take.animated = true;
+            take.media = MediaKind::Video;
+            take.frame_rate = Some(24.);
+            take.frame_count = Some(121)
+        }
+        results.insert(0, take);
+    }
+    results
 }
 
 /// Generates a rich procedural RGBA preview raster (for demo workspace and developing steps).
 pub fn procedural_artwork_rgba(width: u32, height: u32, variant: usize, progress: f32) -> Vec<u8> {
+    procedural_frame_rgba(
+        width,
+        height,
+        &DemoArt {
+            variant,
+            jitter: 0.,
+            frames: 1,
+        },
+        progress,
+        0.,
+    )
+}
+#[derive(Clone, Copy, Debug)]
+pub struct DemoArt {
+    pub variant: usize,
+    pub jitter: f32,
+    pub frames: u32,
+}
+pub fn procedural_frame_rgba(
+    width: u32,
+    height: u32,
+    art: &DemoArt,
+    progress: f32,
+    phase: f32,
+) -> Vec<u8> {
+    let variant = art.variant;
+    let phase = phase * std::f32::consts::TAU;
+    let water = 0.64 + phase.sin() * 0.025;
     let palettes: [([f32; 3], [f32; 3], [f32; 3]); 4] = [
         ([0.11, 0.14, 0.21], [0.78, 0.45, 0.27], [0.22, 0.31, 0.42]),
         ([0.08, 0.10, 0.22], [0.38, 0.56, 0.86], [0.85, 0.68, 0.42]),
@@ -289,14 +464,14 @@ pub fn procedural_artwork_rgba(width: u32, height: u32, variant: usize, progress
         let ny = y as f32 / height.max(1) as f32;
         for x in 0..width {
             let nx = x as f32 / width.max(1) as f32;
-            let dx = nx - 0.52;
+            let dx = nx - 0.52 - art.jitter.clamp(-0.12, 0.12);
             let dy = ny - 0.44;
             let radial = (1.0 - (dx * dx * 2.4 + dy * dy * 2.8).sqrt()).clamp(0.0, 1.0);
-            let horizon = (1.0 - ((ny - 0.64).abs() * 4.2)).clamp(0.0, 1.0);
-            let wave = ((nx * 14.0 + variant as f32 * 1.7).sin() * 0.5 + 0.5)
+            let horizon = (1.0 - ((ny - water).abs() * 4.2)).clamp(0.0, 1.0);
+            let wave = ((nx * 14.0 + variant as f32 * 1.7 + art.jitter).sin() * 0.5 + 0.5)
                 * ((ny * 9.0).cos() * 0.5 + 0.5);
-            let arch = if ny > 0.64 {
-                let ripple = ((nx * 42.0 + (ny - 0.64) * 80.0).sin() * 0.08) * clarity;
+            let arch = if ny > water {
+                let ripple = ((nx * 42.0 + (ny - water) * 80.0 + phase).sin() * 0.08) * clarity;
                 0.78 + ripple
             } else {
                 1.0

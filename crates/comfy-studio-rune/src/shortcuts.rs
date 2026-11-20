@@ -19,6 +19,66 @@ pub struct ShortcutDef {
 pub fn all_shortcuts() -> &'static [ShortcutDef] {
     const LIST: &[ShortcutDef] = &[
         ShortcutDef {
+            id: "take-vary",
+            label: "Vary the selected take",
+            chord: "v",
+            group: "Takes",
+        },
+        ShortcutDef {
+            id: "take-edit",
+            label: "Edit the selected take",
+            chord: "e",
+            group: "Takes",
+        },
+        ShortcutDef {
+            id: "take-animate",
+            label: "Animate the selected take",
+            chord: "a",
+            group: "Takes",
+        },
+        ShortcutDef {
+            id: "take-upscale",
+            label: "Upscale the selected take",
+            chord: "u",
+            group: "Takes",
+        },
+        ShortcutDef {
+            id: "take-rerun",
+            label: "Rerun the selected take",
+            chord: "r",
+            group: "Takes",
+        },
+        ShortcutDef {
+            id: "take-favorite",
+            label: "Favorite the selected take",
+            chord: "s",
+            group: "Takes",
+        },
+        ShortcutDef {
+            id: "take-compare",
+            label: "Add or remove from compare",
+            chord: "c",
+            group: "Takes",
+        },
+        ShortcutDef {
+            id: "compare-open",
+            label: "Compare takes",
+            chord: "shift+c",
+            group: "Takes",
+        },
+        ShortcutDef {
+            id: "take-graph",
+            label: "Open take in graph",
+            chord: "g",
+            group: "Takes",
+        },
+        ShortcutDef {
+            id: "source-detach",
+            label: "Back to Create",
+            chord: "esc",
+            group: "Takes",
+        },
+        ShortcutDef {
             id: "generate",
             label: "Generate",
             chord: "mod+enter",
