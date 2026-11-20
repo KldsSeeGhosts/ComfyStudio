@@ -345,7 +345,8 @@ pub fn starfield(t: &StudioTheme, reduced_motion: bool, now: f64) -> El {
         .a11y_hidden();
 
     if !t.dark {
-        return layer.fill(t.p.sky_bottom.alpha(0.14));
+        // Day has no stars and no tint, so the page matches the rail and title strip.
+        return layer;
     }
 
     // Deterministic sparse constellation across a 1440×900 stage.

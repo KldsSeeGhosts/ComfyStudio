@@ -126,7 +126,7 @@ impl Default for AppSettings {
             preview_method: PreviewMethod::Auto,
             live_preview: true,
             favorites: BTreeSet::new(),
-            sidebar_open: true,
+            sidebar_open: false,
             inspector_open: true,
             tag_style: default_tag_style(),
             gallery_filter: default_gallery_filter(),
@@ -253,7 +253,7 @@ mod tests {
             assert_eq!(s.profile.service, "comfyui.service");
         }
         assert!(s.live_preview);
-        assert!(s.sidebar_open);
+        assert!(!s.sidebar_open);
         assert!(s.inspector_open);
         assert!(s.favorites.is_empty());
     }

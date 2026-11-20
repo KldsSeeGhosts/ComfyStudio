@@ -209,7 +209,7 @@ fn build_harbour_hero(s: &StudioApp, t: &StudioTheme) -> El {
     // Overlay pixel name tags for lighthouse + model folder boats
     let mut overlay = el().w_full().h(H);
     let server_tag = if s.profile.name.trim().is_empty() {
-        "SERVER".to_string()
+        "Server".to_string()
     } else {
         s.profile.name.trim().to_ascii_uppercase()
     };
@@ -227,7 +227,7 @@ fn build_harbour_hero(s: &StudioApp, t: &StudioTheme) -> El {
                     el().size(6.0, 6.0)
                         .fill(if connected { t.p.coral } else { t.p.danger }),
                 )
-                .child(text(server_tag).font(Type::PX).color(t.p.ink)),
+                .child(text(server_tag).font(Type::SMALL).color(t.p.ink)),
         ),
     );
 
@@ -243,7 +243,7 @@ fn build_harbour_hero(s: &StudioApp, t: &StudioTheme) -> El {
                 .border(1.0, if is_active { t.p.coral } else { t.p.frame })
                 .child(
                     text(folder.to_ascii_uppercase())
-                        .font(Type::PX)
+                        .font(Type::SMALL)
                         .color(if is_active { t.p.coral } else { t.p.muted }),
                 ),
         );
@@ -263,24 +263,24 @@ fn build_harbour_hero(s: &StudioApp, t: &StudioTheme) -> El {
 pub fn build_server_page(s: &StudioApp, t: &StudioTheme) -> El {
     let k = &t.kit;
     let (conn_label, conn_tone) = if s.demo_mode {
-        ("DEMO", ui::BadgeTone::Warn)
+        ("Demo", ui::BadgeTone::Warn)
     } else {
         match s.connection {
-            ConnectionState::Connected => ("CONNECTED", ui::BadgeTone::Ok),
-            ConnectionState::Connecting => ("CONNECTING", ui::BadgeTone::Warn),
-            ConnectionState::Denied => ("AUTH DENIED", ui::BadgeTone::Danger),
-            ConnectionState::Disconnected => ("OFFLINE", ui::BadgeTone::Danger),
+            ConnectionState::Connected => ("Connected", ui::BadgeTone::Ok),
+            ConnectionState::Connecting => ("Connecting", ui::BadgeTone::Warn),
+            ConnectionState::Denied => ("Auth denied", ui::BadgeTone::Danger),
+            ConnectionState::Disconnected => ("Offline", ui::BadgeTone::Danger),
         }
     };
 
     let (svc_label, svc_tone) = match s.service_state {
-        ServiceState::Active => ("RUNNING", ui::BadgeTone::Ok),
-        ServiceState::Inactive => ("STOPPED", ui::BadgeTone::Neutral),
-        ServiceState::Activating => ("STARTING", ui::BadgeTone::Warn),
-        ServiceState::Deactivating => ("STOPPING", ui::BadgeTone::Warn),
-        ServiceState::Failed => ("FAILED", ui::BadgeTone::Danger),
-        ServiceState::Error => ("UNREACHABLE", ui::BadgeTone::Danger),
-        ServiceState::Unset | ServiceState::Unknown => ("UNCHECKED", ui::BadgeTone::Neutral),
+        ServiceState::Active => ("Running", ui::BadgeTone::Ok),
+        ServiceState::Inactive => ("Stopped", ui::BadgeTone::Neutral),
+        ServiceState::Activating => ("Starting", ui::BadgeTone::Warn),
+        ServiceState::Deactivating => ("Stopping", ui::BadgeTone::Warn),
+        ServiceState::Failed => ("Failed", ui::BadgeTone::Danger),
+        ServiceState::Error => ("Unreachable", ui::BadgeTone::Danger),
+        ServiceState::Unset | ServiceState::Unknown => ("Unchecked", ui::BadgeTone::Neutral),
     };
 
     // Server profile selector: one chip per saved profile, add and remove buttons.
@@ -341,7 +341,7 @@ pub fn build_server_page(s: &StudioApp, t: &StudioTheme) -> El {
         .grow(1.25)
         .min_w(0.0)
         .gap(10.0)
-        .child(ui::section_label("CONNECTION", t))
+        .child(ui::section_label("Connection", t))
         .child(
             t.framed(
                 col()
@@ -417,7 +417,7 @@ pub fn build_server_page(s: &StudioApp, t: &StudioTheme) -> El {
         .grow(0.85)
         .min_w(0.0)
         .gap(10.0)
-        .child(ui::section_label("SERVICE", t))
+        .child(ui::section_label("Service", t))
         .child(
             t.framed(
                 col()
@@ -535,7 +535,7 @@ pub fn build_server_page(s: &StudioApp, t: &StudioTheme) -> El {
         col()
             .w_full()
             .gap(10.0)
-            .child(ui::section_label("SYSTEM", t))
+            .child(ui::section_label("System", t))
             .child(
                 t.framed(
                     col()
@@ -562,10 +562,10 @@ pub fn build_server_page(s: &StudioApp, t: &StudioTheme) -> El {
                             row()
                                 .w_full()
                                 .gap(24.0)
-                                .child(version_fact("COMFYUI", &stats.system.comfyui_version, t))
-                                .child(version_fact("PYTHON", &stats.system.python_version, t))
+                                .child(version_fact("ComfyUI", &stats.system.comfyui_version, t))
+                                .child(version_fact("Python", &stats.system.python_version, t))
                                 .child(version_fact(
-                                    "NODE TYPES",
+                                    "Node types",
                                     &format!("{}", s.definitions.len()),
                                     t,
                                 )),
@@ -589,7 +589,7 @@ pub fn build_server_page(s: &StudioApp, t: &StudioTheme) -> El {
         .child(spacer())
         .child(
             text(s.profile.url.clone())
-                .font(Type::PX)
+                .font(Type::SMALL)
                 .color(t.p.muted),
         );
 
@@ -597,7 +597,7 @@ pub fn build_server_page(s: &StudioApp, t: &StudioTheme) -> El {
     let logs_card = col()
         .w_full()
         .gap(10.0)
-        .child(ui::section_label("LOCAL LOGS", t))
+        .child(ui::section_label("Local logs", t))
         .child(
             ui::card_surface(
                 t,
@@ -643,7 +643,7 @@ pub fn build_server_page(s: &StudioApp, t: &StudioTheme) -> El {
                         for line in &s.local_log_lines {
                             term = term.child(
                                 text(line.clone())
-                                    .font(Type::PX)
+                                    .font(Type::SMALL)
                                     .color(t.p.ink)
                                     .selectable(true)
                                     .selection_color(k.selection()),
@@ -753,7 +753,7 @@ pub fn build_manager_page(s: &StudioApp, t: &StudioTheme) -> El {
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], t.p.line)
         .child(text("Models & Manager").font(Type::TITLE).color(t.p.ink))
-        .child(ui::badge("DEMO", ui::BadgeTone::Warn, t))
+        .child(ui::badge("Demo", ui::BadgeTone::Warn, t))
         .child(spacer())
         .child(
             SegmentedControl::new(
@@ -812,7 +812,7 @@ fn build_extensions_tab(s: &StudioApp, t: &StudioTheme) -> El {
         .max_w(1040.0)
         .padding(24.0)
         .gap(12.0)
-        .child(ui::section_label("CUSTOM NODES", t));
+        .child(ui::section_label("Custom nodes", t));
 
     for (idx, pack) in s.extension_packs.iter().enumerate() {
         let mut status_badges = row().center_y().gap(6.0);
@@ -823,7 +823,7 @@ fn build_extensions_tab(s: &StudioApp, t: &StudioTheme) -> El {
         ));
         if pack.update_available {
             status_badges = status_badges.child(ui::badge(
-                "UPDATE",
+                "Update",
                 ui::BadgeTone::Warn,
                 t,
             ));
@@ -984,7 +984,7 @@ fn build_models_tab(s: &StudioApp, t: &StudioTheme) -> El {
     let body = col()
         .w_full()
         .gap(12.0)
-        .child(ui::section_label("MODELS", t))
+        .child(ui::section_label("Models", t))
         .child(
             row()
                 .w_full()
@@ -1053,7 +1053,7 @@ fn build_models_tab(s: &StudioApp, t: &StudioTheme) -> El {
                 .child(spacer())
                 .child(
                     text(format!("models/{}", s.active_model_folder))
-                        .font(Type::PX)
+                        .font(Type::SMALL)
                         .color(t.p.faint),
                 ),
         );
@@ -1095,7 +1095,7 @@ fn build_launch_args_card(s: &StudioApp, t: &StudioTheme) -> El {
     col()
         .w_full()
         .gap(10.0)
-        .child(ui::section_label("LAUNCH ARGUMENTS", t))
+        .child(ui::section_label("Launch arguments", t))
         .child(
             t.framed(
                 col()
@@ -1115,7 +1115,7 @@ fn build_snapshots_tab(s: &StudioApp, t: &StudioTheme) -> El {
         .max_w(1040.0)
         .padding(24.0)
         .gap(12.0)
-        .child(ui::section_label("SNAPSHOTS", t))
+        .child(ui::section_label("Snapshots", t))
         .child(
             row()
                 .w_full()
@@ -1180,9 +1180,9 @@ fn build_snapshots_tab(s: &StudioApp, t: &StudioTheme) -> El {
                                             .color(t.p.ink),
                                     )
                                     .child(if snap.active {
-                                        ui::badge("ACTIVE", ui::BadgeTone::Ok, t)
+                                        ui::badge("Active", ui::BadgeTone::Ok, t)
                                     } else {
-                                        ui::badge("SAVED", ui::BadgeTone::Neutral, t)
+                                        ui::badge("Saved", ui::BadgeTone::Neutral, t)
                                     }),
                             )
                             .child(
@@ -1225,7 +1225,7 @@ fn build_terminal_tab(s: &StudioApp, t: &StudioTheme) -> El {
     for line in &s.server_logs {
         term = term.child(
             text(line.clone())
-                .font(Type::PX)
+                .font(Type::SMALL)
                 .color(t.p.ink)
                 .selectable(true)
                 .selection_color(k.selection()),
@@ -1237,7 +1237,7 @@ fn build_terminal_tab(s: &StudioApp, t: &StudioTheme) -> El {
         .max_w(1040.0)
         .padding(24.0)
         .gap(12.0)
-        .child(ui::section_label("SERVER LOGS", t))
+        .child(ui::section_label("Server logs", t))
         .child(t.framed(term))
 }
 
@@ -1255,8 +1255,8 @@ fn labeled_input(
         .gap(12.0)
         .child(
             el().w(120.0).child(
-                text(label.to_ascii_uppercase())
-                    .font(Type::PX_LABEL)
+                text(label.to_string())
+                    .font(Type::SMALL)
                     .color(t.p.muted),
             ),
         )
@@ -1277,13 +1277,13 @@ fn version_fact(label: &str, value: &str, t: &StudioTheme) -> El {
         .center_y()
         .gap(8.0)
         .child(
-            text(label.to_ascii_uppercase())
-                .font(Type::PX_LABEL)
+            text(label.to_string())
+                .font(Type::SMALL)
                 .color(t.p.faint),
         )
         .child(
             text(value.to_string())
-                .font(Type::PX)
+                .font(Type::SMALL)
                 .color(t.p.ink),
         )
 }

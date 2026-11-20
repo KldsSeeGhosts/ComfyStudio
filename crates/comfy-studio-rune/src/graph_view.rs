@@ -374,7 +374,7 @@ pub fn build_node_graph_mode(s: &StudioApp, t: &StudioTheme) -> El {
         )
         .child(
             ui::button(
-                "RESET",
+                "Reset",
                 ui::ButtonVariant::Secondary,
                 ui::ButtonSize::Sm,
                 false,

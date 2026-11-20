@@ -95,8 +95,8 @@ Headless scenes render real frames for visual checks:
 cargo run --bin comfy-studio -- --scene studio-live --snap studio-live.png
 ```
 
-Scenes: `studio-live`, `studio-light`, `studio-empty`, `studio-tune`, `studio-chip`,
-`studio-fullscreen`, `node-graph`, `gallery`, `manager`, `server`.
+Scenes: `studio-live`, `studio-light`, `studio-sidebar`, `studio-empty`, `studio-tune`,
+`studio-chip`, `studio-settings`, `studio-fullscreen`, `node-graph`, `gallery`, `manager`, `server`.
 
 ## Structure
 

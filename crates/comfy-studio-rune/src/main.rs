@@ -29,7 +29,7 @@ use library_views::{build_gallery_page, build_workflows_page};
 use manager_views::{build_manager_page, build_server_page};
 use rune::{App, AppSpec, Chrome, Cx, El, Key, KeyEvent, Tx, col, row, scene_clock, text};
 use rune_kit::shell;
-use shell_ui::{build_sidebar, build_topbar};
+use shell_ui::{build_rail, build_sidebar_overlay, build_topbar};
 use state::{ActiveRunPhase, ManagerSection, Page, StudioApp, WorkspaceMode};
 use studio_view::build_studio_app_mode;
 use theme::{AppearanceMode, StudioTheme, Type};
@@ -74,12 +74,14 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
                 row()
                     .key("status-banner")
                     .w_full()
-                    .px(14.0)
-                    .py(6.0)
-                    .fill(p.card)
-                    .border_sides([0.0, 0.0, 1.0, 0.0], p.line)
+                    .px(16.0)
+                    .py(8.0)
+                    .fill(p.deep)
                     .center_y()
-                    .child(text(msg.clone()).font(Type::SMALL).color(p.ink)),
+                    .child(
+                        rune::el().size(6.0, 6.0).radius(3.0).fill(p.brass).mr(10.0),
+                    )
+                    .child(text(msg.clone()).font(Type::SMALL).color(p.muted)),
             )
             // The page takes what the banner leaves, so nothing runs off the bottom.
             .child(col().w_full().grow(1.0).min_h(0.0).child(main_body))
@@ -95,12 +97,14 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
     };
 
     let topbar = build_topbar(s, &t, cx.chrome_insets(), &mut layer);
+    let rail = build_rail(s, &t);
 
-    let mut workspace = row().w_full().grow(1.0).min_h(0.0);
-    if s.sidebar.is_open() {
-        workspace = workspace.child(build_sidebar(s, &t));
-    }
-    workspace = workspace.child(main_with_banner);
+    let workspace = row()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .child(rail)
+        .child(main_with_banner);
 
     let base = col()
         .w_full()
@@ -109,6 +113,10 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
         .child(topbar)
         .child(workspace);
 
+    // After the page's own overlays, so the switcher is never behind the Tune drawer.
+    if let Some(switcher) = build_sidebar_overlay(s, &t) {
+        layer.push(switcher);
+    }
     viewer::mount_fullscreen_viewer(s, &t, cx.is_reduced_motion(), &mut layer);
     mount_dialogs(s, &t, &mut layer);
 
@@ -239,6 +247,15 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
     {
         let delta = if ev.key == Key::Left { -1 } else { 1 };
         viewer::step_fullscreen_result(s, delta);
+        // Bring the newly selected tile into view; it may be scrolled off screen.
+        if let Some(pid) = s
+            .selected_result_id
+            .as_ref()
+            .and_then(|id| s.results.iter().find(|r| &r.id == id))
+            .map(|r| r.prompt_id.clone())
+        {
+            tx.scroll_into_view(format!("filmstrip-{pid}"));
+        }
         return true;
     }
     if (ev.is_command('f') && ev.mods.shift)
@@ -337,6 +354,14 @@ fn scene_studio_light(s: &mut StudioApp) {
     s.workspace_mode = WorkspaceMode::App;
 }
 
+fn scene_studio_sidebar(s: &mut StudioApp) {
+    s.appearance = AppearanceMode::Dark;
+    s.select_workflow("starter-anima");
+    s.page = Page::Studio;
+    s.workspace_mode = WorkspaceMode::App;
+    s.sidebar.set_open(true);
+}
+
 fn scene_node_graph(s: &mut StudioApp) {
     s.appearance = AppearanceMode::Dark;
     s.select_workflow("starter-anima");
@@ -405,13 +430,23 @@ fn scene_studio_chip(s: &mut StudioApp) {
     s.open_chip = Some("size".into());
 }
 
+fn scene_studio_settings(s: &mut StudioApp) {
+    s.appearance = AppearanceMode::Dark;
+    s.select_workflow("starter-anima");
+    s.page = Page::Studio;
+    s.workspace_mode = WorkspaceMode::App;
+    s.open_chip = Some("settings".into());
+}
+
 const SCENES: &[(&str, fn(&mut StudioApp))] = &[
     ("studio-live", scene_studio_live),
     ("studio-light", scene_studio_light),
+    ("studio-sidebar", scene_studio_sidebar),
     ("studio-fullscreen", scene_studio_fullscreen),
     ("studio-empty", scene_studio_empty),
     ("studio-tune", scene_studio_tune),
     ("studio-chip", scene_studio_chip),
+    ("studio-settings", scene_studio_settings),
     ("node-graph", scene_node_graph),
     ("gallery", scene_gallery),
     ("manager", scene_manager),
@@ -531,7 +566,27 @@ mod tests {
         let mut rt = test_runtime();
         assert!(rt.find("studio-app-mode").is_some());
         assert!(rt.find("generate-button").is_some());
+        assert!(!rt.state.sidebar.is_open());
+        assert!(rt.find("workflow-tabs-bar").is_none());
+
+        // The workflow list lives in the drawer now.
+        rt.key(KeyEvent {
+            key: Key::Command('b'),
+            mods: Mods {
+                cmd: true,
+                ..Default::default()
+            },
+        });
+        rt.frame(0.02);
         assert!(rt.find("workflow-tabs-bar").is_some());
+        rt.key(KeyEvent {
+            key: Key::Command('b'),
+            mods: Mods {
+                cmd: true,
+                ..Default::default()
+            },
+        });
+        rt.frame(0.02);
 
         // Press Cmd+G to toggle into the interactive Node Graph mode
         rt.key(KeyEvent {
@@ -557,6 +612,70 @@ mod tests {
         rt.frame(0.02);
         assert!(matches!(rt.state.run_phase, ActiveRunPhase::Running { .. }));
         assert_eq!(rt.state.queue.len(), 1);
+    }
+
+    #[test]
+    fn sidebar_drawer_closes_on_escape_a_scrim_press_and_a_workflow_pick() {
+        let mut rt = test_runtime();
+        let toggle = || KeyEvent {
+            key: Key::Command('b'),
+            mods: Mods {
+                cmd: true,
+                ..Default::default()
+            },
+        };
+
+        rt.key(toggle());
+        rt.frame(0.02);
+        assert!(rt.find("sidebar").is_some());
+
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(0.02);
+        assert!(rt.find("sidebar").is_none());
+
+        rt.key(toggle());
+        rt.frame(0.02);
+        let (sx, sy) = rt.find("sidebar-scrim").unwrap();
+        rt.pointer_move(sx, sy);
+        rt.pointer_down(sx, sy);
+        rt.pointer_up(sx, sy);
+        rt.frame(0.02);
+        assert!(rt.find("sidebar").is_none());
+
+        rt.key(toggle());
+        rt.frame(0.02);
+        // Pick a workflow that is not already active, so a scrim press cannot pass this.
+        let active = rt.state.active_workflow().map(|w| w.id.clone());
+        let id = rt
+            .state
+            .workflows
+            .iter()
+            .map(|w| w.id.clone())
+            .find(|id| Some(id) != active.as_ref())
+            .unwrap();
+        let (wx, wy) = rt.find(&format!("sb-wf-{id}")).unwrap();
+        rt.pointer_move(wx, wy);
+        rt.pointer_down(wx, wy);
+        rt.pointer_up(wx, wy);
+        rt.frame(0.02);
+        assert_eq!(rt.state.active_workflow().map(|w| w.id.clone()), Some(id));
+        assert!(!rt.state.sidebar.is_open());
+        assert!(rt.find("sidebar").is_none());
+    }
+
+    #[test]
+    fn quiet_activity_capsule_still_opens_the_queue_popover() {
+        let mut rt = test_runtime();
+        let (cx, cy) = rt.find("activity-capsule").unwrap();
+        rt.pointer_move(cx, cy);
+        rt.pointer_down(cx, cy);
+        rt.pointer_up(cx, cy);
+        rt.frame(0.02);
+        assert!(rt.state.queue_popover_open);
+        assert!(rt.find("queue-popover-content").is_some());
     }
 
     #[test]
@@ -672,5 +791,24 @@ mod tests {
         });
         rt.frame(0.05);
         assert!(!rt.state.viewer_fullscreen);
+    }
+
+    #[test]
+    fn delete_confirmation_stays_pressable_over_the_modal_viewer() {
+        let mut rt = test_runtime();
+        rt.key(KeyEvent {
+            key: Key::Text("f".into()),
+            mods: Mods::default(),
+        });
+        rt.frame(0.05);
+        let before = rt.state.results.len();
+        for key in ["fullscreen-delete", "confirm-delete-btn"] {
+            let (x, y) = rt.find(key).unwrap();
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.05);
+        }
+        assert_eq!(rt.state.results.len(), before - 1);
     }
 }
