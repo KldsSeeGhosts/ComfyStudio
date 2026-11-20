@@ -1,6 +1,6 @@
 # Pixel Voyage for Comfy Studio
 
-Status: the current design spec for the Rune app (`crates/comfy-studio-rune`). It replaces
+Status: the finalized design spec for the Rune app (`crates/comfy-studio-rune`). It replaces
 `apple-pro-spec.md` for that app. Owner of design decisions: the orchestrator. Implementers
 follow this file and raise conflicts instead of improvising.
 
@@ -12,14 +12,21 @@ Borrow its patterns and code freely; it is the same author's Rune app.
 Priorities, in order: the image, then the prompt, then everything else. Beauty and ease of use
 beat feature density. When a control is rarely touched, it moves behind one click.
 
-## 1. Tokens (already in `src/theme.rs`)
+The Studio layout is Grok Imagine / Midjourney style: a full stage, a floating composer,
+inline quick-chips, and a slide-over Tune drawer. There is no permanent right inspector.
+
+## 1. Tokens and the component kit (`src/theme.rs`, `src/ui.rs`)
 
 - `StudioTheme.p: Palette`: `bg` (window, sidebar, top bar), `panel` (main pane), `card`
   (composer, menus, cards), `deep` (image well, logs), `ink`, `muted`, `faint`, `line`,
-  `frame`, `field_line`, `shadow`, `coral` (+`coral_bg`, `on_coral`), `brass` (+`on_brass`),
-  `sea` (+`sea_bg`), `danger` (+`danger_bg`), scene colours `sky_top`, `sky_bottom`, `star`,
-  `water`, `water_deep`, `crest`.
-- Older fields (`live`, `well`, `ok`, ...) map onto the palette. Prefer `t.p.*` in new code.
+  `frame`, `field_line`, `shadow`, `slider_fill` (neutral slider tracks, never coral),
+  `coral` (+`coral_bg`, `on_coral`), `brass` (+`on_brass`), `sea` (+`sea_bg`), `danger`
+  (+`danger_bg`), `ok`, `warn`, scene colours `sky_top`, `sky_bottom`, `star`, `water`,
+  `water_deep`, `crest`.
+- `ink` / `muted` / `faint` are three distinct type levels: ink for reading, muted for
+  secondary text, faint for ids, hints and section labels.
+- Older fields (`live`, `well`, `ok`, ...) map onto the palette and are `#[allow(dead_code)]`
+  until Wave 1 removes them. Prefer `t.p.*` in new code.
 - `Type::PX` (11 px Departure Mono, tabular), `Type::PX_LABEL` (11 px, tracked, used
   UPPERCASE), `Type::PX_BIG` (22 px), `Type::TITLE`, `Type::HERO`, `Type::HEADING` (Source
   Serif 4), `Type::BODY`, `Type::LABEL`, `Type::SMALL`, `Type::PROMPT` (Inter).
@@ -29,12 +36,33 @@ beat feature density. When a control is rarely touched, it moves behind one clic
   keeps only glyphs Pixelarticons lacks (draw those on the same 2-unit grid).
 - `brand::boat`, `brand::distant_sail`, `brand::pixels(night)`: the sailboat mark.
 
+`src/ui.rs` is the one canonical component kit. Use its builders instead of drawing local
+copies: `button` (variants `Primary`, `Secondary`, `Ghost`, `Danger`; sizes `Sm`, `Md`),
+`icon_button`, `chip`, `badge` (`Neutral`, `Live`, `Ok`, `Warn`, `Danger`), `pixel_switch`,
+`section_label`, `keycap`, `card_surface`, `toast_stack`. Everything takes `&StudioTheme`
+and a generic `S`, so the module has no `crate::state` import.
+
 Coral means "act / live": Generate, the selected-row marker, focus, live progress, the
-selected thumbnail. Brass means "needs you" (queued count, warnings, favourites). Sea means
-"working / connected / done". Everything else is ink, muted and frame.
+selected thumbnail, an open or active chip. Brass means "needs you" (queued count, warnings,
+favourites). Sea means "working / connected / done". Sliders, switches-off, cards and all
+other chrome stay ink, muted, faint, frame and `slider_fill`.
 
 Pixel type is for chrome only: section labels, counts, chip values, step timers, keycaps,
 status words, the wordmark. Never for prompts, workflow names, body copy or errors.
+
+### Toasts
+
+`toast_stack` floats bottom-right. A toast is a `card` with a 4 px tone accent bar on its
+leading edge (sea for info, ok for success, danger for error), the message in `Type::SMALL`,
+an optional coral outlined action button (`ToastAction`), and a `x` close. Nothing else in
+the app draws its own toast.
+
+### Shortcuts
+
+`src/shortcuts.rs` is the single table (`all_shortcuts`) of every chord, grouped for the
+sheet. `format_chord` renders a chord for the platform: `mod` is `⌘` on macOS and `Ctrl+`
+elsewhere, `alt` is `⌥` / `Alt+`, `shift` is `⇧` / `Shift+`, `enter` is `↵`. Keycaps come
+from `ui::keycap`, which calls `format_chord`. Windows never shows a `⌘` glyph.
 
 ## 2. Window
 
@@ -86,7 +114,15 @@ traffic lights sit at the leading edge. Read `cx.chrome_insets()` and keep clear
 
 ## 3. Studio (App mode)
 
-There is no right inspector. Controls live on the composer deck and in a Tune drawer.
+The layout adapts between 920 px and 2560 px window widths. Controls live on the composer
+deck and in the Tune drawer.
+
+- Below 920 px the sidebar collapses to icons only and the results rail becomes a bottom
+  filmstrip.
+- 920 to 1440 px: the standard layout shown below.
+- Above 1440 px the stage stays centred and the composer stops growing at 880 px; extra
+  width is starfield, not bigger controls. Up to 2560 px the results rail can widen to 96 px
+  and thumbnails to 72 px; nothing else stretches.
 
 ### Stage
 
@@ -120,7 +156,8 @@ the stage with 16 px margin. Focus turns its frame coral (Shina's composer).
 1. Tag suggestions: a row of pixel chips above the text when typing (existing behaviour).
 2. The prompt (`Type::PROMPT`, 2 to 6 rows, grows). Negative prompt: a second field revealed
    by the "−" chip, with a `PX_LABEL` "AVOID" prefix.
-3. The chip row. Each chip is `outlined`, 28 px tall, a pixel icon plus a `PX` value; click
+3. The chip row. Each chip is `ui::chip`: 28 px tall, 1 px `line` border, a `PX` value;
+   coral border and `coral_bg` fill when its popover is open or the value is active. Click
    opens a popover editor anchored to it:
    - Model (checkpoint name, shortened): popover with a searchable list.
    - LoRAs ("2 LORAS"): popover listing each LoRA with an on/off switch, a strength slider
@@ -133,18 +170,20 @@ the stage with 16 px margin. Focus turns its frame coral (Shina's composer).
    - "TUNE" chip (wrench icon) opens the Tune drawer.
    Trailing: batch count "×1" stepper chip, Auto queue toggle (loop icon, coral when on),
    and Generate.
-4. Generate: `framed` coral button with `on_coral` text "Generate" and a `⌘↵` keycap; pressed
-   state translates 2/2 and drops the shadow. While live it becomes "Stop" (danger frame)
-   showing the queue count.
+4. Generate: `ui::button` with `ButtonVariant::Primary` (the framed 2 px coral treatment),
+   `on_coral` text "Generate" and a `ui::keycap("mod+enter")` keycap; pressed state
+   translates 2/2 and drops the shadow. While live it becomes "Stop" (danger frame) showing
+   the queue count.
 
 ### Tune drawer
 
 A sheet that slides in from the trailing edge over the stage (360 px, `p.card`, `framed`),
-dismissed with Esc or clicking outside. Groups use `PX_LABEL` headers: MODEL, LORAS, SIZE,
-SAMPLING, OUTPUT (image output mode, live preview), PINNED, ALL INPUTS. Rows are a label, the
-node title in `faint` `Type::SMALL`, and one compact editor (slider for numbers with range,
-select for enums, switch for booleans). The pin toggle is a small pixel pin, visible on
-hover and when pinned. Nothing in the drawer is required for the common path.
+dismissed with Esc or clicking outside. Groups use `ui::section_label` headers (no coral
+dash): MODEL, LORAS, SIZE, SAMPLING, OUTPUT (image output mode, live preview), PINNED, ALL
+INPUTS. Rows are a label, the node title in `faint` `Type::SMALL`, and one compact editor
+(slider for numbers with range, select for enums, `ui::pixel_switch` for booleans). Sliders
+use `slider_fill` for their track. The pin toggle is a small pixel pin, visible on hover and
+when pinned. Nothing in the drawer is required for the common path.
 
 ## 4. Full screen viewer
 
@@ -155,8 +194,8 @@ with "STEP 16 / 24". "New image" is a brass `framed` pill.
 
 ## 5. Other pages (CPA dashboard style)
 
-Each page: a `Type::TITLE` heading on the pane, `PX_LABEL` section labels with a short coral
-dash before them ("— SYSTEM"), content in `framed` cards on `p.card`.
+Each page: a `Type::TITLE` heading on the pane, `ui::section_label` headings in `faint` (no
+coral dash), content in `ui::card_surface` cards.
 
 - Gallery: masonry-like grid of `outlined` tiles, the selected one coral-framed; hover shows
   a `PX` caption. Filter chips at the top (ALL, FAVOURITES, SAVED, TEMP). Detail opens the
@@ -169,8 +208,8 @@ dash before them ("— SYSTEM"), content in `framed` cards on `p.card`.
 - Node graph: `p.deep` canvas with a 3 px dot grid in `line`, nodes as `framed` cards with a
   `sea_bg` header, wire colours from `wire_color`.
 - Dialogs, palette, popovers, menus: `framed` on `card`, radius 6, titles in
-  `Type::HEADING`, keycaps `outlined` in `PX`. Switches square (radius 4, 1 px frame, coral
-  when on, square thumb).
+  `Type::HEADING`, keycaps via `ui::keycap`. Switches are `ui::pixel_switch` only: square
+  (radius 4, 1 px frame, coral track when on, square thumb).
 
 ## 6. Motion
 

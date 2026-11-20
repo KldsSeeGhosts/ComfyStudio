@@ -1,6 +1,9 @@
-use crate::settings::{AppSettings, SavedProfile};
+use crate::settings::{AppSettings, SavedProfile, ServerProfile};
 use crate::theme::AppearanceMode;
-use comfy_core::client::{ComfyClient, TAG_CSV_ROUTE, check_port, server_service, spawn_socket_listener};
+use comfy_core::client::{
+    ComfyClient, HELPER_DELETE_ROUTE, ServiceOutcome, TAG_CSV_ROUTE, check_port,
+    read_local_launcher_log_tail, server_service, server_url, spawn_socket_listener,
+};
 use comfy_core::demo::{
     DEMO_SERVER, demo_definitions, demo_results, demo_stats, demo_tags, procedural_artwork_rgba,
 };
@@ -17,12 +20,11 @@ use comfy_core::types::{
 };
 use comfy_core::workflows::{
     add_lora, anime_lora_workflow, apply_output_mode, bypass_nodes, graph_layout,
-    import_workflow, negative_prompt_text, primary_prompt_target, prompt_text, remove_lora,
-    results_from_history, run_prompt, starter_workflow, with_input,
+    import_workflow, negative_prompt_text, patch_editor_graph, primary_prompt_target,
+    prompt_text, remove_lora, results_from_history, run_prompt, starter_workflow, with_input,
 };
 use rune::{Image, ImageCache, Live, TextEdit, Waker};
 use rune_kit::PaneState;
-use rune_kit::shell::TabDragState;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
@@ -101,6 +103,50 @@ pub enum ActiveRunPhase {
     Stopped,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GalleryFilter {
+    All,
+    Favorites,
+    Temp,
+    Saved,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveMode {
+    UpdateWorkflow,
+    NewWorkflow,
+    Recipe,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BatchMode {
+    Queue,
+    Latent,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoticeTone {
+    Info,
+    Success,
+    Error,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoticeAction {
+    RetryConnect,
+    OpenServer,
+    ViewLogs,
+    OpenGallery,
+}
+
+#[derive(Clone, Debug)]
+pub struct NoticeToast {
+    pub id: u64,
+    pub tone: NoticeTone,
+    pub message: String,
+    pub action: Option<(String, NoticeAction)>,
+}
+
 pub enum WorkerMessage {
     Connected {
         stats: ServerStats,
@@ -127,9 +173,28 @@ pub enum WorkerMessage {
         result_id: String,
         bytes: Vec<u8>,
     },
-    ServiceStatus(Result<String, String>),
+    ServiceStatus {
+        request: u64,
+        result: Result<String, String>,
+    },
+    LauncherFailed {
+        request: u64,
+        error: String,
+    },
     SavedMessage(String),
     ErrorMessage(String),
+    ResultDeleted {
+        result_id: String,
+        result: Result<(), String>,
+    },
+    /// Wraps a server-scoped worker message with the connection generation that spawned it.
+    Scoped(u64, Box<WorkerMessage>),
+    #[allow(dead_code)]
+    ImageUploaded {
+        node_id: String,
+        key: String,
+        result: Result<String, String>,
+    },
 }
 
 /// Where a typed number goes: one input of one node, kept inside its bounds.
@@ -152,7 +217,6 @@ pub struct StudioApp {
 
     pub sidebar: PaneState,
     pub inspector: PaneState,
-    pub tab_drag: TabDragState,
 
     pub demo_mode: bool,
     pub profile: ConnectionProfile,
@@ -253,6 +317,30 @@ pub struct StudioApp {
     pub save_name_edit: TextEdit,
     pub status_banner: Option<String>,
 
+    // Toasts, overlays & transient chrome
+    pub toasts: Vec<NoticeToast>,
+    next_toast_id: u64,
+    pub gallery_filter: GalleryFilter,
+    pub gallery_detail_id: Option<String>,
+    pub compare_open: bool,
+    pub compare_pair: (Option<String>, Option<String>),
+    pub shortcut_sheet_open: bool,
+    pub delete_confirm_id: Option<String>,
+    pub service_confirm_action: Option<&'static str>,
+    pub rename_tab_id: Option<String>,
+    pub rename_tab_input: TextEdit,
+    pub save_mode: SaveMode,
+    pub batch_mode: BatchMode,
+    pub server_profiles: Vec<ServerProfile>,
+    pub active_profile: usize,
+    pub prompt_history: Vec<String>,
+    pub prompt_history_index: Option<usize>,
+    prompt_history_draft: Option<String>,
+    pub asset_fetch_limit: usize,
+    fetching_assets: HashSet<String>,
+    pub reference_image_uploading: bool,
+    pub local_log_lines: Vec<String>,
+
     // Inspector collapsible sections
     pub section_model_open: bool,
     pub section_loras_open: bool,
@@ -277,6 +365,8 @@ pub struct StudioApp {
     /// While set, failed connects retry every few seconds until this time. Only Start and
     /// Restart open it, so an offline server is tried once and then left alone.
     pub retry_until: Option<f64>,
+    service_request: u64,
+    pub connection_gen: u64,
     pub(crate) settings_path_override: Option<PathBuf>,
     /// False for headless `--scene` renders: they use demo fixtures and never
     /// read or write the user's settings file.
@@ -284,6 +374,7 @@ pub struct StudioApp {
 }
 
 const DEMO_FAVORITE_ID: &str = "demo|run-04|7|/courtyard_dusk_0004.png";
+const STARTUP_WINDOW: Duration = Duration::from_secs(120);
 
 fn demo_model_folders() -> Vec<String> {
     vec![
@@ -461,6 +552,35 @@ impl StudioApp {
             favorites.insert(DEMO_FAVORITE_ID.to_string());
         }
 
+        let gallery_filter = match settings.gallery_filter.trim().to_ascii_lowercase().as_str() {
+            "favorites" => GalleryFilter::Favorites,
+            "temp" => GalleryFilter::Temp,
+            "saved" => GalleryFilter::Saved,
+            _ => GalleryFilter::All,
+        };
+        let batch_mode = match settings.batch_mode.trim().to_ascii_lowercase().as_str() {
+            "latent" => BatchMode::Latent,
+            _ => BatchMode::Queue,
+        };
+        let tag_style = match settings.tag_style.trim().to_ascii_lowercase().as_str() {
+            "underscores" | "underscore" => TagStyle::Underscores,
+            _ => TagStyle::Spaces,
+        };
+        let server_profiles = if settings.server_profiles.is_empty() {
+            vec![ServerProfile {
+                name: settings.profile.name.clone(),
+                url: settings.profile.url.clone(),
+                ssh_host: settings.profile.ssh.clone(),
+                service: settings.profile.service.clone(),
+            }]
+        } else {
+            settings.server_profiles.clone()
+        };
+        let active_profile = settings
+            .active_profile
+            .min(server_profiles.len().saturating_sub(1));
+        let batch_runs = settings.image_count.max(1);
+
         Self {
             page: Page::Studio,
             workspace_mode: WorkspaceMode::App,
@@ -469,7 +589,6 @@ impl StudioApp {
 
             sidebar,
             inspector,
-            tab_drag: TabDragState::default(),
 
             demo_mode: demo,
             profile_name_edit: TextEdit::new(profile.name.clone()),
@@ -503,8 +622,8 @@ impl StudioApp {
 
             prompt_edit: TextEdit::new(initial_prompt),
             negative_edit: TextEdit::new(initial_neg),
-            show_negative: false,
-            tag_style: TagStyle::Spaces,
+            show_negative: settings.show_negative,
+            tag_style,
             tags: if demo { demo_tags() } else { Vec::new() },
             tag_index: 0,
 
@@ -513,7 +632,7 @@ impl StudioApp {
             preview_method: settings.preview_method,
             live_preview: settings.live_preview,
             auto_queue: false,
-            batch_runs: 1,
+            batch_runs,
 
             run_phase: ActiveRunPhase::Idle,
             queue: Vec::new(),
@@ -595,6 +714,29 @@ impl StudioApp {
             save_name_edit: TextEdit::new("SDXL Studio recipe"),
             status_banner: None,
 
+            toasts: Vec::new(),
+            next_toast_id: 1,
+            gallery_filter,
+            gallery_detail_id: None,
+            compare_open: false,
+            compare_pair: (None, None),
+            shortcut_sheet_open: false,
+            delete_confirm_id: None,
+            service_confirm_action: None,
+            rename_tab_id: None,
+            rename_tab_input: TextEdit::new(""),
+            save_mode: SaveMode::Recipe,
+            batch_mode,
+            server_profiles,
+            active_profile,
+            prompt_history: settings.prompt_history.clone(),
+            prompt_history_index: None,
+            prompt_history_draft: None,
+            asset_fetch_limit: 24,
+            fetching_assets: HashSet::new(),
+            reference_image_uploading: false,
+            local_log_lines: Vec::new(),
+
             section_model_open: true,
             section_loras_open: true,
             section_size_open: true,
@@ -614,6 +756,8 @@ impl StudioApp {
             last_demo_mode: demo,
             reconnect_at: None,
             retry_until: None,
+            service_request: 0,
+            connection_gen: 1,
             settings_path_override: None,
             persist_settings: true,
         }
@@ -673,6 +817,28 @@ impl StudioApp {
                 .collect::<BTreeSet<_>>(),
             sidebar_open: self.sidebar.is_open(),
             inspector_open: self.inspector.is_open(),
+            tag_style: match self.tag_style {
+                TagStyle::Spaces => "spaces",
+                TagStyle::Underscores => "underscores",
+            }
+            .to_string(),
+            gallery_filter: match self.gallery_filter {
+                GalleryFilter::All => "all",
+                GalleryFilter::Favorites => "favorites",
+                GalleryFilter::Temp => "temp",
+                GalleryFilter::Saved => "saved",
+            }
+            .to_string(),
+            image_count: self.batch_runs,
+            batch_mode: match self.batch_mode {
+                BatchMode::Queue => "queue",
+                BatchMode::Latent => "latent",
+            }
+            .to_string(),
+            show_negative: self.show_negative,
+            server_profiles: self.server_profiles.clone(),
+            active_profile: self.active_profile,
+            prompt_history: self.prompt_history.clone(),
         }
     }
 
@@ -697,9 +863,12 @@ impl StudioApp {
         if let Some(old) = self.socket_task.take() {
             old.abort();
         }
+        self.connection_gen = self.connection_gen.wrapping_add(1).max(1);
         self.demo_mode = true;
         self.last_demo_mode = true;
         self.reconnect_at = None;
+        self.retry_until = None;
+        self.service_request += 1;
         self.connection = ConnectionState::Connected;
         self.port_open = Some(true);
         self.service_state = ServiceState::Active;
@@ -741,10 +910,19 @@ impl StudioApp {
         self.demo_mode = false;
         self.last_demo_mode = false;
         self.reconnect_at = None;
+        self.clear_server_state();
+        self.favorites.retain(|id| !id.starts_with("demo|"));
 
+        self.connect_live_server();
+    }
+
+    /// Drop server-scoped results, queue, workflows and metadata so switching servers
+    /// cannot leak stale data or route mutations to the wrong host.
+    fn clear_server_state(&mut self) {
         self.results.clear();
         self.selected_result_id = None;
         self.result_images.clear();
+        self.fetching_assets.clear();
         self.live_preview_image = None;
         self.queue.clear();
         self.run_phase = ActiveRunPhase::Idle;
@@ -762,9 +940,23 @@ impl StudioApp {
         self.port_open = None;
         self.service_state = ServiceState::Unset;
         self.service_message = None;
-        self.favorites.retain(|id| !id.starts_with("demo|"));
+        self.delete_confirm_id = None;
+        self.service_confirm_action = None;
+        self.compare_pair = (None, None);
+        self.compare_open = false;
 
-        self.connect_live_server();
+        self.workflows
+            .retain(|w| w.server.is_none() && w.source != WorkflowSource::Server);
+        if self.workflows.is_empty() {
+            self.workflows.push(starter_workflow());
+        }
+        self.open_tabs
+            .retain(|id| self.workflows.iter().any(|w| &w.id == id));
+        if !self.workflows.iter().any(|w| w.id == self.active_workflow_id) {
+            if let Some(first_id) = self.workflows.first().map(|w| w.id.clone()) {
+                self.select_workflow(&first_id);
+            }
+        }
     }
 
     pub fn active_workflow(&self) -> Option<&Workflow> {
@@ -797,6 +989,7 @@ impl StudioApp {
     pub fn select_result(&mut self, id: &str) {
         self.follow_latest = self.results.first().map(|r| r.id.as_str()) == Some(id);
         self.selected_result_id = Some(id.to_string());
+        self.ensure_result_asset_loaded(id);
     }
 
     pub fn select_workflow(&mut self, workflow_id: &str) {
@@ -947,6 +1140,7 @@ impl StudioApp {
 
     pub fn generate(&mut self, now: f64) {
         self.sync_prompt_edits_to_workflow();
+        self.record_prompt_history(&self.prompt_edit.text.clone());
         let Some(wf) = self.active_workflow().cloned() else {
             return;
         };
@@ -1016,19 +1210,116 @@ impl StudioApp {
                     running: self.queue.is_empty(),
                 });
                 let pid_err = prompt_id.clone();
+                let epoch = self.connection_gen;
                 rt.spawn(async move {
                     if let Err(err) = client
                         .request_json(&server, "/prompt", "POST", Some(&payload))
                         .await
                     {
-                        let _ = tx.send(WorkerMessage::PromptSubmitFailed {
-                            prompt_id: pid_err,
-                            message: err,
-                        });
+                        let _ = tx.send(WorkerMessage::Scoped(
+                            epoch,
+                            Box::new(WorkerMessage::PromptSubmitFailed {
+                                prompt_id: pid_err,
+                                message: err,
+                            }),
+                        ));
                         waker();
                     }
                 });
             }
+        }
+    }
+
+    /// Stop any active/queued runs on the server first, then submit the current prompt
+    /// sequentially so `/interrupt` cannot race ahead of or behind the replacement run.
+    pub fn interrupt_and_generate(&mut self, now: f64) {
+        if self.demo_mode {
+            self.stop_runs();
+            self.generate(now);
+            return;
+        }
+        self.auto_queue = false;
+        self.sync_prompt_edits_to_workflow();
+        self.record_prompt_history(&self.prompt_edit.text.clone());
+        let Some(wf) = self.active_workflow().cloned() else {
+            return;
+        };
+        let defs = self.definitions.clone();
+        let seeded = run_prompt(&wf.prompt, self.seed_mode, 0);
+        let unbypassed = match bypass_nodes(&seeded, &wf.bypassed, &defs) {
+            Ok(p) => p,
+            Err(err) => {
+                self.status_banner = Some(err.clone());
+                self.push_toast(NoticeTone::Error, err, None);
+                return;
+            }
+        };
+        let final_prompt = apply_output_mode(&unbypassed, self.output_mode, &wf.name);
+        let prompt_id = Uuid::new_v4().to_string();
+        let summary = prompt_text(&final_prompt);
+        let pending: Vec<String> = self
+            .queue
+            .iter()
+            .filter(|j| !j.running)
+            .map(|j| j.prompt_id.clone())
+            .collect();
+        self.queue.clear();
+        self.queue.push(QueuedJob {
+            prompt_id: prompt_id.clone(),
+            workflow_name: wf.name.clone(),
+            summary,
+            running: true,
+        });
+        self.run_phase = ActiveRunPhase::Idle;
+
+        if let (Some(rt), Some(client), Some(tx), Some(waker)) = (
+            self.tokio_rt.clone(),
+            self.client.clone(),
+            self.tx.clone(),
+            self.waker.clone(),
+        ) {
+            let server = self.profile.url.clone();
+            let client_id = self.client_id.clone();
+            let preview = if self.live_preview {
+                self.preview_method.as_str()
+            } else {
+                "none"
+            };
+            let payload = json!({
+                "prompt": final_prompt,
+                "client_id": client_id,
+                "prompt_id": prompt_id,
+                "extra_data": {
+                    "studio_workflow": wf.name,
+                    "create_time": (now * 1000.0) as u64,
+                    "preview_method": preview,
+                }
+            });
+            let pid_err = prompt_id.clone();
+            let epoch = self.connection_gen;
+            rt.spawn(async move {
+                if !pending.is_empty() {
+                    let _ = client
+                        .request_json(&server, "/queue", "POST", Some(&json!({ "delete": pending })))
+                        .await;
+                }
+                let _ = client
+                    .request_json(&server, "/interrupt", "POST", Some(&json!({})))
+                    .await;
+                if let Err(err) = client
+                    .request_json(&server, "/prompt", "POST", Some(&payload))
+                    .await
+                {
+                    let _ = tx.send(WorkerMessage::Scoped(
+                        epoch,
+                        Box::new(WorkerMessage::PromptSubmitFailed {
+                            prompt_id: pid_err,
+                            message: err,
+                        }),
+                    ));
+                    waker();
+                }
+            });
         }
     }
 
@@ -1056,6 +1347,7 @@ impl StudioApp {
                 .collect();
             self.queue.clear();
             self.run_phase = ActiveRunPhase::Stopped;
+            let epoch = self.connection_gen;
             rt.spawn(async move {
                 let _ = client
                     .request_json(&server, "/interrupt", "POST", Some(&json!({})))
@@ -1065,7 +1357,10 @@ impl StudioApp {
                         .request_json(&server, "/queue", "POST", Some(&json!({ "delete": pending })))
                         .await;
                 }
-                let _ = tx.send(WorkerMessage::SavedMessage("Stopped active runs.".into()));
+                let _ = tx.send(WorkerMessage::Scoped(
+                    epoch,
+                    Box::new(WorkerMessage::SavedMessage("Stopped active runs.".into())),
+                ));
                 waker();
             });
         }
@@ -1085,10 +1380,41 @@ impl StudioApp {
     }
 
     pub fn connect_live_server(&mut self) {
-        self.profile.name = self.profile_name_edit.text.trim().to_string();
-        self.profile.url = self.profile_url_edit.text.trim().to_string();
-        self.profile.ssh = self.profile_ssh_edit.text.trim().to_string();
-        self.profile.service = self.profile_service_edit.text.trim().to_string();
+        let raw_name = self.profile_name_edit.text.trim().to_string();
+        let raw_url = self.profile_url_edit.text.trim().to_string();
+        let raw_ssh = self.profile_ssh_edit.text.trim().to_string();
+        let raw_service = self.profile_service_edit.text.trim().to_string();
+
+        // Validate the URL before mutating or saving either profile representation so
+        // credentials, query strings, fragments, or invalid schemes are never persisted.
+        let normalized_url = match server_url(&raw_url) {
+            Ok(valid) => valid.as_str().trim_end_matches('/').to_string(),
+            Err(err) => {
+                self.connection = ConnectionState::Denied;
+                self.retry_until = None;
+                self.reconnect_at = None;
+                self.status_banner = Some(err.clone());
+                self.push_toast(NoticeTone::Error, err, None);
+                return;
+            }
+        };
+
+        let url_changed = self.profile.url != normalized_url;
+        self.profile.name = raw_name.clone();
+        self.profile.url = normalized_url.clone();
+        self.profile.ssh = raw_ssh.clone();
+        self.profile.service = raw_service.clone();
+        if let Some(saved) = self.server_profiles.get_mut(self.active_profile) {
+            saved.name = raw_name;
+            saved.url = normalized_url;
+            saved.ssh_host = raw_ssh;
+            saved.service = raw_service;
+        }
+        if url_changed {
+            self.clear_server_state();
+        }
+        self.connection_gen = self.connection_gen.wrapping_add(1).max(1);
+        let epoch = self.connection_gen;
         self.demo_mode = false;
         self.last_demo_mode = false;
         self.connection = ConnectionState::Connecting;
@@ -1115,7 +1441,7 @@ impl StudioApp {
         let tx_ws = tx.clone();
         let waker_ws = waker.clone();
         if let Ok(handle) = spawn_socket_listener(rt.handle(), &server, &client_id, move |ev| {
-            let _ = tx_ws.send(WorkerMessage::Socket(ev));
+            let _ = tx_ws.send(WorkerMessage::Scoped(epoch, Box::new(WorkerMessage::Socket(ev))));
             waker_ws();
         }) {
             self.socket_task = Some(handle);
@@ -1124,13 +1450,19 @@ impl StudioApp {
         // Initial HTTP handshake & hydration
         rt.spawn(async move {
             if let Ok(port_ok) = check_port(&server).await {
-                let _ = tx.send(WorkerMessage::PortStatus(port_ok));
+                let _ = tx.send(WorkerMessage::Scoped(
+                    epoch,
+                    Box::new(WorkerMessage::PortStatus(port_ok)),
+                ));
             }
             let stats_res = client.request_json(&server, "/system_stats", "GET", None).await;
             let stats: ServerStats = match stats_res {
                 Ok(val) => serde_json::from_value(val).unwrap_or_default(),
                 Err(err) => {
-                    let _ = tx.send(WorkerMessage::ConnectFailed(err));
+                    let _ = tx.send(WorkerMessage::Scoped(
+                        epoch,
+                        Box::new(WorkerMessage::ConnectFailed(err)),
+                    ));
                     waker();
                     return;
                 }
@@ -1153,19 +1485,25 @@ impl StudioApp {
                 .and_then(|v| v.get("delete").and_then(Value::as_bool))
                 .unwrap_or(false);
 
-            let _ = tx.send(WorkerMessage::Connected {
-                stats,
-                definitions: defs,
-                results,
-                helper_installed,
-            });
+            let _ = tx.send(WorkerMessage::Scoped(
+                epoch,
+                Box::new(WorkerMessage::Connected {
+                    stats,
+                    definitions: defs,
+                    results,
+                    helper_installed,
+                }),
+            ));
             waker();
 
             // Load Danbooru tags if Autocomplete-Plus is installed
             if let Ok(Some(csv)) = client.fetch_text(&server, TAG_CSV_ROUTE).await {
                 let parsed = parse_tag_csv(&csv);
                 if !parsed.is_empty() {
-                    let _ = tx.send(WorkerMessage::TagsLoaded(parsed));
+                    let _ = tx.send(WorkerMessage::Scoped(
+                        epoch,
+                        Box::new(WorkerMessage::TagsLoaded(parsed)),
+                    ));
                     waker();
                 }
             }
@@ -1201,7 +1539,10 @@ impl StudioApp {
                 }
             }
             if !loaded.is_empty() {
-                let _ = tx.send(WorkerMessage::WorkflowsLoaded(loaded));
+                let _ = tx.send(WorkerMessage::Scoped(
+                    epoch,
+                    Box::new(WorkerMessage::WorkflowsLoaded(loaded)),
+                ));
                 waker();
             }
 
@@ -1224,11 +1565,14 @@ impl StudioApp {
                             .collect()
                     })
                     .unwrap_or_default();
-                let _ = tx.send(WorkerMessage::ModelsLoaded {
-                    folders,
-                    folder: first,
-                    files,
-                });
+                let _ = tx.send(WorkerMessage::Scoped(
+                    epoch,
+                    Box::new(WorkerMessage::ModelsLoaded {
+                        folders,
+                        folder: first,
+                        files,
+                    }),
+                ));
                 waker();
             }
         });
@@ -1279,6 +1623,20 @@ impl StudioApp {
     }
 
     pub fn trigger_service_action(&mut self, action: &'static str) {
+        if matches!(action, "stop" | "restart") && !self.queue.is_empty() {
+            self.service_confirm_action = Some(action);
+            return;
+        }
+        self.execute_service_action(action);
+    }
+
+    pub fn confirm_service_action(&mut self) {
+        if let Some(action) = self.service_confirm_action.take() {
+            self.execute_service_action(action);
+        }
+    }
+
+    fn execute_service_action(&mut self, action: &'static str) {
         if self.demo_mode {
             self.service_state = match action {
                 "stop" => ServiceState::Inactive,
@@ -1295,6 +1653,9 @@ impl StudioApp {
         };
         let ssh = self.profile_ssh_edit.text.trim().to_string();
         let unit = self.profile_service_edit.text.trim().to_string();
+        self.service_request += 1;
+        let request = self.service_request;
+        self.service_message = None;
         self.service_state = match action {
             "start" | "restart" => ServiceState::Activating,
             "stop" => ServiceState::Deactivating,
@@ -1305,7 +1666,7 @@ impl StudioApp {
         let now = rune::scene_clock().now;
         match action {
             "start" | "restart" => {
-                self.retry_until = Some(now + 120.0);
+                self.retry_until = Some(now + STARTUP_WINDOW.as_secs_f64());
                 self.reconnect_at = Some(now + 3.0);
                 if self.connection != ConnectionState::Connected {
                     self.connection = ConnectionState::Disconnected;
@@ -1319,10 +1680,691 @@ impl StudioApp {
             _ => {}
         }
         rt.spawn(async move {
-            let res = server_service(&ssh, &unit, action).await;
-            let _ = tx.send(WorkerMessage::ServiceStatus(res));
+            let message = match server_service(&ssh, &unit, action).await {
+                Ok(ServiceOutcome::Launched(launcher)) => {
+                    let Some(error) = launcher.startup_error(STARTUP_WINDOW).await else {
+                        return;
+                    };
+                    WorkerMessage::LauncherFailed { request, error }
+                }
+                Ok(ServiceOutcome::State(state)) => WorkerMessage::ServiceStatus {
+                    request,
+                    result: Ok(state),
+                },
+                Err(error) => WorkerMessage::ServiceStatus {
+                    request,
+                    result: Err(error),
+                },
+            };
+            let _ = tx.send(message);
             waker();
         });
+    }
+
+    fn service_failed(&mut self, error: String) {
+        self.retry_until = None;
+        self.reconnect_at = None;
+        self.service_state = ServiceState::Error;
+        self.status_banner = Some(error.clone());
+        self.service_message = Some(error);
+    }
+
+    pub fn push_toast(
+        &mut self,
+        tone: NoticeTone,
+        msg: impl Into<String>,
+        action: Option<(String, NoticeAction)>,
+    ) {
+        let id = self.next_toast_id;
+        self.next_toast_id = self.next_toast_id.wrapping_add(1).max(1);
+        self.toasts.push(NoticeToast {
+            id,
+            tone,
+            message: msg.into(),
+            action,
+        });
+    }
+
+    pub fn dismiss_toast(&mut self, id: u64) {
+        self.toasts.retain(|t| t.id != id);
+    }
+
+    pub fn run_toast_action(&mut self, action: NoticeAction) {
+        match action {
+            NoticeAction::RetryConnect => {
+                if !self.demo_mode {
+                    self.connect_live_server();
+                }
+            }
+            NoticeAction::OpenServer => {
+                self.page = Page::Server;
+            }
+            NoticeAction::ViewLogs => {
+                self.page = Page::Server;
+                self.refresh_local_logs();
+            }
+            NoticeAction::OpenGallery => {
+                self.page = Page::Gallery;
+            }
+        }
+    }
+
+    /// Close whichever overlay sits on top. Returns true when one closed.
+    pub fn dismiss_top_overlay(&mut self) -> bool {
+        if self.service_confirm_action.is_some() {
+            self.service_confirm_action = None;
+            return true;
+        }
+        if self.delete_confirm_id.is_some() {
+            self.delete_confirm_id = None;
+            return true;
+        }
+        if self.rename_tab_id.is_some() {
+            self.rename_tab_id = None;
+            return true;
+        }
+        if self.shortcut_sheet_open {
+            self.shortcut_sheet_open = false;
+            return true;
+        }
+        if self.save_dialog_open {
+            self.save_dialog_open = false;
+            return true;
+        }
+        if self.settings_open {
+            self.settings_open = false;
+            return true;
+        }
+        if self.palette_open {
+            self.palette_open = false;
+            return true;
+        }
+        if self.viewer_fullscreen {
+            self.viewer_fullscreen = false;
+            return true;
+        }
+        if self.compare_open {
+            self.compare_open = false;
+            return true;
+        }
+        if self.gallery_detail_id.is_some() {
+            self.gallery_detail_id = None;
+            return true;
+        }
+        if self.generate_menu_open {
+            self.generate_menu_open = false;
+            return true;
+        }
+        if self.open_chip.is_some() {
+            self.open_chip = None;
+            return true;
+        }
+        if self.queue_popover_open {
+            self.queue_popover_open = false;
+            return true;
+        }
+        if self.tune_drawer_open {
+            self.tune_drawer_open = false;
+            return true;
+        }
+        false
+    }
+
+    pub fn delete_result(&mut self, result_id: &str) {
+        let Some(res) = self.results.iter().find(|r| r.id == result_id).cloned() else {
+            return;
+        };
+        self.delete_confirm_id = None;
+        if self.demo_mode {
+            self.results.retain(|r| r.id != result_id);
+            self.result_images.remove(result_id);
+            self.favorites.remove(result_id);
+            if self.selected_result_id.as_deref() == Some(result_id) {
+                self.selected_result_id = self.results.first().map(|r| r.id.clone());
+            }
+            self.push_toast(NoticeTone::Success, "Deleted image.", None);
+            return;
+        }
+        if !self.helper_installed {
+            self.push_toast(
+                NoticeTone::Error,
+                "The Comfy Studio file helper is not installed on this server.",
+                Some(("Server".into(), NoticeAction::OpenServer)),
+            );
+            return;
+        }
+        if !res.by_studio {
+            self.push_toast(
+                NoticeTone::Error,
+                "Only images generated by Comfy Studio can be deleted.",
+                None,
+            );
+            return;
+        }
+        if !res.server.is_empty() && res.server != self.profile.url {
+            self.push_toast(
+                NoticeTone::Error,
+                "This image belongs to a different server profile.",
+                None,
+            );
+            return;
+        }
+        let (Some(rt), Some(client), Some(tx), Some(waker)) = (
+            self.tokio_rt.clone(),
+            self.client.clone(),
+            self.tx.clone(),
+            self.waker.clone(),
+        ) else {
+            return;
+        };
+        let server = self.profile.url.clone();
+        let body = json!({
+            "filename": res.asset.filename,
+            "subfolder": res.asset.subfolder,
+            "type": res.asset.kind,
+            "prompt_id": res.prompt_id,
+        });
+        let rid = result_id.to_string();
+        let epoch = self.connection_gen;
+        rt.spawn(async move {
+            let result = client
+                .request_json(&server, HELPER_DELETE_ROUTE, "POST", Some(&body))
+                .await
+                .map(|_| ());
+            let _ = tx.send(WorkerMessage::Scoped(
+                epoch,
+                Box::new(WorkerMessage::ResultDeleted {
+                    result_id: rid,
+                    result,
+                }),
+            ));
+            waker();
+        });
+    }
+
+    pub fn save_result_as(&mut self, result_id: &str) {
+        let Some(res) = self.results.iter().find(|r| r.id == result_id) else {
+            return;
+        };
+        let filename = res.asset.filename.clone();
+        self.push_toast(
+            NoticeTone::Info,
+            format!("Use your file browser to save {filename} from the server output folder."),
+            Some(("Open gallery".into(), NoticeAction::OpenGallery)),
+        );
+    }
+
+    pub fn copy_result_prompt(&mut self, result_id: &str) {
+        let Some(res) = self.results.iter().find(|r| r.id == result_id) else {
+            return;
+        };
+        let text = prompt_text(&res.prompt);
+        self.prompt_edit.replace_text(&text);
+        self.sync_prompt_edits_to_workflow();
+        self.push_toast(NoticeTone::Success, "Prompt copied to the composer.", None);
+    }
+
+    #[allow(dead_code)]
+    pub fn copy_result_image(&mut self, result_id: &str) {
+        if self.result_images.contains_key(result_id) {
+            self.push_toast(
+                NoticeTone::Info,
+                "Image is in the viewer. Use Save to copy the file.",
+                None,
+            );
+        } else {
+            self.push_toast(NoticeTone::Info, "The image is still loading.", None);
+        }
+    }
+
+    pub fn reuse_result_seed(&mut self, result_id: &str) {
+        let Some(res) = self.results.iter().find(|r| r.id == result_id) else {
+            return;
+        };
+        let seed = res
+            .prompt
+            .values()
+            .find_map(|n| n.inputs.get("seed").or_else(|| n.inputs.get("noise_seed")).cloned());
+        if let (Some(seed), Some(wf)) = (seed, self.active_workflow_mut()) {
+            let target = wf
+                .prompt
+                .iter()
+                .find(|(_, n)| n.inputs.contains_key("seed") || n.inputs.contains_key("noise_seed"))
+                .map(|(id, _)| id.clone());
+            if let Some(nid) = target {
+                let key = if wf.prompt[&nid].inputs.contains_key("noise_seed") {
+                    "noise_seed"
+                } else {
+                    "seed"
+                };
+                wf.prompt = with_input(&wf.prompt, &nid, key, seed);
+                self.seed_mode = SeedMode::Fixed;
+                self.push_toast(NoticeTone::Success, "Reused the seed.", None);
+            }
+        }
+    }
+
+    pub fn reuse_result_prompt(&mut self, result_id: &str) {
+        let Some(res) = self.results.iter().find(|r| r.id == result_id).cloned() else {
+            return;
+        };
+        let pos = prompt_text(&res.prompt);
+        let neg = negative_prompt_text(&res.prompt)
+            .map(|(_, _, t)| t)
+            .unwrap_or_default();
+        self.prompt_edit.replace_text(&pos);
+        self.negative_edit.replace_text(&neg);
+        self.sync_prompt_edits_to_workflow();
+        self.push_toast(NoticeTone::Success, "Reused the prompt.", None);
+    }
+
+    pub fn reuse_result_all(&mut self, result_id: &str) {
+        self.reuse_result_prompt(result_id);
+        self.reuse_result_seed(result_id);
+    }
+
+    pub fn generate_variations(&mut self, result_id: &str) {
+        self.reuse_result_all(result_id);
+        self.seed_mode = SeedMode::Increment;
+        self.batch_runs = self.batch_runs.max(2);
+        self.push_toast(
+            NoticeTone::Info,
+            format!("Queued {} variations.", self.batch_runs),
+            None,
+        );
+        self.generate(rune::scene_clock().now);
+    }
+
+    /// Point the first `LoadImage` node of the active workflow at this result's file.
+    pub fn use_result_as_input(&mut self, result_id: &str) {
+        let Some(res) = self.results.iter().find(|r| r.id == result_id) else {
+            return;
+        };
+        let image_value = if res.asset.subfolder.is_empty() {
+            res.asset.filename.clone()
+        } else {
+            format!("{}/{}", res.asset.subfolder, res.asset.filename)
+        };
+        if let Some(wf) = self.active_workflow_mut() {
+            let target = wf
+                .prompt
+                .iter()
+                .find(|(_, n)| n.class_type == "LoadImage")
+                .map(|(id, _)| id.clone());
+            if let Some(nid) = target {
+                wf.prompt = with_input(&wf.prompt, &nid, "image", json!(image_value));
+                self.push_toast(NoticeTone::Success, "Set as the LoadImage input.", None);
+            } else {
+                self.push_toast(
+                    NoticeTone::Error,
+                    "This workflow has no LoadImage node.",
+                    None,
+                );
+            }
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn upload_reference_image(
+        &mut self,
+        node_id: String,
+        key: String,
+        path: std::path::PathBuf,
+    ) {
+        if self.demo_mode {
+            if let Some(wf) = self.active_workflow_mut() {
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("reference.png")
+                    .to_string();
+                wf.prompt = with_input(&wf.prompt, &node_id, &key, json!(name));
+            }
+            self.push_toast(NoticeTone::Success, "Reference image set (demo).", None);
+            return;
+        }
+        let (Some(rt), Some(client), Some(tx), Some(waker)) = (
+            self.tokio_rt.clone(),
+            self.client.clone(),
+            self.tx.clone(),
+            self.waker.clone(),
+        ) else {
+            return;
+        };
+        let server = self.profile.url.clone();
+        let filename = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("reference.png")
+            .to_string();
+        let mime = match path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "jpg" | "jpeg" => "image/jpeg",
+            "webp" => "image/webp",
+            "gif" => "image/gif",
+            _ => "image/png",
+        };
+        self.reference_image_uploading = true;
+        let nid = node_id.clone();
+        let k = key.clone();
+        rt.spawn(async move {
+            let result = match std::fs::read(&path) {
+                Ok(bytes) => client
+                    .upload_image(&server, filename, mime, bytes)
+                    .await
+                    .and_then(|v| {
+                        v.get("name")
+                            .and_then(Value::as_str)
+                            .map(|s| s.to_string())
+                            .ok_or_else(|| "Upload response had no name.".to_string())
+                    }),
+                Err(e) => Err(format!("Could not read the file: {e}")),
+            };
+            let _ = tx.send(WorkerMessage::ImageUploaded {
+                node_id: nid,
+                key: k,
+                result,
+            });
+            waker();
+        });
+    }
+
+    #[allow(dead_code)]
+    pub fn import_workflow_from_path(&mut self, path: std::path::PathBuf) {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("imported.json")
+            .to_string();
+        let raw = match std::fs::read_to_string(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|text| serde_json::from_str::<Value>(&text).map_err(|e| e.to_string()))
+        {
+            Ok(v) => v,
+            Err(err) => {
+                self.push_toast(NoticeTone::Error, format!("Could not import {name}: {err}"), None);
+                return;
+            }
+        };
+        match import_workflow(
+            &raw,
+            &name,
+            &self.definitions,
+            WorkflowSource::Imported,
+            None,
+        ) {
+            Ok(wf) => {
+                let id = wf.id.clone();
+                self.workflows.push(wf);
+                if !self.open_tabs.iter().any(|t| t == &id) {
+                    self.open_tabs.push(id.clone());
+                }
+                self.select_workflow(&id);
+                self.push_toast(NoticeTone::Success, format!("Imported {name}."), None);
+            }
+            Err(err) => {
+                self.push_toast(NoticeTone::Error, format!("Could not import {name}: {err}"), None);
+            }
+        }
+    }
+
+    pub fn duplicate_tab(&mut self, workflow_id: &str) {
+        let Some(wf) = self.workflows.iter().find(|w| w.id == workflow_id).cloned() else {
+            return;
+        };
+        let mut copy = wf;
+        copy.id = Uuid::new_v4().to_string();
+        copy.name = format!("{} copy", copy.name);
+        copy.source = WorkflowSource::Preset;
+        copy.server_file = None;
+        let id = copy.id.clone();
+        self.workflows.push(copy);
+        if !self.open_tabs.iter().any(|t| t == &id) {
+            self.open_tabs.push(id.clone());
+        }
+        self.select_workflow(&id);
+    }
+
+    pub fn rename_tab(&mut self, workflow_id: &str, new_name: String) {
+        let name = new_name.trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        if let Some(wf) = self.workflows.iter_mut().find(|w| w.id == workflow_id) {
+            wf.name = name;
+        }
+        self.rename_tab_id = None;
+        if self.active_workflow_id == workflow_id {
+            if let Some(wf) = self.active_workflow() {
+                let label = format!("{} recipe", wf.name);
+                self.save_name_edit.replace_text(&label);
+            }
+        }
+    }
+
+    pub fn cancel_queue_job(&mut self, prompt_id: &str) {
+        self.finish_queue_job(Some(prompt_id));
+        if !self.demo_mode {
+            if let (Some(rt), Some(client)) = (self.tokio_rt.clone(), self.client.clone()) {
+                let server = self.profile.url.clone();
+                let pid = prompt_id.to_string();
+                rt.spawn(async move {
+                    let _ = client.delete_queue_items(&server, &[pid]).await;
+                });
+            }
+        }
+    }
+
+    pub fn stop_current_job(&mut self) {
+        self.auto_queue = false;
+        if self.demo_mode {
+            self.queue.retain(|j| !j.running);
+            self.run_phase = ActiveRunPhase::Stopped;
+            self.demo_next_tick = None;
+            self.live_preview_image = None;
+            return;
+        }
+        if let (Some(rt), Some(client), Some(tx), Some(waker)) = (
+            self.tokio_rt.clone(),
+            self.client.clone(),
+            self.tx.clone(),
+            self.waker.clone(),
+        ) {
+            let server = self.profile.url.clone();
+            self.queue.retain(|j| !j.running);
+            self.run_phase = ActiveRunPhase::Stopped;
+            rt.spawn(async move {
+                let _ = client
+                    .request_json(&server, "/interrupt", "POST", Some(&json!({})))
+                    .await;
+                let _ = tx.send(WorkerMessage::SavedMessage("Stopped the current run.".into()));
+                waker();
+            });
+        }
+    }
+
+    pub fn clear_queued_jobs(&mut self) {
+        self.auto_queue = false;
+        if self.demo_mode {
+            self.queue.retain(|j| j.running);
+            if self.queue.is_empty() {
+                self.run_phase = ActiveRunPhase::Idle;
+                self.demo_next_tick = None;
+                self.live_preview_image = None;
+            }
+            return;
+        }
+        if let (Some(rt), Some(client), Some(tx), Some(waker)) = (
+            self.tokio_rt.clone(),
+            self.client.clone(),
+            self.tx.clone(),
+            self.waker.clone(),
+        ) {
+            let server = self.profile.url.clone();
+            let pending: Vec<String> = self
+                .queue
+                .iter()
+                .filter(|j| !j.running)
+                .map(|j| j.prompt_id.clone())
+                .collect();
+            self.queue.retain(|j| j.running);
+            let epoch = self.connection_gen;
+            rt.spawn(async move {
+                if !pending.is_empty() {
+                    let _ = client
+                        .request_json(
+                            &server,
+                            "/queue",
+                            "POST",
+                            Some(&json!({ "delete": pending })),
+                        )
+                        .await;
+                }
+                let _ = tx.send(WorkerMessage::Scoped(
+                    epoch,
+                    Box::new(WorkerMessage::SavedMessage("Cleared queued runs.".into())),
+                ));
+                waker();
+            });
+        }
+    }
+
+    /// Raise the gallery fetch window and pull assets for everything already listed.
+    pub fn load_more_assets(&mut self) {
+        self.asset_fetch_limit = self.asset_fetch_limit.saturating_add(24);
+        self.fetch_assets_for(&self.results.clone(), self.asset_fetch_limit);
+    }
+
+    /// Fetch one result's asset on demand instead of capping at the first 12.
+    pub fn ensure_result_asset_loaded(&mut self, result_id: &str) {
+        if self.result_images.contains_key(result_id) || self.fetching_assets.contains(result_id) {
+            return;
+        }
+        let Some(res) = self.results.iter().find(|r| r.id == result_id).cloned() else {
+            return;
+        };
+        self.fetching_assets.insert(result_id.to_string());
+        self.fetch_assets_for(&[res], 1);
+    }
+
+    pub fn switch_server_profile(&mut self, index: usize) {
+        let Some(p) = self.server_profiles.get(index).cloned() else {
+            return;
+        };
+        self.active_profile = index;
+        self.profile_name_edit.replace_text(&p.name);
+        self.profile_url_edit.replace_text(&p.url);
+        self.profile_ssh_edit.replace_text(&p.ssh_host);
+        self.profile_service_edit.replace_text(&p.service);
+        if !self.demo_mode {
+            self.clear_server_state();
+            self.connect_live_server();
+        } else {
+            self.profile.name = p.name;
+            self.profile.url = p.url;
+            self.profile.ssh = p.ssh_host;
+            self.profile.service = p.service;
+            self.save_settings();
+        }
+    }
+
+    pub fn add_server_profile(&mut self, profile: ServerProfile) {
+        self.server_profiles.push(profile);
+        self.save_settings();
+    }
+
+    pub fn remove_server_profile(&mut self, index: usize) {
+        if self.server_profiles.len() <= 1 || index >= self.server_profiles.len() {
+            return;
+        }
+        let removing_active = index == self.active_profile;
+        self.server_profiles.remove(index);
+        if self.active_profile >= self.server_profiles.len() {
+            self.active_profile = self.server_profiles.len() - 1;
+        } else if index < self.active_profile {
+            self.active_profile -= 1;
+        }
+        if removing_active {
+            let next = self.active_profile;
+            self.switch_server_profile(next);
+        } else {
+            self.save_settings();
+        }
+    }
+
+    /// Tail the local Windows launcher's `comfyui-studio.log` into `local_log_lines`.
+    pub fn refresh_local_logs(&mut self) {
+        match read_local_launcher_log_tail(&self.profile.service, 200) {
+            Ok(lines) => self.local_log_lines = lines,
+            Err(err) => self.local_log_lines = vec![err],
+        }
+    }
+
+    /// Push a prompt onto the history stack (most recent last), keeping 50.
+    pub fn record_prompt_history(&mut self, text: &str) {
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        self.prompt_history_draft = None;
+        if self.prompt_history.last().map(|s| s.as_str()) == Some(text) {
+            self.prompt_history_index = None;
+            return;
+        }
+        self.prompt_history.push(text.to_string());
+        if self.prompt_history.len() > 50 {
+            self.prompt_history.remove(0);
+        }
+        self.prompt_history_index = None;
+    }
+
+    /// Step backwards (`delta` -1) or forwards (`delta` +1) through prompt history.
+    pub fn step_prompt_history(&mut self, delta: i32) {
+        if self.prompt_history.is_empty() {
+            return;
+        }
+        let len = self.prompt_history.len() as i32;
+        let next = match self.prompt_history_index {
+            None => {
+                if delta < 0 {
+                    self.prompt_history_draft = Some(self.prompt_edit.text.clone());
+                    len - 1
+                } else {
+                    return;
+                }
+            }
+            Some(i) => {
+                let n = i as i32 + delta;
+                if n < 0 {
+                    0
+                } else if n >= len {
+                    -1
+                } else {
+                    n
+                }
+            }
+        };
+        if next < 0 {
+            self.prompt_history_index = None;
+            let draft = self.prompt_history_draft.take().unwrap_or_default();
+            self.prompt_edit.replace_text(&draft);
+            let caret = self.prompt_edit.text.len();
+            self.prompt_edit.focus = caret;
+            self.prompt_edit.anchor = caret;
+            return;
+        }
+        let idx = next as usize;
+        self.prompt_history_index = Some(idx);
+        let text = self.prompt_history[idx].clone();
+        self.prompt_edit.replace_text(&text);
+        let caret = self.prompt_edit.text.len();
+        self.prompt_edit.focus = caret;
+        self.prompt_edit.anchor = caret;
     }
 
     pub fn save_recipe_to_server_or_local(&mut self) {
@@ -1345,8 +2387,69 @@ impl StudioApp {
             self.select_workflow(&id);
             self.save_dialog_open = false;
             self.status_banner = Some(format!("Saved recipe \"{name}\" in workspace."));
+            self.push_toast(
+                NoticeTone::Success,
+                format!("Saved recipe \"{name}\" in workspace."),
+                None,
+            );
             return;
         }
+
+        // Modes that write a ComfyUI editor workflow need a verified round-trip patch.
+        let patched_graph = match self.save_mode {
+            SaveMode::NewWorkflow | SaveMode::UpdateWorkflow => {
+                if !wf.bypassed.is_empty() || !wf.issues.is_empty() {
+                    self.push_toast(
+                        NoticeTone::Error,
+                        "Workflows with bypassed nodes or conversion issues are recipe-only.",
+                        None,
+                    );
+                    return;
+                }
+                if self.save_mode == SaveMode::UpdateWorkflow {
+                    let valid = wf
+                        .server_file
+                        .as_deref()
+                        .is_some_and(|f| f.starts_with(&format!("{WORKFLOW_DIR}/")));
+                    if !valid {
+                        self.push_toast(
+                            NoticeTone::Error,
+                            "This workflow did not come from a server file.",
+                            None,
+                        );
+                        return;
+                    }
+                    if wf.server.as_deref() != Some(self.profile.url.as_str()) {
+                        self.push_toast(
+                            NoticeTone::Error,
+                            "This workflow belongs to a different server profile.",
+                            None,
+                        );
+                        return;
+                    }
+                }
+                let Some(original) = wf.original.clone() else {
+                    self.push_toast(
+                        NoticeTone::Error,
+                        "This workflow has no editor file to write back to. Save it as a recipe instead.",
+                        None,
+                    );
+                    return;
+                };
+                let patched = patch_editor_graph(&original, &wf.prompt, &self.definitions);
+                if !patched.verified {
+                    self.push_toast(
+                        NoticeTone::Error,
+                        "This workflow cannot be written back without risking its layout or settings. Save it as a recipe instead.",
+                        None,
+                    );
+                    return;
+                }
+                Some(patched.graph)
+            }
+            SaveMode::Recipe => None,
+        };
+
         let (Some(rt), Some(client), Some(tx), Some(waker)) = (
             self.tokio_rt.clone(),
             self.client.clone(),
@@ -1356,23 +2459,79 @@ impl StudioApp {
             return;
         };
         let server = self.profile.url.clone();
-        let path = format!("{RECIPE_DIR}/{}.json", safe_name(&name));
-        let (iso_ts, compact_ts) = utc_timestamp_now();
-        let recipe = build_recipe_file(&wf, &name, iso_ts);
-        let body = serde_json::to_value(&recipe).unwrap_or_else(|_| json!({}));
-        let route = userdata_route(&path, Some(false));
-        let backup = backup_path(&path, &compact_ts);
-        let _ = backup;
+        let (_, compact_ts) = utc_timestamp_now();
+        let (path, body, route, backup) = match self.save_mode {
+            SaveMode::Recipe => {
+                let path = format!("{RECIPE_DIR}/{}.json", safe_name(&name));
+                let (iso_ts, _) = utc_timestamp_now();
+                let recipe = build_recipe_file(&wf, &name, iso_ts);
+                let body = serde_json::to_value(&recipe).unwrap_or_else(|_| json!({}));
+                let route = userdata_route(&path, Some(false));
+                (path, body, route, None)
+            }
+            SaveMode::NewWorkflow => {
+                let path = format!("{WORKFLOW_DIR}/{}.json", safe_name(&name));
+                let body = patched_graph.clone().unwrap_or_else(|| json!({}));
+                let route = userdata_route(&path, Some(false));
+                (path, body, route, None)
+            }
+            SaveMode::UpdateWorkflow => {
+                let server_file = wf.server_file.clone().unwrap_or_default();
+                let body = patched_graph.clone().unwrap_or_else(|| json!({}));
+                let route = userdata_route(&server_file, Some(true));
+                let backup = backup_path(&server_file, &compact_ts);
+                (server_file, body, route, Some(backup))
+            }
+        };
         self.save_dialog_open = false;
+        let epoch = self.connection_gen;
         rt.spawn(async move {
+            // Back up the existing editor file before replacing it.
+            if let Some(backup_path) = backup {
+                let get_route = userdata_route(&path, None);
+                match client.request_json(&server, &get_route, "GET", None).await {
+                    Ok(existing) => {
+                        let backup_route = userdata_route(&backup_path, Some(false));
+                        if let Err(err) = client
+                            .request_json(&server, &backup_route, "POST", Some(&existing))
+                            .await
+                        {
+                            let _ = tx.send(WorkerMessage::Scoped(
+                                epoch,
+                                Box::new(WorkerMessage::ErrorMessage(format!(
+                                    "Could not write backup: {err}"
+                                ))),
+                            ));
+                            waker();
+                            return;
+                        }
+                    }
+                    Err(err) => {
+                        let _ = tx.send(WorkerMessage::Scoped(
+                            epoch,
+                            Box::new(WorkerMessage::ErrorMessage(format!(
+                                "Could not read the existing file for backup: {err}"
+                            ))),
+                        ));
+                        waker();
+                        return;
+                    }
+                }
+            }
             match client.request_json(&server, &route, "POST", Some(&body)).await {
                 Ok(_) => {
-                    let _ = tx.send(WorkerMessage::SavedMessage(format!(
-                        "Saved recipe \"{name}\" to {path}"
-                    )));
+                    let _ = tx.send(WorkerMessage::Scoped(
+                        epoch,
+                        Box::new(WorkerMessage::SavedMessage(format!(
+                            "Saved \"{name}\" to {path}"
+                        ))),
+                    ));
                 }
                 Err(err) => {
-                    let _ = tx.send(WorkerMessage::ErrorMessage(err));
+                    let _ = tx.send(WorkerMessage::Scoped(
+                        epoch,
+                        Box::new(WorkerMessage::ErrorMessage(err)),
+                    ));
                 }
             }
             waker();
@@ -1389,6 +2548,7 @@ impl StudioApp {
             return;
         };
         let server = self.profile.url.clone();
+        let epoch = self.connection_gen;
         for res in results.iter().take(limit) {
             let asset = res.asset.clone();
             let rid = res.id.clone();
@@ -1399,10 +2559,13 @@ impl StudioApp {
             let wk = waker.clone();
             rt.spawn(async move {
                 if let Ok(bytes) = c.fetch_asset(&s, &asset, &tid).await {
-                    let _ = snd.send(WorkerMessage::AssetBytes {
-                        result_id: rid,
-                        bytes,
-                    });
+                    let _ = snd.send(WorkerMessage::Scoped(
+                        epoch,
+                        Box::new(WorkerMessage::AssetBytes {
+                            result_id: rid,
+                            bytes,
+                        }),
+                    ));
                     wk();
                 }
             });
@@ -1419,6 +2582,7 @@ impl StudioApp {
             return;
         };
         let server = self.profile.url.clone();
+        let epoch = self.connection_gen;
         let route = match prompt_id.as_deref() {
             Some(pid)
                 if !pid.is_empty() && pid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') =>
@@ -1432,12 +2596,18 @@ impl StudioApp {
                 Ok(history) => {
                     let results = results_from_history(&history, &server);
                     if !results.is_empty() {
-                        let _ = sender.send(WorkerMessage::HistoryResults(results));
+                        let _ = sender.send(WorkerMessage::Scoped(
+                            epoch,
+                            Box::new(WorkerMessage::HistoryResults(results)),
+                        ));
                         waker();
                     }
                 }
                 Err(err) => {
-                    let _ = sender.send(WorkerMessage::ErrorMessage(err));
+                    let _ = sender.send(WorkerMessage::Scoped(
+                        epoch,
+                        Box::new(WorkerMessage::ErrorMessage(err)),
+                    ));
                     waker();
                 }
             }
@@ -1476,8 +2646,18 @@ impl StudioApp {
 
         // Drain background worker messages
         while let Some(msg) = self.rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            let msg = match msg {
+                WorkerMessage::Scoped(epoch, inner) => {
+                    if epoch != self.connection_gen {
+                        continue;
+                    }
+                    *inner
+                }
+                other => other,
+            };
             changed = true;
             match msg {
+                WorkerMessage::Scoped(_, _) => {}
                 WorkerMessage::Connected {
                     stats,
                     definitions,
@@ -1486,29 +2666,49 @@ impl StudioApp {
                 } => {
                     self.connection = ConnectionState::Connected;
                     self.reconnect_at = None;
-                    self.retry_until = None;
+                    if self.retry_until.take().is_some()
+                        && self.service_state == ServiceState::Activating
+                    {
+                        self.service_state = ServiceState::Active;
+                    }
+                    self.service_message = None;
                     self.status_banner = None;
                     self.stats = Some(stats);
                     if !definitions.is_empty() {
                         self.definitions = definitions;
                     }
                     self.helper_installed = helper_installed;
+                    self.result_images.clear();
+                    self.fetching_assets.clear();
+                    self.selected_result_id = results.first().map(|r| r.id.clone());
                     if !results.is_empty() {
-                        self.selected_result_id = results.first().map(|r| r.id.clone());
                         self.fetch_assets_for(&results, 12);
-                        self.results = results;
                     }
+                    self.results = results;
                 }
                 WorkerMessage::ConnectFailed(err) => {
                     if let Some(old) = self.socket_task.take() {
                         old.abort();
                     }
+                    let lower = err.to_ascii_lowercase();
+                    let auth_denied = lower.contains("401")
+                        || lower.contains("403")
+                        || lower.contains("authentication")
+                        || lower.contains("authorization")
+                        || lower.contains("will not retry");
+                    if auth_denied {
+                        self.connection = ConnectionState::Denied;
+                        self.retry_until = None;
+                        self.reconnect_at = None;
+                        self.status_banner = Some(err.clone());
+                        self.push_toast(NoticeTone::Error, err, None);
+                        continue;
+                    }
                     self.connection = ConnectionState::Disconnected;
                     let retrying = self.retry_until.is_some_and(|until| now < until);
                     if retrying {
                         self.status_banner = Some("Waiting for ComfyUI to start...".into());
-                    } else {
-                        self.retry_until = None;
+                    } else if self.retry_until.is_none() && self.service_message.is_none() {
                         self.status_banner =
                             Some(format!("{err} Start ComfyUI, or press Connect once it is running."));
                     }
@@ -1544,9 +2744,11 @@ impl StudioApp {
                 }
                 WorkerMessage::PromptSubmitFailed { prompt_id, message } => {
                     self.finish_queue_job(Some(&prompt_id));
-                    self.status_banner = Some(message);
+                    self.status_banner = Some(message.clone());
+                    self.push_toast(NoticeTone::Error, message, None);
                 }
                 WorkerMessage::AssetBytes { result_id, bytes } => {
+                    self.fetching_assets.remove(&result_id);
                     if let Some(cache) = &self.image_cache {
                         let img = cache.load(bytes);
                         self.result_images.insert(result_id, img);
@@ -1662,27 +2864,74 @@ impl StudioApp {
                     }
                     SocketEvent::StatusChanged => {}
                 },
-                WorkerMessage::ServiceStatus(res) => match res {
-                    Ok(state_str) => {
-                        self.service_state = match state_str.as_str() {
-                            "active" | "start" | "restart" => ServiceState::Active,
-                            "inactive" | "stop" => ServiceState::Inactive,
-                            "activating" => ServiceState::Activating,
-                            "failed" => ServiceState::Failed,
-                            _ => ServiceState::Unknown,
-                        };
-                        self.service_message = None;
+                WorkerMessage::ServiceStatus { request, result }
+                    if request == self.service_request =>
+                {
+                    match result {
+                        Ok(state_str) => {
+                            self.service_state = match state_str.as_str() {
+                                "active" | "start" | "restart" => ServiceState::Active,
+                                "inactive" | "stop" => ServiceState::Inactive,
+                                "activating" => ServiceState::Activating,
+                                "failed" => ServiceState::Failed,
+                                _ => ServiceState::Unknown,
+                            };
+                            self.service_message = None;
+                        }
+                        Err(err) => self.service_failed(err),
                     }
-                    Err(err) => {
-                        self.service_state = ServiceState::Error;
-                        self.service_message = Some(err);
-                    }
-                },
+                }
+                WorkerMessage::LauncherFailed { request, error }
+                    if request == self.service_request && self.retry_until.is_some() =>
+                {
+                    self.service_failed(error);
+                }
+                WorkerMessage::ServiceStatus { .. } | WorkerMessage::LauncherFailed { .. } => {}
                 WorkerMessage::SavedMessage(msg) => {
-                    self.status_banner = Some(msg);
+                    self.push_toast(NoticeTone::Success, msg, None);
                 }
                 WorkerMessage::ErrorMessage(err) => {
-                    self.status_banner = Some(err);
+                    self.push_toast(
+                        NoticeTone::Error,
+                        err,
+                        Some(("Server".into(), NoticeAction::OpenServer)),
+                    );
+                }
+                WorkerMessage::ResultDeleted { result_id, result } => match result {
+                    Ok(()) => {
+                        self.results.retain(|r| r.id != result_id);
+                        self.result_images.remove(&result_id);
+                        self.favorites.remove(&result_id);
+                        if self.selected_result_id.as_deref() == Some(result_id.as_str()) {
+                            self.selected_result_id = self.results.first().map(|r| r.id.clone());
+                        }
+                        self.push_toast(NoticeTone::Success, "Deleted image.", None);
+                    }
+                    Err(err) => {
+                        self.push_toast(NoticeTone::Error, err, None);
+                    }
+                },
+                WorkerMessage::ImageUploaded {
+                    node_id,
+                    key,
+                    result,
+                } => {
+                    self.reference_image_uploading = false;
+                    match result {
+                        Ok(name) => {
+                            if let Some(wf) = self.active_workflow_mut() {
+                                wf.prompt = with_input(&wf.prompt, &node_id, &key, json!(name));
+                            }
+                            self.push_toast(
+                                NoticeTone::Success,
+                                "Reference image uploaded.",
+                                None,
+                            );
+                        }
+                        Err(err) => {
+                            self.push_toast(NoticeTone::Error, err, None);
+                        }
+                    }
                 }
             }
         }
@@ -1822,6 +3071,9 @@ impl StudioApp {
         {
             self.retry_until = None;
             self.reconnect_at = None;
+            if self.service_state == ServiceState::Activating {
+                self.service_state = ServiceState::Unknown;
+            }
             self.status_banner = Some(
                 "ComfyUI did not come up within two minutes. Check its console, then press Connect."
                     .into(),
@@ -1866,6 +3118,48 @@ impl StudioApp {
 mod tests {
     use super::*;
     use crate::settings::AppSettings;
+
+    #[test]
+    fn launcher_failure_stops_retries_and_survives_a_late_connection_error() {
+        let mut app = StudioApp::init_with_settings(AppSettings::default());
+        app.connection = ConnectionState::Disconnected;
+        app.service_request = 2;
+        app.service_state = ServiceState::Activating;
+        app.retry_until = Some(120.0);
+        app.reconnect_at = Some(3.0);
+        let (sender, receiver) = mpsc::channel();
+        app.rx = Some(receiver);
+        let mut rt =
+            rune::Runtime::new(app, crate::view, (1440.0, 900.0), rune::Env::new(true, 2.0));
+        rt.poll = Some(crate::poll);
+
+        sender
+            .send(WorkerMessage::LauncherFailed {
+                request: 1,
+                error: "Old launcher failed.".into(),
+            })
+            .unwrap();
+        rt.frame(0.0);
+        assert!(rt.state.is_starting());
+
+        let error =
+            r"The ComfyUI launcher exited with exit code: 1. See D:\AI Stack\comfyui-studio.log.";
+        sender
+            .send(WorkerMessage::LauncherFailed {
+                request: 2,
+                error: error.into(),
+            })
+            .unwrap();
+        sender
+            .send(WorkerMessage::ConnectFailed("Connection refused.".into()))
+            .unwrap();
+        rt.frame(0.1);
+
+        assert!(!rt.state.is_starting());
+        assert!(rt.state.reconnect_at.is_none());
+        assert_eq!(rt.state.service_state, ServiceState::Error);
+        assert_eq!(rt.state.status_banner.as_deref(), Some(error));
+    }
 
     #[test]
     fn live_init_starts_empty_and_connecting_and_demo_swaps_fixtures() {
@@ -2045,5 +3339,493 @@ mod tests {
         let (iso, compact) = format_utc_timestamps(Duration::from_millis(1_763_244_000_123));
         assert_eq!(iso, "2025-11-15T22:00:00Z");
         assert_eq!(compact, "20251115-220000-123");
+    }
+
+    #[test]
+    fn dismiss_top_overlay_closes_highest_first() {
+        let mut app = StudioApp::init();
+
+        // Nothing open returns false.
+        assert!(!app.dismiss_top_overlay());
+
+        // Confirmation dialogs and modals sit above the fullscreen viewer.
+        app.tune_drawer_open = true;
+        app.queue_popover_open = true;
+        app.generate_menu_open = true;
+        app.gallery_detail_id = Some("r1".into());
+        app.compare_open = true;
+        app.viewer_fullscreen = true;
+        app.palette_open = true;
+        app.settings_open = true;
+        app.save_dialog_open = true;
+        app.shortcut_sheet_open = true;
+        app.rename_tab_id = Some("wf1".into());
+        app.delete_confirm_id = Some("r2".into());
+        app.service_confirm_action = Some("stop");
+
+        assert!(app.dismiss_top_overlay());
+        assert!(app.service_confirm_action.is_none() && app.delete_confirm_id.is_some());
+        assert!(app.dismiss_top_overlay());
+        assert!(app.delete_confirm_id.is_none() && app.rename_tab_id.is_some());
+        assert!(app.dismiss_top_overlay());
+        assert!(app.rename_tab_id.is_none() && app.shortcut_sheet_open);
+        assert!(app.dismiss_top_overlay());
+        assert!(!app.shortcut_sheet_open && app.save_dialog_open);
+        assert!(app.dismiss_top_overlay());
+        assert!(!app.save_dialog_open && app.settings_open);
+        assert!(app.dismiss_top_overlay());
+        assert!(!app.settings_open && app.palette_open);
+        assert!(app.dismiss_top_overlay());
+        assert!(!app.palette_open && app.viewer_fullscreen);
+        assert!(app.dismiss_top_overlay());
+        assert!(!app.viewer_fullscreen && app.compare_open);
+        assert!(app.dismiss_top_overlay());
+        assert!(!app.compare_open && app.gallery_detail_id.is_some());
+        assert!(app.dismiss_top_overlay());
+        assert!(app.gallery_detail_id.is_none() && app.generate_menu_open);
+        assert!(app.dismiss_top_overlay());
+        assert!(!app.generate_menu_open && app.queue_popover_open);
+        assert!(app.dismiss_top_overlay());
+        assert!(!app.queue_popover_open && app.tune_drawer_open);
+        assert!(app.dismiss_top_overlay());
+        assert!(!app.tune_drawer_open);
+        assert!(!app.dismiss_top_overlay());
+    }
+
+    #[test]
+    fn duplicate_and_rename_tab() {
+        let mut app = StudioApp::init();
+        let original_id = app.active_workflow_id.clone();
+        let original_name = app.active_workflow().unwrap().name.clone();
+        let count = app.workflows.len();
+
+        app.duplicate_tab(&original_id);
+        assert_eq!(app.workflows.len(), count + 1);
+        let dup_id = app.active_workflow_id.clone();
+        assert_ne!(dup_id, original_id);
+        assert_eq!(
+            app.active_workflow().unwrap().name,
+            format!("{original_name} copy")
+        );
+        assert!(app.open_tabs.contains(&dup_id));
+
+        app.rename_tab(&dup_id, "  Renamed workflow  ".to_string());
+        assert_eq!(app.active_workflow().unwrap().name, "Renamed workflow");
+
+        // Empty names are ignored.
+        app.rename_tab(&dup_id, "   ".to_string());
+        assert_eq!(app.active_workflow().unwrap().name, "Renamed workflow");
+    }
+
+    #[test]
+    fn prompt_history_records_and_steps() {
+        let mut app = StudioApp::init();
+        app.record_prompt_history("a castle at dawn");
+        app.record_prompt_history("a quiet harbor");
+        app.record_prompt_history("a castle at dawn");
+        assert_eq!(app.prompt_history.len(), 3);
+        app.prompt_edit.replace_text("unfinished draft");
+
+        // Back once selects the most recent entry.
+        app.step_prompt_history(-1);
+        assert_eq!(app.prompt_edit.text, "a castle at dawn");
+        assert_eq!(app.prompt_history_index, Some(2));
+        app.step_prompt_history(-1);
+        assert_eq!(app.prompt_edit.text, "a quiet harbor");
+        assert_eq!(app.prompt_history_index, Some(1));
+
+        // Forward past the newest restores the unsent draft.
+        app.step_prompt_history(1);
+        assert_eq!(app.prompt_edit.text, "a castle at dawn");
+        app.step_prompt_history(1);
+        assert_eq!(app.prompt_history_index, None);
+        assert_eq!(app.prompt_edit.text, "unfinished draft");
+
+        // Blank input records nothing.
+        app.record_prompt_history("   ");
+        assert_eq!(app.prompt_history.len(), 3);
+    }
+
+    #[test]
+    fn delete_result_in_demo_removes_and_reselects() {
+        let mut app = StudioApp::init();
+        assert!(app.demo_mode);
+        let first = app.results.first().cloned().unwrap();
+        app.selected_result_id = Some(first.id.clone());
+        app.favorites.insert(first.id.clone());
+
+        app.delete_result(&first.id);
+        assert!(!app.results.iter().any(|r| r.id == first.id));
+        assert!(!app.favorites.contains(&first.id));
+        assert_ne!(app.selected_result_id.as_deref(), Some(first.id.as_str()));
+        assert!(app
+            .toasts
+            .iter()
+            .any(|t| t.tone == NoticeTone::Success && t.message == "Deleted image."));
+
+        // Unknown ids are ignored.
+        let count = app.results.len();
+        app.delete_result("demo|missing");
+        assert_eq!(app.results.len(), count);
+    }
+
+    /// Definitions for the starter SDXL graph, with `input_order` so widget keys
+    /// line up with `widgets_values` the way the server's object_info does.
+    fn sdxl_defs() -> NodeDefinitions {
+        use std::collections::BTreeMap;
+        use comfy_core::types::{NodeDefinition, NodeInputOrder, NodeInputsSpec};
+        let spec = |required: &[(&str, Value)], order: &[&str]| NodeDefinition {
+            input: NodeInputsSpec {
+                required: required.iter().cloned().map(|(k, v)| (k.to_string(), v)).collect(),
+                optional: BTreeMap::new(),
+            },
+            input_order: Some(NodeInputOrder {
+                required: order.iter().map(|s| s.to_string()).collect(),
+                optional: Vec::new(),
+            }),
+            ..Default::default()
+        };
+        let mut defs = NodeDefinitions::new();
+        defs.insert(
+            "CheckpointLoaderSimple".into(),
+            NodeDefinition {
+                output: Some(vec!["MODEL".into(), "CLIP".into(), "VAE".into()]),
+                ..spec(
+                    &[(
+                        "ckpt_name",
+                        json!([["sd_xl_base_1.0.safetensors", "other.safetensors"]]),
+                    )],
+                    &["ckpt_name"],
+                )
+            },
+        );
+        defs.insert(
+            "CLIPTextEncode".into(),
+            spec(
+                &[("text", json!(["STRING", { "multiline": true }])), ("clip", json!(["CLIP"]))],
+                &["clip", "text"],
+            ),
+        );
+        defs.insert(
+            "EmptyLatentImage".into(),
+            NodeDefinition {
+                output: Some(vec!["LATENT".into()]),
+                ..spec(
+                    &[
+                        ("width", json!(["INT", { "default": 512 }])),
+                        ("height", json!(["INT", { "default": 512 }])),
+                        ("batch_size", json!(["INT", { "default": 1 }])),
+                    ],
+                    &["width", "height", "batch_size"],
+                )
+            },
+        );
+        defs.insert(
+            "KSampler".into(),
+            NodeDefinition {
+                output: Some(vec!["LATENT".into()]),
+                ..spec(
+                    &[
+                        ("model", json!(["MODEL"])),
+                        ("positive", json!(["CONDITIONING"])),
+                        ("negative", json!(["CONDITIONING"])),
+                        ("latent_image", json!(["LATENT"])),
+                        ("seed", json!(["INT", { "default": 0 }])),
+                        ("steps", json!(["INT", { "default": 20 }])),
+                        ("cfg", json!(["FLOAT", { "default": 8.0 }])),
+                        ("sampler_name", json!([["euler", "dpmpp_2m"]])),
+                        ("scheduler", json!([["normal", "karras"]])),
+                        ("denoise", json!(["FLOAT", { "default": 1.0 }])),
+                    ],
+                    &[
+                        "model", "positive", "negative", "latent_image", "seed", "steps",
+                        "cfg", "sampler_name", "scheduler", "denoise",
+                    ],
+                )
+            },
+        );
+        defs.insert(
+            "VAEDecode".into(),
+            spec(
+                &[("samples", json!(["LATENT"])), ("vae", json!(["VAE"]))],
+                &["samples", "vae"],
+            ),
+        );
+        defs.insert(
+            "SaveImage".into(),
+            spec(
+                &[("images", json!(["IMAGE"])), ("filename_prefix", json!(["STRING"]))],
+                &["images", "filename_prefix"],
+            ),
+        );
+        defs
+    }
+
+    /// A minimal editor graph matching the starter SDXL prompt.
+    fn sdxl_editor_graph() -> Value {
+        json!({
+            "last_node_id": 7,
+            "last_link_id": 6,
+            "nodes": [
+                { "id": 1, "type": "CheckpointLoaderSimple", "title": "Load Checkpoint",
+                  "pos": [40, 40], "size": [315, 98], "order": 0, "mode": 0,
+                  "outputs": [
+                      { "name": "MODEL", "type": "MODEL", "links": [1], "slot_index": 0 },
+                      { "name": "CLIP", "type": "CLIP", "links": [2, 3], "slot_index": 1 },
+                      { "name": "VAE", "type": "VAE", "links": [4], "slot_index": 2 }
+                  ],
+                  "widgets_values": ["sd_xl_base_1.0.safetensors"] },
+                { "id": 2, "type": "CLIPTextEncode", "title": "Positive Prompt",
+                  "pos": [400, 40], "size": [315, 120], "order": 1, "mode": 0,
+                  "inputs": [{ "name": "clip", "type": "CLIP", "link": 2 }],
+                  "outputs": [{ "name": "CONDITIONING", "type": "CONDITIONING", "links": [5], "slot_index": 0 }],
+                  "widgets_values": ["cinematic architectural courtyard at dusk, warm lantern light, rain reflections on slate stone, 35mm film"] },
+                { "id": 3, "type": "CLIPTextEncode", "title": "Negative Prompt",
+                  "pos": [400, 200], "size": [315, 120], "order": 2, "mode": 0,
+                  "inputs": [{ "name": "clip", "type": "CLIP", "link": 3 }],
+                  "outputs": [{ "name": "CONDITIONING", "type": "CONDITIONING", "links": [6], "slot_index": 0 }],
+                  "widgets_values": ["blurry, watermark, oversaturated, deformed"] },
+                { "id": 4, "type": "EmptyLatentImage", "title": "Empty Latent",
+                  "pos": [40, 300], "size": [315, 110], "order": 3, "mode": 0,
+                  "outputs": [{ "name": "LATENT", "type": "LATENT", "links": [7], "slot_index": 0 }],
+                  "widgets_values": [1024, 1024, 1] },
+                { "id": 5, "type": "KSampler", "title": "KSampler",
+                  "pos": [760, 40], "size": [315, 262], "order": 4, "mode": 0,
+                  "inputs": [
+                      { "name": "model", "type": "MODEL", "link": 1 },
+                      { "name": "positive", "type": "CONDITIONING", "link": 5 },
+                      { "name": "negative", "type": "CONDITIONING", "link": 6 },
+                      { "name": "latent_image", "type": "LATENT", "link": 7 }
+                  ],
+                  "outputs": [{ "name": "LATENT", "type": "LATENT", "links": [8], "slot_index": 0 }],
+                  "widgets_values": [420819, "randomize", 28, 6.5, "dpmpp_2m", "karras", 1.0] },
+                { "id": 6, "type": "VAEDecode", "title": "VAE Decode",
+                  "pos": [1100, 40], "size": [315, 82], "order": 5, "mode": 0,
+                  "inputs": [
+                      { "name": "samples", "type": "LATENT", "link": 8 },
+                      { "name": "vae", "type": "VAE", "link": 4 }
+                  ],
+                  "outputs": [{ "name": "IMAGE", "type": "IMAGE", "links": [9], "slot_index": 0 }] },
+                { "id": 7, "type": "SaveImage", "title": "Save Image",
+                  "pos": [1450, 40], "size": [315, 98], "order": 6, "mode": 0,
+                  "inputs": [{ "name": "images", "type": "IMAGE", "link": 9 }],
+                  "widgets_values": ["ComfyStudio"] }
+            ],
+            "links": [
+                [1, 1, 0, 5, 0, "MODEL"],
+                [2, 1, 1, 2, 0, "CLIP"],
+                [3, 1, 1, 3, 0, "CLIP"],
+                [4, 1, 2, 6, 1, "VAE"],
+                [5, 2, 0, 5, 1, "CONDITIONING"],
+                [6, 3, 0, 5, 2, "CONDITIONING"],
+                [7, 4, 0, 5, 3, "LATENT"],
+                [8, 5, 0, 6, 0, "LATENT"],
+                [9, 6, 0, 7, 0, "IMAGE"]
+            ]
+        })
+    }
+
+    #[test]
+    fn generate_records_prompt_history() {
+        let mut app = StudioApp::init();
+        assert!(app.demo_mode);
+        let before = app.prompt_history.len();
+        let text = app.prompt_edit.text.clone();
+        app.generate(0.0);
+        assert_eq!(app.prompt_history.last().map(|s| s.as_str()), Some(text.as_str()));
+        assert!(app.prompt_history.len() > before);
+    }
+
+    #[test]
+    fn save_mode_update_requires_editor_graph_and_verified_patch() {
+        let mut app = StudioApp::init();
+        app.demo_mode = false;
+        app.definitions = sdxl_defs();
+        app.save_mode = SaveMode::UpdateWorkflow;
+        app.save_name_edit.replace_text("SDXL Studio");
+
+        // A recipe-only workflow (no editor `original`) cannot update in place,
+        // even when it points at a real server file.
+        let server_url = app.profile.url.clone();
+        let wf = app.active_workflow_mut().unwrap();
+        wf.server = Some(server_url);
+        wf.server_file = Some("workflows/SDXL Studio.json".into());
+        app.save_recipe_to_server_or_local();
+        assert!(app
+            .toasts
+            .iter()
+            .any(|t| t.tone == NoticeTone::Error
+                && t.message.contains("no editor file")));
+
+        // A workflow whose server file is outside `workflows/` is rejected before patching.
+        app.toasts.clear();
+        let wf = app.active_workflow_mut().unwrap();
+        wf.original = Some(sdxl_editor_graph());
+        wf.server_file = Some("comfy-studio/recipes/SDXL Studio.json".into());
+        app.save_recipe_to_server_or_local();
+        assert!(app
+            .toasts
+            .iter()
+            .any(|t| t.tone == NoticeTone::Error
+                && t.message.contains("did not come from a server file")));
+    }
+
+    #[test]
+    fn save_mode_new_workflow_rejects_unverifiable_patch() {
+        let mut app = StudioApp::init();
+        app.demo_mode = false;
+        app.definitions = sdxl_defs();
+        app.save_mode = SaveMode::NewWorkflow;
+        app.save_name_edit.replace_text("SDXL Studio");
+
+        // An editor graph that does not round-trip fails verification.
+        let wf = app.active_workflow_mut().unwrap();
+        wf.original = Some(json!({ "nodes": "not an array" }));
+        app.save_recipe_to_server_or_local();
+        assert!(app
+            .toasts
+            .iter()
+            .any(|t| t.tone == NoticeTone::Error
+                && t.message.contains("cannot be written back")));
+    }
+
+    #[test]
+    fn connect_rejects_url_with_credentials_without_mutating_profile() {
+        let mut app = StudioApp::init();
+        app.demo_mode = false;
+        app.profile.url = "http://127.0.0.1:8188".into();
+        app.server_profiles[0].url = "http://127.0.0.1:8188".into();
+        app.profile_url_edit
+            .replace_text("http://user:secret@127.0.0.1:8188");
+        app.connect_live_server();
+        assert_eq!(app.connection, ConnectionState::Denied);
+        assert_eq!(app.profile.url, "http://127.0.0.1:8188");
+        assert_eq!(app.server_profiles[0].url, "http://127.0.0.1:8188");
+    }
+
+    #[test]
+    fn auth_failure_stops_retries_and_marks_denied() {
+        let mut app = StudioApp::init();
+        let (tx, rx) = mpsc::channel();
+        app.demo_mode = false;
+        app.last_demo_mode = false;
+        app.rx = Some(rx);
+        app.retry_until = Some(100.0);
+        let _ = tx.send(WorkerMessage::ConnectFailed(
+            "Server returned HTTP 401; will not retry.".into(),
+        ));
+        let mut rune_tx = rune::Tx::default();
+        app.poll(10.0, &mut rune_tx);
+        assert_eq!(app.connection, ConnectionState::Denied);
+        assert!(app.retry_until.is_none());
+        assert!(app.reconnect_at.is_none());
+    }
+
+    #[test]
+    fn profile_switch_clears_server_state_and_drops_stale_messages() {
+        let mut app = StudioApp::init();
+        let (tx, rx) = mpsc::channel();
+        app.demo_mode = false;
+        app.rx = Some(rx);
+        let old_gen = app.connection_gen;
+        app.server_profiles = vec![
+            ServerProfile {
+                name: "Server A".into(),
+                url: "http://100.0.0.1:8188".into(),
+                ssh_host: String::new(),
+                service: String::new(),
+            },
+            ServerProfile {
+                name: "Server B".into(),
+                url: "http://100.0.0.2:8188".into(),
+                ssh_host: String::new(),
+                service: String::new(),
+            },
+        ];
+        app.switch_server_profile(1);
+        assert!(app.results.is_empty());
+        assert!(app.workflows.iter().all(|w| w.source != WorkflowSource::Server));
+        assert_ne!(app.connection_gen, old_gen);
+
+        // A stale response stamped with the old generation is ignored.
+        let _ = tx.send(WorkerMessage::Scoped(
+            old_gen,
+            Box::new(WorkerMessage::HistoryResults(demo_results())),
+        ));
+        let mut rune_tx = rune::Tx::default();
+        app.poll(1.0, &mut rune_tx);
+        assert!(app.results.is_empty());
+    }
+
+    #[test]
+    fn service_stop_and_restart_require_confirmation_when_queued() {
+        let mut app = StudioApp::init();
+        app.queue.push(QueuedJob {
+            prompt_id: "p1".into(),
+            workflow_name: "SDXL Studio".into(),
+            summary: "test".into(),
+            running: true,
+        });
+        app.service_state = ServiceState::Active;
+        app.trigger_service_action("stop");
+        assert_eq!(app.service_confirm_action, Some("stop"));
+        assert_eq!(app.service_state, ServiceState::Active);
+
+        app.confirm_service_action();
+        assert!(app.service_confirm_action.is_none());
+        assert_eq!(app.service_state, ServiceState::Inactive);
+    }
+
+    #[test]
+    fn save_rejects_bypassed_nodes_and_cross_server_update() {
+        let mut app = StudioApp::init();
+        app.demo_mode = false;
+        app.definitions = sdxl_defs();
+        app.profile.url = "http://server-b:8188".into();
+        app.save_mode = SaveMode::UpdateWorkflow;
+        app.save_name_edit.replace_text("SDXL Studio");
+
+        let wf = app.active_workflow_mut().unwrap();
+        wf.original = Some(sdxl_editor_graph());
+        wf.server_file = Some("workflows/SDXL Studio.json".into());
+        wf.server = Some("http://server-a:8188".into());
+        app.save_recipe_to_server_or_local();
+        assert!(app
+            .toasts
+            .iter()
+            .any(|t| t.tone == NoticeTone::Error && t.message.contains("different server")));
+
+        // Bypassed nodes force recipe-only even on the same server.
+        app.toasts.clear();
+        let wf = app.active_workflow_mut().unwrap();
+        wf.server = Some("http://server-b:8188".into());
+        wf.bypassed.push("8".into());
+        app.save_recipe_to_server_or_local();
+        assert!(app
+            .toasts
+            .iter()
+            .any(|t| t.tone == NoticeTone::Error && t.message.contains("recipe-only")));
+    }
+
+    #[test]
+    fn clear_queued_jobs_keeps_running_job_intact() {
+        let mut app = StudioApp::init();
+        app.queue = vec![
+            QueuedJob {
+                prompt_id: "running-1".into(),
+                workflow_name: "SDXL Studio".into(),
+                summary: "live".into(),
+                running: true,
+            },
+            QueuedJob {
+                prompt_id: "pending-2".into(),
+                workflow_name: "SDXL Studio".into(),
+                summary: "queued".into(),
+                running: false,
+            },
+        ];
+        app.clear_queued_jobs();
+        assert_eq!(app.queue.len(), 1);
+        assert_eq!(app.queue[0].prompt_id, "running-1");
     }
 }

@@ -50,6 +50,42 @@ impl Default for SavedProfile {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
+pub struct ServerProfile {
+    pub name: String,
+    pub url: String,
+    pub ssh_host: String,
+    pub service: String,
+}
+
+impl Default for ServerProfile {
+    fn default() -> Self {
+        Self {
+            name: "ComfyUI server".into(),
+            url: DEFAULT_SERVER_URL.into(),
+            ssh_host: default_ssh(),
+            service: default_service(),
+        }
+    }
+}
+
+fn default_tag_style() -> String {
+    "danbooru".into()
+}
+
+fn default_gallery_filter() -> String {
+    "all".into()
+}
+
+fn default_image_count() -> u32 {
+    1
+}
+
+fn default_batch_mode() -> String {
+    "queue".into()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AppSettings {
     pub profile: SavedProfile,
     pub demo_mode: bool,
@@ -65,6 +101,18 @@ pub struct AppSettings {
     pub favorites: BTreeSet<String>,
     pub sidebar_open: bool,
     pub inspector_open: bool,
+    #[serde(default = "default_tag_style")]
+    pub tag_style: String,
+    #[serde(default = "default_gallery_filter")]
+    pub gallery_filter: String,
+    #[serde(default = "default_image_count")]
+    pub image_count: u32,
+    #[serde(default = "default_batch_mode")]
+    pub batch_mode: String,
+    pub show_negative: bool,
+    pub server_profiles: Vec<ServerProfile>,
+    pub active_profile: usize,
+    pub prompt_history: Vec<String>,
 }
 
 impl Default for AppSettings {
@@ -80,6 +128,14 @@ impl Default for AppSettings {
             favorites: BTreeSet::new(),
             sidebar_open: true,
             inspector_open: true,
+            tag_style: default_tag_style(),
+            gallery_filter: default_gallery_filter(),
+            image_count: default_image_count(),
+            batch_mode: default_batch_mode(),
+            show_negative: false,
+            server_profiles: Vec::new(),
+            active_profile: 0,
+            prompt_history: Vec::new(),
         }
     }
 }
@@ -160,6 +216,7 @@ impl AppSettings {
         serde_json::from_str(&raw).unwrap_or_default()
     }
 
+    #[cfg_attr(test, allow(dead_code))]
     pub fn save(&self) -> Result<(), String> {
         let Some(path) = settings_path() else {
             return Err("Could not determine OS config directory.".into());
@@ -238,5 +295,55 @@ mod tests {
         assert_eq!(corrupt, AppSettings::default());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn new_fields_round_trip_and_default() {
+        let mut s = AppSettings::default();
+        assert_eq!(s.tag_style, "danbooru");
+        assert_eq!(s.gallery_filter, "all");
+        assert_eq!(s.image_count, 1);
+        assert_eq!(s.batch_mode, "queue");
+        assert!(!s.show_negative);
+        assert!(s.server_profiles.is_empty());
+        assert_eq!(s.active_profile, 0);
+        assert!(s.prompt_history.is_empty());
+
+        s.tag_style = "underscores".into();
+        s.gallery_filter = "favorites".into();
+        s.image_count = 4;
+        s.batch_mode = "latent".into();
+        s.show_negative = true;
+        s.active_profile = 1;
+        s.server_profiles = vec![
+            ServerProfile {
+                name: "Local".into(),
+                url: "http://127.0.0.1:8188".into(),
+                ssh_host: "local".into(),
+                service: String::new(),
+            },
+            ServerProfile {
+                name: "Remote".into(),
+                url: "http://<your-comfyui-host>:8188".into(),
+                ssh_host: "kidsseeghosts".into(),
+                service: "comfyui.service".into(),
+            },
+        ];
+        s.prompt_history = vec!["first prompt".into(), "second prompt".into()];
+
+        let json = serde_json::to_string(&s).unwrap();
+        let loaded: AppSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(loaded, s);
+
+        // Older files without the new keys deserialize with the documented defaults.
+        let legacy: AppSettings = serde_json::from_str(r#"{"demo_mode":true}"#).unwrap();
+        assert_eq!(legacy.tag_style, "danbooru");
+        assert_eq!(legacy.gallery_filter, "all");
+        assert_eq!(legacy.image_count, 1);
+        assert_eq!(legacy.batch_mode, "queue");
+        assert!(!legacy.show_negative);
+        assert!(legacy.server_profiles.is_empty());
+        assert_eq!(legacy.active_profile, 0);
+        assert!(legacy.prompt_history.is_empty());
     }
 }

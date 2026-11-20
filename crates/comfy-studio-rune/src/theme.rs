@@ -100,6 +100,8 @@ pub struct Palette {
     pub field_line: Color,
     /// The hard 2 px offset shadow.
     pub shadow: Color,
+    /// Neutral fill for sliders and tracks (ink or sea toned, never coral).
+    pub slider_fill: Color,
     /// Primary accent: Generate, active markers, live progress, focus.
     pub coral: Color,
     pub coral_bg: Color,
@@ -110,8 +112,13 @@ pub struct Palette {
     /// Working, connected, links, done.
     pub sea: Color,
     pub sea_bg: Color,
+    /// Destructive or failed actions and states.
     pub danger: Color,
     pub danger_bg: Color,
+    /// Succeeded, connected, done.
+    pub ok: Color,
+    /// Needs attention.
+    pub warn: Color,
     /// Scene art.
     pub sky_top: Color,
     pub sky_bottom: Color,
@@ -132,13 +139,14 @@ impl Palette {
             panel: h("#162036"),
             card: h("#1d2a45"),
             deep: h("#0c1220"),
-            ink: h("#f4efe3"),
-            muted: h("#b8c7e0"),
-            faint: h("#98aac5"),
+            ink: h("#f0f4fc"),
+            muted: h("#b2c3df"),
+            faint: h("#6f82a3"),
             line: h("#f4efe31f"),
             frame: h("#52688e"),
             field_line: h("#3a4a6c"),
             shadow: h("#060a13"),
+            slider_fill: h("#7ab4d2"),
             coral: h("#e07a54"),
             coral_bg: h("#e07a5429"),
             on_coral: h("#1a0f0a"),
@@ -148,6 +156,8 @@ impl Palette {
             sea_bg: h("#24406a"),
             danger: h("#f0a39c"),
             danger_bg: h("#2f2126"),
+            ok: h("#8ed2a8"),
+            warn: h("#d3ba6b"),
             sky_top: h("#2d3c5f"),
             sky_bottom: h("#121a2b"),
             star: h("#f4efe3"),
@@ -163,13 +173,14 @@ impl Palette {
             panel: h("#f8f4ea"),
             card: h("#fffdf7"),
             deep: h("#ebe6d3"),
-            ink: h("#1f2538"),
-            muted: h("#565d71"),
-            faint: h("#595f73"),
+            ink: h("#1a2438"),
+            muted: h("#4b5d7a"),
+            faint: h("#7d8da8"),
             line: h("#1f253824"),
             frame: h("#1f2538"),
             field_line: h("#a5a6aa"),
             shadow: h("#1f25384d"),
+            slider_fill: h("#2b7a6e"),
             coral: h("#d2643c"),
             coral_bg: h("#d2643c1f"),
             on_coral: h("#1a0f0a"),
@@ -179,6 +190,8 @@ impl Palette {
             sea_bg: h("#d6ebe4"),
             danger: h("#a33e38"),
             danger_bg: h("#f3ddd6"),
+            ok: h("#2b7a4f"),
+            warn: h("#7e602b"),
             sky_top: h("#7fbfe0"),
             sky_bottom: h("#b9e0ee"),
             star: h("#fffdf7"),
@@ -193,17 +206,28 @@ pub struct StudioTheme {
     pub kit: Kit,
     pub dark: bool,
     pub p: Palette,
-    // Older names, kept so every view reads the same palette.
+    // Older names, kept so every view reads the same palette until Wave 1 removes them.
+    #[allow(dead_code)]
     pub well: Color,
+    #[allow(dead_code)]
     pub well_border: Color,
+    #[allow(dead_code)]
     pub live: Color,
+    #[allow(dead_code)]
     pub live_wash: Color,
+    #[allow(dead_code)]
     pub ok: Color,
+    #[allow(dead_code)]
     pub warn: Color,
+    #[allow(dead_code)]
     pub fault: Color,
+    #[allow(dead_code)]
     pub canvas_bg: Color,
+    #[allow(dead_code)]
     pub canvas_grid: Color,
+    #[allow(dead_code)]
     pub node_bg: Color,
+    #[allow(dead_code)]
     pub node_header: Color,
 }
 

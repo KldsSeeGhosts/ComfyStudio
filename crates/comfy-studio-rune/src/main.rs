@@ -5,6 +5,8 @@
 mod brand;
 #[allow(dead_code)]
 mod pixel_icons;
+mod composer;
+mod controls;
 mod dialogs;
 mod graph_view;
 mod icons;
@@ -13,9 +15,12 @@ mod manager_views;
 mod scenes;
 mod settings;
 mod shell_ui;
+mod shortcuts;
+mod stage;
 mod state;
 mod studio_view;
 mod theme;
+mod ui;
 mod viewer;
 
 use dialogs::mount_dialogs;
@@ -28,6 +33,7 @@ use shell_ui::{build_sidebar, build_topbar};
 use state::{ActiveRunPhase, ManagerSection, Page, StudioApp, WorkspaceMode};
 use studio_view::build_studio_app_mode;
 use theme::{AppearanceMode, StudioTheme, Type};
+use ui::{ToastAction, ToastItem, ToastTone};
 
 fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
     let dark = s.appearance.resolve(cx.system_dark());
@@ -38,19 +44,17 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
     let main_body = match s.page {
         Page::Studio => {
             let inner = match s.workspace_mode {
-                WorkspaceMode::App => build_studio_app_mode(s, &t, &mut layer),
+                WorkspaceMode::App => {
+                    build_studio_app_mode(s, &t, cx.is_reduced_motion(), &mut layer)
+                }
                 WorkspaceMode::Graph => build_node_graph_mode(s, &t),
             };
-            let mut pane = row()
+            row()
                 .key("main-pane")
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .child(col().grow(1.0).min_w(0.0).h_full().min_h(0.0).child(inner));
-            if s.workspace_mode == WorkspaceMode::App && s.inspector.is_open() {
-                pane = pane.child(studio_view::build_controls_panel(s, &t, &mut layer));
-            }
-            pane
+                .child(col().grow(1.0).min_w(0.0).h_full().min_h(0.0).child(inner))
         }
         Page::Gallery => build_gallery_page(s, &t),
         Page::Workflows => build_workflows_page(s, &t),
@@ -105,12 +109,70 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
         .child(topbar)
         .child(workspace);
 
-    mount_dialogs(s, &t, &mut layer);
     viewer::mount_fullscreen_viewer(s, &t, cx.is_reduced_motion(), &mut layer);
+    mount_dialogs(s, &t, &mut layer);
+
+    if !s.toasts.is_empty() {
+        let items: Vec<ToastItem> = s
+            .toasts
+            .iter()
+            .map(|n| ToastItem {
+                id: n.id,
+                tone: match n.tone {
+                    state::NoticeTone::Info => ToastTone::Info,
+                    state::NoticeTone::Success => ToastTone::Success,
+                    state::NoticeTone::Error => ToastTone::Error,
+                },
+                message: n.message.clone(),
+                action: n.action.as_ref().map(|(label, act)| {
+                    (
+                        label.clone(),
+                        match act {
+                            state::NoticeAction::RetryConnect => ToastAction::RetryConnect,
+                            state::NoticeAction::OpenServer => ToastAction::OpenServer,
+                            state::NoticeAction::ViewLogs => ToastAction::ViewLogs,
+                            state::NoticeAction::OpenGallery => ToastAction::OpenGallery,
+                        },
+                    )
+                }),
+            })
+            .collect();
+        layer.push(
+            rune::el()
+                .pin(None, None, Some(16.0), Some(16.0))
+                .child(ui::toast_stack(
+                    &items,
+                    &t,
+                    |s: &mut StudioApp, id| s.dismiss_toast(id),
+                    |s: &mut StudioApp, act| {
+                        let mapped = match act {
+                            ToastAction::RetryConnect => state::NoticeAction::RetryConnect,
+                            ToastAction::OpenServer => state::NoticeAction::OpenServer,
+                            ToastAction::ViewLogs => state::NoticeAction::ViewLogs,
+                            ToastAction::OpenGallery => state::NoticeAction::OpenGallery,
+                        };
+                        s.run_toast_action(mapped);
+                    },
+                )),
+        );
+    }
+
     rune_kit::root(base, layer)
 }
 
 fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let modal_open = s.service_confirm_action.is_some()
+        || s.delete_confirm_id.is_some()
+        || s.rename_tab_id.is_some()
+        || s.shortcut_sheet_open
+        || s.save_dialog_open
+        || s.settings_open
+        || s.palette_open;
+    if ev.key == Key::Escape && modal_open {
+        if s.dismiss_top_overlay() {
+            return true;
+        }
+    }
     if s.viewer_fullscreen {
         if ev.key == Key::Escape {
             viewer::close_fullscreen_viewer(s, tx);
@@ -131,6 +193,54 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
     }
+    if ev.key == Key::Escape {
+        if s.dismiss_top_overlay() {
+            return true;
+        }
+    }
+    if matches!(&ev.key, Key::Text(t) if t == "?" && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt)
+        && !s.prompt_edit.focused
+        && !s.negative_edit.focused
+        && !s.palette_open
+        && !s.save_dialog_open
+        && !s.settings_open
+        && s.rename_tab_id.is_none()
+        && s.delete_confirm_id.is_none()
+    {
+        s.shortcut_sheet_open = !s.shortcut_sheet_open;
+        return true;
+    }
+    if ev.is_command('e') {
+        s.tune_drawer_open = !s.tune_drawer_open;
+        s.inspector.set_open(false);
+        return true;
+    }
+    if ev.is_command('b') && !ev.mods.shift && !ev.mods.alt {
+        s.sidebar.toggle();
+        return true;
+    }
+    if (ev.key == Key::Left || ev.key == Key::Right)
+        && s.page == Page::Studio
+        && s.workspace_mode == WorkspaceMode::App
+        && !s.viewer_fullscreen
+        && !s.palette_open
+        && !s.save_dialog_open
+        && !s.settings_open
+        && !s.shortcut_sheet_open
+        && s.rename_tab_id.is_none()
+        && s.delete_confirm_id.is_none()
+        && s.open_chip.is_none()
+        && !s.queue_popover_open
+        && !s.tune_drawer_open
+        && !s.prompt_edit.focused
+        && !s.negative_edit.focused
+        && !s.controls_filter.focused
+        && s.number_target.is_none()
+    {
+        let delta = if ev.key == Key::Left { -1 } else { 1 };
+        viewer::step_fullscreen_result(s, delta);
+        return true;
+    }
     if (ev.is_command('f') && ev.mods.shift)
         || (matches!(&ev.key, Key::Text(t) if t.eq_ignore_ascii_case("f") && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt)
             && s.page == Page::Studio
@@ -147,7 +257,8 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if ev.is_command('i') && ev.mods.alt {
-        s.inspector.toggle();
+        s.tune_drawer_open = !s.tune_drawer_open;
+        s.inspector.set_open(false);
         return true;
     }
     if ev.is_command('k') {
@@ -174,7 +285,7 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
         };
         return true;
     }
-    if ev.is_command('\r') {
+    if ev.is_command('\r') || (ev.key == Key::Enter && (ev.mods.cmd || ev.mods.ctrl)) {
         s.generate(scene_clock().now);
         return true;
     }
@@ -525,5 +636,41 @@ mod tests {
         rt.frame(0.05);
         assert!(!rt.state.viewer_fullscreen);
         assert!(rt.find("fullscreen-viewer").is_none());
+    }
+
+    #[test]
+    fn fullscreen_delete_confirm_renders_above_viewer_and_esc_closes_confirm_first() {
+        let mut rt = test_runtime();
+        rt.key(KeyEvent {
+            key: Key::Text("f".into()),
+            mods: Mods::default(),
+        });
+        rt.frame(0.05);
+        assert!(rt.state.viewer_fullscreen);
+        let (dx, dy) = rt.find("fullscreen-delete").unwrap();
+        rt.pointer_move(dx, dy);
+        rt.pointer_down(dx, dy);
+        rt.pointer_up(dx, dy);
+        rt.frame(0.05);
+        assert!(rt.state.delete_confirm_id.is_some());
+        assert!(rt.find("delete-confirm").is_some());
+        assert!(rt.find("confirm-delete-btn").is_some());
+
+        // First Esc closes the confirmation dialog while keeping fullscreen open.
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(0.05);
+        assert!(rt.state.delete_confirm_id.is_none());
+        assert!(rt.state.viewer_fullscreen);
+
+        // Second Esc closes fullscreen.
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(0.05);
+        assert!(!rt.state.viewer_fullscreen);
     }
 }
