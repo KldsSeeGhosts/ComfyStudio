@@ -25,7 +25,7 @@ $TargetExe = Join-Path $InstallDir "comfy-studio.exe"
 $StagedExe = Join-Path $InstallDir "comfy-studio.exe.new"
 Copy-Item -Force (Join-Path $Root "target\release\comfy-studio.exe") $StagedExe
 Move-Item -Force $StagedExe $TargetExe
-Copy-Item -Force (Join-Path $Root "src-tauri\icons\icon.ico") (Join-Path $InstallDir "comfy-studio.ico")
+Copy-Item -Force (Join-Path $Root "crates\comfy-studio-rune\assets\icons\icon.ico") (Join-Path $InstallDir "comfy-studio.ico")
 
 if ($CreateShortcut) {
     $Programs = [Environment]::GetFolderPath("Programs")

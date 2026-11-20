@@ -22,7 +22,7 @@ mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 
 cp "$ROOT/target/release/$EXE_NAME" "$APP_BUNDLE/Contents/MacOS/$EXE_NAME"
 chmod +x "$APP_BUNDLE/Contents/MacOS/$EXE_NAME"
-cp "$ROOT/src-tauri/icons/icon.icns" "$APP_BUNDLE/Contents/Resources/icon.icns"
+cp "$ROOT/crates/comfy-studio-rune/assets/icons/icon.icns" "$APP_BUNDLE/Contents/Resources/icon.icns"
 
 cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>

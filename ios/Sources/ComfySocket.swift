@@ -162,7 +162,7 @@ final class ComfySocket: NSObject, URLSessionWebSocketDelegate, @unchecked Senda
     }
 
     /// Binary preview frames: 4-byte big-endian event tag, then either format byte + jpeg/png
-    /// or a metadata JSON block + payload. Mirrors `preview_event` in src-tauri/src/lib.rs.
+    /// or a metadata JSON block + payload. Mirrors the preview decoder in comfy-core/src/client.rs.
     static func parseBinary(_ data: Data) -> PreviewFrame? {
         let bytes = [UInt8](data)
         guard bytes.count > 8 else { return nil }

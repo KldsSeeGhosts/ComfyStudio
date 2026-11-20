@@ -21,7 +21,7 @@ Before a public release, the repository owner must enable private reporting or p
 
 ## Release checks
 
-The verification workflow builds and tests the UI, tests the helper on Linux, builds native binaries on macOS, Windows and Linux, and runs dependency scans. It has read-only repository permissions, pinned action revisions and no signing or deployment credentials.
+`cargo test --workspace` covers the protocol, workflow conversion and the native UI state machine. Installers are built with `cargo build --release --locked --bin comfy-studio`, NSIS on Windows and the DMG script on macOS. Nothing in the build needs signing or deployment credentials.
 
 The workflow only runs once these changes are pushed. A local macOS result is not proof of cross-platform compatibility. Before distributing a binary, verify first-run setup, imports, save conflicts, media cancellation, large downloads, offline storage, SSH refusal behavior and platform dialogs in the actual native application.
 

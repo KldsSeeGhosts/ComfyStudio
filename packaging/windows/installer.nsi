@@ -7,8 +7,8 @@ InstallDirRegKey HKCU "Software\ComfyStudio" "Install_Dir"
 RequestExecutionLevel user
 Unicode True
 
-!define MUI_ICON "..\..\src-tauri\icons\icon.ico"
-!define MUI_UNICON "..\..\src-tauri\icons\icon.ico"
+!define MUI_ICON "..\..\crates\comfy-studio-rune\assets\icons\icon.ico"
+!define MUI_UNICON "..\..\crates\comfy-studio-rune\assets\icons\icon.ico"
 
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
@@ -19,7 +19,7 @@ Unicode True
 Section "Comfy Studio"
   SetOutPath "$INSTDIR"
   File "..\..\target\release\comfy-studio.exe"
-  File /oname=comfy-studio.ico "..\..\src-tauri\icons\icon.ico"
+  File /oname=comfy-studio.ico "..\..\crates\comfy-studio-rune\assets\icons\icon.ico"
 
   WriteRegStr HKCU "Software\ComfyStudio" "Install_Dir" "$INSTDIR"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ComfyStudio" "DisplayName" "Comfy Studio"

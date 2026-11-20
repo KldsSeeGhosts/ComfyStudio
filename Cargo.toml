@@ -4,7 +4,6 @@ members = [
     "crates/comfy-core",
     "crates/comfy-studio-rune",
 ]
-exclude = ["src-tauri"]
 
 [workspace.package]
 version = "0.2.0"

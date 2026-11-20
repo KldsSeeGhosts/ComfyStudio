@@ -1,61 +1,87 @@
 # Comfy Studio on Rune
 
-This document describes the native Rust + Rune architecture on the `rune-rewrite` branch, replacing the Tauri 2 + React 19 webview shell with Anomaly's GPU-rendered `rune` and `rune-kit` crates while expanding Comfy Desktop parity.
+How the desktop app is put together. Rune draws the whole window on the GPU; there is no
+webview and no JavaScript.
 
-## Stack comparison
+## Stack
 
-| Layer | Legacy (`main`) | Rune Rewrite (`rune-rewrite`) |
-|---|---|---|
-| Window & rendering | Tauri 2 webview (WKWebView / WebView2) + DOM/CSS | Native `rune` (Metal / wgpu uber-quad pipeline, Parley text, 120 Hz analytic springs) |
-| Component & shell kit | React 19 + Lucide + hand-authored CSS tokens | `rune-kit` (`SplitView`, `TabStrip`, `Toolbar`, `Sidebar`, `Select`, `SegmentedControl`, `Dialog`, `Popover`, `TextArea`) |
-| Workflow & tag engine | TypeScript (`src/workflows.ts`, `src/tags.ts`, `src/savedState.ts`) | Pure Rust in `crates/comfy-core` |
-| Network & security boundary | `src-tauri/src/lib.rs` IPC bridge + `vite.config.ts` dev mirror | `crates/comfy-core/src/client.rs` (same endpoint allowlist, size caps, binary preview decoder, and `BatchMode=yes` SSH service control) |
-| Visual & UI testing | Vitest + Happy DOM | Native `Runtime` unit tests + deterministic headless GPU snapshots (`--scene <name> --snap out.png --tree tree.json`) |
+| Layer | Implementation |
+|---|---|
+| Window and rendering | `rune` (wgpu, Parley text, stepped motion) and `rune-kit` widgets |
+| Component kit | `crates/comfy-studio-rune/src/ui.rs` plus `theme.rs` colors and type |
+| Workflow and tag engine | `crates/comfy-core` |
+| Network boundary | `crates/comfy-core/src/client.rs` allowlist, WebSocket, preview decoder and SSH service control |
+| UI checks | Rune `Runtime` tests and deterministic headless frames (`--scene ... --snap ... --tree ...`) |
 
-## Workspace layout
+## Workspace
 
-- `Cargo.toml`: Root Cargo workspace (`resolver = "3"`) with `crates/comfy-core` and `crates/comfy-studio-rune`, pinned directly to `https://github.com/KldsSeeGhosts/rune.git` (`rev = "9a486a46..."`) including its `[patch.crates-io]` `wgpu-hal` and `winit` crates so fresh clones and CI runners build standalone.
-- `crates/comfy-core`: Pure Rust library with zero UI dependencies:
-  - `client.rs`: Strict ComfyUI endpoint allowlist (`/system_stats`, `/object_info`, `/history`, `/queue`, `/models`, `/view`, `/userdata` restricted to `workflows/` and `comfy-studio/`, `/comfy-studio/{status,delete}`, `/autocomplete-plus/csv/danbooru/tags/base`), cancellable asset transfers, WebSocket reconnect loop, binary latent preview frame decoding, and SSH `systemctl --user` control.
-  - `workflows.rs`: API workflow validation, editor-graph (`nodes`/`links`) conversion, `controls_for` grouping, seed modes, node bypass rewiring (`bypass_nodes`), `apply_output_mode`, `add_lora` / `remove_lora`, and topological/editor `graph_layout`.
-  - `saved_state.rs` & `server_files.rs`: Iterative bounded canonical JSON serializer (`sha256:v1:...`), cross-platform `safe_name`, backup path formatting, and recipe serialization.
-  - `tags.rs`: Danbooru CSV parser, 4-tier prefix/word/alias/substring ranker, caret token detection, and tag insertion.
-  - `demo.rs`: Simulated GPU stats, node definitions, tags, and procedural RGBA artwork generator for offline & headless verification.
-- `crates/comfy-studio-rune`: Native Rune desktop binary (`comfy-studio`):
-  - `theme.rs`: Neutral monochrome dark/light `Kit` palette, untinted `--well` surround, typed Comfy wire colors, and Crail clay live accent (`oklch(0.66, 0.145, 42.0)`) reserved exclusively for active runs.
-  - `shell_ui.rs`: Unified macOS overlay titlebar (`traffic_lights: (16, 25)`), `App Mode` / `Node Graph` segmented switcher, centered live `ActivityCapsule` with queue `Popover`, draggable multi-workflow `TabStrip`, and collapsible source-list `Sidebar`.
-  - `studio_view.rs`: Studio App Mode (viewer bar, neutral image well with `SurfaceFit::Fit`, horizontal session filmstrip, prompt composer with inline Danbooru tag completion pills and `⌘↵` Generate/Stop, and collapsible inspector with LoRA cards, aspect presets, seed/output modes, and control pinning).
-  - `graph_view.rs`: Interactive Nodes 2.0-style GPU canvas (`El::live_offset` + `El::live_scale` with `tx.live_only()` 120 Hz pan/pinch, cubic Bézier `Shape` wires, node search dim-filtering, draggable node headers, inline widget pills, and per-node bypass switches).
-  - `library_views.rs`: Gallery grid with search/favorites filtering and Workflows & Templates manager.
-  - `manager_views.rs`: Comfy Desktop parity tabs for ComfyUI-Manager V4 extensions, server Model Library browser, Environment Snapshots & Rollback, Server Logs, and Launch Argument presets (`ArgsBuilder`).
-  - `dialogs.rs`: Spotlight-style Command Palette (`⌘K`), Save Recipe dialog (`⌘S`), and Preferences sheet (`⌘,`).
+- `Cargo.toml`: workspace with `crates/comfy-core` and `crates/comfy-studio-rune`,
+  pinned to `KldsSeeGhosts/rune` through `[patch.crates-io]` for `wgpu-hal` and `winit`
+  so fresh clones build standalone.
+- `crates/comfy-core`:
+  - `client.rs`: endpoint allowlist (`/system_stats`, `/object_info`, `/history`,
+    `/queue`, `/models`, `/view`, `/userdata` limited to `workflows/` and
+    `comfy-studio/`, `/comfy-studio/{status,delete}`, the Danbooru tag CSV), size caps,
+    binary preview decoding, and `systemctl --user` control over SSH with
+    `BatchMode=yes`.
+  - `workflows.rs`: prompt validation, editor graph conversion, `controls_for`,
+    `bypass_nodes`, `apply_output_mode`, `add_lora`, `remove_lora`, `graph_layout` and
+    `patch_editor_graph` write-back with verification.
+  - `tags.rs`: Danbooru CSV parsing, ranking, caret token detection, tag insertion and
+    prompt weight adjustment.
+  - `server_files.rs` and `saved_state.rs`: recipes, safe names, backup paths and
+    canonical JSON hashing.
+  - `demo.rs`: simulated stats, definitions, tags and procedural artwork for offline and
+    headless use.
+- `crates/comfy-studio-rune` (`comfy-studio` binary):
+  - `main.rs`: app spec, titlebar, key handling, root view, toasts and headless scenes.
+  - `state.rs`: app state, worker messages, connection generations, queue, save modes
+    and delete.
+  - `theme.rs`, `ui.rs`, `shortcuts.rs`: palette, component kit, one shortcut table.
+  - `shell_ui.rs`: topbar, sidebar, activity capsule and queue popover.
+  - `stage.rs`: image well, live preview, results rail and result actions.
+  - `composer.rs`: prompt fields, setting chips and their popovers.
+  - `controls.rs`: the Tune drawer.
+  - `dialogs.rs`: command palette, save, settings, shortcut sheet and confirmations.
+  - `viewer.rs`: full screen viewer.
+  - `library_views.rs`, `manager_views.rs`, `graph_view.rs`: gallery, workflows,
+    server, manager and node graph pages.
+  - `scenes.rs`, `brand.rs`, `icons.rs`, `pixel_icons.rs`: starfield, harbour art,
+    wordmark and icons.
+
+## State and safety
+
+- Every server-scoped worker reply carries a `connection_gen` stamp. Replacing the
+  connection drops replies from the previous server, and profile switches clear server
+  results, workflows, queue and statistics.
+- Connection URLs are validated before they are saved. Credentials, queries and
+  fragments are rejected, and HTTP 401 or 403 stops retries.
+- Editor write-back runs only when `patch_editor_graph` reports `verified`, only for
+  workflows without bypassed nodes or conversion issues, and only on the server that
+  loaded the workflow. Updates read and back up the existing file before writing.
+- Stop and Restart ask first while runs are queued. Interrupt and generate clears the
+  pending queue and interrupts before submitting the replacement prompt.
+- Deletion goes through the helper node, only for media recorded by a Studio run, and
+  only after a confirmation.
 
 ## Commands
 
-Put Homebrew `rustup` on `PATH` first:
-
-```sh
-export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
+```bash
+cargo test --workspace
+cargo run --bin comfy-studio
+cargo build --release --locked --bin comfy-studio
 ```
 
-- Run all unit and headless UI tests:
-  ```sh
-  cargo test --workspace
-  ```
-- Launch the native Rune desktop app:
-  ```sh
-  cargo run --release --bin comfy-studio
-  ```
-- Render deterministic headless PNG snapshots or accessibility/layout trees for any scene (`studio-live`, `studio-light`, `node-graph`, `gallery`, `manager`, `server`):
-  ```sh
-  cargo run --bin comfy-studio -- --scene studio-live --snap /tmp/studio-live.png
-  cargo run --bin comfy-studio -- --scene node-graph --snap /tmp/node-graph.png --tree /tmp/tree.json
-  ```
-- Package a signed macOS `.dmg` locally:
-  ```sh
-  ./scripts/package-macos-dmg.sh dist-installers
-  ```
-- Build `.dmg` (macOS), `.exe` + `setup.exe` (Windows NSIS), and Linux binaries on GitHub Actions, or publish a GitHub Release:
-  ```sh
-  gh workflow run rune-release.yml --ref rune-rewrite -f publish_release=true -f release_tag=v0.2.0-rune
-  ```
+Headless frames:
+
+```bash
+cargo run --bin comfy-studio -- --scene studio-live --snap studio-live.png
+cargo run --bin comfy-studio -- --scene node-graph --snap node-graph.png --tree tree.json
+```
+
+Packaging:
+
+```bash
+makensis packaging/windows/installer.nsi          # Windows, after a release build
+./scripts/package-macos-dmg.sh dist-installers     # macOS
+```

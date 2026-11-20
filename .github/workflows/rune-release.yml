@@ -3,12 +3,12 @@ name: Rune Installers
 on:
   push:
     branches:
-      - rune-rewrite
+      - main
     tags:
       - 'v*'
   pull_request:
     branches:
-      - rune-rewrite
+      - main
   workflow_dispatch:
     inputs:
       publish_release:
@@ -41,7 +41,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Run workspace tests
-        run: cargo test -p comfy-core --locked
+        run: cargo test --workspace --locked
       - name: Build signed .app and .dmg
         run: ./scripts/package-macos-dmg.sh dist-installers
       - uses: actions/upload-artifact@v4
@@ -61,7 +61,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Run workspace tests
-        run: cargo test -p comfy-core --locked
+        run: cargo test --workspace --locked
       - name: Build release executable
         run: |
           cargo build --release --locked --bin comfy-studio

@@ -1,6 +1,6 @@
 # Comfy Studio for iOS
 
-A native SwiftUI client for the same remote ComfyUI server as the Mac app. It shares no code with the Tauri app: the Swift side reimplements the wire behavior described in [ios-api-contract.md](ios-api-contract.md), and the look follows [../design/ios-design-spec.md](../design/ios-design-spec.md). The server does the GPU work; the phone talks to it over Tailscale.
+A native SwiftUI client for the same remote ComfyUI server as the desktop app. It shares no code with the Rune app: the Swift side reimplements the wire behavior described in [ios-api-contract.md](ios-api-contract.md), and the look follows [../design/ios-design-spec.md](../design/ios-design-spec.md). The server does the GPU work; the phone talks to it over Tailscale.
 
 ## What it does
 
@@ -17,7 +17,7 @@ Not on iOS: starting, stopping or restarting ComfyUI over SSH (the phone has no 
 
 - `ios/Sources/`: the app. `ComfyClient.swift` is the only HTTP path, `ComfySocket.swift` the WebSocket and binary previews, `PromptTransform.swift` and `EditorGraph.swift` mirror `src/workflows.ts`, `StudioModel.swift` holds app state.
 - `ios/project.yml`: the xcodegen spec. The `.xcodeproj` is generated from it and also committed.
-- `ios/Resources/Assets.xcassets`: the app icon, rendered full-bleed from `src-tauri/icons/icon.svg` (the Mac icon) at 1024 px with no alpha. iOS applies its own corner mask.
+- `ios/Resources/Assets.xcassets`: the app icon, rendered full-bleed from `crates/comfy-studio-rune/assets/icons/icon.svg` (the Mac icon) at 1024 px with no alpha. iOS applies its own corner mask.
 - `ios/comfy-studio/Info.plist`: allows plain HTTP (`NSAllowsArbitraryLoads`) because the server is `http://` over Tailscale. That is fine for personal use and would not pass App Store review.
 
 ## Build
