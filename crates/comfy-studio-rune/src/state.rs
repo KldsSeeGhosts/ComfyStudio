@@ -543,7 +543,9 @@ impl StudioApp {
         };
 
         let mut sidebar = PaneState::new(236.0).range(180.0, 340.0);
-        sidebar.set_open(settings.sidebar_open);
+        // The drawer starts closed on every launch. The saved field stays readable so older
+        // settings files keep parsing.
+        sidebar.set_open(false);
         let mut inspector = PaneState::new(308.0).range(250.0, 420.0);
         inspector.set_open(settings.inspector_open);
 
@@ -1801,6 +1803,11 @@ impl StudioApp {
         }
         if self.queue_popover_open {
             self.queue_popover_open = false;
+            return true;
+        }
+        // The sidebar shows on every page and sits above the tune drawer, so it goes first.
+        if self.sidebar.is_open() {
+            self.sidebar.set_open(false);
             return true;
         }
         if self.tune_drawer_open {
@@ -3362,6 +3369,7 @@ mod tests {
         app.rename_tab_id = Some("wf1".into());
         app.delete_confirm_id = Some("r2".into());
         app.service_confirm_action = Some("stop");
+        app.sidebar.set_open(true);
 
         assert!(app.dismiss_top_overlay());
         assert!(app.service_confirm_action.is_none() && app.delete_confirm_id.is_some());
@@ -3386,10 +3394,22 @@ mod tests {
         assert!(app.dismiss_top_overlay());
         assert!(!app.generate_menu_open && app.queue_popover_open);
         assert!(app.dismiss_top_overlay());
-        assert!(!app.queue_popover_open && app.tune_drawer_open);
+        assert!(!app.queue_popover_open && app.sidebar.is_open());
+        assert!(app.dismiss_top_overlay());
+        assert!(!app.sidebar.is_open() && app.tune_drawer_open);
         assert!(app.dismiss_top_overlay());
         assert!(!app.tune_drawer_open);
         assert!(!app.dismiss_top_overlay());
+    }
+
+    #[test]
+    fn sidebar_starts_closed_even_when_an_old_setting_says_open() {
+        let saved = AppSettings {
+            sidebar_open: true,
+            ..AppSettings::default()
+        };
+        let app = StudioApp::init_with_settings(saved);
+        assert!(!app.sidebar.is_open());
     }
 
     #[test]

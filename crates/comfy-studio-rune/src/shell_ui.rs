@@ -8,11 +8,14 @@ use comfy_core::workflows::has_unsaved_edits;
 use rune::{
     ChromeInsets, Color, Cursor, El, ScrollSpec, Shape, col, el, icon, memo, row, spacer, text,
 };
-use rune_kit::{Placement, Popover};
+use rune_kit::{Placement, Popover, scrim};
 
 pub const SIDEBAR_WIDTH: f32 = 236.0;
 const SEA_HEIGHT: f32 = 27.0;
 const SEA_CELL: f32 = 3.0;
+/// Below this width the wordmark hides, the switch moves to the leading group and the
+/// activity chip shortens its step label so the centred tabs keep clear of both sides.
+const COMPACT_BELOW: f32 = 1420.0;
 
 pub fn build_topbar(
     s: &StudioApp,
@@ -23,28 +26,69 @@ pub fn build_topbar(
     let p = &t.p;
     let lead_pad = chrome.leading.max(10.0);
     let trail_pad = chrome.trailing.max(10.0);
+    let compact = memo::layout_with("topbar", |[_, _, w, _]| w < COMPACT_BELOW).unwrap_or(false);
 
-    let sidebar_btn = row()
-        .key("sidebar-toggle")
-        .role("button")
-        .label(if s.sidebar.is_open() {
+    let sidebar_btn = ui::icon_button(
+        &icons::SIDEBAR,
+        if s.sidebar.is_open() {
             "Hide sidebar"
         } else {
             "Show sidebar"
-        })
-        .size(28.0, 28.0)
-        .radius(4.0)
-        .center()
-        .hover(p.line)
-        .cursor(Cursor::Pointer)
-        .on_press(|s: &mut StudioApp| s.sidebar.toggle())
-        .child(icon(&icons::SIDEBAR, 16.0).color(if s.sidebar.is_open() { p.ink } else { p.muted }));
+        },
+        s.sidebar.is_open(),
+        false,
+        t,
+        |s: &mut StudioApp| s.sidebar.toggle(),
+    )
+    .key("sidebar-toggle");
 
-    let brand_row = row()
+    let mode_switch = (s.page == Page::Studio).then(|| {
+        t.outlined(
+            row()
+                .key("workspace-mode-switch")
+                .h(26.0)
+                .padding(2.0)
+                .gap(2.0)
+                .radius(4.0)
+                .fill(p.panel)
+                .center_y()
+                .child(mode_seg(
+                    "App mode",
+                    s.workspace_mode == WorkspaceMode::App,
+                    compact,
+                    t,
+                    |s| s.workspace_mode = WorkspaceMode::App,
+                ))
+                .child(mode_seg(
+                    "Node graph",
+                    s.workspace_mode == WorkspaceMode::Graph,
+                    compact,
+                    t,
+                    |s| s.workspace_mode = WorkspaceMode::Graph,
+                )),
+        )
+    });
+
+    let mut leading_content = row()
+        .h_full()
         .center_y()
         .gap(8.0)
-        .child(boat_mark(t))
-        .child(text("Comfy Studio").font(Type::PX_BIG).color(p.ink));
+        .pl(lead_pad)
+        .child(sidebar_btn);
+    if !compact {
+        leading_content = leading_content.child(
+            row()
+                .center_y()
+                .gap(8.0)
+                .child(boat_mark(t))
+                .child(text("Comfy Studio").font(Type::PX_WORDMARK).color(p.ink)),
+        );
+    } else {
+        leading_content = leading_content.child(boat_mark(t));
+    }
+    if compact && let Some(switch) = mode_switch.clone() {
+        leading_content = leading_content.child(switch);
+    }
 
     let tabs = [
         (Page::Studio, "Studio"),
@@ -61,7 +105,7 @@ pub fn build_topbar(
             .focus_selected(active)
             .label(label)
             .h(TITLEBAR_HEIGHT)
-            .px(10.0)
+            .px(if compact { 8.0 } else { 10.0 })
             .cursor(Cursor::Pointer)
             .hover(p.line)
             .on_press(move |s: &mut StudioApp| s.page = page)
@@ -80,83 +124,61 @@ pub fn build_topbar(
         tab_row = tab_row.child(tab);
     }
 
-    let mut leading = row()
+    let mut trailing_content = row()
+        .h_full()
         .center_y()
-        .gap(10.0)
-        .child(sidebar_btn)
-        .child(brand_row)
-        .child(el().w(1.0).h(18.0).fill(p.line))
-        .child(tab_row);
+        .justify_end()
+        .gap(if compact { 2.0 } else { 8.0 })
+        .pr(trail_pad);
+    if !compact && let Some(mode_switch) = mode_switch {
+        trailing_content = trailing_content.child(mode_switch);
+    }
 
-    if s.page == Page::Studio {
-        let mode_switch = t.outlined(
-            row()
-                .key("workspace-mode-switch")
-                .h(26.0)
-                .padding(2.0)
-                .gap(2.0)
-                .radius(4.0)
-                .fill(p.panel)
-                .center_y()
-                .child(mode_seg(
-                    "App mode",
-                    s.workspace_mode == WorkspaceMode::App,
-                    t,
-                    |s| s.workspace_mode = WorkspaceMode::App,
-                ))
-                .child(mode_seg(
-                    "Node graph",
-                    s.workspace_mode == WorkspaceMode::Graph,
-                    t,
-                    |s| s.workspace_mode = WorkspaceMode::Graph,
-                )),
+    trailing_content = trailing_content.child(build_activity_capsule(s, t, compact, layer));
+    let trailing_content = trailing_content
+        .child(
+            ui::icon_button(&icons::SEARCH, "Command palette", false, false, t, |s: &mut StudioApp| {
+                s.palette_open = true
+            })
+            .key("toolbar-palette"),
+        )
+        .child(
+            ui::icon_button(
+                if t.dark { &icons::SUN } else { &icons::MOON },
+                "Toggle appearance",
+                false,
+                false,
+                t,
+                |s: &mut StudioApp| {
+                    s.appearance = match s.appearance {
+                        crate::theme::AppearanceMode::Dark => crate::theme::AppearanceMode::Light,
+                        _ => crate::theme::AppearanceMode::Dark,
+                    };
+                    s.save_settings();
+                },
+            )
+            .key("toolbar-theme"),
+        )
+        .child(
+            ui::icon_button(&icons::SETTINGS, "Settings", false, false, t, |s: &mut StudioApp| {
+                s.settings_open = true
+            })
+            .key("toolbar-settings"),
         );
-        leading = leading.child(mode_switch);
-    }
 
-    let center = build_activity_capsule(s, t, layer);
-
-    let mut trailing = row().center_y().gap(4.0);
-    if s.page == Page::Studio && s.workspace_mode == WorkspaceMode::App {
-        trailing = trailing.child(topbar_icon_btn(
-            "toolbar-controls",
-            if s.tune_drawer_open { "Hide controls" } else { "Show controls" },
-            &crate::pixel_icons::PANEL,
-            t,
-            |s| {
-                s.tune_drawer_open = !s.tune_drawer_open;
-                s.inspector.set_open(false);
-            },
-        ));
-    }
-    let trailing = trailing
-        .child(topbar_icon_btn(
-            "toolbar-palette",
-            "Command palette",
-            &icons::SEARCH,
-            t,
-            |s| s.palette_open = true,
-        ))
-        .child(topbar_icon_btn(
-            "toolbar-theme",
-            "Toggle appearance",
-            if t.dark { &icons::SUN } else { &icons::MOON },
-            t,
-            |s| {
-                s.appearance = match s.appearance {
-                    crate::theme::AppearanceMode::Dark => crate::theme::AppearanceMode::Light,
-                    _ => crate::theme::AppearanceMode::Dark,
-                };
-                s.save_settings();
-            },
-        ))
-        .child(topbar_icon_btn(
-            "toolbar-settings",
-            "Settings",
-            &icons::SETTINGS,
-            t,
-            |s| s.settings_open = true,
-        ));
+    let leading = row()
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .center_y()
+        .child(leading_content);
+    let trailing = row()
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .center_y()
+        .justify_end()
+        .child(trailing_content);
 
     row()
         .key("topbar")
@@ -164,21 +186,18 @@ pub fn build_topbar(
         .window_drag()
         .w_full()
         .h(TITLEBAR_HEIGHT)
-        .pl(lead_pad)
-        .pr(trail_pad)
         .fill(p.bg)
         .border_sides([0.0, 0.0, 1.0, 0.0], p.line)
         .center_y()
         .child(leading)
-        .child(spacer())
-        .child(center)
-        .child(spacer())
+        .child(tab_row)
         .child(trailing)
 }
 
 fn mode_seg(
     label: &'static str,
     active: bool,
+    compact: bool,
     t: &StudioTheme,
     on_press: fn(&mut StudioApp),
 ) -> El {
@@ -187,7 +206,7 @@ fn mode_seg(
         .role("button")
         .label(label)
         .h(20.0)
-        .px(8.0)
+        .px(if compact { 4.0 } else { 8.0 })
         .radius(3.0)
         .center()
         .cursor(Cursor::Pointer)
@@ -203,27 +222,6 @@ fn mode_seg(
         seg = seg.border(1.0, p.coral);
     }
     seg
-}
-
-fn topbar_icon_btn(
-    key: &'static str,
-    label: &'static str,
-    glyph: &'static rune::Icon,
-    t: &StudioTheme,
-    on_press: fn(&mut StudioApp),
-) -> El {
-    let p = &t.p;
-    row()
-        .key(key)
-        .role("button")
-        .label(label)
-        .size(28.0, 28.0)
-        .radius(4.0)
-        .center()
-        .hover(p.line)
-        .cursor(Cursor::Pointer)
-        .on_press(on_press)
-        .child(icon(glyph, 15.0).color(p.muted))
 }
 
 fn boat_mark(t: &StudioTheme) -> El {
@@ -347,6 +345,7 @@ pub fn build_sidebar(s: &StudioApp, t: &StudioTheme) -> El {
             .on_press(move |s: &mut StudioApp| {
                 s.select_workflow(&id);
                 s.page = Page::Studio;
+                s.sidebar.set_open(false);
             })
             .child(
                 el().w(3.0)
@@ -553,7 +552,10 @@ pub fn build_sidebar(s: &StudioApp, t: &StudioTheme) -> El {
                 .hover(p.line)
                 .cursor(Cursor::Pointer)
                 .center_y()
-                .on_press(|s: &mut StudioApp| s.page = Page::Server)
+                .on_press(|s: &mut StudioApp| {
+                    s.page = Page::Server;
+                    s.sidebar.set_open(false);
+                })
                 .child(el().size(7.0, 7.0).fill(conn_dot_color))
                 .child(
                     col()
@@ -610,6 +612,34 @@ pub fn build_sidebar(s: &StudioApp, t: &StudioTheme) -> El {
         .child(sea)
 }
 
+/// The sidebar as a leading slide-over under the top bar. The scrim is transparent and closes
+/// the drawer on a press outside it.
+pub fn build_sidebar_overlay(s: &StudioApp, t: &StudioTheme) -> Option<El> {
+    if !s.sidebar.is_open() {
+        return None;
+    }
+    let panel = build_sidebar(s, t)
+        .pin(Some(0.0), Some(0.0), None, Some(0.0))
+        .box_shadow(t.hard_shadow());
+    Some(
+        el().key("sidebar-drawer")
+            .pin(
+                Some(0.0),
+                Some(TITLEBAR_HEIGHT),
+                Some(0.0),
+                Some(0.0),
+            )
+            // The scrim starts past the panel, so blank space inside the drawer keeps it open.
+            .child(
+                el().pin(Some(SIDEBAR_WIDTH), Some(0.0), Some(0.0), Some(0.0))
+                    .child(scrim("sidebar-scrim", |s: &mut StudioApp| {
+                        s.sidebar.set_open(false)
+                    })),
+            )
+            .child(panel),
+    )
+}
+
 fn sea_strip(width: f32, t: &StudioTheme) -> El {
     let dark = t.dark;
     let water = t.p.water;
@@ -653,7 +683,12 @@ fn sea_strip(width: f32, t: &StudioTheme) -> El {
     })
 }
 
-fn build_activity_capsule(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) -> El {
+fn build_activity_capsule(
+    s: &StudioApp,
+    t: &StudioTheme,
+    compact: bool,
+    layer: &mut Vec<El>,
+) -> El {
     let p = &t.p;
     let k = &t.kit;
     let offline = !s.demo_mode && s.connection == ConnectionState::Disconnected;
@@ -663,53 +698,92 @@ fn build_activity_capsule(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) -
         && !s.profile_ssh_edit.text.trim().is_empty()
         && !s.profile_service_edit.text.trim().is_empty();
 
-    let (status_label, dot_color, pct) = match &s.run_phase {
+    let (status_label, compact_label, dot_color, pct) = match &s.run_phase {
         ActiveRunPhase::Running {
             step, max_steps, ..
         } => {
             let frac = (*step as f32 / (*max_steps).max(1) as f32).clamp(0.0, 1.0);
-            (format!("STEP {step}/{max_steps}"), p.coral, Some(frac))
+            (
+                format!("STEP {step}/{max_steps}"),
+                format!("{step}/{max_steps}"),
+                p.coral,
+                Some(frac),
+            )
         }
-        _ if starting => ("STARTING".to_string(), p.brass, None),
-        _ if offline => ("OFFLINE".to_string(), p.danger, None),
-        ActiveRunPhase::Done { duration_secs } => {
-            (format!("READY · {duration_secs:.1}S"), p.sea, None)
-        }
-        ActiveRunPhase::Failed { .. } => ("FAILED".to_string(), p.danger, None),
-        ActiveRunPhase::Stopped => ("STOPPED".to_string(), p.brass, None),
-        ActiveRunPhase::Idle => ("READY".to_string(), p.sea, None),
+        _ if starting => (
+            "STARTING".to_string(),
+            "STARTING".to_string(),
+            p.brass,
+            None,
+        ),
+        _ if offline => (
+            "OFFLINE".to_string(),
+            "OFFLINE".to_string(),
+            p.danger,
+            None,
+        ),
+        ActiveRunPhase::Done { duration_secs } => (
+            format!("READY · {duration_secs:.1}S"),
+            format!("READY · {duration_secs:.1}S"),
+            p.sea,
+            None,
+        ),
+        ActiveRunPhase::Failed { .. } => (
+            "FAILED".to_string(),
+            "FAILED".to_string(),
+            p.danger,
+            None,
+        ),
+        ActiveRunPhase::Stopped => (
+            "STOPPED".to_string(),
+            "STOPPED".to_string(),
+            p.brass,
+            None,
+        ),
+        ActiveRunPhase::Idle => ("READY".to_string(), "READY".to_string(), p.sea, None),
     };
 
     let is_live = pct.is_some();
+    let danger = offline || matches!(&s.run_phase, ActiveRunPhase::Failed { .. });
+    let (label_color, fill, border) = if is_live {
+        (p.coral, Some(p.coral_bg), Some(p.coral))
+    } else if danger {
+        (p.danger, Some(p.danger_bg), Some(p.danger))
+    } else {
+        (p.faint, None, None)
+    };
+
     let mut trigger_inner = row()
         .key("activity-capsule")
         .role("button")
         .label("Execution activity and queue")
         .h(28.0)
-        .px(10.0)
-        .gap(8.0)
+        .px(match (fill.is_some(), compact) {
+            (true, true) => 8.0,
+            (true, false) => 10.0,
+            (false, _) => 6.0,
+        })
+        .gap(match (fill.is_some(), compact) {
+            (true, true) => 6.0,
+            (true, false) => 8.0,
+            (false, _) => 6.0,
+        })
         .center_y()
         .radius(4.0)
-        .fill(if is_live {
-            p.coral_bg
-        } else if offline {
-            p.danger_bg
-        } else {
-            p.card
-        })
+        .fill(fill.unwrap_or(Color::TRANSPARENT))
         .hover(p.line)
         .cursor(Cursor::Pointer)
         .on_press(|s: &mut StudioApp| s.queue_popover_open = !s.queue_popover_open)
         .child(el().size(6.0, 6.0).fill(dot_color))
         .child(
-            text(status_label)
+            text(if compact {
+                compact_label
+            } else {
+                status_label
+            })
                 .font(Type::PX_LABEL)
-                .color(if is_live { p.coral } else { p.ink }),
+                .color(label_color),
         );
-
-    if let Some(frac) = pct {
-        trigger_inner = trigger_inner.child(pixel_progress_blocks(frac, 8, 5.0, 10.0, t));
-    }
 
     if !s.queue.is_empty() {
         trigger_inner = trigger_inner.child(
@@ -724,8 +798,12 @@ fn build_activity_capsule(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) -
         );
     }
 
-    let mut trigger = t.outlined(trigger_inner);
-    if can_start {
+    let mut trigger = match border {
+        Some(color) => trigger_inner.border(1.0, color),
+        None => trigger_inner,
+    };
+    // At compact widths Start would cover the tabs. The sidebar card and Server page have it.
+    if can_start && !compact {
         trigger = row()
             .center_y()
             .gap(6.0)

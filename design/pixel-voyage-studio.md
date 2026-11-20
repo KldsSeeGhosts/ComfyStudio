@@ -28,8 +28,9 @@ inline quick-chips, and a slide-over Tune drawer. There is no permanent right in
 - Older fields (`live`, `well`, `ok`, ...) map onto the palette and are `#[allow(dead_code)]`
   until Wave 1 removes them. Prefer `t.p.*` in new code.
 - `Type::PX` (11 px Departure Mono, tabular), `Type::PX_LABEL` (11 px, tracked, used
-  UPPERCASE), `Type::PX_BIG` (22 px), `Type::TITLE`, `Type::HERO`, `Type::HEADING` (Source
-  Serif 4), `Type::BODY`, `Type::LABEL`, `Type::SMALL`, `Type::PROMPT` (Inter).
+  UPPERCASE), `Type::PX_WORDMARK` (13 px), `Type::PX_BIG` (22 px), `Type::TITLE`,
+  `Type::HERO`, `Type::HEADING` (Source Serif 4), `Type::BODY`, `Type::LABEL`, `Type::SMALL`,
+  `Type::PROMPT` (Inter).
 - `t.framed(el)`: 2 px frame + hard 2/2/0 shadow, for pressable or floating things.
   `t.outlined(el)`: 1 px frame, for informative chips. No blur shadows anywhere. Radii 4 to 6.
 - `pixel_icons::*` (24 grid Pixelarticons, `pub static`): use them for every icon. `icons.rs`
@@ -73,36 +74,56 @@ traffic lights sit at the leading edge. Read `cx.chrome_insets()` and keep clear
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────────┐
-│ [▤] ⛵ Comfy Studio │ Studio  Gallery  Workflows  Server │ ● Step 16/24 ▮▮▮▯ │ ⌕ ☾ │ _ □ × │  44 px, bg
-├────────────┬─────────────────────────────────────────────────────────────────┤
-│ WORKFLOWS 3 + │                                                              │
-│▌SDXL Studio│                       stage (starfield)                          │
-│ Anima      │                 ┌─────────────────────┐                          │
-│ Flux       │                 │      the image      │ ◀ results rail           │
-│            │                 └─────────────────────┘   (vertical, right)      │
-│ RECENT     │        ┌─────────── composer deck ───────────┐                   │
-│ ...        │        │ prompt ...                          │                   │
-│ ┌────────┐ │        │ [Model▾][1024²][28 steps][CFG 6.5]… [Generate ⌘↵] │     │
-│ │● Server│ │        └─────────────────────────────────────┘                   │
-│ └────────┘ │                                                                 │
-│ ~~sea~~~~~ │                                                                 │
-└────────────┴─────────────────────────────────────────────────────────────────┘
+│ [▤] ⛵ Comfy Studio      Studio  Gallery  Workflows  Server   [App|Graph] ● STEP 16/24 ⌕ ☾ ⚙  _ □ × │  44 px, bg
+├──────────────────────────────────────────────────────────────────────────────┤
+│ ┌──────────────┐                                                             │
+│ │ WORKFLOWS 3 + │                     stage (starfield)                      │
+│ │▌SDXL Studio  │               ┌─────────────────────┐                       │
+│ │ Anima        │               │      the image      │                       │
+│ │ Flux         │               └─────────────────────┘                       │
+│ │              │          [FOLLOW] ▣ ▣ ▣ ▣  filmstrip                         │
+│ │              │        ┌─────────── composer deck ───────────┐              │
+│ │ RECENT       │        │ prompt ...                          │              │
+│ │ ...          │        │ [Model▾][1024²][28 steps][CFG 6.5]… [Generate ⌘↵] │
+│ │ ┌──────────┐ │        └─────────────────────────────────────┘              │
+│ │ │● Server  │ │                                                             │
+│ │ └──────────┘ │   the 236 px drawer floats over the full width stage         │
+│ │ ~~sea~~~~~~~ │                                                             │
+│ └──────────────┘                                                             │
+└──────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ### Top bar (44 px, `p.bg`, 1 px `line` below)
 
-- Leading: sidebar toggle, the boat mark (22 px tile from `brand::pixels`) and the wordmark
-  "Comfy Studio" in `Type::PX_BIG` scaled to fit (Shina's brand row).
-- Page tabs: Studio, Gallery, Workflows, Server, in `Type::LABEL`. The active tab gets ink
-  text and a 2 px coral underline flush with the bar's bottom edge. App mode and Node graph
-  become a small two-segment pixel switch shown only on the Studio page, next to the tabs.
-- Centre: the activity chip. Idle: a sea dot and "READY" (`PX_LABEL`). Live: coral dot,
-  "STEP 16/24" and an 8-block pixel progress bar; click opens the queue popover. Offline:
-  danger dot and "OFFLINE" with a Start action when a launcher is set.
-- Trailing (before the caption buttons): command palette (search glyph), theme toggle
-  (moon/sun), settings. No other buttons.
+- Leading: the sidebar toggle, the boat mark (22 px tile from `brand::pixels`) and the
+  wordmark "Comfy Studio" in `Type::PX_WORDMARK` (13 px). There is no divider between the
+  brand and the tabs.
+- Centre: Studio, Gallery, Workflows and Server in `Type::LABEL`, centred in the window
+  itself. The active tab gets ink text and a 2 px coral underline flush with the bar's
+  bottom edge. Two flexible columns of equal width sit either side, so trailing content of a
+  different width does not move the tabs.
+- Trailing (before the caption buttons): the App mode / Node graph switch on the Studio page,
+  the activity chip, then command palette, theme toggle and settings. There is no controls
+  button; the composer's Tune chip opens that drawer.
+- The activity chip is quiet at idle: a sea dot and "READY" in `faint`, with no border or
+  fill. A live run gets the coral frame, the step count and the queue count. Offline and
+  failed runs get the danger treatment, with Start when a launcher is set. Clicking the chip
+  opens the queue popover.
+- Below 1420 px the wordmark hides, the activity chip shortens the step label and drops its
+  Start button (the sidebar card and Server page keep it), and the App mode / Node graph
+  switch moves into the leading group. That keeps the centred tabs
+  clear of the trailing group down to the 920 px minimum.
+- The whole bar is a drag region. Keep `chrome.leading` and `chrome.trailing` clear of
+  content.
 
-### Sidebar (`p.bg`, 236 px, collapsible)
+### Sidebar (drawer: `p.bg`, 236 px)
+
+The sidebar is a slide-over, not a layout column. The page always spans the full window
+width. When open, the drawer is pinned to the leading edge under the top bar, 236 px wide,
+with a 1 px `line` on its trailing edge and the hard shadow. A transparent click catcher
+covers the rest of the window and closes it. Esc closes it after every modal and popover,
+and before the Tune drawer. It starts closed on every launch. Picking a workflow or the
+server card closes it.
 
 - `WORKFLOWS` label with count and a `+` (new tab). Rows: icon, name (Inter), source chip in
   `PX` (`STARTER`, `SERVER`, `RECIPE`). Selected row: `card` fill and a 3 px coral bar on the
@@ -117,36 +138,39 @@ traffic lights sit at the leading edge. Read `cx.chrome_insets()` and keep clear
 The layout adapts between 920 px and 2560 px window widths. Controls live on the composer
 deck and in the Tune drawer.
 
-- Below 920 px the sidebar collapses to icons only and the results rail becomes a bottom
-  filmstrip.
-- 920 to 1440 px: the standard layout shown below.
-- Above 1440 px the stage stays centred and the composer stops growing at 880 px; extra
-  width is starfield, not bigger controls. Up to 2560 px the results rail can widen to 96 px
-  and thumbnails to 72 px; nothing else stretches.
+- The sidebar is a drawer and the results are a bottom filmstrip at every width.
+- The stage takes all the height the filmstrip and composer leave. They sit below the image
+  in the layout, so they never cover it.
+- Above 1440 px the stage stays centred and the composer and filmstrip stop growing at
+  880 px; extra width is starfield, not bigger controls.
 
 ### Stage
 
 - Fills the pane on `p.panel` with a sparse pixel starfield (3 px squares in `faint`,
   `frame` and one `brass`, a few twinkling with stepped opacity; static under reduced motion).
   Day theme: no stars, a soft `sky_bottom` tint.
-- The image sits centred in a `framed` box (2 px frame, hard shadow) on `p.deep`, fitted. The
-  frame turns coral while a run is live. Double click or F opens full screen.
-- Over the image's top-left corner on hover: a `PX` meta chip ("1024×1024 · 6.2 S"); top-right
-  on hover: favourite, reuse prompt, full screen, as pixel icon buttons on `card`.
+- The image sits centred, directly on the starfield. Its 2 px frame and hard shadow hug the
+  image's own aspect ratio, so there is no boxed well and no letterbox bars. The frame turns
+  coral while a run is live. Double click or F opens full screen.
+- Floating over the image, quiet until hover: a meta chip in the bottom-left corner (workflow
+  name, then "1024×1024 · 6.2 S" in `PX`) and an action pill on `card` in the top-right
+  corner (favourite, reuse prompt, reuse all inputs, variations, use as input, full screen,
+  delete).
 - Empty state (no results): a pixel harbour scene (sky gradient bands, stars, crescent moon,
   the boat from `brand::boat` scaled ×4 on the sea strip) in a framed banner, under it a
   `Type::HERO` line "What shall we paint tonight?" (day: "What shall we paint today?") and a
   one-line hint "Write a prompt below and press Generate."
 - Live: the developing preview replaces the image; a 1 px coral scan line steps down the
-  frame with the progress; under the frame a 24-block pixel progress bar with
-  "STEP 16 / 24 · 4.1 S" in `PX`.
+  frame with the progress; a `card` pill pinned inside the frame's bottom edge holds a
+  16-block pixel progress bar and "STEP 16 / 24 · 4.1 S" in `PX`.
 
-### Results rail
+### Filmstrip
 
-A vertical strip on the stage's trailing edge, 76 px wide, scrolling: queued runs first (a
-`coral_bg` tile with the boat glyph and "LIVE" or a brass "QUEUED"), then results, newest on
-top. Thumbnails 60 px, `outlined`; the selected one gets a 2 px coral frame. A small
-"N MORE" chip at the end opens the Gallery. Selecting uses `select_result`.
+A horizontal strip between the stage and the composer, centred, at most 880 px wide,
+scrolling sideways: the FOLLOW toggle, then queued runs (a `coral_bg` tile with "LIVE" or a
+brass "QUEUED"), then results, newest first. Thumbnails 54 px, `outlined`; the selected one
+gets a 2 px coral frame. A small "N MORE" chip at the end opens the Gallery. Selecting uses
+`select_result`. With no results and no queue it takes no space.
 
 ### Composer deck
 

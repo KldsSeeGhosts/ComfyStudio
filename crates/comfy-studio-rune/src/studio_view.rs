@@ -33,6 +33,14 @@ pub fn build_studio_app_mode(
             row()
                 .w_full()
                 .px(16.0)
+                .pb(4.0)
+                .center()
+                .child(stage::build_filmstrip(s, t)),
+        )
+        .child(
+            row()
+                .w_full()
+                .px(16.0)
                 .pb(16.0)
                 .pt(4.0)
                 .center()

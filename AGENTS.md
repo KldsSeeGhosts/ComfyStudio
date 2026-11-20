@@ -17,8 +17,8 @@ Run from the repo root.
 - `cargo build --release --locked --bin comfy-studio` writes `target/release/comfy-studio`.
 - Headless scenes render deterministic PNGs:
   `cargo run --bin comfy-studio -- --scene studio-live --snap out.png --tree tree.json`.
-  Scenes: `studio-live`, `studio-light`, `studio-empty`, `studio-tune`, `studio-chip`,
-  `studio-fullscreen`, `node-graph`, `gallery`, `manager`, `server`.
+  Scenes: `studio-live`, `studio-light`, `studio-sidebar`, `studio-empty`, `studio-tune`,
+  `studio-chip`, `studio-fullscreen`, `node-graph`, `gallery`, `manager`, `server`.
 - Windows installer: build the release exe, copy it to
   `dist-installers\Comfy-Studio-Windows-x64.exe`, then run
   `makensis packaging\windows\installer.nsi` for

@@ -29,7 +29,7 @@ use library_views::{build_gallery_page, build_workflows_page};
 use manager_views::{build_manager_page, build_server_page};
 use rune::{App, AppSpec, Chrome, Cx, El, Key, KeyEvent, Tx, col, row, scene_clock, text};
 use rune_kit::shell;
-use shell_ui::{build_sidebar, build_topbar};
+use shell_ui::{build_sidebar_overlay, build_topbar};
 use state::{ActiveRunPhase, ManagerSection, Page, StudioApp, WorkspaceMode};
 use studio_view::build_studio_app_mode;
 use theme::{AppearanceMode, StudioTheme, Type};
@@ -40,6 +40,10 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
     let t = StudioTheme::build(dark);
     let p = &t.p;
     let mut layer: Vec<El> = Vec::new();
+
+    if let Some(drawer) = build_sidebar_overlay(s, &t) {
+        layer.push(drawer);
+    }
 
     let main_body = match s.page {
         Page::Studio => {
@@ -96,11 +100,11 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
 
     let topbar = build_topbar(s, &t, cx.chrome_insets(), &mut layer);
 
-    let mut workspace = row().w_full().grow(1.0).min_h(0.0);
-    if s.sidebar.is_open() {
-        workspace = workspace.child(build_sidebar(s, &t));
-    }
-    workspace = workspace.child(main_with_banner);
+    let workspace = row()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .child(main_with_banner);
 
     let base = col()
         .w_full()
@@ -337,6 +341,14 @@ fn scene_studio_light(s: &mut StudioApp) {
     s.workspace_mode = WorkspaceMode::App;
 }
 
+fn scene_studio_sidebar(s: &mut StudioApp) {
+    s.appearance = AppearanceMode::Dark;
+    s.select_workflow("starter-anima");
+    s.page = Page::Studio;
+    s.workspace_mode = WorkspaceMode::App;
+    s.sidebar.set_open(true);
+}
+
 fn scene_node_graph(s: &mut StudioApp) {
     s.appearance = AppearanceMode::Dark;
     s.select_workflow("starter-anima");
@@ -408,6 +420,7 @@ fn scene_studio_chip(s: &mut StudioApp) {
 const SCENES: &[(&str, fn(&mut StudioApp))] = &[
     ("studio-live", scene_studio_live),
     ("studio-light", scene_studio_light),
+    ("studio-sidebar", scene_studio_sidebar),
     ("studio-fullscreen", scene_studio_fullscreen),
     ("studio-empty", scene_studio_empty),
     ("studio-tune", scene_studio_tune),
@@ -531,7 +544,27 @@ mod tests {
         let mut rt = test_runtime();
         assert!(rt.find("studio-app-mode").is_some());
         assert!(rt.find("generate-button").is_some());
+        assert!(!rt.state.sidebar.is_open());
+        assert!(rt.find("workflow-tabs-bar").is_none());
+
+        // The workflow list lives in the drawer now.
+        rt.key(KeyEvent {
+            key: Key::Command('b'),
+            mods: Mods {
+                cmd: true,
+                ..Default::default()
+            },
+        });
+        rt.frame(0.02);
         assert!(rt.find("workflow-tabs-bar").is_some());
+        rt.key(KeyEvent {
+            key: Key::Command('b'),
+            mods: Mods {
+                cmd: true,
+                ..Default::default()
+            },
+        });
+        rt.frame(0.02);
 
         // Press Cmd+G to toggle into the interactive Node Graph mode
         rt.key(KeyEvent {
@@ -557,6 +590,70 @@ mod tests {
         rt.frame(0.02);
         assert!(matches!(rt.state.run_phase, ActiveRunPhase::Running { .. }));
         assert_eq!(rt.state.queue.len(), 1);
+    }
+
+    #[test]
+    fn sidebar_drawer_closes_on_escape_a_scrim_press_and_a_workflow_pick() {
+        let mut rt = test_runtime();
+        let toggle = || KeyEvent {
+            key: Key::Command('b'),
+            mods: Mods {
+                cmd: true,
+                ..Default::default()
+            },
+        };
+
+        rt.key(toggle());
+        rt.frame(0.02);
+        assert!(rt.find("sidebar").is_some());
+
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(0.02);
+        assert!(rt.find("sidebar").is_none());
+
+        rt.key(toggle());
+        rt.frame(0.02);
+        let (sx, sy) = rt.find("sidebar-scrim").unwrap();
+        rt.pointer_move(sx, sy);
+        rt.pointer_down(sx, sy);
+        rt.pointer_up(sx, sy);
+        rt.frame(0.02);
+        assert!(rt.find("sidebar").is_none());
+
+        rt.key(toggle());
+        rt.frame(0.02);
+        // Pick a workflow that is not already active, so a scrim press cannot pass this.
+        let active = rt.state.active_workflow().map(|w| w.id.clone());
+        let id = rt
+            .state
+            .workflows
+            .iter()
+            .map(|w| w.id.clone())
+            .find(|id| Some(id) != active.as_ref())
+            .unwrap();
+        let (wx, wy) = rt.find(&format!("sb-wf-{id}")).unwrap();
+        rt.pointer_move(wx, wy);
+        rt.pointer_down(wx, wy);
+        rt.pointer_up(wx, wy);
+        rt.frame(0.02);
+        assert_eq!(rt.state.active_workflow().map(|w| w.id.clone()), Some(id));
+        assert!(!rt.state.sidebar.is_open());
+        assert!(rt.find("sidebar").is_none());
+    }
+
+    #[test]
+    fn quiet_activity_capsule_still_opens_the_queue_popover() {
+        let mut rt = test_runtime();
+        let (cx, cy) = rt.find("activity-capsule").unwrap();
+        rt.pointer_move(cx, cy);
+        rt.pointer_down(cx, cy);
+        rt.pointer_up(cx, cy);
+        rt.frame(0.02);
+        assert!(rt.state.queue_popover_open);
+        assert!(rt.find("queue-popover-content").is_some());
     }
 
     #[test]

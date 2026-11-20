@@ -6,17 +6,14 @@ use crate::ui;
 use crate::viewer::open_fullscreen_viewer;
 use comfy_core::workflows::has_image_input;
 use rune::{
-    Cursor, El, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, scene_clock, spacer, text,
+    Cursor, El, SurfaceFit, Tx, col, el, icon, row, scene_clock, text,
 };
 
-/// The Studio stage: the image well on the left and the results rail on the right.
+/// The Studio stage: the current image fills the space, fitted to its own aspect, with the
+/// action pill and meta chip floating on it. The results filmstrip lives under the stage in
+/// `build_studio_app_mode`.
 pub fn build_stage(s: &StudioApp, t: &StudioTheme) -> El {
-    row()
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .child(build_image_well(s, t, scene_clock().now))
-        .child(build_results_rail(s, t))
+    build_image_well(s, t, scene_clock().now)
 }
 
 fn build_image_well(s: &StudioApp, t: &StudioTheme, now: f64) -> El {
@@ -45,17 +42,33 @@ fn build_image_well(s: &StudioApp, t: &StudioTheme, now: f64) -> El {
         selected_res.and_then(|r| s.result_images.get(&r.id))
     };
 
+    // The image's own aspect once decoded. Before that, a finished result's recorded
+    // dimensions stand in. With neither, the image is fitted, not filled, so a frame of the
+    // wrong shape never crops it.
+    let decoded = active_img
+        .and_then(|img| img.size())
+        .filter(|[w, h]| *w > 0 && *h > 0)
+        .map(|[w, h]| w as f32 / h as f32);
+    let recorded = selected_res
+        .filter(|_| !is_running || s.live_preview_image.is_none())
+        .and_then(|r| r.dimensions)
+        .filter(|d| d.width > 0 && d.height > 0)
+        .map(|d| d.width as f32 / d.height as f32);
+    let aspect = decoded.or(recorded);
+    let fit = if decoded.is_some() {
+        SurfaceFit::Fill
+    } else {
+        SurfaceFit::Fit
+    };
+
     let mut well = col()
         .key("image-well")
         .grow(1.0)
-        .min_w(0.0)
-        .h_full()
+        .w_full()
         .min_h(160.0)
-        .px(24.0)
-        .pt(20.0)
-        .pb(8.0)
-        .center()
-        .gap(12.0);
+        .px(16.0)
+        .pt(16.0)
+        .center();
 
     if let Some((step, max_steps, started_at)) = live_run {
         let frac = if max_steps > 0 {
@@ -78,23 +91,16 @@ fn build_image_well(s: &StudioApp, t: &StudioTheme, now: f64) -> El {
             "DEVELOPING".to_string()
         };
 
-        let mut frame_inner = el()
-            .w_full()
-            .h_full()
-            .radius(4.0)
-            .clip_rounded(4.0)
-            .fill(t.p.deep)
-            .center();
-
+        let mut inner = el().w_full().h_full().radius(4.0).clip_rounded(4.0).center();
         if let Some(img) = active_img {
-            frame_inner = frame_inner.child(
+            inner = inner.child(
                 el().key("stage-artwork")
                     .w_full()
                     .h_full()
-                    .pixels_fit(img.pixels(), SurfaceFit::Fit),
+                    .pixels_fit(img.pixels(), fit),
             );
         } else {
-            frame_inner = frame_inner.child(
+            inner = inner.fill(t.p.deep).child(
                 col()
                     .center()
                     .gap(6.0)
@@ -115,42 +121,50 @@ fn build_image_well(s: &StudioApp, t: &StudioTheme, now: f64) -> El {
             .child(el().w_full().h(1.0).fill(t.p.coral))
             .child(el().w_full().grow((1.0 - frac).max(0.001)));
 
-        let live_frame = el()
-            .w_full()
-            .grow(1.0)
-            .min_h(120.0)
+        // Bottom-centre pill inside the frame: the progress blocks and step label.
+        let progress_pill = el()
+            .pin(Some(0.0), None, Some(0.0), Some(12.0))
+            .center()
+            .child(
+                row()
+                    .h(30.0)
+                    .px(10.0)
+                    .gap(10.0)
+                    .center_y()
+                    .radius(6.0)
+                    .fill(t.p.card.alpha(0.92))
+                    .border(1.0, t.p.frame)
+                    .box_shadow(t.hard_shadow())
+                    .child(scenes::pixel_progress_bar(
+                        16,
+                        frac,
+                        8.0,
+                        6.0,
+                        2.0,
+                        t.p.coral,
+                        t.p.line,
+                    ))
+                    .child(text(step_label).font(Type::PX).color(t.p.ink)),
+            );
+
+        let frame = el()
+            .aspect_fit(aspect.unwrap_or(4.0 / 3.0))
             .radius(6.0)
-            .fill(t.p.deep)
             .border(2.0, t.p.coral)
             .box_shadow(t.hard_shadow())
             .on_double_press_tx(|s: &mut StudioApp, tx: &mut Tx| open_fullscreen_viewer(s, tx))
-            .child(frame_inner)
-            .child(scan_overlay);
+            .child(inner)
+            .child(scan_overlay)
+            .child(progress_pill);
 
-        let progress_row = row()
-            .gap(12.0)
-            .center_y()
-            .child(scenes::pixel_progress_bar(
-                24,
-                frac,
-                10.0,
-                8.0,
-                2.0,
-                t.p.coral,
-                t.p.line,
-            ))
-            .child(text(step_label).font(Type::PX).color(t.p.ink));
-
-        well = well.child(live_frame).child(progress_row);
+        well = well.child(frame);
     } else if let Some(img) = active_img {
         let res = selected_res;
+        let overlay_opacity = if s.stage_hovered { 1.0 } else { 0.72 };
 
-        let frame = el()
-            .w_full()
-            .grow(1.0)
-            .min_h(120.0)
+        let mut frame = el()
+            .aspect_fit(aspect.unwrap_or(4.0 / 3.0))
             .radius(6.0)
-            .fill(t.p.deep)
             .border(2.0, t.p.frame)
             .box_shadow(t.hard_shadow())
             .on_hover_change(|s: &mut StudioApp, hovered, _| s.stage_hovered = hovered)
@@ -161,10 +175,54 @@ fn build_image_well(s: &StudioApp, t: &StudioTheme, now: f64) -> El {
                     .h_full()
                     .radius(4.0)
                     .clip_rounded(4.0)
-                    .pixels_fit(img.pixels(), SurfaceFit::Fit),
+                    .fill(t.p.deep)
+                    .pixels_fit(img.pixels(), fit),
             );
 
-        well = well.child(frame).child(image_action_bar(s, t, res));
+        // Meta chip bottom-left, clear of the actions at any frame width, action pill top-right: quiet until the pointer is over the
+        // frame, always legible in headless renders.
+        frame = frame
+            .child(
+                row()
+                    .pin(Some(10.0), None, None, Some(10.0))
+                    .h(24.0)
+                    .px(8.0)
+                    .gap(8.0)
+                    .center_y()
+                    .radius(4.0)
+                    .fill(t.p.card.alpha(0.88))
+                    .border(1.0, t.p.line)
+                    .opacity(overlay_opacity)
+                    .child(
+                        text(
+                            res.map(|r| r.workflow.clone()).unwrap_or_default(),
+                        )
+                        .font(Type::SMALL)
+                        .color(t.p.muted),
+                    )
+                    .child(
+                        text(meta_text(res))
+                            .font(Type::PX)
+                            .color(t.p.faint),
+                    ),
+            )
+            .child(
+                row()
+                    .key("image-actions")
+                    .pin(None, Some(10.0), Some(10.0), None)
+                    .h(30.0)
+                    .px(6.0)
+                    .gap(2.0)
+                    .center_y()
+                    .radius(6.0)
+                    .fill(t.p.card.alpha(0.92))
+                    .border(1.0, t.p.frame)
+                    .box_shadow(t.hard_shadow())
+                    .opacity(overlay_opacity)
+                    .child(action_buttons(s, t, res)),
+            );
+
+        well = well.child(frame);
     } else {
         // Harbour empty state
         let greeting = if t.dark {
@@ -189,14 +247,9 @@ fn build_image_well(s: &StudioApp, t: &StudioTheme, now: f64) -> El {
     well
 }
 
-/// SwarmUI's row under the current image: what it is, then the things you do with it.
-fn image_action_bar(
-    s: &StudioApp,
-    t: &StudioTheme,
-    res: Option<&comfy_core::types::GenerationResult>,
-) -> El {
+fn meta_text(res: Option<&comfy_core::types::GenerationResult>) -> String {
     let Some(r) = res else {
-        return el();
+        return String::new();
     };
     let dims = r
         .dimensions
@@ -206,11 +259,22 @@ fn image_action_bar(
         .duration_secs
         .map(|d| format!("{d:.1} S"))
         .unwrap_or_default();
-    let px_meta = [dims, dur]
+    [dims, dur]
         .into_iter()
         .filter(|x| !x.is_empty())
         .collect::<Vec<_>>()
-        .join("  ");
+        .join("  ")
+}
+
+/// The icon buttons that float over the image's top-right corner.
+fn action_buttons(
+    s: &StudioApp,
+    t: &StudioTheme,
+    res: Option<&comfy_core::types::GenerationResult>,
+) -> El {
+    let Some(r) = res else {
+        return el();
+    };
 
     let starred = s.favorites.contains(&r.id);
     let star_id = r.id.clone();
@@ -222,18 +286,8 @@ fn image_action_bar(
     let can_delete = s.demo_mode || (s.helper_installed && r.by_studio);
 
     let mut bar = row()
-        .key("image-actions")
-        .w_full()
-        .gap(6.0)
+        .gap(2.0)
         .center_y()
-        .child(
-            row()
-                .center_y()
-                .gap(8.0)
-                .child(text(r.workflow.clone()).font(Type::SMALL).color(t.p.muted))
-                .child(text(px_meta).font(Type::PX).color(t.p.faint)),
-        )
-        .child(spacer())
         .child(
             ui::icon_button(
                 if starred {
@@ -348,18 +402,19 @@ fn image_action_bar(
     bar
 }
 
-/// The right-hand results rail. Empty when there is nothing running and no results, so the
-/// stage keeps the full width; a zero-width element keeps the `filmstrip` key stable.
-fn build_results_rail(s: &StudioApp, t: &StudioTheme) -> El {
+/// The bottom filmstrip: FOLLOW, queued and live tiles, then results newest first. Sits in
+/// the layout flow between the stage and the composer, centred, never wider than 880 px.
+/// Empty state keeps a zero-size element so the `filmstrip` key stays stable.
+pub fn build_filmstrip(s: &StudioApp, t: &StudioTheme) -> El {
     if s.results.is_empty() && s.queue.is_empty() {
         return el().key("filmstrip").w(0.0).h(0.0);
     }
 
-    let mut rail_col = col().w_full().gap(8.0).px(8.0).py(12.0);
+    let mut strip = row().gap(8.0).center_y().px(4.0);
 
-    // SwarmUI's "Auto swap to images": while on, each finished image takes the stage.
+    // "Auto swap to images": while on, each finished image takes the stage.
     let follow = s.follow_latest;
-    rail_col = rail_col.child(
+    strip = strip.child(
         row()
             .key("rail-follow")
             .role("switch")
@@ -369,8 +424,8 @@ fn build_results_rail(s: &StudioApp, t: &StudioTheme) -> El {
                 "Follow new images"
             })
             .cursor(Cursor::Pointer)
-            .w(60.0)
-            .h(24.0)
+            .w(64.0)
+            .h(54.0)
             .gap(4.0)
             .center()
             .radius(4.0)
@@ -394,7 +449,7 @@ fn build_results_rail(s: &StudioApp, t: &StudioTheme) -> El {
     for job in &s.queue {
         let is_live = job.running;
         let tile = col()
-            .size(60.0, 60.0)
+            .size(54.0, 54.0)
             .radius(4.0)
             .fill(if is_live { t.p.coral_bg } else { t.p.card })
             .border(1.0, if is_live { t.p.coral } else { t.p.brass })
@@ -416,11 +471,11 @@ fn build_results_rail(s: &StudioApp, t: &StudioTheme) -> El {
                     .font(Type::PX)
                     .color(if is_live { t.p.coral } else { t.p.brass }),
             );
-        rail_col = rail_col.child(tile);
+        strip = strip.child(tile);
     }
 
-    const RAIL_LIMIT: usize = 24;
-    for res in s.results.iter().take(RAIL_LIMIT) {
+    const STRIP_LIMIT: usize = 32;
+    for res in s.results.iter().take(STRIP_LIMIT) {
         let rid = res.id.clone();
         let is_sel = s.selected_result_id.as_deref() == Some(res.id.as_str());
         let mut tile = el()
@@ -428,7 +483,7 @@ fn build_results_rail(s: &StudioApp, t: &StudioTheme) -> El {
             .role("button")
             .label(res.title.clone())
             .cursor(Cursor::Pointer)
-            .size(60.0, 60.0)
+            .size(54.0, 54.0)
             .radius(4.0)
             .fill(t.p.deep)
             .on_press(move |s: &mut StudioApp| s.select_result(&rid));
@@ -449,11 +504,11 @@ fn build_results_rail(s: &StudioApp, t: &StudioTheme) -> El {
             tile = t.outlined(tile);
         }
 
-        rail_col = rail_col.child(tile);
+        strip = strip.child(tile);
     }
 
-    if s.results.len() > RAIL_LIMIT {
-        let extra = s.results.len() - RAIL_LIMIT;
+    if s.results.len() > STRIP_LIMIT {
+        let extra = s.results.len() - STRIP_LIMIT;
         let more_chip = t
             .outlined(
                 row()
@@ -461,21 +516,30 @@ fn build_results_rail(s: &StudioApp, t: &StudioTheme) -> El {
                     .label(format!("{extra} more results"))
                     .cursor(Cursor::Pointer)
                     .w(60.0)
-                    .h(26.0)
+                    .h(54.0)
                     .radius(4.0)
                     .fill(t.p.card)
                     .center()
                     .child(text(format!("{extra} MORE")).font(Type::PX).color(t.p.muted)),
             )
             .on_press(|s: &mut StudioApp| s.page = Page::Gallery);
-        rail_col = rail_col.child(more_chip);
+        strip = strip.child(more_chip);
     }
 
-    el().key("filmstrip")
-        .w(76.0)
-        .h_full()
-        .min_h(0.0)
-        .border_sides([1.0, 0.0, 0.0, 0.0], t.p.line)
-        .scroll(ScrollSpec { stick_bottom: false })
-        .child(rail_col)
+    // Centre the strip while letting it scroll horizontally when it overflows. The outer
+    // row is the layout slot; the scroll viewport inside it carries the tiles.
+    row()
+        .key("filmstrip")
+        .w_full()
+        .max_w(880.0)
+        .h(62.0)
+        .center()
+        .child(
+            el().max_w(880.0)
+                .min_w(0.0)
+                .h(62.0)
+                .scroll_x()
+                .scroll_edge_fade(24.0)
+                .child(strip),
+        )
 }

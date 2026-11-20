@@ -46,14 +46,17 @@ const fn pixel(size: f32) -> TextStyle {
         .family(Family::Named(PIXEL_FAMILY))
 }
 
-/// Departure Mono is drawn on an 11 px grid: use it at 11 or 22 only.
+/// Departure Mono is drawn on an 11 px grid. Chrome uses 11 or 13; 22 is for counters.
 pub struct Type;
 impl Type {
     /// Counts, values on chips, status words, keycaps.
     pub const PX: TextStyle = pixel(11.0).features("'tnum' 1");
     /// Section labels: uppercase text with a little air between letters.
     pub const PX_LABEL: TextStyle = pixel(11.0).tracking(0.6);
-    /// The wordmark and big counters.
+    /// The top bar wordmark.
+    pub const PX_WORDMARK: TextStyle = pixel(13.0).tracking(-0.3);
+    /// Big counters.
+    #[allow(dead_code)]
     pub const PX_BIG: TextStyle = pixel(22.0).tracking(-1.0);
     /// Page titles (Gallery, Server, ...).
     pub const TITLE: TextStyle = TextStyle::new(30.0, 500.0)
@@ -292,6 +295,32 @@ impl StudioTheme {
     /// hard shadow. Buttons, the composer, menus, dialogs, the image frame.
     pub fn framed(&self, el: El) -> El {
         el.border(2.0, self.p.frame).box_shadow(self.hard_shadow())
+    }
+
+    /// Corner radii for the soft surfaces: controls, cards and tiles, floating panels.
+    pub const R_SM: f32 = 8.0;
+    pub const R_MD: f32 = 12.0;
+    pub const R_LG: f32 = 22.0;
+
+    /// The blurred shadow under anything that floats over the canvas: the composer,
+    /// popovers, drawers, dialogs.
+    pub fn soft_shadow(&self) -> Shadow {
+        Shadow {
+            x: 0.0,
+            y: 12.0,
+            blur: 40.0,
+            spread: 0.0,
+            color: self.p.shadow.alpha(if self.dark { 0.55 } else { 0.18 }),
+            inset: false,
+        }
+    }
+
+    /// A floating surface: `card` fill, a 1 px hairline and the soft shadow. The caller sets
+    /// the radius (`R_MD` for popovers, `R_LG` for the composer).
+    pub fn floating(&self, el: El) -> El {
+        el.fill(self.p.card)
+            .border(1.0, self.p.line)
+            .box_shadow(self.soft_shadow())
     }
 
     /// The frame for things that only inform (a keycap, a count, a status chip): 1 px outline,
