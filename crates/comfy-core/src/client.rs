@@ -366,7 +366,11 @@ impl LocalLaunch {
     }
 }
 
-pub async fn server_service(ssh: &str, service: &str, action: &str) -> Result<ServiceOutcome, String> {
+pub async fn server_service(
+    ssh: &str,
+    service: &str,
+    action: &str,
+) -> Result<ServiceOutcome, String> {
     if ssh.trim().eq_ignore_ascii_case("local") {
         return local_service(service, action).await;
     }
@@ -485,9 +489,7 @@ async fn local_service(service: &str, action: &str) -> Result<ServiceOutcome, St
     let launcher = local_launcher(service).ok_or(
         "Enter the full path of your ComfyUI launcher, such as D:\\AiStack\\ComfyUI\\run_comfyui.bat.",
     )?;
-    let dir = launcher
-        .parent()
-        .ok_or("The launcher has no folder.")?;
+    let dir = launcher.parent().ok_or("The launcher has no folder.")?;
     let running = local_comfy_pids(dir, false).await? > 0;
     match action {
         "status" => Ok(ServiceOutcome::State(
@@ -637,12 +639,7 @@ impl ComfyClient {
 
     pub async fn fetch_text(&self, server: &str, path: &str) -> Result<Option<String>, String> {
         let url = endpoint(server, path, "GET")?;
-        let resp = self
-            .http
-            .get(url)
-            .send()
-            .await
-            .map_err(|e| e.to_string())?;
+        let resp = self.http.get(url).send().await.map_err(|e| e.to_string())?;
         if resp.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
         }
@@ -659,7 +656,11 @@ impl ComfyClient {
         filename: String,
         mime: &str,
         bytes: Vec<u8>,
+        subfolder: Option<&str>,
     ) -> Result<Value, String> {
+        if subfolder.is_some_and(|s| s != INPUT_SUBFOLDER) {
+            return Err("Invalid input subfolder.".into());
+        }
         if bytes.len() > MAX_UPLOAD_BYTES {
             return Err("This reference image is too large to upload (64 MiB maximum).".into());
         }
@@ -670,6 +671,11 @@ impl ComfyClient {
         let form = multipart::Form::new()
             .part("image", part)
             .text("type", "input");
+        let form = if subfolder.is_some() {
+            form.text("subfolder", INPUT_SUBFOLDER)
+        } else {
+            form
+        };
         let resp = self
             .http
             .post(endpoint(server, "/upload/image", "POST")?)
@@ -707,7 +713,11 @@ impl ComfyClient {
                 .get(url)
                 .send()
                 .await
-                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            if resp.status() == reqwest::StatusCode::NOT_FOUND {
+                return Err("Asset not found (404).".into());
+            }
+            let resp = resp
                 .error_for_status()
                 .map_err(|e| e.to_string())?;
             response_bytes(resp, MAX_ASSET_BYTES, ASSET_TOO_LARGE).await
@@ -728,7 +738,11 @@ impl ComfyClient {
 
     /// Removes queued runs that have not started yet. `prompt_ids` are sent as
     /// `{"delete": [...]}` to `/queue`, which is already allowlisted.
-    pub async fn delete_queue_items(&self, server: &str, prompt_ids: &[String]) -> Result<(), String> {
+    pub async fn delete_queue_items(
+        &self,
+        server: &str,
+        prompt_ids: &[String],
+    ) -> Result<(), String> {
         self.request_json(
             server,
             "/queue",
@@ -760,13 +774,15 @@ pub fn local_launcher_log_path(_service: &str) -> Option<std::path::PathBuf> {
 
 /// The last `max_lines` lines of the local launcher log, for the Server page Logs
 /// panel. Errors explain what went wrong in plain language.
-pub fn read_local_launcher_log_tail(service: &str, max_lines: usize) -> Result<Vec<String>, String> {
+pub fn read_local_launcher_log_tail(
+    service: &str,
+    max_lines: usize,
+) -> Result<Vec<String>, String> {
     let Some(path) = local_launcher_log_path(service) else {
         return Err("No local ComfyUI launcher is configured.".into());
     };
-    let text = std::fs::read_to_string(&path).map_err(|e| {
-        format!("Could not read the launcher log at {}: {e}", path.display())
-    })?;
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("Could not read the launcher log at {}: {e}", path.display()))?;
     let lines: Vec<String> = text
         .lines()
         .map(|l| l.trim_end_matches('\r').to_string())
@@ -820,7 +836,11 @@ fn parse_text_socket_event(raw: &str) -> Option<SocketEvent> {
                 .and_then(|d| d.get("node"))
                 .and_then(Value::as_str)
                 .map(ToOwned::to_owned);
-            Some(SocketEvent::Progress { value, max, node_id })
+            Some(SocketEvent::Progress {
+                value,
+                max,
+                node_id,
+            })
         }
         "execution_success" => {
             let prompt_id = data
@@ -933,6 +953,22 @@ pub fn spawn_socket_listener(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn upload_subfolder_rejected_before_request() {
+        let c = super::ComfyClient::new().unwrap();
+        assert_eq!(
+            c.upload_image(
+                "invalid",
+                "x.png".into(),
+                "image/png",
+                vec![],
+                Some("../output")
+            )
+            .await
+            .unwrap_err(),
+            "Invalid input subfolder."
+        );
+    }
     use super::*;
 
     #[cfg(windows)]
@@ -977,7 +1013,14 @@ mod tests {
         let base = "http://localhost:8188";
         assert!(endpoint(base, "/system_stats", "GET").is_ok());
         assert!(endpoint(base, "/userdata?dir=workflows&recurse=true", "GET").is_ok());
-        assert!(endpoint(base, "/userdata/workflows%2FSDXL.json?overwrite=true", "POST").is_ok());
+        assert!(
+            endpoint(
+                base,
+                "/userdata/workflows%2FSDXL.json?overwrite=true",
+                "POST"
+            )
+            .is_ok()
+        );
         assert!(endpoint(base, "/userdata/workflows%2F..%2Fsecret.json", "GET").is_err());
         assert!(endpoint(base, "/free", "POST").is_err());
         assert!(endpoint(base, "/queue", "POST").is_ok());
@@ -1022,3 +1065,4 @@ mod tests {
         assert_eq!(payload, vec![9, 8, 7]);
     }
 }
+pub const INPUT_SUBFOLDER: &str = "comfy-studio";

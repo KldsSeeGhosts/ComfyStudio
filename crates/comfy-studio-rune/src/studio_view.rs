@@ -1,10 +1,9 @@
 use crate::composer;
 use crate::controls;
-use crate::scenes;
 use crate::stage;
 use crate::state::StudioApp;
 use crate::theme::{StudioTheme, Type};
-use rune::{Color, El, col, el, scene_clock, text};
+use rune::{Color, El, col, el, text};
 
 /// The Studio page in app mode: the prompt composer floats over a masonry feed of
 /// generations, with the tune drawer and chip popovers in the overlay layer. With no
@@ -15,8 +14,6 @@ pub fn build_studio_app_mode(
     reduced_motion: bool,
     layer: &mut Vec<El>,
 ) -> El {
-    let stars = scenes::starfield(t, reduced_motion, scene_clock().now);
-
     let (composer_card, composer_overlay) = composer::build_composer(s, t);
     if let Some(overlay) = composer_overlay {
         layer.push(overlay);
@@ -28,22 +25,19 @@ pub fn build_studio_app_mode(
     }
     layer.extend(drawer_popups);
 
-    let has_feed = !s.results.is_empty() || !s.queue.is_empty();
+    let has_feed = s.feed_results().next().is_some() || s.queue.iter().any(|j| s.job_in_project(j));
 
     if !has_feed {
-        let greeting = if t.dark {
-            "What shall we paint tonight?"
-        } else {
-            "What shall we paint today?"
-        };
+        let greeting = s
+            .project()
+            .map_or_else(|| "Main".into(), |p| p.name.clone());
 
         return el()
             .key("studio-app-mode")
             .w_full()
             .grow(1.0)
             .min_h(0.0)
-            .fill(t.p.panel)
-            .child(stars)
+            .fill(t.p.canvas)
             .child(
                 col()
                     .key("image-well")
@@ -52,9 +46,9 @@ pub fn build_studio_app_mode(
                     .center()
                     .px(24.0)
                     .gap(10.0)
-                    .child(text(greeting).font(Type::HERO).color(t.p.ink))
+                    .child(text(greeting).font(Type::TITLE).color(t.p.ink))
                     .child(
-                        text("Write a prompt and press Generate.")
+                        text("Describe an image to start. Every take keeps its workflow and settings, and stays in this project.")
                             .font(Type::BODY)
                             .color(t.p.muted),
                     )
@@ -65,6 +59,9 @@ pub fn build_studio_app_mode(
                             .pt(14.0)
                             .child(composer_card),
                     )
+                    .child(rune::row().gap(6.).center_y()
+                        .child(crate::ui::keycap("Ctrl+Enter",t)).child(text("to generate").font(Type::SMALL).color(t.p.faint))
+                        .child(crate::ui::keycap("Ctrl+G",t)).child(text("for the graph").font(Type::SMALL).color(t.p.faint)))
                     // The feed is absent here; keep the key stable for tests and tours.
                     .child(el().key("filmstrip").size(0.0, 0.0)),
             );
@@ -77,7 +74,7 @@ pub fn build_studio_app_mode(
         .a11y_hidden()
         .linear_gradient(
             std::f32::consts::PI,
-            [(0.0, Color::TRANSPARENT), (1.0, t.p.panel)],
+            [(0.0, Color::TRANSPARENT), (1.0, t.p.canvas)],
         );
 
     let floating_composer = el()
@@ -92,13 +89,11 @@ pub fn build_studio_app_mode(
                 .child(composer_card),
         );
 
-    el()
-        .key("studio-app-mode")
+    el().key("studio-app-mode")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .fill(t.p.panel)
-        .child(stars)
+        .fill(t.p.canvas)
         .child(stage::build_feed(s, t, reduced_motion))
         .child(scrim)
         .child(floating_composer)

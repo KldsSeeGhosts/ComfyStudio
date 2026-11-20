@@ -70,8 +70,7 @@ dependencies = [
 [[package]]
 name = "accesskit_windows"
 version = "0.35.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "498668b90da9995302a0055aaecad4756932333da2ddef6baee1c00844c430fc"
+source = "git+https://github.com/KldsSeeGhosts/rune.git?rev=6ba947e580f2d864bb333d913ba843284e57f427#6ba947e580f2d864bb333d913ba843284e57f427"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -619,10 +618,13 @@ name = "comfy-studio-rune"
 version = "0.2.0"
 dependencies = [
  "comfy-core",
+ "flate2",
  "rune",
  "rune-kit",
  "serde",
  "serde_json",
+ "sha2",
+ "tempfile",
  "tokio",
  "uuid",
  "winres",
@@ -2456,8 +2458,7 @@ checksum = "9c4482d912d7671a7cd2089794f90ef3bb5f5f8c738230fb0fcd50fa020f0ed3"
 [[package]]
 name = "parley_engine"
 version = "0.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b74c0d373e462e504ad4436710a39f099e18e848e1ee711f70cd2dcd5a69b290"
+source = "git+https://github.com/KldsSeeGhosts/rune.git?rev=6ba947e580f2d864bb333d913ba843284e57f427#6ba947e580f2d864bb333d913ba843284e57f427"
 dependencies = [
  "fontique",
  "harfrust",
@@ -3049,7 +3050,7 @@ dependencies = [
 [[package]]
 name = "rune"
 version = "0.0.1"
-source = "git+https://github.com/KldsSeeGhosts/rune.git?rev=9a486a4608c06973b52c2388fe213ff6cc175590#9a486a4608c06973b52c2388fe213ff6cc175590"
+source = "git+https://github.com/KldsSeeGhosts/rune.git?rev=6ba947e580f2d864bb333d913ba843284e57f427#6ba947e580f2d864bb333d913ba843284e57f427"
 dependencies = [
  "accesskit",
  "accesskit_macos",
@@ -3077,6 +3078,7 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-core-media",
+ "objc2-core-text",
  "objc2-core-video",
  "objc2-foundation 0.2.2",
  "objc2-foundation 0.3.2",
@@ -3086,6 +3088,7 @@ dependencies = [
  "opuscule",
  "parking_lot",
  "parley",
+ "parley_engine",
  "png 0.18.1",
  "pollster",
  "portable-atomic",
@@ -3101,6 +3104,7 @@ dependencies = [
  "serde",
  "serde_json",
  "skrifa",
+ "spellbook",
  "swash",
  "symphonia",
  "taffy",
@@ -3131,7 +3135,7 @@ dependencies = [
 [[package]]
 name = "rune-highlights"
 version = "0.0.1"
-source = "git+https://github.com/KldsSeeGhosts/rune.git?rev=9a486a4608c06973b52c2388fe213ff6cc175590#9a486a4608c06973b52c2388fe213ff6cc175590"
+source = "git+https://github.com/KldsSeeGhosts/rune.git?rev=6ba947e580f2d864bb333d913ba843284e57f427#6ba947e580f2d864bb333d913ba843284e57f427"
 dependencies = [
  "unicode-ident",
  "wasmparser",
@@ -3140,8 +3144,9 @@ dependencies = [
 [[package]]
 name = "rune-kit"
 version = "0.0.1"
-source = "git+https://github.com/KldsSeeGhosts/rune.git?rev=9a486a4608c06973b52c2388fe213ff6cc175590#9a486a4608c06973b52c2388fe213ff6cc175590"
+source = "git+https://github.com/KldsSeeGhosts/rune.git?rev=6ba947e580f2d864bb333d913ba843284e57f427#6ba947e580f2d864bb333d913ba843284e57f427"
 dependencies = [
+ "icu_normalizer",
  "pulldown-cmark",
  "rune",
  "rune-highlights",
@@ -3152,12 +3157,12 @@ dependencies = [
 [[package]]
 name = "rune-motion"
 version = "0.1.0"
-source = "git+https://github.com/KldsSeeGhosts/rune.git?rev=9a486a4608c06973b52c2388fe213ff6cc175590#9a486a4608c06973b52c2388fe213ff6cc175590"
+source = "git+https://github.com/KldsSeeGhosts/rune.git?rev=6ba947e580f2d864bb333d913ba843284e57f427#6ba947e580f2d864bb333d913ba843284e57f427"
 
 [[package]]
 name = "rune-staging"
 version = "0.0.1"
-source = "git+https://github.com/KldsSeeGhosts/rune.git?rev=9a486a4608c06973b52c2388fe213ff6cc175590#9a486a4608c06973b52c2388fe213ff6cc175590"
+source = "git+https://github.com/KldsSeeGhosts/rune.git?rev=6ba947e580f2d864bb333d913ba843284e57f427#6ba947e580f2d864bb333d913ba843284e57f427"
 dependencies = [
  "wgpu",
 ]
@@ -3165,7 +3170,7 @@ dependencies = [
 [[package]]
 name = "rune-taffy"
 version = "0.0.1"
-source = "git+https://github.com/KldsSeeGhosts/rune.git?rev=9a486a4608c06973b52c2388fe213ff6cc175590#9a486a4608c06973b52c2388fe213ff6cc175590"
+source = "git+https://github.com/KldsSeeGhosts/rune.git?rev=6ba947e580f2d864bb333d913ba843284e57f427#6ba947e580f2d864bb333d913ba843284e57f427"
 dependencies = [
  "taffy",
 ]
@@ -3522,6 +3527,16 @@ checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "spellbook"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0d204abcbdf8e88729306a8d0ca01a79d8a49969fe1f84696909d6dbc4321c1a"
+dependencies = [
+ "foldhash 0.1.5",
+ "hashbrown 0.15.5",
 ]
 
 [[package]]
@@ -4507,7 +4522,7 @@ dependencies = [
 [[package]]
 name = "wgpu-hal"
 version = "30.0.1"
-source = "git+https://github.com/KldsSeeGhosts/rune.git?rev=9a486a4608c06973b52c2388fe213ff6cc175590#9a486a4608c06973b52c2388fe213ff6cc175590"
+source = "git+https://github.com/KldsSeeGhosts/rune.git?rev=6ba947e580f2d864bb333d913ba843284e57f427#6ba947e580f2d864bb333d913ba843284e57f427"
 dependencies = [
  "android_system_properties",
  "arrayvec",
@@ -4789,7 +4804,7 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 [[package]]
 name = "winit"
 version = "0.30.13"
-source = "git+https://github.com/KldsSeeGhosts/rune.git?rev=9a486a4608c06973b52c2388fe213ff6cc175590#9a486a4608c06973b52c2388fe213ff6cc175590"
+source = "git+https://github.com/KldsSeeGhosts/rune.git?rev=6ba947e580f2d864bb333d913ba843284e57f427#6ba947e580f2d864bb333d913ba843284e57f427"
 dependencies = [
  "ahash",
  "android-activity",

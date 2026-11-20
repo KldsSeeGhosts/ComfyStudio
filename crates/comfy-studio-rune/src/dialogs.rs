@@ -113,7 +113,7 @@ pub fn mount_dialogs(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) {
                     .px(10.0)
                     .py(8.0)
                     .radius(4.0)
-                    .hover(p.coral_bg)
+                    .hover(p.accent_bg)
                     .cursor(Cursor::Pointer)
                     .center_y()
                     .on_press(move |s: &mut StudioApp| {
@@ -196,7 +196,7 @@ pub fn mount_dialogs(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) {
                     .w_full()
                     .gap(6.0)
                     .child(ui::section_label("Save as", t))
-                    .child(pixel_segmented(
+                    .child(ui::segmented(
                         &["Recipe", "New workflow", "Update file"],
                         mode_idx,
                         t,
@@ -209,12 +209,7 @@ pub fn mount_dialogs(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) {
                         },
                     )),
             )
-            .child(
-                text(mode_desc)
-                    .font(Type::SMALL)
-                    .color(p.muted)
-                    .wrap(),
-            )
+            .child(text(mode_desc).font(Type::SMALL).color(p.muted).wrap())
             .child(
                 TextInput::new(&s.save_name_edit)
                     .label(name_label)
@@ -291,7 +286,7 @@ pub fn mount_dialogs(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) {
                     .w_full()
                     .gap(6.0)
                     .child(ui::section_label("Appearance", t))
-                    .child(pixel_segmented(
+                    .child(ui::segmented(
                         &["Match system", "Light", "Dark"],
                         app_idx,
                         t,
@@ -310,7 +305,7 @@ pub fn mount_dialogs(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) {
                     .w_full()
                     .gap(6.0)
                     .child(ui::section_label("Live preview decoder", t))
-                    .child(pixel_segmented(
+                    .child(ui::segmented(
                         &["Auto", "TAESD", "Latent2RGB", "Off"],
                         prev_idx,
                         t,
@@ -330,7 +325,7 @@ pub fn mount_dialogs(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) {
                     .w_full()
                     .gap(6.0)
                     .child(ui::section_label("Tag insertion style", t))
-                    .child(pixel_segmented(
+                    .child(ui::segmented(
                         &["Spaces (long hair)", "Underscores (long_hair)"],
                         tag_idx,
                         t,
@@ -345,6 +340,26 @@ pub fn mount_dialogs(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) {
             )
             .child(
                 row()
+                    .w_full()
+                    .center_y()
+                    .gap(8.)
+                    .child(
+                        text("Run Vary and Upscale on press")
+                            .font(Type::LABEL)
+                            .color(p.ink),
+                    )
+                    .child(spacer())
+                    .child(
+                        ui::switch(s.run_on_press, false, t, |s: &mut StudioApp| {
+                            s.run_on_press = !s.run_on_press;
+                            s.save_settings()
+                        })
+                        .key("settings-run-on-press")
+                        .label("Run Vary and Upscale on press"),
+                    ),
+            )
+            .child(
+                row()
                     .key("settings-demo-switch")
                     .role("switch")
                     .checked(s.demo_mode)
@@ -353,7 +368,7 @@ pub fn mount_dialogs(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) {
                     .padding(8.0)
                     .gap(10.0)
                     .radius(4.0)
-                    .fill(p.panel)
+                    .fill(p.canvas)
                     .border(1.0, p.line)
                     .center_y()
                     .child(
@@ -369,18 +384,13 @@ pub fn mount_dialogs(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) {
                                     .wrap(),
                             ),
                     )
-                    .child(ui::pixel_switch(
-                        s.demo_mode,
-                        false,
-                        t,
-                        |s: &mut StudioApp| {
-                            if s.demo_mode {
-                                s.leave_demo();
-                            } else {
-                                s.enter_demo();
-                            }
-                        },
-                    )),
+                    .child(ui::switch(s.demo_mode, false, t, |s: &mut StudioApp| {
+                        if s.demo_mode {
+                            s.leave_demo();
+                        } else {
+                            s.enter_demo();
+                        }
+                    })),
             );
 
         mount_framed_dialog(
@@ -459,7 +469,7 @@ pub fn mount_dialogs(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) {
                     .w_full()
                     .gap(2.0)
                     .child(text(title).font(Type::LABEL).color(p.ink).wrap())
-                    .child(text(filename).font(Type::PX).color(p.faint)),
+                    .child(text(filename).font(Type::NUM).color(p.faint)),
             )
             .child(
                 text("Deleting removes the file from the server. This cannot be undone.")
@@ -665,7 +675,7 @@ fn mount_framed_dialog(
         .w(width)
         .max_w(width)
         .radius(StudioTheme::R_MD)
-        .fill(p.card)
+        .fill(p.raised)
         .clip_rounded(StudioTheme::R_MD)
         .on_press(|_: &mut StudioApp| {})
         .child(header)
@@ -680,47 +690,9 @@ fn mount_framed_dialog(
         .fill(scrim)
         .center()
         .on_press(on_close)
-        .child(card.border(1.0, p.line).box_shadow(t.soft_shadow()));
+        .child(card.border(1.0, p.line).box_shadow(t.large_shadow()));
 
     layer.push(modal);
-}
-
-fn pixel_segmented(
-    labels: &[&'static str],
-    selected: usize,
-    t: &StudioTheme,
-    on_pick: fn(&mut StudioApp, usize),
-) -> El {
-    let p = &t.p;
-    let mut r = row()
-        .w_full()
-        .gap(3.0)
-        .padding(3.0)
-        .radius(10.0)
-        .fill(p.deep)
-        .border(1.0, p.line);
-    for (idx, &lbl) in labels.iter().enumerate() {
-        let active = idx == selected;
-        let seg = row()
-            .role("button")
-            .label(lbl)
-            .grow(1.0)
-            .h(28.0)
-            .px(8.0)
-            .radius(7.0)
-            .center()
-            .cursor(Cursor::Pointer)
-            .fill(if active { p.card } else { Color::TRANSPARENT })
-            .hover(if active { p.card } else { p.ink.alpha(0.05) })
-            .on_press(move |s: &mut StudioApp| on_pick(s, idx))
-            .child(
-                text(lbl)
-                    .font(Type::SMALL)
-                    .color(if active { p.ink } else { p.muted }),
-            );
-        r = r.child(seg);
-    }
-    r
 }
 
 fn el_scroll(key: &str, child: El) -> El {

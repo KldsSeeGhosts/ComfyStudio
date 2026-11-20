@@ -80,7 +80,9 @@ pub fn validate_prompt(value: &Value) -> Result<Prompt, String> {
         let inputs_obj = obj
             .get("inputs")
             .and_then(Value::as_object)
-            .ok_or_else(|| "Every node in an API workflow must have an inputs object.".to_string())?;
+            .ok_or_else(|| {
+                "Every node in an API workflow must have an inputs object.".to_string()
+            })?;
         let inputs: BTreeMap<String, Value> = inputs_obj
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
@@ -97,63 +99,70 @@ pub fn validate_prompt(value: &Value) -> Result<Prompt, String> {
             }
             Some(_) => return Err("Node _meta must be an object.".into()),
         };
-        out.insert(id.clone(), PromptNode { class_type, inputs, _meta });
+        out.insert(
+            id.clone(),
+            PromptNode {
+                class_type,
+                inputs,
+                _meta,
+            },
+        );
     }
     Ok(out)
 }
 
 #[derive(Clone, Debug)]
-struct DeclaredInput {
-    kind: Value,
-    options: serde_json::Map<String, Value>,
+struct DeclaredInput<'a> {
+    kind: &'a Value,
+    options: &'a Value,
 }
 
-fn declared_inputs(def: Option<&NodeDefinition>) -> Vec<(String, DeclaredInput)> {
+fn declared_inputs(def: Option<&NodeDefinition>) -> Vec<(String, DeclaredInput<'_>)> {
     let Some(def) = def else {
         return Vec::new();
     };
-    let mut combined: BTreeMap<String, Value> = BTreeMap::new();
+    let mut combined = BTreeMap::new();
     for (k, v) in &def.input.required {
-        combined.insert(k.clone(), v.clone());
+        combined.insert(k, v);
     }
     for (k, v) in &def.input.optional {
-        combined.entry(k.clone()).or_insert_with(|| v.clone());
+        combined.entry(k).or_insert(v);
     }
-    let mut ordered_keys: Vec<String> = Vec::new();
+    let mut ordered = Vec::with_capacity(combined.len());
     if let Some(order) = &def.input_order {
         for key in order.required.iter().chain(order.optional.iter()) {
-            if combined.contains_key(key) && !ordered_keys.contains(key) {
-                ordered_keys.push(key.clone());
+            if let Some(pair) = combined.remove_entry(key) {
+                ordered.push(pair);
             }
         }
     }
-    for key in combined.keys() {
-        if !ordered_keys.contains(key) {
-            ordered_keys.push(key.clone());
-        }
-    }
-    ordered_keys
+    ordered.extend(combined);
+    ordered
         .into_iter()
-        .filter_map(|key| {
-            let spec = combined.remove(&key)?;
+        .filter_map(|(key, spec)| {
             let arr = spec.as_array()?;
-            let raw_type = arr.first()?.clone();
-            let opts = arr
-                .get(1)
-                .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default();
+            let raw_type = arr.first()?;
+            let opts = arr.get(1).unwrap_or(&Value::Null);
             let kind = if raw_type.as_str() == Some("COMBO") {
-                opts.get("options").cloned().unwrap_or(raw_type)
+                opts.get("options").unwrap_or(raw_type)
             } else {
                 raw_type
             };
-            Some((key, DeclaredInput { kind, options: opts }))
+            Some((
+                key.clone(),
+                DeclaredInput {
+                    kind,
+                    options: opts,
+                },
+            ))
         })
         .collect()
 }
 
-fn widget_keys_for_ui_node(node: &serde_json::Map<String, Value>, definitions: &NodeDefinitions) -> Vec<String> {
+fn widget_keys_for_ui_node(
+    node: &serde_json::Map<String, Value>,
+    definitions: &NodeDefinitions,
+) -> Vec<String> {
     let node_type = node.get("type").and_then(Value::as_str).unwrap_or("");
     if let Some(inputs) = node.get("inputs").and_then(Value::as_array) {
         let widget_inputs: Vec<String> = inputs
@@ -176,9 +185,16 @@ fn widget_keys_for_ui_node(node: &serde_json::Map<String, Value>, definitions: &
     declared_inputs(definitions.get(node_type))
         .into_iter()
         .filter(|(_, decl)| {
-            let force_input = decl.options.get("forceInput").and_then(Value::as_bool).unwrap_or(false);
+            let force_input = decl
+                .options
+                .get("forceInput")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let widgetable = decl.kind.is_array()
-                || matches!(decl.kind.as_str(), Some("INT" | "FLOAT" | "STRING" | "BOOLEAN"));
+                || matches!(
+                    decl.kind.as_str(),
+                    Some("INT" | "FLOAT" | "STRING" | "BOOLEAN")
+                );
             !force_input && widgetable
         })
         .map(|(k, _)| k)
@@ -230,8 +246,13 @@ fn is_uuid_subgraph(node_type: &str) -> bool {
         && node_type.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
 }
 
-pub fn ui_to_prompt(graph: &Value, definitions: &NodeDefinitions) -> Result<(Prompt, Vec<String>), String> {
-    let root = graph.as_object().ok_or("Editor workflow must be an object.")?;
+pub fn ui_to_prompt(
+    graph: &Value,
+    definitions: &NodeDefinitions,
+) -> Result<(Prompt, Vec<String>), String> {
+    let root = graph
+        .as_object()
+        .ok_or("Editor workflow must be an object.")?;
     let raw_nodes = root
         .get("nodes")
         .and_then(Value::as_array)
@@ -244,7 +265,9 @@ pub fn ui_to_prompt(graph: &Value, definitions: &NodeDefinitions) -> Result<(Pro
     let mut issues: Vec<String> = Vec::new();
     let mut nodes_by_id: HashMap<String, &serde_json::Map<String, Value>> = HashMap::new();
     for raw in raw_nodes {
-        let obj = raw.as_object().ok_or("Malformed node in editor workflow.")?;
+        let obj = raw
+            .as_object()
+            .ok_or("Malformed node in editor workflow.")?;
         let id = id_str(obj.get("id").ok_or("Node missing id.")?)
             .ok_or("Invalid node id in editor workflow.")?;
         let node_type = obj.get("type").and_then(Value::as_str).unwrap_or("");
@@ -321,13 +344,23 @@ pub fn ui_to_prompt(graph: &Value, definitions: &NodeDefinitions) -> Result<(Pro
             continue;
         }
         if mode == 4 {
-            let title = node.get("title").and_then(Value::as_str).unwrap_or(node_type);
-            issues.push(format!("{title} #{id}: bypassed nodes need API-format export."));
+            let title = node
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or(node_type);
+            issues.push(format!(
+                "{title} #{id}: bypassed nodes need API-format export."
+            ));
             continue;
         }
         if is_uuid_subgraph(node_type) {
-            let title = node.get("title").and_then(Value::as_str).unwrap_or("Subgraph");
-            issues.push(format!("{title} #{id}: export API format to flatten this subgraph safely."));
+            let title = node
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("Subgraph");
+            issues.push(format!(
+                "{title} #{id}: export API format to flatten this subgraph safely."
+            ));
             continue;
         }
         let mut inputs = BTreeMap::new();
@@ -536,7 +569,10 @@ fn is_editor_graph(value: &Value) -> bool {
 /// anything else counts as 0 (mirrors `counter` in `src/workflows.ts`).
 fn counter(value: &Value) -> i64 {
     match value {
-        Value::Number(n) => n.as_i64().or_else(|| n.as_u64().map(|u| u as i64)).unwrap_or(0),
+        Value::Number(n) => n
+            .as_i64()
+            .or_else(|| n.as_u64().map(|u| u as i64))
+            .unwrap_or(0),
         Value::String(s) if !s.is_empty() => s.parse::<i64>().unwrap_or(0),
         _ => 0,
     }
@@ -547,7 +583,10 @@ fn point_pair(value: Option<&Value>, fallback: [f64; 2]) -> [f64; 2] {
     let Some(arr) = value.and_then(Value::as_array) else {
         return fallback;
     };
-    match (arr.first().and_then(Value::as_f64), arr.get(1).and_then(Value::as_f64)) {
+    match (
+        arr.first().and_then(Value::as_f64),
+        arr.get(1).and_then(Value::as_f64),
+    ) {
         (Some(x), Some(y)) => [x, y],
         _ => fallback,
     }
@@ -619,7 +658,9 @@ fn mirror_lora_structure(
             let mode = node.get("mode").and_then(Value::as_i64).unwrap_or(0);
             let id = node.get("id").and_then(id_str).unwrap_or_default();
             let node_type = node.get("type").and_then(Value::as_str).unwrap_or("");
-            mode == 0 && !id.is_empty() && !prompt.contains_key(&id)
+            mode == 0
+                && !id.is_empty()
+                && !prompt.contains_key(&id)
                 && is_lora_class(node_type, definitions)
         })
         .filter_map(|node| node.get("id").and_then(id_str))
@@ -658,9 +699,10 @@ fn mirror_lora_structure(
 
     // Removes one link by id and clears its endpoint references on both nodes.
     fn drop_link(nodes: &mut Vec<Value>, links: &mut Vec<Value>, link_id: &str) {
-        let Some(index) = links.iter().position(|l| {
-            link_parts(l).is_some_and(|p| p.0 == link_id)
-        }) else {
+        let Some(index) = links
+            .iter()
+            .position(|l| link_parts(l).is_some_and(|p| p.0 == link_id))
+        else {
             return;
         };
         let Some((_, origin_id, origin_slot, target_id, _)) = link_parts(&links[index]) else {
@@ -668,9 +710,9 @@ fn mirror_lora_structure(
         };
         links.remove(index);
         fn node_at<'a>(nodes: &'a mut Vec<Value>, id: &str) -> Option<&'a mut Value> {
-            let pos = nodes.iter().position(|n| {
-                n.get("id").and_then(id_str).as_deref() == Some(id)
-            })?;
+            let pos = nodes
+                .iter()
+                .position(|n| n.get("id").and_then(id_str).as_deref() == Some(id))?;
             nodes.get_mut(pos)
         }
         if let Some(origin) = node_at(nodes, &origin_id) {
@@ -688,7 +730,8 @@ fn mirror_lora_structure(
             if let Some(inputs) = target.get_mut("inputs").and_then(Value::as_array_mut) {
                 for inp in inputs.iter_mut() {
                     if inp.get("link").and_then(id_str).as_deref() == Some(link_id) {
-                        inp.as_object_mut().map(|o| o.insert("link".into(), Value::Null));
+                        inp.as_object_mut()
+                            .map(|o| o.insert("link".into(), Value::Null));
                     }
                 }
             }
@@ -759,16 +802,17 @@ fn mirror_lora_structure(
                 .get("nodes")
                 .and_then(Value::as_array)
                 .and_then(|arr| {
-                    arr.iter().find(|n| {
-                        n.get("id").and_then(id_str).as_deref() == Some(sid)
-                    })
+                    arr.iter()
+                        .find(|n| n.get("id").and_then(id_str).as_deref() == Some(sid))
                 })
         });
         let [x, y] = point_pair(source.and_then(|s| s.get("pos")), [0.0, 0.0]);
         let [_, height] = point_pair(source.and_then(|s| s.get("size")), [315.0, 98.0]);
 
         let node_id_value = if id.chars().all(|c| c.is_ascii_digit()) && !id.is_empty() {
-            id.parse::<u64>().map(|n| json!(n)).unwrap_or_else(|_| json!(id))
+            id.parse::<u64>()
+                .map(|n| json!(n))
+                .unwrap_or_else(|_| json!(id))
         } else {
             json!(id)
         };
@@ -789,9 +833,7 @@ fn mirror_lora_structure(
             .unwrap_or(&[])
             .iter()
             .enumerate()
-            .map(|(slot, t)| {
-                json!({ "name": t, "type": t, "links": [], "slot_index": slot })
-            })
+            .map(|(slot, t)| json!({ "name": t, "type": t, "links": [], "slot_index": slot }))
             .collect();
         let widgets_json: Vec<Value> = widgets
             .iter()
@@ -842,9 +884,8 @@ fn mirror_lora_structure(
             .get("nodes")
             .and_then(Value::as_array)
             .and_then(|arr| {
-                arr.iter().find(|n| {
-                    n.get("id").and_then(id_str).as_deref() == Some(id.as_str())
-                })
+                arr.iter()
+                    .find(|n| n.get("id").and_then(id_str).as_deref() == Some(id.as_str()))
             });
         let Some(inputs) = target
             .and_then(|t| t.get("inputs"))
@@ -885,122 +926,127 @@ fn mirror_lora_structure(
             graph.insert("links".into(), links_val);
             return;
         };
-    for (target_id, slot, src, src_slot) in additions {
-        // Drop the existing link on that input, if any.
-        let existing = nodes_arr
-            .iter()
-            .find(|n| {
-                n.get("id").and_then(id_str).as_deref() == Some(target_id.as_str())
-            })
-            .and_then(|t| t.get("inputs"))
-            .and_then(Value::as_array)
-            .and_then(|arr| arr.get(slot))
-            .and_then(|inp| inp.get("link"))
-            .and_then(id_str);
-        if let Some(old) = existing {
-            drop_link(nodes_arr, links_arr, &old);
-        }
-        let link_id = next_link;
-        next_link += 1;
-        let link_type = nodes_arr
-            .iter()
-            .find(|n| n.get("id").and_then(id_str).as_deref() == Some(src.as_str()))
-            .and_then(|o| o.get("outputs"))
-            .and_then(Value::as_array)
-            .and_then(|outs| outs.get(src_slot))
-            .and_then(|o| o.get("type"))
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned)
-            .or_else(|| {
-                nodes_arr
-                    .iter()
-                    .find(|n| {
-                        n.get("id").and_then(id_str).as_deref() == Some(target_id.as_str())
-                    })
-                    .and_then(|t| t.get("inputs"))
-                    .and_then(Value::as_array)
-                    .and_then(|arr| arr.get(slot))
-                    .and_then(|inp| inp.get("type"))
-                    .and_then(Value::as_str)
-                    .map(ToOwned::to_owned)
-            })
-            .unwrap_or_else(|| "*".to_string());
-        let origin_id_value = nodes_arr
-            .iter()
-            .find(|n| n.get("id").and_then(id_str).as_deref() == Some(src.as_str()))
-            .and_then(|n| n.get("id"))
-            .cloned()
-            .unwrap_or_else(|| json!(src));
-        let target_id_value = nodes_arr
-            .iter()
-            .find(|n| n.get("id").and_then(id_str).as_deref() == Some(target_id.as_str()))
-            .and_then(|n| n.get("id"))
-            .cloned()
-            .unwrap_or_else(|| json!(target_id));
-        links_arr.push(if as_objects {
-            json!({
-                "id": link_id,
-                "origin_id": origin_id_value,
-                "origin_slot": src_slot,
-                "target_id": target_id_value,
-                "target_slot": slot,
-                "type": link_type,
-            })
-        } else {
-            json!([link_id, origin_id_value, src_slot, target_id_value, slot, link_type])
-        });
-        if let Some(target) = nodes_arr.iter_mut().find(|n| {
-            n.get("id").and_then(id_str).as_deref() == Some(target_id.as_str())
-        }) {
-            if let Some(inp) = target
-                .get_mut("inputs")
-                .and_then(Value::as_array_mut)
-                .and_then(|arr| arr.get_mut(slot))
-                .and_then(Value::as_object_mut)
-            {
-                inp.insert("link".into(), json!(link_id));
+        for (target_id, slot, src, src_slot) in additions {
+            // Drop the existing link on that input, if any.
+            let existing = nodes_arr
+                .iter()
+                .find(|n| n.get("id").and_then(id_str).as_deref() == Some(target_id.as_str()))
+                .and_then(|t| t.get("inputs"))
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.get(slot))
+                .and_then(|inp| inp.get("link"))
+                .and_then(id_str);
+            if let Some(old) = existing {
+                drop_link(nodes_arr, links_arr, &old);
             }
-        }
-        if let Some(origin) = nodes_arr.iter_mut().find(|n| {
-            n.get("id").and_then(id_str).as_deref() == Some(src.as_str())
-        }) {
-            if let Some(output) = origin
-                .get_mut("outputs")
-                .and_then(Value::as_array_mut)
-                .and_then(|outs| outs.get_mut(src_slot))
-                .and_then(Value::as_object_mut)
+            let link_id = next_link;
+            next_link += 1;
+            let link_type = nodes_arr
+                .iter()
+                .find(|n| n.get("id").and_then(id_str).as_deref() == Some(src.as_str()))
+                .and_then(|o| o.get("outputs"))
+                .and_then(Value::as_array)
+                .and_then(|outs| outs.get(src_slot))
+                .and_then(|o| o.get("type"))
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned)
+                .or_else(|| {
+                    nodes_arr
+                        .iter()
+                        .find(|n| {
+                            n.get("id").and_then(id_str).as_deref() == Some(target_id.as_str())
+                        })
+                        .and_then(|t| t.get("inputs"))
+                        .and_then(Value::as_array)
+                        .and_then(|arr| arr.get(slot))
+                        .and_then(|inp| inp.get("type"))
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned)
+                })
+                .unwrap_or_else(|| "*".to_string());
+            let origin_id_value = nodes_arr
+                .iter()
+                .find(|n| n.get("id").and_then(id_str).as_deref() == Some(src.as_str()))
+                .and_then(|n| n.get("id"))
+                .cloned()
+                .unwrap_or_else(|| json!(src));
+            let target_id_value = nodes_arr
+                .iter()
+                .find(|n| n.get("id").and_then(id_str).as_deref() == Some(target_id.as_str()))
+                .and_then(|n| n.get("id"))
+                .cloned()
+                .unwrap_or_else(|| json!(target_id));
+            links_arr.push(if as_objects {
+                json!({
+                    "id": link_id,
+                    "origin_id": origin_id_value,
+                    "origin_slot": src_slot,
+                    "target_id": target_id_value,
+                    "target_slot": slot,
+                    "type": link_type,
+                })
+            } else {
+                json!([
+                    link_id,
+                    origin_id_value,
+                    src_slot,
+                    target_id_value,
+                    slot,
+                    link_type
+                ])
+            });
+            if let Some(target) = nodes_arr
+                .iter_mut()
+                .find(|n| n.get("id").and_then(id_str).as_deref() == Some(target_id.as_str()))
             {
-                let links_entry = output
-                    .entry("links".to_string())
-                    .or_insert_with(|| json!([]));
-                if !links_entry.is_array() {
-                    *links_entry = json!([]);
-                }
-                if let Some(l) = links_entry.as_array_mut() {
-                    l.push(json!(link_id));
+                if let Some(inp) = target
+                    .get_mut("inputs")
+                    .and_then(Value::as_array_mut)
+                    .and_then(|arr| arr.get_mut(slot))
+                    .and_then(Value::as_object_mut)
+                {
+                    inp.insert("link".into(), json!(link_id));
                 }
             }
+            if let Some(origin) = nodes_arr
+                .iter_mut()
+                .find(|n| n.get("id").and_then(id_str).as_deref() == Some(src.as_str()))
+            {
+                if let Some(output) = origin
+                    .get_mut("outputs")
+                    .and_then(Value::as_array_mut)
+                    .and_then(|outs| outs.get_mut(src_slot))
+                    .and_then(Value::as_object_mut)
+                {
+                    let links_entry = output
+                        .entry("links".to_string())
+                        .or_insert_with(|| json!([]));
+                    if !links_entry.is_array() {
+                        *links_entry = json!([]);
+                    }
+                    if let Some(l) = links_entry.as_array_mut() {
+                        l.push(json!(link_id));
+                    }
+                }
+            }
         }
-    }
         graph.insert("nodes".into(), nodes_val);
         graph.insert("links".into(), links_val);
     }
 
-    let last_node = [
-        graph.get("last_node_id").map(counter).unwrap_or(0),
-    ]
-    .into_iter()
-    .chain(
-        graph
-            .get("nodes")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|n| n.get("id").map(counter))
-            .collect::<Vec<_>>(),
-    )
-    .max()
-    .unwrap_or(0);
+    let last_node = [graph.get("last_node_id").map(counter).unwrap_or(0)]
+        .into_iter()
+        .chain(
+            graph
+                .get("nodes")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|n| n.get("id").map(counter))
+                .collect::<Vec<_>>(),
+        )
+        .max()
+        .unwrap_or(0);
     if graph.contains_key("last_node_id") {
         graph.insert("last_node_id".into(), json!(last_node));
     }
@@ -1040,7 +1086,7 @@ pub fn patch_editor_graph(
             return PatchedGraph {
                 graph: original.clone(),
                 verified: false,
-            }
+            };
         }
     };
     if canonical_json(original).is_err()
@@ -1059,7 +1105,7 @@ pub fn patch_editor_graph(
             return PatchedGraph {
                 graph: original.clone(),
                 verified: false,
-            }
+            };
         }
     };
     mirror_lora_structure(graph_obj, prompt, definitions);
@@ -1145,9 +1191,7 @@ pub fn patch_editor_graph(
                                 .collect()
                         })
                         .unwrap_or_default();
-                    if let Some(map) = obj
-                        .get_mut("widgets_values")
-                        .and_then(Value::as_object_mut)
+                    if let Some(map) = obj.get_mut("widgets_values").and_then(Value::as_object_mut)
                     {
                         for (k, v) in updates {
                             map.insert(k, v);
@@ -1205,9 +1249,10 @@ pub fn patch_editor_graph(
     }
     if let Some(nodes_arr) = graph_obj.get_mut("nodes").and_then(Value::as_array_mut) {
         for (origin_id, value) in primitive_writes {
-            if let Some(source) = nodes_arr.iter_mut().find(|n| {
-                n.get("id").and_then(id_str).as_deref() == Some(origin_id.as_str())
-            }) {
+            if let Some(source) = nodes_arr
+                .iter_mut()
+                .find(|n| n.get("id").and_then(id_str).as_deref() == Some(origin_id.as_str()))
+            {
                 if let Some(first) = source
                     .get_mut("widgets_values")
                     .and_then(Value::as_array_mut)
@@ -1394,7 +1439,7 @@ const KNOWN_COMBO_KEYS: [&str; 12] = [
 /// Deliberate, human-first ordering of controls inside one node. Prompt fields lead,
 /// then model and loader names, sizes, and sampling. Unknown keys sort after known
 /// ones, then by node id and key for stability.
-fn control_order_key(control: &Control) -> (usize, String, String) {
+fn control_order_key(control: &Control) -> (usize, &str, &str) {
     let rank = match (control.group, control.key.as_str(), control.label.as_str()) {
         (ControlGroup::Prompt, _, "Prompt") => 0,
         (ControlGroup::Prompt, _, "Negative prompt") => 1,
@@ -1425,7 +1470,7 @@ fn control_order_key(control: &Control) -> (usize, String, String) {
         (ControlGroup::Sampling, _, _) => 40,
         _ => 50,
     };
-    (rank, control.node_id.clone(), control.key.clone())
+    (rank, &control.node_id, &control.key)
 }
 
 pub fn controls_for(prompt: &Prompt, definitions: &NodeDefinitions) -> Vec<Control> {
@@ -1443,8 +1488,7 @@ pub fn controls_for(prompt: &Prompt, definitions: &NodeDefinitions) -> Vec<Contr
     for id in ids {
         let node = &prompt[id];
         let def = definitions.get(&node.class_type);
-        let declared: HashMap<String, DeclaredInput> =
-            declared_inputs(def).into_iter().collect();
+        let declared: HashMap<String, DeclaredInput> = declared_inputs(def).into_iter().collect();
 
         for (key, value) in &node.inputs {
             if as_link(value, prompt).is_some() {
@@ -1480,10 +1524,10 @@ pub fn controls_for(prompt: &Prompt, definitions: &NodeDefinitions) -> Vec<Contr
                 && value.is_string()
             {
                 group = ControlGroup::Prompt;
-                label = if negatives.contains(id) {
-                    "Negative prompt".into()
-                } else if positives.contains(id) {
+                label = if positives.contains(id) {
                     "Prompt".into()
+                } else if negatives.contains(id) {
+                    "Negative prompt".into()
                 } else {
                     node._meta
                         .as_ref()
@@ -1516,14 +1560,20 @@ pub fn controls_for(prompt: &Prompt, definitions: &NodeDefinitions) -> Vec<Contr
                 kind,
                 group,
                 options: choices,
-                min: decl.and_then(|d| d.options.get("min")).and_then(Value::as_f64),
-                max: decl.and_then(|d| d.options.get("max")).and_then(Value::as_f64),
-                step: decl.and_then(|d| d.options.get("step")).and_then(Value::as_f64),
+                min: decl
+                    .and_then(|d| d.options.get("min"))
+                    .and_then(Value::as_f64),
+                max: decl
+                    .and_then(|d| d.options.get("max"))
+                    .and_then(Value::as_f64),
+                step: decl
+                    .and_then(|d| d.options.get("step"))
+                    .and_then(Value::as_f64),
             });
         }
     }
 
-    controls.sort_by_key(control_order_key);
+    controls.sort_by(|a, b| control_order_key(a).cmp(&control_order_key(b)));
     controls
 }
 
@@ -1715,9 +1765,13 @@ pub fn bypass_nodes(
 
 pub fn is_lora_class(class_type: &str, definitions: &NodeDefinitions) -> bool {
     matches!(class_type, "LoraLoader" | "LoraLoaderModelOnly")
-        || declared_inputs(definitions.get(class_type))
-            .iter()
-            .any(|(k, _)| k == "lora_name")
+        || definitions.get(class_type).is_some_and(|d| {
+            d.input
+                .required
+                .get("lora_name")
+                .or_else(|| d.input.optional.get("lora_name"))
+                .is_some_and(|s| s.get(0).is_some())
+        })
 }
 
 pub fn lora_choices(definitions: &NodeDefinitions) -> Vec<String> {
@@ -1751,7 +1805,9 @@ pub fn add_lora(
             lower.contains("sampler") || lower.contains("guider")
         })
         .map(|(id, _)| id.clone())
-        .ok_or_else(|| "No sampler takes a model here, so there is nowhere to add a LoRA.".to_string())?;
+        .ok_or_else(|| {
+            "No sampler takes a model here, so there is nowhere to add a LoRA.".to_string()
+        })?;
 
     let model_link = prompt[&sampler_id]
         .inputs
@@ -1779,7 +1835,7 @@ pub fn add_lora(
         .max()
         .unwrap_or(0)
         + 1)
-        .to_string();
+    .to_string();
 
     let mut result = Prompt::new();
     for (id, node) in prompt {
@@ -1844,8 +1900,15 @@ pub fn remove_lora(
 }
 
 pub fn apply_output_mode(prompt: &Prompt, mode: OutputMode, workflow_name: &str) -> Prompt {
+    apply_output_mode_owned(prompt.clone(), mode, workflow_name)
+}
+pub fn apply_output_mode_owned(
+    mut prompt: Prompt,
+    mode: OutputMode,
+    workflow_name: &str,
+) -> Prompt {
     if mode == OutputMode::Workflow {
-        return prompt.clone();
+        return prompt;
     }
     let from = match mode {
         OutputMode::Save => "PreviewImage",
@@ -1853,7 +1916,7 @@ pub fn apply_output_mode(prompt: &Prompt, mode: OutputMode, workflow_name: &str)
         OutputMode::Workflow => unreachable!(),
     };
     if !prompt.values().any(|n| n.class_type == from) {
-        return prompt.clone();
+        return prompt;
     }
     let mut clean_wf = String::new();
     let mut prev_sep = false;
@@ -1869,11 +1932,14 @@ pub fn apply_output_mode(prompt: &Prompt, mode: OutputMode, workflow_name: &str)
     let trimmed_wf = clean_wf.trim_matches(['.', '_']);
     let prefix = format!(
         "ComfyStudio/{}",
-        if trimmed_wf.is_empty() { "Studio" } else { trimmed_wf }
+        if trimmed_wf.is_empty() {
+            "Studio"
+        } else {
+            trimmed_wf
+        }
     );
 
-    let mut next = prompt.clone();
-    for node in next.values_mut() {
+    for node in prompt.values_mut() {
         if node.class_type != from {
             continue;
         }
@@ -1885,7 +1951,7 @@ pub fn apply_output_mode(prompt: &Prompt, mode: OutputMode, workflow_name: &str)
             node.inputs.remove("filename_prefix");
         }
     }
-    next
+    prompt
 }
 
 pub fn results_from_history(history: &Value, server: &str) -> Vec<GenerationResult> {
@@ -1924,8 +1990,11 @@ pub fn results_from_history(history: &Value, server: &str) -> Vec<GenerationResu
         let end_ts = messages.and_then(|msgs| {
             msgs.iter().rev().find_map(|m| {
                 let arr = m.as_array()?;
-                matches!(arr.first()?.as_str()?, "execution_success" | "execution_error")
-                    .then(|| arr.get(1)?.get("timestamp")?.as_u64())?
+                matches!(
+                    arr.first()?.as_str()?,
+                    "execution_success" | "execution_error"
+                )
+                .then(|| arr.get(1)?.get("timestamp")?.as_u64())?
             })
         });
 
@@ -1943,6 +2012,11 @@ pub fn results_from_history(history: &Value, server: &str) -> Vec<GenerationResu
             _ => None,
         };
 
+        let (frame_rate, frame_count) = video_meta(&prompt);
+        let action = extra
+            .and_then(|e| e.get("studio_action"))
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
         for (node_id, output_val) in outputs {
             let Some(output_map) = output_val.as_object() else {
                 continue;
@@ -1951,7 +2025,7 @@ pub fn results_from_history(history: &Value, server: &str) -> Vec<GenerationResu
                 let Some(arr) = values.as_array() else {
                     continue;
                 };
-                for item in arr {
+                for (index, item) in arr.iter().enumerate() {
                     let Some(obj) = item.as_object() else {
                         continue;
                     };
@@ -1968,14 +2042,18 @@ pub fn results_from_history(history: &Value, server: &str) -> Vec<GenerationResu
                         .and_then(Value::as_str)
                         .unwrap_or("output")
                         .to_string();
-                    let dimensions = obj
-                        .get("metadata")
-                        .and_then(Value::as_object)
-                        .and_then(|meta| {
-                            let w = meta.get("width")?.as_u64()? as u32;
-                            let h = meta.get("height")?.as_u64()? as u32;
-                            (w > 0 && h > 0).then_some(Dimensions { width: w, height: h })
-                        });
+                    let dimensions =
+                        obj.get("metadata")
+                            .and_then(Value::as_object)
+                            .and_then(|meta| {
+                                let w = meta.get("width")?.as_u64()? as u32;
+                                let h = meta.get("height")?.as_u64()? as u32;
+                                (w > 0 && h > 0).then_some(Dimensions {
+                                    width: w,
+                                    height: h,
+                                })
+                            });
+                    let media = MediaKind::from_filename(filename);
                     results.push(GenerationResult {
                         id: format!("{server}|{prompt_id}|{node_id}|{subfolder}/{filename}"),
                         prompt_id: prompt_id.clone(),
@@ -1996,9 +2074,25 @@ pub fn results_from_history(history: &Value, server: &str) -> Vec<GenerationResu
                         created,
                         duration_secs,
                         dimensions,
-                        media: MediaKind::from_filename(filename),
+                        media,
                         server: server.to_string(),
                         by_studio: studio_wf.is_some(),
+                        action,
+                        parent: extra
+                            .and_then(|e| e.get("studio_parent")?.as_str())
+                            .map(str::to_owned),
+                        project: extra
+                            .and_then(|e| e.get("studio_project")?.as_str())
+                            .map(str::to_owned),
+                        animated: media == MediaKind::Video
+                            || output_map
+                                .get("animated")
+                                .and_then(|v| v.get(index))
+                                .and_then(Value::as_bool)
+                                == Some(true),
+                        frame_rate,
+                        frame_count,
+                        input_ref: None,
                     });
                 }
             }
@@ -2131,7 +2225,12 @@ pub fn graph_layout(
             let lvl = *levels.get(id).unwrap_or(&0);
             let row = *rows_per_level.get(&lvl).unwrap_or(&0);
             rows_per_level.insert(lvl, row + 1);
-            (48.0 + lvl as f32 * 320.0, 48.0 + row as f32 * 220.0, 276.0, computed_h)
+            (
+                48.0 + lvl as f32 * 320.0,
+                48.0 + row as f32 * 220.0,
+                276.0,
+                computed_h,
+            )
         };
 
         positions.push(GraphNodePosition {
@@ -2142,8 +2241,7 @@ pub fn graph_layout(
             height,
         });
 
-        let declared: HashMap<String, DeclaredInput> =
-            declared_inputs(def).into_iter().collect();
+        let declared: HashMap<String, DeclaredInput> = declared_inputs(def).into_iter().collect();
         let mut slot_idx = 0usize;
         for (key, val) in &node.inputs {
             if let Some((src_id, src_slot)) = as_link(val, prompt) {
@@ -2189,12 +2287,17 @@ pub fn starter_workflow() -> Workflow {
     let prompt = validate_prompt(&raw).expect("starter workflow is valid");
     Workflow {
         id: "starter-sdxl".into(),
-        name: "SDXL Studio".into(),
+        name: "Text to image".into(),
         source: WorkflowSource::Starter,
         prompt,
         original: None,
         issues: Vec::new(),
-        pinned: vec!["5:steps".into(), "5:cfg".into(), "4:width".into(), "4:height".into()],
+        pinned: vec![
+            "5:steps".into(),
+            "5:cfg".into(),
+            "4:width".into(),
+            "4:height".into(),
+        ],
         bypassed: Vec::new(),
         updated: 0,
         server: None,
@@ -2203,6 +2306,45 @@ pub fn starter_workflow() -> Workflow {
         synced_hash: None,
         opens_in_app_mode: true,
     }
+}
+
+pub fn starter_workflows() -> Vec<Workflow> {
+    let mut workflows = vec![starter_workflow()];
+    for (id, name, data, pins) in [
+        (
+            "starter-vary",
+            "Image variation",
+            include_str!("../starters/vary.json"),
+            &["5:denoise", "5:steps"][..],
+        ),
+        (
+            "starter-edit",
+            "Image edit",
+            include_str!("../starters/edit.json"),
+            &["22:guidance", "5:steps"],
+        ),
+        (
+            "starter-upscale",
+            "4x upscale",
+            include_str!("../starters/upscale.json"),
+            &["3:scale_by"],
+        ),
+        (
+            "starter-animate",
+            "Image to video",
+            include_str!("../starters/animate.json"),
+            &["12:length", "30:fps", "5:steps"],
+        ),
+    ] {
+        workflows.push(Workflow {
+            id: id.into(),
+            name: name.into(),
+            prompt: serde_json::from_str(data).expect("valid starter"),
+            pinned: pins.iter().map(|p| (*p).to_owned()).collect(),
+            ..workflows[0].clone()
+        });
+    }
+    workflows
 }
 
 pub fn anime_lora_workflow() -> Workflow {
@@ -2243,9 +2385,21 @@ mod tests {
     fn controls_classify_prompts_sampling_and_bypass_lora() {
         let wf = anime_lora_workflow();
         let controls = controls_for(&wf.prompt, &NodeDefinitions::new());
-        assert!(controls.iter().any(|c| c.label == "Prompt" && c.group == ControlGroup::Prompt));
-        assert!(controls.iter().any(|c| c.label == "Negative prompt" && c.group == ControlGroup::Prompt));
-        assert!(controls.iter().any(|c| c.key == "steps" && c.group == ControlGroup::Sampling));
+        assert!(
+            controls
+                .iter()
+                .any(|c| c.label == "Prompt" && c.group == ControlGroup::Prompt)
+        );
+        assert!(
+            controls
+                .iter()
+                .any(|c| c.label == "Negative prompt" && c.group == ControlGroup::Prompt)
+        );
+        assert!(
+            controls
+                .iter()
+                .any(|c| c.key == "steps" && c.group == ControlGroup::Sampling)
+        );
 
         let mut defs = NodeDefinitions::new();
         defs.insert(
@@ -2256,7 +2410,10 @@ mod tests {
                     required: BTreeMap::from([
                         ("model".into(), json!(["MODEL"])),
                         ("clip".into(), json!(["CLIP"])),
-                        ("lora_name".into(), json!([["a.safetensors", "b.safetensors"]])),
+                        (
+                            "lora_name".into(),
+                            json!([["a.safetensors", "b.safetensors"]]),
+                        ),
                     ]),
                     optional: BTreeMap::new(),
                 },
@@ -2282,7 +2439,10 @@ mod tests {
         assert!(!preview["7"].inputs.contains_key("filename_prefix"));
         let saved = apply_output_mode(&preview, OutputMode::Save, "My Study");
         assert_eq!(saved["7"].class_type, "SaveImage");
-        assert_eq!(saved["7"].inputs["filename_prefix"], json!("ComfyStudio/My_Study"));
+        assert_eq!(
+            saved["7"].inputs["filename_prefix"],
+            json!("ComfyStudio/My_Study")
+        );
     }
 
     fn sdxl_definitions() -> NodeDefinitions {
@@ -2290,7 +2450,11 @@ mod tests {
         // `order` mirrors ComfyUI's input_order so widget keys follow widgets_values.
         let spec = |required: &[(&str, Value)], order: &[&str]| NodeDefinition {
             input: crate::types::NodeInputsSpec {
-                required: required.iter().cloned().map(|(k, v)| (k.to_string(), v)).collect(),
+                required: required
+                    .iter()
+                    .cloned()
+                    .map(|(k, v)| (k.to_string(), v))
+                    .collect(),
                 optional: BTreeMap::new(),
             },
             input_order: Some(crate::types::NodeInputOrder {
@@ -2304,7 +2468,10 @@ mod tests {
             NodeDefinition {
                 output: Some(vec!["MODEL".into(), "CLIP".into(), "VAE".into()]),
                 ..spec(
-                    &[("ckpt_name", json!([["sd_xl_base_1.0.safetensors", "other.safetensors"]]))],
+                    &[(
+                        "ckpt_name",
+                        json!([["sd_xl_base_1.0.safetensors", "other.safetensors"]]),
+                    )],
                     &["ckpt_name"],
                 )
             },
@@ -2312,7 +2479,10 @@ mod tests {
         defs.insert(
             "CLIPTextEncode".into(),
             spec(
-                &[("text", json!(["STRING", { "multiline": true }])), ("clip", json!(["CLIP"]))],
+                &[
+                    ("text", json!(["STRING", { "multiline": true }])),
+                    ("clip", json!(["CLIP"])),
+                ],
                 &["clip", "text"],
             ),
         );
@@ -2348,8 +2518,16 @@ mod tests {
                         ("denoise", json!(["FLOAT", { "default": 1.0 }])),
                     ],
                     &[
-                        "model", "positive", "negative", "latent_image", "seed", "steps",
-                        "cfg", "sampler_name", "scheduler", "denoise",
+                        "model",
+                        "positive",
+                        "negative",
+                        "latent_image",
+                        "seed",
+                        "steps",
+                        "cfg",
+                        "sampler_name",
+                        "scheduler",
+                        "denoise",
                     ],
                 )
             },
@@ -2364,7 +2542,10 @@ mod tests {
         defs.insert(
             "SaveImage".into(),
             spec(
-                &[("images", json!(["IMAGE"])), ("filename_prefix", json!(["STRING"]))],
+                &[
+                    ("images", json!(["IMAGE"])),
+                    ("filename_prefix", json!(["STRING"])),
+                ],
                 &["images", "filename_prefix"],
             ),
         );
@@ -2380,7 +2561,13 @@ mod tests {
                         ("strength_model", json!(["FLOAT", { "default": 1.0 }])),
                         ("strength_clip", json!(["FLOAT", { "default": 1.0 }])),
                     ],
-                    &["model", "clip", "lora_name", "strength_model", "strength_clip"],
+                    &[
+                        "model",
+                        "clip",
+                        "lora_name",
+                        "strength_model",
+                        "strength_clip",
+                    ],
                 )
             },
         );
@@ -2506,9 +2693,7 @@ mod tests {
         let links = patched.graph["links"].as_array().unwrap();
         let model_link = links
             .iter()
-            .find(|l| {
-                l[3] == json!(5) && l[4] == json!(0)
-            })
+            .find(|l| l[3] == json!(5) && l[4] == json!(0))
             .unwrap();
         assert_eq!(model_link[1], json!(lora_id.parse::<u64>().unwrap()));
 
@@ -2516,11 +2701,13 @@ mod tests {
         let removed = remove_lora(&with_lora, &lora_id, &defs).unwrap();
         let restored = patch_editor_graph(&patched.graph, &removed, &defs);
         assert!(restored.verified);
-        assert!(!restored.graph["nodes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|n| n["type"] == json!("LoraLoader")));
+        assert!(
+            !restored.graph["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n["type"] == json!("LoraLoader"))
+        );
     }
 
     #[test]
@@ -2551,7 +2738,10 @@ mod tests {
             "outputs": [{ "name": "INT", "type": "INT", "links": [100], "slot_index": 0 }],
             "widgets_values": [28]
         }));
-        graph["links"].as_array_mut().unwrap().push(json!([100, 8, 0, 5, 4, "INT"]));
+        graph["links"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!([100, 8, 0, 5, 4, "INT"]));
         graph["last_node_id"] = json!(8);
         graph["last_link_id"] = json!(100);
 
@@ -2585,7 +2775,11 @@ mod tests {
         // A dropped non-LoRA node cannot be mirrored.
         let mut missing_node = wf.prompt.clone();
         missing_node.remove("4");
-        missing_node.get_mut("5").unwrap().inputs.remove("latent_image");
+        missing_node
+            .get_mut("5")
+            .unwrap()
+            .inputs
+            .remove("latent_image");
         let patched = patch_editor_graph(&graph, &missing_node, &defs);
         assert!(!patched.verified);
     }
@@ -2684,3 +2878,4 @@ mod tests {
         assert!(outs[1]["links"].as_array().is_some_and(|a| !a.is_empty()));
     }
 }
+pub use crate::capabilities::*;

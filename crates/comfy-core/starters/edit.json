@@ -1,0 +1,15 @@
+{
+  "1": { "class_type": "UNETLoader", "inputs": { "unet_name": "flux1-dev-kontext_fp8_scaled.safetensors", "weight_dtype": "default" }, "_meta": { "title": "Load edit model" } },
+  "2": { "class_type": "DualCLIPLoader", "inputs": { "clip_name1": "clip_l.safetensors", "clip_name2": "t5xxl_fp8_e4m3fn_scaled.safetensors", "type": "flux" }, "_meta": { "title": "Load text encoders" } },
+  "3": { "class_type": "VAELoader", "inputs": { "vae_name": "ae.safetensors" }, "_meta": { "title": "Load VAE" } },
+  "10": { "class_type": "LoadImage", "inputs": { "image": "" }, "_meta": { "title": "Source image" } },
+  "11": { "class_type": "FluxKontextImageScale", "inputs": { "image": ["10", 0] }, "_meta": { "title": "Fit to model size" } },
+  "12": { "class_type": "VAEEncode", "inputs": { "pixels": ["11", 0], "vae": ["3", 0] }, "_meta": { "title": "Encode source" } },
+  "20": { "class_type": "CLIPTextEncode", "inputs": { "text": "", "clip": ["2", 0] }, "_meta": { "title": "Edit instruction" } },
+  "21": { "class_type": "ReferenceLatent", "inputs": { "conditioning": ["20", 0], "latent": ["12", 0] }, "_meta": { "title": "Reference the source" } },
+  "22": { "class_type": "FluxGuidance", "inputs": { "conditioning": ["21", 0], "guidance": 2.5 }, "_meta": { "title": "Guidance" } },
+  "23": { "class_type": "ConditioningZeroOut", "inputs": { "conditioning": ["20", 0] }, "_meta": { "title": "Empty negative" } },
+  "5": { "class_type": "KSampler", "inputs": { "model": ["1", 0], "positive": ["22", 0], "negative": ["23", 0], "latent_image": ["12", 0], "seed": 731204, "steps": 20, "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple", "denoise": 1.0 }, "_meta": { "title": "KSampler" } },
+  "6": { "class_type": "VAEDecode", "inputs": { "samples": ["5", 0], "vae": ["3", 0] }, "_meta": { "title": "VAE decode" } },
+  "7": { "class_type": "SaveImage", "inputs": { "images": ["6", 0], "filename_prefix": "ComfyStudio/Edit" }, "_meta": { "title": "Save image" } }
+}

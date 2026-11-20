@@ -9,14 +9,13 @@ use crate::state::{ActiveRunPhase, Page, StudioApp, WorkspaceMode};
 use crate::theme::{StudioTheme, TITLEBAR_HEIGHT, Type};
 use crate::ui::{self, ButtonSize, ButtonVariant};
 use comfy_core::types::ConnectionState;
-use comfy_core::workflows::has_unsaved_edits;
-use rune::{ChromeInsets, Color, Cursor, El, ScrollSpec, Shape, col, el, icon, memo, row, spacer, text};
+use rune::{ChromeInsets, Color, Cursor, El, ScrollSpec, col, el, icon, memo, row, spacer, text};
 use rune_kit::{Placement, Popover, scrim};
 
 /// Width of the left icon rail.
 pub const RAIL_WIDTH: f32 = 56.0;
 /// Width of the floating workflow switcher.
-const SWITCHER_WIDTH: f32 = 320.0;
+const SWITCHER_WIDTH: f32 = 340.0;
 
 /// The title strip: the boat mark and pixel wordmark on the leading edge, the current
 /// workflow as a quiet centred button, and the mode switch plus activity dot trailing.
@@ -32,24 +31,170 @@ pub fn build_topbar(
     let trail_pad = chrome.trailing.max(8.0);
     let compact = memo::layout_with("topbar", |[_, _, w, _]| w < 1180.0).unwrap_or(false);
 
-    let leading_content = row()
-        .h_full()
-        .center_y()
-        .gap(8.0)
-        .pl(lead_pad)
-        .child(boat_mark(t))
+    let mut leading_content = row().h_full().center_y().gap(8.0).pl(lead_pad).child(
+        icon(
+            if t.dark {
+                &brand::MARK_DARK
+            } else {
+                &brand::MARK_LIGHT
+            },
+            22.0,
+        )
+        .color(p.ink),
+    );
+    if !compact {
+        leading_content = leading_content
+            .child(text("Comfy Studio").font(Type::WORDMARK).color(p.ink))
+            .child(text("/").color(p.faint))
+    }
+    let project_name = s.project().map_or("Main", |p| p.name.as_str());
+    leading_content = leading_content
         .child(
-            text("Comfy Studio")
-                .font(Type::PX_WORDMARK)
-                .color(p.ink),
+            row()
+                .key("project-pill")
+                .h(28.)
+                .px(8.)
+                .gap(5.)
+                .center_y()
+                .radius(8.)
+                .hover(p.hover)
+                .cursor(Cursor::Pointer)
+                .role("button")
+                .label("Switch project")
+                .help("Switch project")
+                .focus_ring(2., 2., p.accent_text)
+                .on_press(|s: &mut StudioApp| {
+                    s.project_open = !s.project_open;
+                    s.sidebar.set_open(false)
+                })
+                .child(
+                    text(project_name.to_string())
+                        .font(Type::LABEL)
+                        .color(p.ink)
+                        .max_w(if compact { 120. } else { 200. })
+                        .truncate(),
+                )
+                .child(icon(&icons::CHEVRON_DOWN, 12.).color(p.faint)),
+        )
+        .child(text("/").font(Type::LABEL).color(p.faint));
+    if s.project_open {
+        let mut menu = col()
+            .key("project-popover")
+            .w(320.)
+            .radius(12.)
+            .padding(8.)
+            .gap(4.)
+            .child(ui::section_label(
+                &format!("Projects   {}", s.projects.len()),
+                t,
+            ));
+        for project in &s.projects {
+            let id = project.id.clone();
+            let rename = id.clone();
+            let active = id == s.active_project;
+            let indices = s.project_indices(&id, false);
+            let newest = indices.first().map(|i| &s.results[*i]);
+            let thumb = newest.map_or_else(
+                || el().fill(p.well),
+                |r| crate::compare::media(s, r, t, rune::SurfaceFit::Fill),
+            );
+            let count = indices.len();
+            let mut item = row()
+                .key(format!("project-row-{id}"))
+                .h(44.)
+                .w_full()
+                .px(8.)
+                .gap(8.)
+                .center_y()
+                .radius(6.)
+                .hover(p.hover)
+                .role("button")
+                .label(project.name.clone())
+                .on_press(move |s: &mut StudioApp| s.switch_project(&id))
+                .child(thumb.size(32., 32.).clip_rounded(6.))
+                .child(
+                    col()
+                        .child(text(project.name.clone()).font(Type::LABEL).color(p.ink))
+                        .child(
+                            text(format!("{count} takes"))
+                                .font(Type::SMALL)
+                                .color(p.muted),
+                        ),
+                )
+                .child(spacer());
+            if active {
+                item = item.child(icon(&icons::CHECK, 14.).color(p.ink));
+                if project.id != "default" {
+                    let name = project.name.clone();
+                    item = item.child(ui::icon_button(
+                        &icons::EDIT,
+                        "Rename project",
+                        false,
+                        false,
+                        t,
+                        move |s: &mut StudioApp| {
+                            s.project_rename = Some(rename.clone());
+                            s.project_edit.replace_text(&name)
+                        },
+                    ))
+                }
+            }
+            menu = menu.child(item);
+        }
+        if s.project_rename.is_some() {
+            menu = menu
+                .child(
+                    rune::text_input(&s.project_edit, Type::LABEL)
+                        .key("project-name")
+                        .color(p.ink)
+                        .on_edit(|s: &mut StudioApp| &mut s.project_edit)
+                        .on_input_key(|s: &mut StudioApp, e, _| {
+                            if e.key == rune::Key::Enter {
+                                s.rename_project();
+                                true
+                            } else {
+                                false
+                            }
+                        }),
+                )
+                .child(ui::button(
+                    "Save name",
+                    ButtonVariant::Secondary,
+                    ButtonSize::Sm,
+                    false,
+                    t,
+                    StudioApp::rename_project,
+                ))
+        }
+        menu = menu.child(
+            ui::button(
+                "New project",
+                ButtonVariant::Ghost,
+                ButtonSize::Md,
+                false,
+                t,
+                StudioApp::new_project,
+            )
+            .key("project-new"),
         );
+        layer.push(scrim("project-scrim", |s: &mut StudioApp| {
+            s.project_open = false;
+            s.project_rename = None
+        }));
+        layer.push(t.floating(menu).anchored(
+            "project-pill",
+            rune::Side::Bottom,
+            rune::Align::Start,
+            6.,
+        ));
+    }
 
     // Centre: the current workflow opens the switcher. A brass dot flags unsaved edits.
     let wf_name = s
         .active_workflow()
         .map(|w| w.name.clone())
         .unwrap_or_else(|| "No workflow".to_string());
-    let dirty = s.active_workflow().map(has_unsaved_edits).unwrap_or(false);
+    let dirty = s.active_workflow().is_some_and(|w| s.unsaved(w));
     let wf_button = row()
         .key("sidebar-toggle")
         .role("button")
@@ -62,7 +207,7 @@ pub fn build_topbar(
         .radius(8.0)
         .hover(p.ink.alpha(0.06))
         .cursor(Cursor::Pointer)
-        .focus_ring(2.0, 1.0, p.coral)
+        .focus_ring(2.0, 2.0, p.accent_text)
         .on_press(|s: &mut StudioApp| s.sidebar.toggle())
         .child(
             text(wf_name)
@@ -73,7 +218,7 @@ pub fn build_topbar(
         )
         .child(icon(&icons::CHEVRON_DOWN, 11.0).color(p.faint));
     let wf_button = if dirty {
-        wf_button.child(el().size(6.0, 6.0).radius(3.0).fill(p.brass))
+        wf_button.child(el().size(6.0, 6.0).radius(3.0).fill(p.warn))
     } else {
         wf_button
     };
@@ -86,9 +231,6 @@ pub fn build_topbar(
         .justify_end()
         .gap(8.0)
         .pr(trail_pad);
-    if let Some(switch) = mode_switch {
-        trailing_content = trailing_content.child(switch);
-    }
     trailing_content = trailing_content.child(build_activity_capsule(s, t, layer));
 
     let leading = row()
@@ -96,7 +238,8 @@ pub fn build_topbar(
         .min_w(0.0)
         .h_full()
         .center_y()
-        .child(leading_content);
+        .child(leading_content)
+        .child(wf_button);
     let trailing = row()
         .grow(1.0)
         .min_w(0.0)
@@ -113,63 +256,28 @@ pub fn build_topbar(
         .h(TITLEBAR_HEIGHT)
         .center_y()
         .child(leading)
-        .child(wf_button)
+        .child(mode_switch.unwrap_or_else(el))
         .child(trailing)
 }
 
 /// The App mode / Node graph segmented control, Studio page only.
-fn build_mode_switch(s: &StudioApp, t: &StudioTheme, compact: bool) -> El {
-    let p = &t.p;
-    row()
-        .key("workspace-mode-switch")
-        .h(28.0)
-        .padding(3.0)
-        .gap(2.0)
-        .radius(9.0)
-        .fill(p.card)
-        .border(1.0, p.line)
-        .center_y()
-        .child(mode_seg(
-            if compact { "App" } else { "App mode" },
-            s.workspace_mode == WorkspaceMode::App,
-            t,
-            |s| s.workspace_mode = WorkspaceMode::App,
-        ))
-        .child(mode_seg(
-            if compact { "Graph" } else { "Node graph" },
-            s.workspace_mode == WorkspaceMode::Graph,
-            t,
-            |s| s.workspace_mode = WorkspaceMode::Graph,
-        ))
-}
-
-fn mode_seg(
-    label: &'static str,
-    active: bool,
-    t: &StudioTheme,
-    on_press: fn(&mut StudioApp),
-) -> El {
-    let p = &t.p;
-    row()
-        .role("button")
-        .label(label)
-        .h(20.0)
-        .px(9.0)
-        .radius(6.0)
-        .center()
-        .cursor(Cursor::Pointer)
-        .fill(if active { p.ink.alpha(0.09) } else { Color::TRANSPARENT })
-        .hover(if active {
-            p.ink.alpha(0.09)
-        } else {
-            p.ink.alpha(0.05)
-        })
-        .on_press(on_press)
-        .child(
-            text(label)
-                .font(Type::SMALL)
-                .color(if active { p.ink } else { p.muted }),
-        )
+fn build_mode_switch(s: &StudioApp, t: &StudioTheme, _compact: bool) -> El {
+    ui::segmented_options(
+        &["Create", "Graph"],
+        &[&icons::CREATE, &icons::GRAPH],
+        None,
+        usize::from(s.workspace_mode == WorkspaceMode::Graph),
+        t,
+        |s: &mut StudioApp, i| {
+            s.workspace_mode = if i == 0 {
+                WorkspaceMode::App
+            } else {
+                WorkspaceMode::Graph
+            }
+        },
+    )
+    .w(168.)
+    .key("workspace-mode-switch")
 }
 
 /// The left icon rail: page buttons up top, palette, theme and settings at the bottom.
@@ -177,11 +285,11 @@ fn mode_seg(
 /// and a 3 px coral bar on its leading edge.
 pub fn build_rail(s: &StudioApp, t: &StudioTheme) -> El {
     let pages: [(Page, &str, &rune::Icon); 5] = [
-        (Page::Studio, "Create", &crate::pixel_icons::COMPOSE),
+        (Page::Studio, "Create", &icons::CREATE),
         (Page::Gallery, "Gallery", &icons::GALLERY),
         (Page::Workflows, "Workflows", &icons::WORKFLOWS),
-        (Page::Manager, "Models", &icons::GRID),
-        (Page::Server, "Server", &crate::pixel_icons::MONITOR),
+        (Page::Manager, "Models", &icons::MODELS),
+        (Page::Server, "Server", &crate::icons::MONITOR),
     ];
 
     let mut rail = col().w_full().pt(10.0).items_center().gap(4.0);
@@ -225,9 +333,13 @@ pub fn build_rail(s: &StudioApp, t: &StudioTheme) -> El {
             .key("toolbar-theme"),
         )
         .child(
-            rail_button(&icons::SETTINGS, "Settings", s.settings_open, t, |s: &mut StudioApp| {
-                s.settings_open = true
-            })
+            rail_button(
+                &icons::SETTINGS,
+                "Settings",
+                s.settings_open,
+                t,
+                |s: &mut StudioApp| s.settings_open = true,
+            )
             .key("toolbar-settings"),
         )
         .child(el().h(10.0));
@@ -245,93 +357,28 @@ fn rail_button(
     on_press: impl Fn(&mut StudioApp) + 'static,
 ) -> El {
     let p = &t.p;
-    let fg = if active { p.ink } else { p.faint };
-    let bg = if active { p.card } else { Color::TRANSPARENT };
+    let fg = if active { p.ink } else { p.muted };
+    let bg = if active { p.press } else { Color::TRANSPARENT };
 
     row()
         .key(format!("top-tab-{label}"))
         .role("button")
         .label(label)
         .help(label.to_string())
-        .w_full()
+        .w(40.)
         .h(40.0)
         .center_y()
         .cursor(Cursor::Pointer)
-        .focus_ring(2.0, 1.0, p.coral)
+        .focus_ring(2.0, 2.0, p.accent_text)
         .on_press(on_press)
         .child(
-            el().w(3.0)
-                .h(18.0)
-                .radius(2.0)
-                .fill(if active { p.coral } else { Color::TRANSPARENT }),
-        )
-        .child(
             row()
-                .size(36.0, 36.0)
-                .ml(4.0)
+                .size(40.0, 40.0)
                 .center()
                 .radius(10.0)
                 .fill(bg)
                 .hover(if active { bg } else { p.ink.alpha(0.07) })
-                .child(icon(glyph, 17.0).color(fg)),
-        )
-}
-
-fn boat_mark(t: &StudioTheme) -> El {
-    let p = &t.p;
-    let dark = t.dark;
-    let shape_el = memo("brand-boat-mark", dark, move || {
-        let rgba = brand::pixels(dark);
-        let cell = 22.0 / brand::SIZE as f32;
-        let mut shape = Shape::new();
-        for y in 0..brand::SIZE {
-            let mut x = 0;
-            while x < brand::SIZE {
-                let idx = (y * brand::SIZE + x) * 4;
-                let a = rgba[idx + 3];
-                if a == 0 {
-                    x += 1;
-                    continue;
-                }
-                let rgb = [rgba[idx], rgba[idx + 1], rgba[idx + 2]];
-                let mut x_end = x + 1;
-                while x_end < brand::SIZE {
-                    let nidx = (y * brand::SIZE + x_end) * 4;
-                    if rgba[nidx + 3] == 0
-                        || [rgba[nidx], rgba[nidx + 1], rgba[nidx + 2]] != rgb
-                    {
-                        break;
-                    }
-                    x_end += 1;
-                }
-                let x0 = x as f32 * cell;
-                let y0 = y as f32 * cell;
-                let x1 = x_end as f32 * cell;
-                let y1 = (y + 1) as f32 * cell;
-                shape = shape.fill(
-                    vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
-                    Color {
-                        r: rgb[0] as f32 / 255.0,
-                        g: rgb[1] as f32 / 255.0,
-                        b: rgb[2] as f32 / 255.0,
-                        a: 1.0,
-                    },
-                );
-                x = x_end;
-            }
-        }
-        el().size(22.0, 22.0).shape(shape).a11y_hidden()
-    });
-
-    el().size(22.0, 22.0)
-        .radius(6.0)
-        .clip_rounded(6.0)
-        .child(shape_el)
-        .child(
-            el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .radius(6.0)
-                .border(1.0, p.line)
-                .a11y_hidden(),
+                .child(icon(glyph, 18.0).color(fg)),
         )
 }
 
@@ -342,8 +389,17 @@ pub fn build_sidebar_overlay(s: &StudioApp, t: &StudioTheme) -> Option<El> {
         return None;
     }
     let panel = t
-        .floating(build_sidebar(s, t).radius(StudioTheme::R_MD).clip_rounded(StudioTheme::R_MD))
-        .anchored("sidebar-toggle", rune::Side::Bottom, rune::Align::Center, 6.0);
+        .floating(
+            build_sidebar(s, t)
+                .radius(StudioTheme::R_MD)
+                .clip_rounded(StudioTheme::R_MD),
+        )
+        .anchored(
+            "sidebar-toggle",
+            rune::Side::Bottom,
+            rune::Align::Center,
+            6.0,
+        );
 
     Some(
         el().key("sidebar-drawer")
@@ -387,16 +443,19 @@ fn build_sidebar(s: &StudioApp, t: &StudioTheme) -> El {
                 .child(icon(&icons::PLUS, 13.0).color(p.muted)),
         );
 
-    let mut wf_list = col()
-        .key("workflow-tabs-bar")
-        .w_full()
-        .px(8.0)
-        .gap(2.0);
+    let mut wf_list = col().key("workflow-tabs-bar").w_full().px(8.0).gap(2.0);
     let many_tabs = s.workflows.len() > 1;
     for wf in &s.workflows {
+        if !wf
+            .name
+            .to_lowercase()
+            .contains(&s.workflow_search.text.trim().to_lowercase())
+        {
+            continue;
+        }
         let id = wf.id.clone();
         let selected = s.active_workflow_id == wf.id && s.page == Page::Studio;
-        let dirty = has_unsaved_edits(wf);
+        let dirty = s.unsaved(wf);
         let source_label = wf.source.label();
         let name_for_rename = wf.name.clone();
         let id_for_rename = id.clone();
@@ -424,19 +483,12 @@ fn build_sidebar(s: &StudioApp, t: &StudioTheme) -> El {
             })
             .cursor(Cursor::Pointer)
             .on_press(move |s: &mut StudioApp| {
-                s.select_workflow(&id);
+                s.pick_workflow(&id);
                 s.page = Page::Studio;
                 s.sidebar.set_open(false);
             })
-            .child(
-                el().w(3.0)
-                    .h(18.0)
-                    .radius(2.0)
-                    .fill(if selected { p.coral } else { Color::TRANSPARENT }),
-            )
-            .child(
-                icon(&icons::WORKFLOWS, 14.0).color(if selected { p.ink } else { p.muted }),
-            )
+            .pl(8.)
+            .child(icon(&icons::WORKFLOWS, 14.0).color(if selected { p.ink } else { p.muted }))
             .child(
                 text(wf.name.clone())
                     .font(Type::LABEL)
@@ -446,8 +498,20 @@ fn build_sidebar(s: &StudioApp, t: &StudioTheme) -> El {
                     .min_w(0.0),
             );
 
+        for a in s.allowed_actions(wf) {
+            let (fg, bg) = t.tint(a);
+            wf_row = wf_row.child(
+                row()
+                    .h(20.)
+                    .px(6.)
+                    .radius(6.)
+                    .center_y()
+                    .fill(bg)
+                    .child(text(a.label()).font(Type::SMALL).color(fg)),
+            )
+        }
         if dirty {
-            wf_row = wf_row.child(el().size(6.0, 6.0).radius(3.0).fill(p.brass));
+            wf_row = wf_row.child(el().size(6.0, 6.0).radius(3.0).fill(p.warn));
         }
 
         if selected {
@@ -466,7 +530,7 @@ fn build_sidebar(s: &StudioApp, t: &StudioTheme) -> El {
                             s.rename_tab_id = Some(id_for_rename.clone());
                             s.rename_tab_input.replace_text(&name_for_rename);
                         })
-                        .child(icon(&crate::pixel_icons::PENCIL, 11.0).color(p.muted)),
+                        .child(icon(&crate::icons::PENCIL, 11.0).color(p.muted)),
                 )
                 .child(if many_tabs {
                     row()
@@ -479,7 +543,7 @@ fn build_sidebar(s: &StudioApp, t: &StudioTheme) -> El {
                         .hover(p.ink.alpha(0.08))
                         .cursor(Cursor::Pointer)
                         .on_press(move |s: &mut StudioApp| s.close_tab(&id_for_close))
-                        .child(icon(&crate::pixel_icons::CLOSE, 10.0).color(p.muted))
+                        .child(icon(&crate::icons::CLOSE, 10.0).color(p.muted))
                 } else {
                     el().size(0.0, 0.0)
                 });
@@ -489,7 +553,7 @@ fn build_sidebar(s: &StudioApp, t: &StudioTheme) -> El {
                     .px(6.0)
                     .py(2.0)
                     .radius(6.0)
-                    .fill(p.card)
+                    .fill(p.raised)
                     .border(1.0, p.line)
                     .child(text(source_label).font(Type::SMALL).color(p.faint)),
             );
@@ -511,8 +575,15 @@ fn build_sidebar(s: &StudioApp, t: &StudioTheme) -> El {
     col()
         .key("sidebar")
         .w(SWITCHER_WIDTH)
-        .fill(p.card)
+        .fill(p.raised)
         .child(wf_header)
+        .child(
+            rune_kit::TextInput::new(&s.workflow_search)
+                .placeholder("Search workflows")
+                .on_edit(|s: &mut StudioApp| &mut s.workflow_search)
+                .build(&t.kit)
+                .key("workflow-switcher-search"),
+        )
         .child(scroll_body)
         .child(server_card(s, t))
 }
@@ -523,11 +594,11 @@ fn server_card(s: &StudioApp, t: &StudioTheme) -> El {
     let p = &t.p;
 
     let conn_dot_color = if s.demo_mode {
-        p.brass
+        p.warn
     } else {
         match s.connection {
-            ConnectionState::Connected => p.sea,
-            ConnectionState::Connecting => p.coral,
+            ConnectionState::Connected => p.ok,
+            ConnectionState::Connecting => p.accent_text,
             ConnectionState::Denied | ConnectionState::Disconnected => p.danger,
         }
     };
@@ -588,7 +659,7 @@ fn server_card(s: &StudioApp, t: &StudioTheme) -> El {
         .py(10.0)
         .gap(6.0)
         .radius(StudioTheme::R_SM)
-        .fill(p.card)
+        .fill(p.raised)
         .border(1.0, p.line)
         .child(
             row()
@@ -648,28 +719,39 @@ fn build_activity_capsule(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) -
     let (status_label, dot_color, show_text) = match &s.run_phase {
         ActiveRunPhase::Running {
             step, max_steps, ..
-        } => (format!("{step}/{max_steps}"), p.coral, true),
-        _ if starting => ("Starting".to_string(), p.brass, true),
+        } => (format!("{step} / {max_steps}"), p.live, true),
+        _ if starting => ("Starting".to_string(), p.warn, true),
         _ if offline => ("Offline".to_string(), p.danger, true),
-        ActiveRunPhase::Done { .. } => (String::new(), p.sea, false),
+        ActiveRunPhase::Done { duration_secs } => {
+            (format!("Finished in {duration_secs:.1} s"), p.ok, false)
+        }
         ActiveRunPhase::Failed { .. } => ("Failed".to_string(), p.danger, true),
-        ActiveRunPhase::Stopped => ("Stopped".to_string(), p.brass, true),
-        ActiveRunPhase::Idle => (String::new(), p.sea, false),
+        ActiveRunPhase::Stopped => ("Stopped".to_string(), p.warn, true),
+        ActiveRunPhase::Idle => (String::new(), p.ok, false),
     };
 
     let live = matches!(&s.run_phase, ActiveRunPhase::Running { .. });
     let label_color = if live {
-        p.coral
+        p.ink
     } else if offline || matches!(&s.run_phase, ActiveRunPhase::Failed { .. }) {
         p.danger
     } else {
         p.muted
     };
 
+    let mut dot = el().size(6., 6.).radius(3.).fill(dot_color);
+    if live && !s.reduced_motion.get() {
+        dot = dot.looping(rune::LoopSpec::opacity(1.6, 0., 0.45, 1.))
+    }
     let mut trigger_inner = row()
         .key("activity-capsule")
         .role("button")
         .label("Execution activity and queue")
+        .help(if status_label.is_empty() {
+            "Execution activity and queue".into()
+        } else {
+            status_label.clone()
+        })
         .h(28.0)
         .px(8.0)
         .gap(6.0)
@@ -677,48 +759,105 @@ fn build_activity_capsule(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) -
         .radius(14.0)
         .hover(p.ink.alpha(0.06))
         .cursor(Cursor::Pointer)
-        .on_press(|s: &mut StudioApp| s.queue_popover_open = !s.queue_popover_open)
-        .child(el().size(7.0, 7.0).radius(4.0).fill(dot_color));
+        .on_press(|s: &mut StudioApp| {
+            s.queue_popover_open = !s.queue_popover_open;
+            if s.queue_popover_open {
+                s.refresh_stats()
+            }
+        })
+        .child(dot);
 
     if show_text && !status_label.is_empty() {
-        trigger_inner = trigger_inner.child(
-            text(status_label).font(Type::PX).color(label_color),
-        );
+        trigger_inner = trigger_inner.child(text(status_label).font(Type::NUM).color(label_color));
     }
 
-    if !s.queue.is_empty() {
+    let gpu = s
+        .stats
+        .as_ref()
+        .and_then(|stats| stats.devices.first())
+        .map(|d| {
+            let name = d
+                .name
+                .strip_prefix("NVIDIA GeForce ")
+                .unwrap_or(&d.name)
+                .split('(')
+                .next()
+                .unwrap_or(&d.name)
+                .trim();
+            let gib = (1u64 << 30) as f64;
+            let used = d.vram_total.saturating_sub(d.vram_free);
+            (
+                name.to_string(),
+                format!(
+                    "{:.1} / {:.0} GB",
+                    used as f64 / gib,
+                    d.vram_total as f64 / gib
+                ),
+                used as f32 / d.vram_total.max(1) as f32,
+            )
+        });
+    if !show_text
+        && memo::layout_with("topbar", |r| r[2] >= 1320.).unwrap_or(true)
+        && let Some((name, vram, _)) = &gpu
+    {
+        trigger_inner = trigger_inner
+            .child(icon(&icons::CHIP, 14.).color(p.faint))
+            .child(
+                text(format!("{name} · {vram}"))
+                    .font(Type::NUM)
+                    .color(p.muted),
+            );
+    }
+    if !live && s.demo_mode {
+        trigger_inner = trigger_inner.child(ui::badge("Demo", ui::BadgeTone::Warn, t))
+    }
+    if let ActiveRunPhase::Running {
+        step, max_steps, ..
+    } = s.run_phase
+    {
+        trigger_inner =
+            trigger_inner.child(ui::progress(step as f32 / max_steps.max(1) as f32, 40., t))
+    }
+    if s.queue.len() > 1 {
         trigger_inner = trigger_inner.child(
             row()
                 .px(6.0)
                 .py(1.0)
                 .radius(7.0)
-                .fill(p.card)
+                .fill(p.raised)
                 .border(1.0, p.line)
                 .child(
-                    text(format!("{}", s.queue.len()))
-                        .font(Type::PX)
-                        .color(p.brass),
+                    text(format!("+{}", s.queue.len() - 1))
+                        .font(Type::NUM)
+                        .color(p.warn),
                 ),
         );
     }
 
     let mut trigger = trigger_inner;
     if can_start {
-        trigger = row()
-            .center_y()
-            .gap(6.0)
-            .child(trigger)
-            .child(ui::button(
-                "Start",
-                ButtonVariant::Primary,
-                ButtonSize::Sm,
-                false,
-                t,
-                |s: &mut StudioApp| s.trigger_service_action("start"),
-            ));
+        trigger = row().center_y().gap(6.0).child(trigger).child(ui::button(
+            "Start",
+            ButtonVariant::Primary,
+            ButtonSize::Sm,
+            false,
+            t,
+            |s: &mut StudioApp| s.trigger_service_action("start"),
+        ));
     }
 
     let mut pop_body = col().w(300.0).gap(8.0);
+    if let Some((name, vram, f)) = gpu {
+        pop_body = pop_body.child(
+            row()
+                .w_full()
+                .gap(8.)
+                .center_y()
+                .child(text(name).font(Type::LABEL).color(p.ink))
+                .child(ui::progress(f, 65., t))
+                .child(text(vram).font(Type::NUM).color(p.muted)),
+        )
+    }
     if let ActiveRunPhase::Running {
         step, max_steps, ..
     } = &s.run_phase
@@ -758,13 +897,13 @@ fn build_activity_capsule(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) -
                 .py(7.0)
                 .gap(9.0)
                 .radius(8.0)
-                .fill(if running { p.coral_bg } else { p.card })
+                .fill(if running { p.accent_bg } else { p.raised })
                 .center_y()
-                .child(
-                    el().size(6.0, 6.0)
-                        .radius(3.0)
-                        .fill(if running { p.coral } else { p.brass }),
-                )
+                .child(el().size(6.0, 6.0).radius(3.0).fill(if running {
+                    p.accent_text
+                } else {
+                    p.warn
+                }))
                 .child(
                     col()
                         .grow(1.0)
@@ -792,7 +931,7 @@ fn build_activity_capsule(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) -
                         .hover(p.ink.alpha(0.08))
                         .cursor(Cursor::Pointer)
                         .on_press(move |s: &mut StudioApp| s.cancel_queue_job(&pid))
-                        .child(icon(&crate::pixel_icons::CLOSE, 10.0).color(p.muted)),
+                        .child(icon(&crate::icons::CLOSE, 10.0).color(p.muted)),
                 );
             }
             jobs = jobs.child(job_row.border(1.0, p.line));
@@ -802,7 +941,9 @@ fn build_activity_capsule(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) -
                 .shrink()
                 .min_h(0.0)
                 .max_h(280.0)
-                .scroll(ScrollSpec { stick_bottom: false })
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
                 .child(jobs),
         );
         pop_body = pop_body.child(
@@ -864,13 +1005,13 @@ fn progress_bar(frac: f32, t: &StudioTheme) -> El {
         .w_full()
         .h(6.0)
         .radius(3.0)
-        .fill(p.deep)
+        .fill(p.well)
         .clip_rounded(3.0)
         .child(
             el().w_frac(frac.clamp(0.02, 1.0))
                 .h_full()
                 .radius(3.0)
-                .fill(p.coral),
+                .fill(p.accent_text),
         )
         .child(spacer())
 }

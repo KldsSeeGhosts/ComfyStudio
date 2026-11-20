@@ -1,241 +1,32 @@
-use crate::pixel_icons;
-use crate::stage::{self, FeedTile};
+use crate::icons;
+use crate::stage;
 use crate::state::{GalleryFilter, Page, StudioApp, WorkspaceMode};
 use crate::theme::{StudioTheme, Type};
 use crate::ui;
 use comfy_core::types::GenerationResult;
-use comfy_core::workflows::{controls_for, has_unsaved_edits};
-use rune::{El, ScrollSpec, SurfaceFit, col, el, icon, memo, row, spacer, text};
+use rune::{El, ScrollSpec, col, el, icon, memo, row, spacer, text};
 use rune_kit::TextInput;
 
-fn filter_matches(filter: GalleryFilter, s: &StudioApp, res: &GenerationResult) -> bool {
-    match filter {
-        GalleryFilter::All => true,
-        GalleryFilter::Favorites => s.favorites.contains(&res.id),
-        GalleryFilter::Saved => res.asset.kind != "temp",
-        GalleryFilter::Temp => res.asset.kind == "temp",
-    }
-}
-
-fn result_meta(res: &GenerationResult) -> String {
-    let dims = res
-        .dimensions
-        .map(|d| format!("{} \u{00d7} {}", d.width, d.height))
-        .unwrap_or_else(|| "1024 \u{00d7} 1024".into());
-    let dur = res
-        .duration_secs
-        .map(|d| format!(" \u{00b7} {d:.1}s"))
-        .unwrap_or_default();
-    if res.asset.kind == "temp" {
-        format!("{dims}{dur} \u{00b7} Temp")
-    } else {
-        format!("{dims}{dur}")
-    }
-}
-
-fn gallery_card(s: &StudioApp, res: &GenerationResult, t: &StudioTheme) -> El {
-    let rid_open = res.id.clone();
-    let rid_fav = res.id.clone();
-    let rid_cmp = res.id.clone();
-    let rid_del = res.id.clone();
-    let is_fav = s.favorites.contains(&res.id);
-    let is_selected = s.selected_result_id.as_deref() == Some(res.id.as_str());
-    let in_compare = s.compare_pair.0.as_deref() == Some(res.id.as_str())
-        || s.compare_pair.1.as_deref() == Some(res.id.as_str());
-    let deletable = s.can_delete_result(res);
-    let image = s.result_images.get(&res.id);
-    let aspect = image
-        .and_then(|img| img.size())
-        .filter(|[w, h]| *w > 0 && *h > 0)
-        .map(|[w, h]| w as f32 / h as f32)
-        .or_else(|| {
-            res.dimensions
-                .filter(|d| d.width > 0 && d.height > 0)
-                .map(|d| d.width as f32 / d.height as f32)
-        })
-        .unwrap_or(1.0);
-
-    let fav_btn = ui::icon_button(
-        if is_fav {
-            &pixel_icons::STAR
-        } else {
-            &pixel_icons::STAR_OFF
-        },
-        if is_fav { "Unfavorite" } else { "Favorite" },
-        is_fav,
-        false,
-        t,
-        move |s: &mut StudioApp| {
-            if !s.favorites.remove(&rid_fav) {
-                s.favorites.insert(rid_fav.clone());
-            }
-        },
-    );
-
-    let compare_btn = ui::icon_button(
-        &pixel_icons::DIFF,
-        if in_compare {
-            "Remove from compare"
-        } else {
-            "Add to compare"
-        },
-        in_compare,
-        false,
-        t,
-        move |s: &mut StudioApp| {
-            let rid = rid_cmp.clone();
-            if s.compare_pair.0.as_deref() == Some(rid.as_str()) {
-                s.compare_pair.0 = s.compare_pair.1.take();
-            } else if s.compare_pair.1.as_deref() == Some(rid.as_str()) {
-                s.compare_pair.1 = None;
-            } else if s.compare_pair.0.is_none() {
-                s.compare_pair.0 = Some(rid);
-            } else if s.compare_pair.1.is_none() {
-                s.compare_pair.1 = Some(rid);
-            } else {
-                s.compare_pair.1 = Some(rid);
-            }
-        },
-    );
-
-    let mut actions = row()
-        .h(32.0)
-        .px(4.0)
-        .gap(1.0)
-        .center_y()
-        .radius(StudioTheme::R_SM)
-        .fill(t.p.card.alpha(0.86))
-        .child(fav_btn)
-        .child(compare_btn);
-    if deletable {
-        actions = actions.child(ui::icon_button(
-            &pixel_icons::TRASH,
-            "Delete image",
-            false,
-            false,
-            t,
-            move |s: &mut StudioApp| {
-                s.delete_confirm_id = Some(rid_del.clone());
-            },
-        ));
-    }
-
-    let meta = format!("{} \u{00b7} {}", res.workflow, result_meta(res));
-    stage::feed_tile(
-        t,
-        FeedTile {
-            aspect,
-            selected: is_selected,
-            favorite: is_fav,
-            image,
-            artwork_key: None,
-            caption: res.title.clone(),
-            meta,
-            actions,
-        },
-    )
-    .key(format!("gal-card-{}", res.prompt_id))
-    .role("button")
-    .label(res.title.clone())
-    .on_press(move |s: &mut StudioApp| {
-        s.select_result(&rid_open);
-        s.ensure_result_asset_loaded(&rid_open.clone());
-        s.viewer_fullscreen = true;
-    })
-}
-
-fn compare_pane(s: &StudioApp, t: &StudioTheme) -> El {
-    let pair: Vec<&GenerationResult> = [
-        s.compare_pair.0.as_deref(),
-        s.compare_pair.1.as_deref(),
-    ]
-    .into_iter()
-    .flatten()
-    .filter_map(|rid| s.results.iter().find(|r| r.id == rid))
-    .collect();
-
-    let mut cards = row().w_full().gap(14.0).center_y();
-    for res in pair {
-        let mut art = el()
-            .w_full()
-            .h(260.0)
-            .radius(4.0)
-            .fill(t.p.deep)
-            .border(1.0, t.p.line);
-        if let Some(img) = s.result_images.get(&res.id) {
-            art = art.pixels_fit(img.pixels(), SurfaceFit::Fit);
-        }
-        let meta = result_meta(res);
-        let short_title: String = res.title.chars().take(64).collect();
-        cards = cards.child(
-            ui::card_surface(
-                t,
-                col()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .padding(12.0)
-                    .gap(8.0)
-                    .child(art)
-                    .child(text(short_title).font(Type::LABEL).color(t.p.ink))
-                    .child(text(res.workflow.clone()).font(Type::SMALL).color(t.p.muted))
-                    .child(text(meta).font(Type::SMALL).color(t.p.faint)),
-            ),
-        );
-    }
-
-    ui::card_surface(
-        t,
-        col()
-            .w_full()
-            .padding(14.0)
-            .gap(12.0)
-            .child(
-                row()
-                    .w_full()
-                    .center_y()
-                    .child(ui::section_label("Compare", t))
-                    .child(spacer())
-                    .child(
-                        ui::button(
-                            "Close compare",
-                            ui::ButtonVariant::Secondary,
-                            ui::ButtonSize::Sm,
-                            false,
-                            t,
-                            |s: &mut StudioApp| {
-                                s.compare_open = false;
-                            },
-                        )
-                        .key("gallery-compare-close"),
-                    ),
-            )
-            .child(cards),
-    )
-}
-
-pub fn build_gallery_page(s: &StudioApp, t: &StudioTheme) -> El {
-    let k = &t.kit;
-    let query = s.gallery_search.text.trim().to_ascii_lowercase();
-
-    let active_filter = if s.gallery_favorites_only && s.gallery_filter == GalleryFilter::All {
+fn gallery_filter(s: &StudioApp) -> GalleryFilter {
+    if s.gallery_favorites_only && s.gallery_filter == GalleryFilter::All {
         GalleryFilter::Favorites
     } else {
         s.gallery_filter
-    };
-
-    let filtered: Vec<_> = s
-        .results
+    }
+}
+pub fn gallery_results(s: &StudioApp) -> Vec<&GenerationResult> {
+    s.gallery_indices(gallery_filter(s))
         .iter()
-        .filter(|r| {
-            filter_matches(active_filter, s, r)
-                && (query.is_empty()
-                    || r.title.to_ascii_lowercase().contains(&query)
-                    || r.workflow.to_ascii_lowercase().contains(&query)
-                    || r.asset.filename.to_ascii_lowercase().contains(&query))
-        })
-        .collect();
+        .map(|i| s.results[*i].as_ref())
+        .collect()
+}
 
-    let compare_ready = s.compare_pair.0.is_some() && s.compare_pair.1.is_some();
+pub fn build_gallery_page(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) -> El {
+    let k = &t.kit;
+    let active_filter = gallery_filter(s);
+    let filtered = s.gallery_indices(active_filter);
+
+    let compare_ready = s.tray().len() >= 2;
 
     let page_header = col()
         .key("gallery-filters")
@@ -252,7 +43,7 @@ pub fn build_gallery_page(s: &StudioApp, t: &StudioTheme) -> El {
                 .gap(12.0)
                 .child(text("Gallery").font(Type::TITLE).color(t.p.ink))
                 .child(ui::badge(
-                    &format!("{} / {} OUTPUTS", filtered.len(), s.results.len()),
+                    &format!("{} / {} outputs", filtered.len(), s.results.len()),
                     ui::BadgeTone::Neutral,
                     t,
                 ))
@@ -265,7 +56,7 @@ pub fn build_gallery_page(s: &StudioApp, t: &StudioTheme) -> El {
                         false,
                         t,
                         |s: &mut StudioApp| {
-                            s.compare_open = true;
+                            crate::compare::open(s);
                         },
                     )
                     .key("gallery-compare-open")
@@ -274,7 +65,7 @@ pub fn build_gallery_page(s: &StudioApp, t: &StudioTheme) -> El {
                 })
                 .child(
                     TextInput::new(&s.gallery_search)
-                        .leading_icon(&pixel_icons::SEARCH)
+                        .leading_icon(&icons::SEARCH)
                         .placeholder("Search prompt, workflow, or filename...")
                         .width(Some(280.0))
                         .on_edit(|s: &mut StudioApp| &mut s.gallery_search)
@@ -288,32 +79,64 @@ pub fn build_gallery_page(s: &StudioApp, t: &StudioTheme) -> El {
                 .center_y()
                 .gap(8.0)
                 .child(
-                    ui::chip("All", "", active_filter == GalleryFilter::All, false, false, t, |s: &mut StudioApp| {
-                        s.gallery_filter = GalleryFilter::All;
-                        s.gallery_favorites_only = false;
-                    })
-                        .key("gallery-filter-all")
+                    ui::chip(
+                        "All",
+                        "",
+                        active_filter == GalleryFilter::All,
+                        false,
+                        false,
+                        t,
+                        |s: &mut StudioApp| {
+                            s.gallery_filter = GalleryFilter::All;
+                            s.gallery_favorites_only = false;
+                        },
+                    )
+                    .key("gallery-filter-all"),
                 )
                 .child(
-                    ui::chip("Favourites", "", active_filter == GalleryFilter::Favorites, false, false, t, |s: &mut StudioApp| {
-                        s.gallery_filter = GalleryFilter::Favorites;
-                        s.gallery_favorites_only = true;
-                    })
-                        .key("gallery-filter-fav")
+                    ui::chip(
+                        "Favourites",
+                        "",
+                        active_filter == GalleryFilter::Favorites,
+                        false,
+                        false,
+                        t,
+                        |s: &mut StudioApp| {
+                            s.gallery_filter = GalleryFilter::Favorites;
+                            s.gallery_favorites_only = true;
+                        },
+                    )
+                    .key("gallery-filter-fav"),
                 )
                 .child(
-                    ui::chip("Saved", "", active_filter == GalleryFilter::Saved, false, false, t, |s: &mut StudioApp| {
-                        s.gallery_filter = GalleryFilter::Saved;
-                        s.gallery_favorites_only = false;
-                    })
-                        .key("gallery-filter-saved")
+                    ui::chip(
+                        "Saved",
+                        "",
+                        active_filter == GalleryFilter::Saved,
+                        false,
+                        false,
+                        t,
+                        |s: &mut StudioApp| {
+                            s.gallery_filter = GalleryFilter::Saved;
+                            s.gallery_favorites_only = false;
+                        },
+                    )
+                    .key("gallery-filter-saved"),
                 )
                 .child(
-                    ui::chip("Temp", "", active_filter == GalleryFilter::Temp, false, false, t, |s: &mut StudioApp| {
-                        s.gallery_filter = GalleryFilter::Temp;
-                        s.gallery_favorites_only = false;
-                    })
-                        .key("gallery-filter-temp")
+                    ui::chip(
+                        "Temp",
+                        "",
+                        active_filter == GalleryFilter::Temp,
+                        false,
+                        false,
+                        t,
+                        |s: &mut StudioApp| {
+                            s.gallery_filter = GalleryFilter::Temp;
+                            s.gallery_favorites_only = false;
+                        },
+                    )
+                    .key("gallery-filter-temp"),
                 ),
         );
 
@@ -336,9 +159,9 @@ pub fn build_gallery_page(s: &StudioApp, t: &StudioTheme) -> El {
                             t.outlined(
                                 el().size(44.0, 44.0)
                                     .radius(StudioTheme::R_SM)
-                                    .fill(t.p.deep)
+                                    .fill(t.p.well)
                                     .center()
-                                    .child(icon(&pixel_icons::IMAGE, 22.0).color(t.p.sea)),
+                                    .child(icon(&icons::IMAGE, 22.0).color(t.p.ok)),
                             ),
                         )
                         .child(
@@ -386,9 +209,9 @@ pub fn build_gallery_page(s: &StudioApp, t: &StudioTheme) -> El {
                             t.outlined(
                                 el().size(44.0, 44.0)
                                     .radius(StudioTheme::R_SM)
-                                    .fill(t.p.deep)
+                                    .fill(t.p.well)
                                     .center()
-                                    .child(icon(&pixel_icons::SEARCH, 22.0).color(t.p.brass)),
+                                    .child(icon(&icons::SEARCH, 22.0).color(t.p.warn)),
                             ),
                         )
                         .child(
@@ -414,7 +237,7 @@ pub fn build_gallery_page(s: &StudioApp, t: &StudioTheme) -> El {
                                     s.gallery_favorites_only = false;
                                 },
                             )
-                                .key("gallery-clear-filters-btn"),
+                            .key("gallery-clear-filters-btn"),
                         ),
                 ),
             )
@@ -423,39 +246,37 @@ pub fn build_gallery_page(s: &StudioApp, t: &StudioTheme) -> El {
         let columns = stage::column_count(width);
         let mut page_body = col().w_full().gap(14.0).pt(16.0);
 
-        if s.compare_open && compare_ready {
-            page_body =
-                page_body.child(row().w_full().px(24.0).child(compare_pane(s, t).w_full()));
-        }
-
+        let available = s.available_actions();
         let tiles: Vec<El> = filtered
             .iter()
-            .map(|res| gallery_card(s, res, t))
+            .take(s.asset_fetch_limit)
+            .map(|i| {
+                let res = &s.results[*i];
+                stage::build_result_tile(
+                    s,
+                    t,
+                    res,
+                    s.selected_result_id.as_ref() == Some(&res.id),
+                    reduced_motion,
+                    &available,
+                )
+            })
             .collect();
-        page_body = page_body.child(stage::masonry_grid(
-            "gallery-grid",
-            columns,
-            28.0,
-            tiles,
-        ));
+        page_body = page_body.child(stage::masonry_grid("gallery-grid", columns, 28.0, tiles));
 
-        if s.results.len() > s.result_images.len() || s.results.len() >= s.asset_fetch_limit {
+        if filtered.len() > s.asset_fetch_limit {
             page_body = page_body.child(
-                row()
-                    .w_full()
-                    .center()
-                    .pb(24.0)
-                    .child(
-                        ui::button(
-                            "Load more",
-                            ui::ButtonVariant::Secondary,
-                            ui::ButtonSize::Md,
-                            false,
-                            t,
-                            |s: &mut StudioApp| s.load_more_assets(),
-                        )
-                        .key("gallery-load-more"),
-                    ),
+                row().w_full().center().pb(24.0).child(
+                    ui::button(
+                        "Load more",
+                        ui::ButtonVariant::Secondary,
+                        ui::ButtonSize::Md,
+                        false,
+                        t,
+                        |s: &mut StudioApp| s.load_more_assets(),
+                    )
+                    .key("gallery-load-more"),
+                ),
             );
         }
 
@@ -474,7 +295,7 @@ pub fn build_gallery_page(s: &StudioApp, t: &StudioTheme) -> El {
         .w_full()
         .h_full()
         .min_h(0.0)
-        .fill(t.p.panel)
+        .fill(t.p.canvas)
         .child(page_header)
         .child(body)
 }
@@ -506,7 +327,7 @@ pub fn build_workflows_page(s: &StudioApp, t: &StudioTheme) -> El {
         .child(spacer())
         .child(
             TextInput::new(&s.workflow_search)
-                .leading_icon(&pixel_icons::SEARCH)
+                .leading_icon(&icons::SEARCH)
                 .placeholder("Search workflows, recipes, and templates...")
                 .width(Some(280.0))
                 .on_edit(|s: &mut StudioApp| &mut s.workflow_search)
@@ -522,7 +343,7 @@ pub fn build_workflows_page(s: &StudioApp, t: &StudioTheme) -> El {
                 t,
                 |s: &mut StudioApp| s.new_workflow_tab(),
             )
-                .key("wf-page-new"),
+            .key("wf-page-new"),
         );
 
     let body = if s.workflows.is_empty() {
@@ -533,21 +354,21 @@ pub fn build_workflows_page(s: &StudioApp, t: &StudioTheme) -> El {
             .center()
             .padding(32.0)
             .child(
-                t.framed(
+                t.outlined(
                     col()
                         .max_w(420.0)
                         .padding(28.0)
                         .gap(12.0)
                         .center()
                         .radius(6.0)
-                        .fill(t.p.card)
+                        .fill(t.p.raised)
                         .child(
                             t.outlined(
                                 el().size(44.0, 44.0)
                                     .radius(4.0)
-                                    .fill(t.p.deep)
+                                    .fill(t.p.well)
                                     .center()
-                                    .child(icon(&pixel_icons::WORKFLOW, 22.0).color(t.p.sea)),
+                                    .child(icon(&icons::WORKFLOWS, 22.0).color(t.p.ok)),
                             ),
                         )
                         .child(
@@ -580,21 +401,21 @@ pub fn build_workflows_page(s: &StudioApp, t: &StudioTheme) -> El {
             .center()
             .padding(32.0)
             .child(
-                t.framed(
+                t.outlined(
                     col()
                         .max_w(420.0)
                         .padding(28.0)
                         .gap(12.0)
                         .center()
                         .radius(6.0)
-                        .fill(t.p.card)
+                        .fill(t.p.raised)
                         .child(
                             t.outlined(
                                 el().size(44.0, 44.0)
                                     .radius(4.0)
-                                    .fill(t.p.deep)
+                                    .fill(t.p.well)
                                     .center()
-                                    .child(icon(&pixel_icons::SEARCH, 22.0).color(t.p.brass)),
+                                    .child(icon(&icons::SEARCH, 22.0).color(t.p.warn)),
                             ),
                         )
                         .child(
@@ -602,16 +423,14 @@ pub fn build_workflows_page(s: &StudioApp, t: &StudioTheme) -> El {
                                 .font(Type::HEADING)
                                 .color(t.p.ink),
                         )
-                        .child(
-                            ui::button(
-                                "Clear search",
-                                ui::ButtonVariant::Secondary,
-                                ui::ButtonSize::Md,
-                                false,
-                                t,
-                                |s: &mut StudioApp| s.workflow_search.replace_text(""),
-                            ),
-                        ),
+                        .child(ui::button(
+                            "Clear search",
+                            ui::ButtonVariant::Secondary,
+                            ui::ButtonSize::Md,
+                            false,
+                            t,
+                            |s: &mut StudioApp| s.workflow_search.replace_text(""),
+                        )),
                 ),
             )
     } else {
@@ -623,16 +442,16 @@ pub fn build_workflows_page(s: &StudioApp, t: &StudioTheme) -> El {
             .child(ui::section_label("Library", t));
 
         for wf in matched {
-            let controls = controls_for(&wf.prompt, &s.definitions);
+            let controls = s.controls(wf);
             let id_app = wf.id.clone();
             let id_graph = wf.id.clone();
             let id_dup = wf.id.clone();
             let id_ren = wf.id.clone();
             let name_ren = wf.name.clone();
-            let dirty = has_unsaved_edits(wf);
-            let source_label = wf.source.label().to_ascii_uppercase();
+            let dirty = s.unsaved(wf);
+            let source_label = wf.source.label().to_string();
 
-            let card = t.framed(
+            let card = t.outlined(
                 row()
                     .key(format!("wf-row-{}", wf.id))
                     .w_full()
@@ -640,14 +459,14 @@ pub fn build_workflows_page(s: &StudioApp, t: &StudioTheme) -> El {
                     .gap(14.0)
                     .center_y()
                     .radius(6.0)
-                    .fill(t.p.card)
+                    .fill(t.p.raised)
                     .child(
                         t.outlined(
                             el().size(42.0, 42.0)
                                 .radius(4.0)
-                                .fill(t.p.deep)
+                                .fill(t.p.well)
                                 .center()
-                                .child(icon(&pixel_icons::WORKFLOW, 20.0).color(t.p.sea)),
+                                .child(icon(&icons::WORKFLOWS, 20.0).color(t.p.ok)),
                         ),
                     )
                     .child(
@@ -659,18 +478,10 @@ pub fn build_workflows_page(s: &StudioApp, t: &StudioTheme) -> El {
                                 row()
                                     .center_y()
                                     .gap(8.0)
-                                    .child(
-                                        text(wf.name.clone())
-                                            .font(Type::HEADING)
-                                            .color(t.p.ink),
-                                    )
+                                    .child(text(wf.name.clone()).font(Type::HEADING).color(t.p.ink))
+                                    .child(ui::badge(&source_label, ui::BadgeTone::Ok, t))
                                     .child(ui::badge(
-                                        &source_label,
-                                        ui::BadgeTone::Ok,
-                                        t,
-                                    ))
-                                    .child(ui::badge(
-                                        &format!("{} NODES", wf.prompt.len()),
+                                        &format!("{} nodes", wf.prompt.len()),
                                         ui::BadgeTone::Neutral,
                                         t,
                                     ))
@@ -690,37 +501,33 @@ pub fn build_workflows_page(s: &StudioApp, t: &StudioTheme) -> El {
                                 .color(t.p.muted),
                             ),
                     )
-                    .child(
-                        ui::button(
-                            "Open",
-                            ui::ButtonVariant::Primary,
-                            ui::ButtonSize::Sm,
-                            false,
-                            t,
-                            move |s: &mut StudioApp| {
-                                s.select_workflow(&id_app);
-                                s.workspace_mode = WorkspaceMode::App;
-                                s.page = Page::Studio;
-                            },
-                        ),
-                    )
-                    .child(
-                        ui::button(
-                            "Graph",
-                            ui::ButtonVariant::Secondary,
-                            ui::ButtonSize::Sm,
-                            false,
-                            t,
-                            move |s: &mut StudioApp| {
-                                s.select_workflow(&id_graph);
-                                s.workspace_mode = WorkspaceMode::Graph;
-                                s.page = Page::Studio;
-                            },
-                        ),
-                    )
+                    .child(ui::button(
+                        "Open",
+                        ui::ButtonVariant::Primary,
+                        ui::ButtonSize::Sm,
+                        false,
+                        t,
+                        move |s: &mut StudioApp| {
+                            s.select_workflow(&id_app);
+                            s.workspace_mode = WorkspaceMode::App;
+                            s.page = Page::Studio;
+                        },
+                    ))
+                    .child(ui::button(
+                        "Graph",
+                        ui::ButtonVariant::Secondary,
+                        ui::ButtonSize::Sm,
+                        false,
+                        t,
+                        move |s: &mut StudioApp| {
+                            s.select_workflow(&id_graph);
+                            s.workspace_mode = WorkspaceMode::Graph;
+                            s.page = Page::Studio;
+                        },
+                    ))
                     .child(
                         ui::icon_button(
-                            &pixel_icons::COPY,
+                            &icons::COPY,
                             "Duplicate workflow",
                             false,
                             false,
@@ -731,7 +538,7 @@ pub fn build_workflows_page(s: &StudioApp, t: &StudioTheme) -> El {
                     )
                     .child(
                         ui::icon_button(
-                            &pixel_icons::PENCIL,
+                            &icons::PENCIL,
                             "Rename workflow",
                             false,
                             false,
@@ -744,7 +551,61 @@ pub fn build_workflows_page(s: &StudioApp, t: &StudioTheme) -> El {
                         .key(format!("wf-ren-{}", wf.id)),
                     ),
             );
-            list = list.child(card);
+            let caps = s.capabilities(wf);
+            let supported = s.allowed_actions(wf);
+            let mut use_for = row()
+                .center_y()
+                .gap(6.)
+                .child(ui::section_label("Use for", t));
+            if let Some(why) = caps.blocked {
+                use_for = use_for.child(ui::badge(
+                    match why {
+                        comfy_core::capabilities::Blocked::NoOutput => "No output",
+                        comfy_core::capabilities::Blocked::NeedsMask => "Needs a mask",
+                        comfy_core::capabilities::Blocked::NeedsVideoInput => "Needs a video",
+                        comfy_core::capabilities::Blocked::NeedsSeveralImages => {
+                            "Needs several images"
+                        }
+                    },
+                    ui::BadgeTone::Warn,
+                    t,
+                ))
+            }
+            let missing = comfy_core::capabilities::missing_nodes(&wf.prompt, &s.definitions);
+            if !missing.is_empty() {
+                use_for = use_for.child(
+                    ui::badge("Missing nodes", ui::BadgeTone::Warn, t).help(missing.join(", ")),
+                )
+            }
+            for a in comfy_core::types::ActionKind::ALL {
+                let key = comfy_core::capabilities::workflow_key(wf);
+                let current = supported.clone();
+                let selected = current.contains(&a);
+                use_for = use_for.child(ui::button(
+                    a.label(),
+                    if selected {
+                        ui::ButtonVariant::Secondary
+                    } else {
+                        ui::ButtonVariant::Ghost
+                    },
+                    ui::ButtonSize::Sm,
+                    caps.blocked.is_some() || a.needs_source() != caps.source_slot.is_some(),
+                    t,
+                    move |s: &mut StudioApp| {
+                        let mut actions = current.clone();
+                        if selected {
+                            actions.retain(|b| *b != a)
+                        } else {
+                            actions.push(a)
+                        }
+                        s.workflow_actions.insert(key.clone(), actions);
+                        s.graph_revision += 1;
+                        s.preferences_dirty = true;
+                        s.save_settings()
+                    },
+                ))
+            }
+            list = list.child(col().gap(6.).child(card).child(use_for));
         }
 
         el().key("workflows-scroll")
@@ -762,7 +623,7 @@ pub fn build_workflows_page(s: &StudioApp, t: &StudioTheme) -> El {
         .w_full()
         .h_full()
         .min_h(0.0)
-        .fill(t.p.panel)
+        .fill(t.p.canvas)
         .child(header)
         .child(body)
 }

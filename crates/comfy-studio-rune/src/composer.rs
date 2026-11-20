@@ -1,14 +1,14 @@
-use crate::controls::{format_num, pixel_step_btn, pixel_switch_el, shorten_model_name};
-use crate::pixel_icons;
+use crate::controls::{format_num, labeled_switch, shorten_model_name, step_button};
+use crate::icons;
 use crate::state::{ActiveRunPhase, StudioApp};
 use crate::theme::{StudioTheme, Type};
+use crate::ui;
 use comfy_core::tags::{adjust_prompt_weight, category_name, format_count};
+use comfy_core::types::ActionKind;
 use comfy_core::types::{Control, ControlKind, SeedMode};
-use comfy_core::workflows::{controls_for, is_lora_class, lora_choices};
-use rune::{
-    Color, Cursor, El, Key, ScrollSpec, col, el, icon, row, scene_clock, spacer, text,
-};
-use rune_kit::{Placement, SegmentedControl, TextInput, popover, scrim};
+use comfy_core::workflows::{is_lora_class, lora_choices};
+use rune::{Color, Cursor, El, Key, ScrollSpec, col, el, icon, row, scene_clock, spacer, text};
+use rune_kit::{Placement, TextInput, popover, scrim};
 use serde_json::{Value, json};
 
 /// The floating composer under the stage: one calm pill holding the prompt, a quiet row of
@@ -27,21 +27,146 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
         .w_full()
         .max_w(760.0)
         .min_w(0.0)
-        .px(14.0)
-        .py(12.0)
+        .px(12.0)
+        .py(10.0)
         .gap(8.0)
-        .radius(StudioTheme::R_LG)
-        .fill(t.p.card)
+        .radius(20.0)
+        .fill(t.p.floating)
         .border(
             1.0,
             if focused {
-                t.p.coral.alpha(0.6)
+                t.p.accent_text.alpha(0.6)
             } else {
                 t.p.line
             },
         )
-        .box_shadow(t.soft_shadow())
+        .box_shadow(t.large_shadow())
         .on_layout(|s: &mut StudioApp, r: [f32; 4]| s.composer_width = r[2]);
+    let src = s.source.as_ref().and_then(|id| s.take(id));
+    let candidate = s.source.as_deref().or(s.selected_result_id.as_deref());
+    let mut tabs = row()
+        .key("composer-actions")
+        .h(if src.is_some() { 48. } else { 28. })
+        .center_y()
+        .gap(2.);
+    if let Some(r) = src {
+        let id = r.id.clone();
+        tabs = tabs.child(
+            crate::compare::media(s, r, t, rune::SurfaceFit::Fill)
+                .size(40., 40.)
+                .clip_rounded(8.)
+                .on_press_tx(move |s: &mut StudioApp, tx| {
+                    s.select_result(&id);
+                    crate::viewer::open_fullscreen_viewer(s, tx)
+                }),
+        )
+    }
+    let available = s.available_actions();
+    let eligible = src
+        .or_else(|| candidate.and_then(|id| s.take(id)))
+        .is_some_and(|r| s.eligible_source(r));
+    for a in ActionKind::ALL {
+        let disabled = a.needs_source() && (!eligible || !available[a as usize]);
+        let (fg, bg) = t.tint(a);
+        let active = a == s.action;
+        let id = candidate.map(str::to_string);
+        let mut tab = row()
+            .role("button")
+            .label(a.label())
+            .h(28.)
+            .px(8.)
+            .center()
+            .gap(4.)
+            .radius(8.)
+            .fill(if active { bg } else { Color::TRANSPARENT })
+            .hover(t.p.hover)
+            .focus_ring(2., 2., t.p.accent_text)
+            .child(icon(icons::action(a), 14.).color(if active { fg } else { t.p.muted }));
+        if s.composer_width == 0. || s.composer_width >= 560. {
+            tab = tab.child(text(a.label()).font(Type::LABEL).color(if active {
+                fg
+            } else {
+                t.p.muted
+            }))
+        }
+        tabs = tabs.child(if disabled {
+            tab.disabled(true)
+                .opacity(0.45)
+                .help(if s.feed_results().next().is_none() {
+                    "Make an image first"
+                } else {
+                    "Select an image in the feed first"
+                })
+        } else {
+            tab.cursor(Cursor::Pointer)
+                .on_press(move |s: &mut StudioApp| {
+                    if a == ActionKind::Create {
+                        s.detach_source()
+                    } else if let Some(id) = &id {
+                        s.arm_action(a, id, false)
+                    }
+                })
+        });
+    }
+    if let Some(r) = src {
+        tabs = tabs.child(spacer());
+        let mut source_problem = None;
+        if let Some((status, retry)) = s.source_status() {
+            let label = text(status.to_owned()).font(Type::SMALL).color(t.p.muted);
+            if retry {
+                source_problem = Some(
+                    row()
+                        .w_full()
+                        .center_y()
+                        .gap(8.)
+                        .child(label.min_w(0.).grow(1.).wrap())
+                        .child(
+                            ui::button(
+                                "Try again",
+                                ui::ButtonVariant::Secondary,
+                                ui::ButtonSize::Sm,
+                                false,
+                                t,
+                                |s: &mut StudioApp| s.prepare_source(false),
+                            )
+                            .key("source-retry"),
+                        ),
+                );
+            } else {
+                tabs = tabs.child(label);
+            }
+        } else {
+            tabs = tabs.child(
+                text(r.dimensions.map_or_else(
+                    || "From take".into(),
+                    |d| format!("From take · {} × {}", d.width, d.height),
+                ))
+                .font(Type::SMALL)
+                .color(t.p.muted),
+            );
+        }
+        tabs = tabs.child(
+            ui::icon_button(
+                &icons::CLOSE,
+                "Back to Create (Esc)",
+                false,
+                false,
+                t,
+                StudioApp::detach_source,
+            )
+            .key("source-detach"),
+        );
+        let source_bar = if let Some(problem) = source_problem {
+            col().w_full().child(tabs).child(problem)
+        } else {
+            el().child(tabs)
+        };
+        deck = deck
+            .child(source_bar.key("composer-source"))
+            .child(el().w_full().h(1.).fill(t.p.line))
+    } else {
+        deck = deck.child(tabs)
+    }
 
     // 1. Tag suggestions stay a quiet row of soft pills above the text.
     if !suggestions.is_empty() {
@@ -62,17 +187,21 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
                     .gap(5.0)
                     .center_y()
                     .radius(12.0)
-                    .fill(if active { t.p.coral_bg } else { t.p.panel })
-                    .hover(t.p.coral_bg)
+                    .fill(if active { t.p.accent_bg } else { t.p.canvas })
+                    .hover(t.p.accent_bg)
                     .on_press(move |s: &mut StudioApp| {
                         s.accept_tag_suggestion(idx);
                     })
                     .child(
                         text(sug.tag.name.clone())
                             .font(Type::SMALL)
-                            .color(if active { t.p.coral } else { t.p.ink }),
+                            .color(if active { t.p.accent_text } else { t.p.ink }),
                     )
-                    .child(text(format!("{cat} {cnt}")).font(Type::SMALL).color(t.p.faint)),
+                    .child(
+                        text(format!("{cat} {cnt}"))
+                            .font(Type::SMALL)
+                            .color(t.p.faint),
+                    ),
             );
         }
         deck = deck.child(tag_row);
@@ -82,8 +211,15 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
     let pos_input = rune::text_input(&s.prompt_edit, Type::PROMPT)
         .w_full()
         .color(t.p.ink)
-        .placeholder("Describe what you want to see", t.p.faint)
-        .caret(t.p.coral, k.selection())
+        .placeholder(
+            match s.action {
+                ActionKind::Edit => "Describe the change",
+                ActionKind::Animate => "Describe the motion",
+                _ => "Describe what you want to see",
+            },
+            t.p.faint,
+        )
+        .caret(t.p.accent_text, k.selection())
         .on_edit(|s: &mut StudioApp| &mut s.prompt_edit)
         .on_input_change(|s: &mut StudioApp, _| {
             s.tag_index = 0;
@@ -119,32 +255,38 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
         })
         .key("positive-prompt-field");
 
-    deck = deck.child(rune::auto_grow(pos_input, 1, 6).px(2.0));
+    if s.active_workflow()
+        .is_some_and(|w| comfy_core::workflows::primary_prompt_target(&w.prompt).is_some())
+    {
+        deck = deck.child(
+            el().key("prompt-field")
+                .w_full()
+                .child(rune::auto_grow(pos_input, 1, 6).px(2.0)),
+        )
+    }
 
     // 3. The negative prompt lives inside the same pill, under a hairline, once it has
     // content or the user asked for it.
-    if s.show_negative || !s.negative_edit.text.trim().is_empty() {
+    if (s.show_negative || !s.negative_edit.text.trim().is_empty())
+        && s.active_workflow()
+            .is_some_and(|w| comfy_core::workflows::negative_prompt_text(&w.prompt).is_some())
+    {
         let neg_input = rune::text_input(&s.negative_edit, Type::BODY)
             .w_full()
             .color(t.p.ink)
             .placeholder("Things to leave out", t.p.faint)
-            .caret(t.p.coral, k.selection())
+            .caret(t.p.accent_text, k.selection())
             .on_edit(|s: &mut StudioApp| &mut s.negative_edit)
             .on_input_change(|s: &mut StudioApp, _| s.sync_prompt_edits_to_workflow())
             .on_input_key(|s: &mut StudioApp, ev, _| {
-                if ev.is_command('\r')
-                    || (ev.key == Key::Enter && (ev.mods.cmd || ev.mods.ctrl))
-                {
+                if ev.is_command('\r') || (ev.key == Key::Enter && (ev.mods.cmd || ev.mods.ctrl)) {
                     s.generate(scene_clock().now);
                     return true;
                 }
-                if (ev.mods.cmd || ev.mods.ctrl)
-                    && (ev.key == Key::Up || ev.key == Key::Down)
-                {
+                if (ev.mods.cmd || ev.mods.ctrl) && (ev.key == Key::Up || ev.key == Key::Down) {
                     let delta = if ev.key == Key::Up { 0.1 } else { -0.1 };
                     let caret = s.negative_edit.focus.min(s.negative_edit.text.len());
-                    let (text, caret) =
-                        adjust_prompt_weight(&s.negative_edit.text, caret, delta);
+                    let (text, caret) = adjust_prompt_weight(&s.negative_edit.text, caret, delta);
                     s.negative_edit.replace_text(&text);
                     s.negative_edit.focus = caret;
                     s.negative_edit.anchor = caret;
@@ -168,24 +310,19 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
 
     // 4. The one control row: ghost buttons on the leading edge, a flexible gap, Stop while
     // the queue is live and the coral Generate circle on the trailing edge.
-    let wf = s.active_workflow().cloned();
-    let controls = wf
-        .as_ref()
-        .map(|w| controls_for(&w.prompt, &s.definitions))
-        .unwrap_or_default();
+    let wf = s.active_workflow();
+    let controls = wf.as_ref().map(|w| s.controls(w)).unwrap_or_default();
 
     let model_ctrl = controls
         .iter()
-        .find(|c| matches!(c.key.as_str(), "ckpt_name" | "unet_name" | "model_name"))
-        .cloned();
-    let width_ctrl = controls.iter().find(|c| c.key == "width").cloned();
-    let height_ctrl = controls.iter().find(|c| c.key == "height").cloned();
-    let steps_ctrl = controls.iter().find(|c| c.key == "steps").cloned();
-    let cfg_ctrl = controls.iter().find(|c| c.key == "cfg").cloned();
+        .find(|c| matches!(c.key.as_str(), "ckpt_name" | "unet_name" | "model_name"));
+    let width_ctrl = controls.iter().find(|c| c.key == "width");
+    let height_ctrl = controls.iter().find(|c| c.key == "height");
+    let steps_ctrl = controls.iter().find(|c| c.key == "steps");
+    let cfg_ctrl = controls.iter().find(|c| c.key == "cfg");
     let seed_ctrl = controls
         .iter()
-        .find(|c| matches!(c.key.as_str(), "seed" | "noise_seed"))
-        .cloned();
+        .find(|c| matches!(c.key.as_str(), "seed" | "noise_seed"));
 
     let lora_count = wf
         .as_ref()
@@ -202,33 +339,53 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
     // At narrow widths the model name truncates first, then the aspect label hides.
     let narrow = s.composer_width > 0.0 && s.composer_width < 620.0;
     let mut leading = row().min_w(0.0).gap(2.0).center_y();
+    let mut wf_chip = ghost_button(
+        t,
+        "chip-workflow",
+        "Workflow",
+        s.open_chip.as_deref() == Some("workflow"),
+        |s: &mut StudioApp| toggle_chip(s, "workflow"),
+    )
+    .child(icon(&icons::WORKFLOWS, 16.).color(t.p.muted));
+    if s.composer_width == 0. || s.composer_width >= 680. {
+        wf_chip = wf_chip.child(
+            text(wf.as_ref().map_or("Workflow", |w| &w.name).to_string())
+                .font(Type::LABEL)
+                .color(t.p.muted),
+        )
+    }
+    leading = leading.child(wf_chip);
 
     if let Some(ref mc) = model_ctrl {
-        let model_name = mc
-            .value
-            .as_str()
-            .map(shorten_model_name)
-            .unwrap_or_else(|| "Model".into());
+        let model_name = if s.run_disabled() == Some("Pick a model") {
+            "Pick a model".into()
+        } else {
+            mc.value
+                .as_str()
+                .map(shorten_model_name)
+                .unwrap_or_else(|| "Model".into())
+        };
         let is_open = s.open_chip.as_deref() == Some("model");
         leading = leading.child(
             ghost_button(t, "chip-model", "Model", is_open, |s: &mut StudioApp| {
                 toggle_chip(s, "model");
             })
             .min_w(0.0)
-            .child(
-                icon(&pixel_icons::CHIP, 14.0)
-                    .color(if is_open { t.p.coral } else { t.p.muted }),
-            )
+            .child(icon(&icons::CHIP, 14.0).color(if is_open {
+                t.p.accent_text
+            } else {
+                t.p.muted
+            }))
             .child(
                 text(model_name)
                     .font(Type::LABEL)
-                    .color(if is_open { t.p.coral } else { t.p.muted })
+                    .color(if is_open { t.p.accent_text } else { t.p.muted })
                     .truncate(),
             ),
         );
     }
 
-    if width_ctrl.is_some() || height_ctrl.is_some() {
+    if s.action == ActionKind::Create && (width_ctrl.is_some() || height_ctrl.is_some()) {
         let w = width_ctrl
             .as_ref()
             .and_then(|c| c.value.as_i64())
@@ -241,61 +398,115 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
         // A tiny outlined rectangle drawn at the current ratio, with the ratio text when it
         // fits.
         let (rw, rh) = aspect_box(w, h);
-        let mut aspect_btn = ghost_button(
-            t,
-            "chip-size",
-            "Size",
-            is_open,
-            |s: &mut StudioApp| toggle_chip(s, "size"),
-        );
+        let mut aspect_btn = ghost_button(t, "chip-size", "Size", is_open, |s: &mut StudioApp| {
+            toggle_chip(s, "size")
+        });
         aspect_btn = aspect_btn
             .child(
                 el().size(rw, rh)
                     .radius(1.5)
-                    .border(1.0, if is_open { t.p.coral } else { t.p.muted }),
+                    .border(1.0, if is_open { t.p.accent_text } else { t.p.muted }),
             )
             .child(if narrow {
                 el()
             } else {
                 text(aspect_label(w, h))
                     .font(Type::LABEL)
-                    .color(if is_open { t.p.coral } else { t.p.muted })
+                    .color(if is_open { t.p.accent_text } else { t.p.muted })
             });
         leading = leading.child(aspect_btn);
     }
 
-    leading = leading.child(
-        ghost_button(
-            t,
-            "batch-runs-cycle",
-            &format!("Batch size {}", s.batch_runs),
-            false,
-            |s: &mut StudioApp| {
-                s.batch_runs = match s.batch_runs {
-                    1 => 2,
-                    2 => 4,
-                    _ => 1,
-                };
-            },
-        )
-        .child(
-            text(format!("\u{00d7} {}", s.batch_runs))
-                .font(Type::LABEL)
-                .color(t.p.muted),
-        ),
-    );
-
-    // The settings button carries a coral dot while LoRAs are active, the cheap signal.
+    if let Some(w) = wf.as_ref() {
+        let slots = comfy_core::capabilities::action_controls(s.action, &w.prompt, &controls);
+        let chip = match s.action {
+            ActionKind::Vary => slots.strength.map(|c| {
+                (
+                    "strength",
+                    format!("Strength {:.2}", c.value.as_f64().unwrap_or(0.55)),
+                )
+            }),
+            ActionKind::Animate => slots.frames.zip(slots.fps).map(|(n, f)| {
+                (
+                    "length",
+                    format!(
+                        "{:.1} s",
+                        n.value.as_f64().unwrap_or(121.) / f.value.as_f64().unwrap_or(24.).max(1.)
+                    ),
+                )
+            }),
+            ActionKind::Upscale => slots.scale.map(|c| {
+                let factor = slots
+                    .upscale_model
+                    .and_then(|m| m.value.as_str())
+                    .and_then(|name| name.rsplit(['\\', '/']).next())
+                    .and_then(|name| name.get(..2))
+                    .and_then(|prefix| prefix.strip_suffix(['x', 'X']))
+                    .and_then(|digit| digit.parse::<f64>().ok())
+                    .unwrap_or(1.);
+                (
+                    "scale",
+                    format!("{}×", format_num(c.value.as_f64().unwrap_or(1.) * factor)),
+                )
+            }),
+            _ => None,
+        };
+        if let Some((id, value)) = chip {
+            leading = leading.child(
+                ghost_button(
+                    t,
+                    &format!("chip-{id}"),
+                    &value,
+                    s.open_chip.as_deref() == Some(id),
+                    move |s: &mut StudioApp| toggle_chip(s, id),
+                )
+                .child(text(value).font(Type::NUM).color(t.p.muted)),
+            )
+        }
+    }
+    if matches!(
+        s.action,
+        ActionKind::Create | ActionKind::Vary | ActionKind::Edit
+    ) {
+        leading = leading.child(
+            ghost_button(
+                t,
+                "batch-runs-cycle",
+                &format!("Batch size {}", s.batch_runs),
+                false,
+                |s: &mut StudioApp| {
+                    s.batch_runs = match s.batch_runs {
+                        1 => 2,
+                        2 => 4,
+                        _ => 1,
+                    };
+                    if s.action == ActionKind::Vary {
+                        s.vary_count = s.batch_runs
+                    }
+                },
+            )
+            .child(
+                text(format!("\u{00d7} {}", s.batch_runs))
+                    .font(Type::LABEL)
+                    .color(t.p.muted),
+            ),
+        );
+    }
+    // Mark settings when a LoRA is active.
     let settings_open = s.open_chip.as_deref() == Some("settings");
-    let mut settings_icon = row().center_y().child(
-        icon(&pixel_icons::FILTER, 15.0)
-            .color(if settings_open { t.p.coral } else { t.p.muted }),
-    );
+    let mut settings_icon =
+        row()
+            .center_y()
+            .child(icon(&icons::FILTER, 15.0).color(if settings_open {
+                t.p.accent_text
+            } else {
+                t.p.muted
+            }));
     if lora_count > 0 {
         settings_icon = settings_icon.child(
             el().size(5.0, 5.0)
                 .radius(3.0)
-                .fill(t.p.coral)
+                .fill(t.p.accent_text)
                 .ml(-5.0)
                 .mt(-10.0),
         );
@@ -327,7 +538,7 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
             ghost_button(t, "stop-button", "Stop", false, |s: &mut StudioApp| {
                 s.stop_runs();
             })
-            .child(icon(&pixel_icons::STOP, 13.0).color(t.p.danger))
+            .child(icon(&icons::STOP, 13.0).color(t.p.danger))
             .child(
                 text(if queued > 1 {
                     format!("Stop ({queued})")
@@ -346,26 +557,35 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
             comfy_core::types::ConnectionState::Disconnected
                 | comfy_core::types::ConnectionState::Denied
         );
-    let gen_enabled = !offline;
-    let generate_btn = row()
-        .key("generate-button")
-        .role("button")
-        .label("Generate")
-        .help(format!(
-            "Generate ({})",
-            crate::shortcuts::format_chord("mod+enter")
-        ))
-        .size(36.0, 36.0)
-        .center()
-        .radius(18.0)
-        .fill(if gen_enabled { t.p.coral } else { t.p.muted })
-        .hover(if gen_enabled {
-            t.p.coral.mix(t.p.ink, 0.12)
-        } else {
-            t.p.muted
-        })
-        .focus_ring(2.0, 1.0, t.p.coral)
-        .child(icon(&pixel_icons::SEND, 16.0).color(t.p.on_coral));
+    let reason = s.run_disabled();
+    let gen_enabled = !offline && reason.is_none();
+    let cta = s.action.cta();
+    let generate_btn =
+        row()
+            .key("generate-button")
+            .role("button")
+            .label(cta)
+            .help(reason.map(str::to_owned).unwrap_or_else(|| {
+                format!("{cta} ({})", crate::shortcuts::format_chord("mod+enter"))
+            }))
+            .h(36.)
+            .px(14.)
+            .gap(6.)
+            .center()
+            .radius(18.0)
+            .fill(if gen_enabled { t.p.accent } else { t.p.muted })
+            .hover(if gen_enabled {
+                t.p.accent_hover
+            } else {
+                t.p.muted
+            })
+            .focus_ring(2.0, 2.0, t.p.accent_text)
+            .child(if s.composer_width == 0. || s.composer_width >= 560. {
+                text(cta).font(Type::LABEL).color(t.p.on_accent)
+            } else {
+                el()
+            })
+            .child(icon(&icons::SEND, 16.0).color(t.p.on_accent));
     let generate_btn = if gen_enabled {
         generate_btn
             .cursor(Cursor::Pointer)
@@ -386,14 +606,14 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
             s,
             t,
             open_id,
-            model_ctrl.as_ref(),
-            width_ctrl.as_ref(),
-            height_ctrl.as_ref(),
-            steps_ctrl.as_ref(),
-            cfg_ctrl.as_ref(),
-            seed_ctrl.as_ref(),
+            model_ctrl,
+            width_ctrl,
+            height_ctrl,
+            steps_ctrl,
+            cfg_ctrl,
+            seed_ctrl,
             &controls,
-            wf.as_ref(),
+            wf,
             &mut popups,
         );
     }
@@ -459,16 +679,17 @@ fn ghost_button(
         .center_y()
         .radius(10.0)
         .fill(if active {
-            t.p.coral_bg
+            t.p.accent_bg
         } else {
             Color::TRANSPARENT
         })
         .hover(t.p.ink.alpha(0.06))
-        .focus_ring(2.0, 1.0, t.p.coral)
+        .focus_ring(2.0, 2.0, t.p.accent_text)
         .on_press(on_click)
 }
 
 fn toggle_chip(s: &mut StudioApp, id: &str) {
+    s.all_model_files = false;
     if s.open_chip.as_deref() == Some(id) {
         s.open_chip = None;
     } else {
@@ -479,7 +700,7 @@ fn toggle_chip(s: &mut StudioApp, id: &str) {
         // another workflow.
         let seed = s
             .active_workflow()
-            .map(|w| controls_for(&w.prompt, &s.definitions))
+            .map(|w| s.controls(w))
             .unwrap_or_default()
             .iter()
             .find(|c| matches!(c.key.as_str(), "seed" | "noise_seed"))
@@ -515,7 +736,7 @@ fn switch_row(
         .gap(8.0)
         .child(text(label.to_string()).font(Type::SMALL).color(t.p.ink))
         .child(spacer())
-        .child(pixel_switch_el(t, on, label, on_toggle))
+        .child(labeled_switch(t, on, label, on_toggle))
 }
 
 /// The value a steps or CFG stepper writes, snapped the way the control expects.
@@ -532,16 +753,15 @@ fn snap_step(v: f64, step: f64, min: f64, max: f64) -> Value {
 
 /// A slider-plus-number editor for a bounded number control in the settings popover: label
 /// and value on one line with steppers, a pressable tick bar below.
-fn settings_number(t: &StudioTheme, key: &str, ctrl: &Control) -> El {
+fn settings_number(s: &StudioApp, t: &StudioTheme, key: &str, ctrl: &Control) -> El {
     let val = ctrl.value.as_f64().unwrap_or(0.0);
-    let step = ctrl
-        .step
-        .filter(|s| s.is_finite() && *s > 0.0)
-        .unwrap_or(if val.fract() == 0.0 && ctrl.key != "cfg" && ctrl.key != "denoise" {
+    let step = ctrl.step.filter(|s| s.is_finite() && *s > 0.0).unwrap_or(
+        if val.fract() == 0.0 && ctrl.key != "cfg" && ctrl.key != "denoise" {
             1.0
         } else {
             0.5
-        });
+        },
+    );
     let raw_min = ctrl.min.unwrap_or(0.0);
     let raw_max = ctrl
         .max
@@ -556,42 +776,19 @@ fn settings_number(t: &StudioTheme, key: &str, ctrl: &Control) -> El {
     let nid = ctrl.node_id.clone();
     let kn = ctrl.key.clone();
 
-    let mut ticks = row()
-        .w_full()
-        .h(6.0)
-        .radius(3.0)
-        .clip_rounded(3.0)
-        .fill(t.p.line);
-    const TICKS: usize = 12;
-    let frac = if max > min {
-        ((val - min) / (max - min)).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let active_ticks = (frac * TICKS as f64).round() as usize;
-    for i in 0..TICKS {
-        let tick_val = min + (max - min) * (i as f64 + 1.0) / TICKS as f64;
-        let rounded = snap_step(tick_val, step, min, max);
-        let n = nid.clone();
-        let kname = kn.clone();
-        let label = format!("Set {}", ctrl.label);
-        ticks = ticks.child(
-            el().role("button")
-                .label(label)
-                .cursor(Cursor::Pointer)
-                .grow(1.0)
-                .h(6.0)
-                .fill(if i < active_ticks {
-                    t.p.slider_fill
-                } else {
-                    rune::Color::TRANSPARENT
-                })
-                .on_press(move |s: &mut StudioApp| {
-                    s.update_control_value(&n, &kname, rounded.clone());
-                }),
-        );
-    }
-
+    let n = nid.clone();
+    let key_name = kn.clone();
+    let ticks = ui::slider(
+        &ctrl.label,
+        val,
+        min,
+        max,
+        step,
+        t,
+        move |s: &mut StudioApp, v| {
+            s.update_control_value(&n, &key_name, snap_step(v, step, min, max))
+        },
+    );
     let nid_dec = nid.clone();
     let kn_dec = kn.clone();
     let nid_inc = nid;
@@ -608,19 +805,29 @@ fn settings_number(t: &StudioTheme, key: &str, ctrl: &Control) -> El {
                 .gap(6.0)
                 .child(text(ctrl.label.clone()).font(Type::SMALL).color(t.p.ink))
                 .child(spacer())
-                .child(pixel_step_btn(t, "\u{2212}", move |s| {
-                    let next = (val - step).max(min);
-                    s.update_control_value(&nid_dec, &kn_dec, snap_step(next, step, min, max));
-                }))
-                .child(
-                    el().min_w(40.0)
-                        .center()
-                        .child(text(format_num(val)).font(Type::SMALL).color(t.p.ink)),
-                )
-                .child(pixel_step_btn(t, "+", move |s| {
-                    let next = (val + step).min(max);
-                    s.update_control_value(&nid_inc, &kn_inc, snap_step(next, step, min, max));
-                })),
+                .child(ui::stepper(
+                    crate::controls::number_field(
+                        s,
+                        t,
+                        key,
+                        &ctrl.node_id,
+                        &ctrl.key,
+                        val,
+                        Some(min),
+                        Some(max),
+                        ctrl.value.is_i64() || ctrl.value.is_u64(),
+                        44.,
+                    ),
+                    t,
+                    move |s: &mut StudioApp| {
+                        let next = (val - step).max(min);
+                        s.update_control_value(&nid_dec, &kn_dec, snap_step(next, step, min, max));
+                    },
+                    move |s| {
+                        let next = (val + step).min(max);
+                        s.update_control_value(&nid_inc, &kn_inc, snap_step(next, step, min, max));
+                    },
+                )),
         )
         .child(ticks)
 }
@@ -674,20 +881,20 @@ fn settings_loras(s: &StudioApp, t: &StudioTheme) -> El {
                     .padding(8.0)
                     .gap(6.0)
                     .radius(StudioTheme::R_SM)
-                    .fill(t.p.panel)
+                    .fill(t.p.canvas)
                     .child(
                         row()
                             .w_full()
                             .center_y()
                             .gap(8.0)
-                            .child(pixel_switch_el(t, enabled, &short, move |s| {
+                            .child(labeled_switch(t, enabled, &short, move |s| {
                                 s.toggle_node_bypass(&nid_toggle);
                             }))
-                            .child(
-                                text(short)
-                                    .font(Type::SMALL)
-                                    .color(if enabled { t.p.ink } else { t.p.faint }),
-                            )
+                            .child(text(short).font(Type::SMALL).color(if enabled {
+                                t.p.ink
+                            } else {
+                                t.p.faint
+                            }))
                             .child(spacer())
                             .child(
                                 el().role("button")
@@ -700,9 +907,7 @@ fn settings_loras(s: &StudioApp, t: &StudioTheme) -> El {
                                     .on_press(move |s: &mut StudioApp| {
                                         s.remove_lora_from_active(&nid_rm);
                                     })
-                                    .child(
-                                        icon(&pixel_icons::TRASH, 12.0).color(t.p.muted),
-                                    ),
+                                    .child(icon(&icons::TRASH, 12.0).color(t.p.muted)),
                             ),
                     )
                     .child(
@@ -712,26 +917,18 @@ fn settings_loras(s: &StudioApp, t: &StudioTheme) -> El {
                             .gap(6.0)
                             .child(text("Strength").font(Type::SMALL).color(t.p.muted))
                             .child(spacer())
-                            .child(pixel_step_btn(t, "\u{2212}", move |s| {
+                            .child(step_button(t, "\u{2212}", move |s| {
                                 let next = ((strength - 0.1) * 100.0).round() / 100.0;
-                                s.update_control_value(
-                                    &nid_dec,
-                                    "strength_model",
-                                    json!(next),
-                                );
+                                s.update_control_value(&nid_dec, "strength_model", json!(next));
                             }))
                             .child(
                                 text(format!("{strength:.2}"))
                                     .font(Type::SMALL)
                                     .color(t.p.ink),
                             )
-                            .child(pixel_step_btn(t, "+", move |s| {
+                            .child(step_button(t, "+", move |s| {
                                 let next = ((strength + 0.1) * 100.0).round() / 100.0;
-                                s.update_control_value(
-                                    &nid_inc,
-                                    "strength_model",
-                                    json!(next),
-                                );
+                                s.update_control_value(&nid_inc, "strength_model", json!(next));
                             })),
                     ),
             );
@@ -762,7 +959,7 @@ fn settings_loras(s: &StudioApp, t: &StudioTheme) -> El {
                     .px(8.0)
                     .py(5.0)
                     .radius(6.0)
-                    .fill(t.p.panel)
+                    .fill(t.p.canvas)
                     .on_press(move |s: &mut StudioApp| {
                         s.add_lora_to_active(&chosen);
                         s.lora_add_open = false;
@@ -774,17 +971,15 @@ fn settings_loras(s: &StudioApp, t: &StudioTheme) -> El {
                     ),
             );
         }
-        col()
-            .w_full()
-            .gap(6.0)
-            .child(search)
-            .child(
-                col()
-                    .w_full()
-                    .max_h(140.0)
-                    .scroll(ScrollSpec { stick_bottom: false })
-                    .child(pick_list),
-            )
+        col().w_full().gap(6.0).child(search).child(
+            col()
+                .w_full()
+                .max_h(140.0)
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .child(pick_list),
+        )
     } else if !available.is_empty() {
         row()
             .role("button")
@@ -793,7 +988,7 @@ fn settings_loras(s: &StudioApp, t: &StudioTheme) -> El {
             .w_full()
             .h(30.0)
             .radius(10.0)
-            .fill(t.p.panel)
+            .fill(t.p.canvas)
             .hover(t.p.ink.alpha(0.06))
             .center()
             .gap(6.0)
@@ -801,7 +996,7 @@ fn settings_loras(s: &StudioApp, t: &StudioTheme) -> El {
                 s.lora_add_open = true;
                 s.chip_search.replace_text("");
             })
-            .child(icon(&pixel_icons::PLUS, 12.0).color(t.p.ink))
+            .child(icon(&icons::PLUS, 12.0).color(t.p.ink))
             .child(text("Add LoRA").font(Type::SMALL).color(t.p.ink))
     } else {
         el()
@@ -811,7 +1006,7 @@ fn settings_loras(s: &StudioApp, t: &StudioTheme) -> El {
 }
 
 /// One pinned control row inside the settings popover, carrying its old `chip-pin-*` key.
-fn settings_pinned(t: &StudioTheme, ctrl: &Control) -> El {
+fn settings_pinned(s: &StudioApp, t: &StudioTheme, ctrl: &Control) -> El {
     let key = format!("chip-pin-{}", ctrl.id);
     let nid = ctrl.node_id.clone();
     let kn = ctrl.key.clone();
@@ -827,11 +1022,11 @@ fn settings_pinned(t: &StudioTheme, ctrl: &Control) -> El {
                 .gap(8.0)
                 .child(text(ctrl.label.clone()).font(Type::SMALL).color(t.p.ink))
                 .child(spacer())
-                .child(pixel_switch_el(t, flag, &ctrl.label, move |s| {
+                .child(labeled_switch(t, flag, &ctrl.label, move |s| {
                     s.update_control_value(&n, &kname, json!(!flag));
                 }))
         }
-        ControlKind::Number => settings_number(t, &key, ctrl),
+        ControlKind::Number => settings_number(s, t, &key, ctrl),
         ControlKind::Select => {
             let cur = ctrl.value.as_str().unwrap_or("").to_string();
             let mut list = col().w_full().gap(3.0);
@@ -849,13 +1044,11 @@ fn settings_pinned(t: &StudioTheme, ctrl: &Control) -> El {
                             .px(8.0)
                             .py(5.0)
                             .radius(6.0)
-                            .fill(if is_cur { t.p.coral_bg } else { t.p.panel })
+                            .fill(if is_cur { t.p.accent_bg } else { t.p.canvas })
                             .on_press(move |s: &mut StudioApp| {
                                 s.update_control_value(&n, &kname, json!(chosen));
                             })
-                            .child(
-                                text(name.to_string()).font(Type::SMALL).color(t.p.ink),
-                            ),
+                            .child(text(name.to_string()).font(Type::SMALL).color(t.p.ink)),
                     );
                 }
             }
@@ -866,7 +1059,9 @@ fn settings_pinned(t: &StudioTheme, ctrl: &Control) -> El {
                 .child(
                     col()
                         .max_h(160.0)
-                        .scroll(ScrollSpec { stick_bottom: false })
+                        .scroll(ScrollSpec {
+                            stick_bottom: false,
+                        })
                         .child(list),
                 )
         }
@@ -898,6 +1093,100 @@ fn mount_chip_popover(
     let mut body: Option<El> = None;
 
     match open_id {
+        "workflow" => {
+            let mut list = col().w(280.).gap(4.);
+            for w in s.choices(s.action, s.source.as_deref()) {
+                let id = w.id.clone();
+                list = list.child(ui::menu_row(
+                    &w.name,
+                    w.source.label(),
+                    id == s.active_workflow_id,
+                    t,
+                    move |s: &mut StudioApp| {
+                        s.select_workflow(&id);
+                        s.action_workflows.insert(s.action, id.clone());
+                        s.preferences_dirty = true;
+                        s.open_chip = None
+                    },
+                ))
+            }
+            body = Some(
+                list.child(ui::button(
+                    "Open in graph",
+                    ui::ButtonVariant::Ghost,
+                    ui::ButtonSize::Md,
+                    false,
+                    t,
+                    |s: &mut StudioApp| s.open_composer_in_graph(),
+                ))
+                .child(ui::button(
+                    "Manage workflows",
+                    ui::ButtonVariant::Ghost,
+                    ui::ButtonSize::Md,
+                    false,
+                    t,
+                    |s: &mut StudioApp| {
+                        s.page = crate::state::Page::Workflows;
+                        s.open_chip = None
+                    },
+                )),
+            )
+        }
+        "strength" | "length" | "scale" => {
+            if let Some(w) = wf {
+                let slots =
+                    comfy_core::capabilities::action_controls(s.action, &w.prompt, all_controls);
+                let ctrl = match open_id {
+                    "strength" => slots.strength,
+                    "length" => slots.frames,
+                    _ => slots.scale,
+                };
+                if let Some(c) = ctrl {
+                    let mut content = col().w(280.).gap(8.);
+                    let presets: Vec<(&str, f64)> = match open_id {
+                        "strength" => vec![("Subtle", 0.35), ("Balanced", 0.55), ("Strong", 0.75)],
+                        "length" => [("3 s", 3.), ("5 s", 5.)]
+                            .map(|(k, n)| {
+                                (
+                                    k,
+                                    (n * slots.fps.and_then(|f| f.value.as_f64()).unwrap_or(24.))
+                                        .round(),
+                                )
+                            })
+                            .to_vec(),
+                        _ => vec![],
+                    };
+                    let mut choices = row().gap(4.);
+                    for (name, value) in presets {
+                        let ctrl = c.clone();
+                        choices = choices.child(ui::button(
+                            name,
+                            ui::ButtonVariant::Secondary,
+                            ui::ButtonSize::Sm,
+                            false,
+                            t,
+                            move |s: &mut StudioApp| {
+                                s.update_control_value(
+                                    &ctrl.node_id,
+                                    &ctrl.key,
+                                    snap_step(
+                                        value,
+                                        ctrl.step.unwrap_or(0.05),
+                                        ctrl.min.unwrap_or(0.),
+                                        ctrl.max.unwrap_or(1024.),
+                                    ),
+                                )
+                            },
+                        ))
+                    }
+                    content =
+                        content
+                            .child(choices)
+                            .child(settings_number(s, t, "action-value", c));
+                    body = Some(content)
+                }
+            }
+        }
         "model" => {
             if let Some(mc) = model_ctrl {
                 let query = s.chip_search.text.trim().to_ascii_lowercase();
@@ -906,10 +1195,16 @@ fn mount_chip_popover(
                 let key_name = mc.key.clone();
 
                 let mut list = col().w_full().gap(3.0);
-                for opt in &mc.options {
-                    let Some(name) = opt.as_str() else {
-                        continue;
-                    };
+                let family = if s.all_model_files {
+                    comfy_core::capabilities::ModelFamily::Unknown
+                } else {
+                    wf.map(|w| s.capabilities(w).family)
+                        .unwrap_or(comfy_core::capabilities::ModelFamily::Unknown)
+                };
+                let names = wf
+                    .map(|w| s.model_choices(w, mc, family))
+                    .unwrap_or_default();
+                for name in names.iter() {
                     if !query.is_empty() && !name.to_ascii_lowercase().contains(&query) {
                         continue;
                     }
@@ -928,7 +1223,7 @@ fn mount_chip_popover(
                             .gap(6.0)
                             .center_y()
                             .radius(8.0)
-                            .fill(if is_cur { t.p.coral_bg } else { t.p.card })
+                            .fill(if is_cur { t.p.accent_bg } else { t.p.raised })
                             .on_press(move |s: &mut StudioApp| {
                                 s.update_control_value(&nid_c, &key_c, json!(chosen));
                                 s.open_chip = None;
@@ -936,17 +1231,25 @@ fn mount_chip_popover(
                             .child(
                                 text(shorten_model_name(name))
                                     .font(Type::SMALL)
-                                    .color(if is_cur { t.p.coral } else { t.p.ink }),
+                                    .color(if is_cur { t.p.accent_text } else { t.p.ink }),
                             )
                             .child(spacer())
                             .child(if is_cur {
-                                icon(&pixel_icons::CHECK, 12.0).color(t.p.coral)
+                                icon(&icons::CHECK, 12.0).color(t.p.accent_text)
                             } else {
                                 el()
                             }),
                     );
                 }
 
+                list = list.child(ui::button(
+                    "Show all files",
+                    ui::ButtonVariant::Ghost,
+                    ui::ButtonSize::Sm,
+                    false,
+                    t,
+                    |s: &mut StudioApp| s.all_model_files = true,
+                ));
                 let search = TextInput::new(&s.chip_search)
                     .placeholder("Filter models\u{2026}")
                     .width(None)
@@ -965,7 +1268,9 @@ fn mount_chip_popover(
                                 .w_full()
                                 .min_h(0.0)
                                 .max_h(220.0)
-                                .scroll(ScrollSpec { stick_bottom: false })
+                                .scroll(ScrollSpec {
+                                    stick_bottom: false,
+                                })
                                 .child(list),
                         ),
                 );
@@ -998,7 +1303,7 @@ fn mount_chip_popover(
                         .gap(6.0)
                         .center()
                         .radius(StudioTheme::R_SM)
-                        .fill(if active { t.p.coral_bg } else { t.p.panel })
+                        .fill(if active { t.p.accent_bg } else { t.p.canvas })
                         .on_press(move |s: &mut StudioApp| {
                             if let Some((ref nid, ref key)) = wt {
                                 s.update_control_value(nid, key, json!(pw));
@@ -1010,27 +1315,27 @@ fn mount_chip_popover(
                         .child(
                             el().size(rw, rh)
                                 .radius(1.0)
-                                .border(1.0, if active { t.p.coral } else { t.p.ink })
+                                .border(1.0, if active { t.p.accent_text } else { t.p.ink })
                                 .fill(if active {
-                                    t.p.coral.alpha(0.25)
+                                    t.p.accent_text.alpha(0.25)
                                 } else {
                                     t.p.line
                                 }),
                         )
-                        .child(
-                            text(lbl)
-                                .font(Type::SMALL)
-                                .color(if active { t.p.coral } else { t.p.ink }),
-                        ),
+                        .child(text(lbl).font(Type::SMALL).color(if active {
+                            t.p.accent_text
+                        } else {
+                            t.p.ink
+                        })),
                 );
             }
 
             let mut dims_col = col().w_full().gap(8.0);
             if let Some(wc) = width_ctrl {
-                dims_col = dims_col.child(settings_number(t, "size-w", wc));
+                dims_col = dims_col.child(settings_number(s, t, "size-w", wc));
             }
             if let Some(hc) = height_ctrl {
-                dims_col = dims_col.child(settings_number(t, "size-h", hc));
+                dims_col = dims_col.child(settings_number(s, t, "size-h", hc));
             }
 
             body = Some(
@@ -1052,10 +1357,72 @@ fn mount_chip_popover(
                 .gap(8.0)
                 .child(popover_label(t, "Steps and CFG"));
             if let Some(steps) = steps_ctrl {
-                sc = sc.child(settings_number(t, "chip-steps", steps));
+                sc = sc.child(settings_number(s, t, "chip-steps", steps));
             }
-            if let Some(cfg) = cfg_ctrl {
-                sc = sc.child(settings_number(t, "chip-cfg", cfg));
+            let slots = wf.map(|w| {
+                comfy_core::capabilities::action_controls(s.action, &w.prompt, all_controls)
+            });
+            if let Some(cfg) = if s.action == ActionKind::Edit {
+                slots.as_ref().and_then(|s| s.guidance).or(cfg_ctrl)
+            } else {
+                cfg_ctrl.or_else(|| slots.as_ref().and_then(|s| s.guidance))
+            } {
+                sc = sc.child(settings_number(s, t, "chip-cfg", cfg));
+            }
+            if let Some(slots) = slots {
+                if s.action == ActionKind::Create {
+                    for c in [slots.sampler_name, slots.scheduler].into_iter().flatten() {
+                        sc = sc.child(settings_pinned(s, t, c))
+                    }
+                }
+                if s.action == ActionKind::Animate {
+                    if let Some(c) = slots.fps {
+                        sc = sc.child(settings_number(s, t, "animate-fps", c))
+                    }
+                    if let Some(c) = slots.shift {
+                        sc = sc.child(settings_number(s, t, "animate-shift", c))
+                    }
+                    if let Some((w, h)) = slots.width.zip(slots.height) {
+                        let mut line = row()
+                            .gap(4.)
+                            .child(text("Resolution").font(Type::SMALL).color(t.p.muted));
+                        for (label, area) in [("480p", 399360), ("720p", 901120)] {
+                            let (wid, hid) = (w.node_id.clone(), h.node_id.clone());
+                            line = line.child(ui::button(
+                                label,
+                                ui::ButtonVariant::Secondary,
+                                ui::ButtonSize::Sm,
+                                false,
+                                t,
+                                move |s: &mut StudioApp| {
+                                    if let Some(d) = s
+                                        .results
+                                        .iter()
+                                        .find(|r| Some(&r.id) == s.source.as_ref())
+                                        .and_then(|r| r.dimensions)
+                                    {
+                                        let (w, h) = comfy_core::capabilities::fit_dims(
+                                            d.width, d.height, area, 32,
+                                        );
+                                        s.update_control_value(&wid, "width", w.into());
+                                        s.update_control_value(&hid, "height", h.into());
+                                    }
+                                },
+                            ))
+                        }
+                        sc = sc.child(line)
+                    }
+                }
+                if s.action == ActionKind::Upscale {
+                    if let Some(c) = slots.upscale_model {
+                        sc = sc.child(settings_pinned(s, t, c))
+                    }
+                    if slots.steps.is_some()
+                        && let Some(c) = slots.strength
+                    {
+                        sc = sc.child(settings_number(s, t, "upscale-strength", c))
+                    }
+                }
             }
             sections = sections.child(sc).child(section_divider(t));
 
@@ -1071,17 +1438,19 @@ fn mount_chip_popover(
                 .gap(8.0)
                 .child(popover_label(t, "Seed"))
                 .child(
-                    SegmentedControl::new(&["Random", "Fixed", "+1"], Some(seed_idx))
-                        .label("Seed mode")
-                        .width(None)
-                        .on_pick(|s: &mut StudioApp, idx, _| {
+                    ui::segmented(
+                        &["Random", "Fixed", "+1"],
+                        seed_idx,
+                        t,
+                        |s: &mut StudioApp, idx| {
                             s.seed_mode = match idx {
                                 0 => SeedMode::Random,
                                 1 => SeedMode::Fixed,
                                 _ => SeedMode::Increment,
                             };
-                        })
-                        .build(k),
+                        },
+                    )
+                    .label("Seed mode"),
                 );
             if let Some(sc) = seed_ctrl {
                 let nid = sc.node_id.clone();
@@ -1106,14 +1475,16 @@ fn mount_chip_popover(
                         .gap(6.0)
                         .center_y()
                         .child(field.grow(1.0))
-                        .child(pixel_step_btn(t, "Rnd", move |s| {
+                        .child(step_button(t, "Rnd", move |s| {
                             let r = (scene_clock().now * 1_000_000.0) as i64 & 0x7fff_ffff;
                             s.chip_number_edit.replace_text(&r.to_string());
                             s.update_control_value(&nid_rnd, &key_rnd, json!(r));
                         })),
                 );
             }
-            sections = sections.child(seed_section).child(section_divider(t));
+            if seed_ctrl.is_some() && s.action != ActionKind::Upscale {
+                sections = sections.child(seed_section).child(section_divider(t))
+            }
 
             // LoRAs.
             sections = sections
@@ -1133,6 +1504,7 @@ fn mount_chip_popover(
                     .iter()
                     .filter(|c| {
                         w.pinned.contains(&c.id)
+                            && c.kind != ControlKind::Image
                             && !matches!(
                                 c.key.as_str(),
                                 "ckpt_name"
@@ -1153,7 +1525,7 @@ fn mount_chip_popover(
                         .gap(8.0)
                         .child(popover_label(t, "Pinned controls"));
                     for ctrl in pinned {
-                        pin_col = pin_col.child(settings_pinned(t, ctrl));
+                        pin_col = pin_col.child(settings_pinned(s, t, ctrl));
                     }
                     sections = sections.child(pin_col).child(section_divider(t));
                 }
@@ -1178,12 +1550,15 @@ fn mount_chip_popover(
                 .child(switch_row(
                     t,
                     "rail-follow",
-                    "Select new images as they finish",
+                    "Select new takes as they finish",
                     s.follow_latest,
                     |s: &mut StudioApp| {
                         s.follow_latest = !s.follow_latest;
                         if s.follow_latest
-                            && let Some(id) = s.results.first().map(|r| r.id.clone())
+                            && let Some(id) = {
+                                let first = s.feed_results().next().map(|r| r.id.clone());
+                                first
+                            }
                         {
                             s.selected_result_id = Some(id);
                         }
@@ -1209,7 +1584,7 @@ fn mount_chip_popover(
                         })
                         .child(text("All controls").font(Type::LABEL).color(t.p.muted))
                         .child(spacer())
-                        .child(icon(&pixel_icons::CHEVRON_RIGHT, 12.0).color(t.p.faint)),
+                        .child(icon(&icons::CHEVRON_RIGHT, 12.0).color(t.p.faint)),
                 )
                 .child(
                     row()
@@ -1240,7 +1615,9 @@ fn mount_chip_popover(
                     .w(340.0)
                     .max_h(440.0)
                     .min_h(0.0)
-                    .scroll(ScrollSpec { stick_bottom: false })
+                    .scroll(ScrollSpec {
+                        stick_bottom: false,
+                    })
                     .child(sections),
             );
         }
@@ -1258,7 +1635,7 @@ fn mount_chip_popover(
                 .on_press(|_: &mut StudioApp| {})
                 .padding(14.0)
                 .radius(StudioTheme::R_MD)
-                .fill(t.p.card)
+                .fill(t.p.raised)
                 .child(content),
         );
         popups.push(popover::anchored(

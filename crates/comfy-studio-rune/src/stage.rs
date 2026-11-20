@@ -1,13 +1,12 @@
-use crate::pixel_icons;
+use crate::icons;
 use crate::state::{ActiveRunPhase, QueuedJob, StudioApp};
 use crate::theme::{StudioTheme, Type};
 use crate::ui;
 use crate::viewer::open_fullscreen_viewer;
+use comfy_core::types::ActionKind;
 use comfy_core::types::{GenerationResult, Prompt};
-use comfy_core::workflows::has_image_input;
 use rune::{
-    Color, Cursor, El, Image, LoopSpec, ScrollSpec, Shadow, SurfaceFit, TextStyle, Tx, col, el,
-    icon, row, scene_clock, spacer, text,
+    Color, Cursor, El, LoopSpec, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, spacer, text,
 };
 
 /// Narrowest feed tile. The column count follows the pane width, so a 920 px pane
@@ -21,24 +20,12 @@ const FEED_LIMIT: usize = 96;
 /// The width the first frame assumes before any element has been laid out.
 const DEFAULT_PANE: f32 = 1440.0;
 /// Room for the tallest composer (six prompt rows plus the negative field) and its offset.
-const FEED_BOTTOM_PAD: f32 = 380.0;
-
-/// A tile that has an image: a decoded result or the developing preview.
-pub struct FeedTile<'a> {
-    pub aspect: f32,
-    pub selected: bool,
-    pub favorite: bool,
-    pub image: Option<&'a Image>,
-    pub artwork_key: Option<&'a str>,
-    pub caption: String,
-    pub meta: String,
-    pub actions: El,
-}
+const FEED_BOTTOM_PAD: f32 = 440.0;
 
 /// The Studio feed: live and queued runs first, then every result newest first, laid
 /// out as independent masonry columns on the starfield.
 pub fn build_feed(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) -> El {
-    let now = scene_clock().now;
+    let now = s.clock;
     let width = memo_layout_width("image-well").unwrap_or(DEFAULT_PANE);
     let columns = column_count(width);
 
@@ -54,7 +41,12 @@ pub fn build_feed(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) -> El {
     };
 
     let mut items: Vec<El> = Vec::new();
-    for job in &s.queue {
+    for (index, job) in s
+        .queue
+        .iter()
+        .enumerate()
+        .filter(|(_, j)| s.job_in_project(j))
+    {
         if let Some((live_id, step, max_steps, started_at)) = live
             && job.prompt_id == live_id
         {
@@ -69,25 +61,32 @@ pub fn build_feed(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) -> El {
                 reduced_motion,
             ));
         } else {
-            items.push(build_queued_tile(t, job));
+            items.push(build_queued_tile(s, t, job, index + 1));
         }
     }
 
     let selected_id = s
         .selected_result_id
         .as_deref()
-        .or_else(|| s.results.first().map(|r| r.id.as_str()));
+        .or_else(|| s.feed_results().next().map(|r| r.id.as_str()));
     // The feed mounts the newest results only; the Gallery holds the whole library.
-    for res in s.results.iter().take(FEED_LIMIT) {
+    let available = s.available_actions();
+    let total = s.feed_results().len();
+    let indices = s.project_indices(&s.active_project, s.feed_favorites);
+    let visible = indices.len();
+    for i in indices.iter().take(FEED_LIMIT) {
+        let res = &s.results[*i];
         items.push(build_result_tile(
             s,
             t,
             res,
             selected_id == Some(res.id.as_str()),
+            reduced_motion,
+            &available,
         ));
     }
-    if s.results.len() > FEED_LIMIT {
-        let extra = s.results.len() - FEED_LIMIT;
+    if visible > FEED_LIMIT {
+        let extra = visible - FEED_LIMIT;
         items.push(
             el().key("feed-more")
                 .role("button")
@@ -96,8 +95,8 @@ pub fn build_feed(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) -> El {
                 .w_full()
                 .aspect_ratio(1.0)
                 .radius(StudioTheme::R_MD)
-                .fill(t.p.card)
-                .hover(t.p.card.mix(t.p.ink, 0.06))
+                .fill(t.p.raised)
+                .hover(t.p.raised.mix(t.p.ink, 0.06))
                 .center()
                 .on_press(|s: &mut StudioApp| s.page = crate::state::Page::Gallery)
                 .child(
@@ -113,24 +112,45 @@ pub fn build_feed(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .scroll(ScrollSpec { stick_bottom: false })
-        .child(masonry_grid(
-            "filmstrip",
-            columns,
-            FEED_BOTTOM_PAD,
-            items,
-        ))
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(
+            row()
+                .key("feed-filter")
+                .w_full()
+                .px(24.)
+                .h(32.)
+                .center_y()
+                .gap(4.)
+                .children([("All", false), ("Favorites", true)].map(|(name, on)| {
+                    ui::button(
+                        name,
+                        if on == s.feed_favorites {
+                            ui::ButtonVariant::Secondary
+                        } else {
+                            ui::ButtonVariant::Ghost
+                        },
+                        ui::ButtonSize::Sm,
+                        false,
+                        t,
+                        move |s: &mut StudioApp| s.feed_favorites = on,
+                    )
+                }))
+                .child(spacer())
+                .child(
+                    text(format!("{total} takes"))
+                        .font(Type::SMALL)
+                        .color(t.p.faint),
+                ),
+        )
+        .child(masonry_grid("filmstrip", columns, FEED_BOTTOM_PAD, items))
 }
 
 /// Lay `items` into independent columns, filling left to right so the newest images
 /// sit in the first row. Every column grows to the same width; every tile keeps its
 /// own aspect ratio, so heights stay independent.
-pub fn masonry_grid(
-    key: &str,
-    columns: usize,
-    bottom_pad: f32,
-    items: Vec<El>,
-) -> El {
+pub fn masonry_grid(key: &str, columns: usize, bottom_pad: f32, items: Vec<El>) -> El {
     let columns = columns.clamp(1, MAX_COLUMNS);
     let mut buckets: Vec<Vec<El>> = (0..columns).map(|_| Vec::new()).collect();
     for (idx, item) in items.into_iter().enumerate() {
@@ -164,149 +184,317 @@ fn memo_layout_width(key: &str) -> Option<f32> {
     rune::memo::layout_with(key, |[_, _, w, _]| w)
 }
 
-/// A result tile: the image with radius R_MD, a coral ring when selected, and the prompt
-/// and actions as an overlay. The selected tile shows its overlay all the time; the rest
-/// fade it in on hover.
-pub fn feed_tile(t: &StudioTheme, tile: FeedTile<'_>) -> El {
-    let aspect = sane_aspect(tile.aspect);
-    let radius = StudioTheme::R_MD;
-
-    let mut art = el()
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        .radius(radius)
-        .clip_rounded(radius)
-        .fill(t.p.deep);
-    if let Some(key) = tile.artwork_key {
-        art = art.key(key.to_string());
+pub fn build_result_tile(
+    s: &StudioApp,
+    t: &StudioTheme,
+    r: &GenerationResult,
+    selected: bool,
+    reduced_motion: bool,
+    available: &[bool; 5],
+) -> El {
+    let key = format!("filmstrip-{}", r.prompt_id);
+    let build = || result_tile(s, t, r, selected, reduced_motion, available);
+    // Players and animated progress can change without a take mutation. Static
+    // tiles depend only on their media handle, metadata and the visible controls.
+    if r.animated {
+        return build().key(key);
     }
-    if let Some(img) = tile.image {
-        art = art.pixels_fit(img.pixels(), SurfaceFit::Fill);
-    }
-
-    let mut caption = col().w_full().px(12.0).pb(12.0).gap(2.0).child(
-        text(tile.caption)
-            .font(TextStyle::new(13.0, 400.0).lh(18.0))
-            .color(t.p.ink)
-            .truncate(),
+    let version = (
+        s.takes_revision,
+        t.dark,
+        selected,
+        reduced_motion,
+        available,
+        s.eligible_source(r),
+        s.tray().iter().position(|id| id == &r.id),
+        s.favorites.contains(&r.id),
+        s.missing_files.contains(&r.id),
+        s.result_images.get(&r.id).map(rune::Image::id),
+        memo_layout_width("image-well")
+            .unwrap_or(DEFAULT_PANE)
+            .to_bits(),
     );
-    if !tile.meta.is_empty() {
-        caption = caption.child(text(tile.meta).font(Type::SMALL).color(t.p.muted).truncate());
+    rune::memo(format!("take-tile-{}", r.id), version, build).key(key)
+}
+fn result_tile(
+    s: &StudioApp,
+    t: &StudioTheme,
+    r: &GenerationResult,
+    selected: bool,
+    reduced_motion: bool,
+    available: &[bool; 5],
+) -> El {
+    let aspect = recorded_aspect(r).unwrap_or(1.);
+    if s.missing_files.contains(&r.id) {
+        let id = r.id.clone();
+        return col()
+            .w_full()
+            .aspect_ratio(aspect)
+            .center()
+            .gap(8.)
+            .fill(t.p.well)
+            .radius(12.)
+            .child(text("File missing").font(Type::LABEL).color(t.p.muted))
+            .child(ui::button(
+                "Remove from project",
+                ui::ButtonVariant::Secondary,
+                ui::ButtonSize::Sm,
+                false,
+                t,
+                move |s: &mut StudioApp| s.remove_local_take(&id),
+            ));
     }
-
+    let width = memo_layout_width("image-well").unwrap_or(DEFAULT_PANE);
+    let cols = column_count(width);
+    let narrow = (width - 2. * SIDE_PAD - (cols - 1) as f32 * GAP) / (cols as f32) < 320.;
+    let mut buttons = row().gap(4.);
+    for (a, g, key) in [
+        (ActionKind::Vary, &icons::VARY, "tile-vary"),
+        (ActionKind::Edit, &icons::EDIT, "tile-edit"),
+        (ActionKind::Animate, &icons::ANIMATE, "tile-animate"),
+    ] {
+        if r.animated {
+            continue;
+        }
+        let id = r.id.clone();
+        let disabled = !available[a as usize] || !s.eligible_source(r);
+        buttons = buttons.child(with_key(
+            ui::media_pill(
+                g,
+                a.label(),
+                narrow,
+                disabled,
+                t,
+                move |s: &mut StudioApp| s.arm_action(a, &id, true),
+            ),
+            selected,
+            key,
+        ));
+    }
+    let id = r.id.clone();
+    if !r.prompt.is_empty() {
+        buttons = buttons.child(with_key(
+            ui::media_pill(
+                &icons::RERUN,
+                "Rerun",
+                narrow,
+                false,
+                t,
+                move |s: &mut StudioApp| s.rerun(&id),
+            ),
+            selected,
+            "tile-rerun",
+        ))
+    }
+    let id = r.id.clone();
+    buttons = buttons.child(with_key(
+        ui::media_pill(
+            &icons::MORE,
+            "More",
+            true,
+            false,
+            t,
+            move |s: &mut StudioApp| {
+                s.select_result(&id);
+                s.tile_menu = Some(id.clone())
+            },
+        ),
+        selected,
+        "tile-more",
+    ));
+    let id = r.id.clone();
+    let fav = s.favorites.contains(&id);
+    let mut top = row().gap(4.).child(with_key(
+        ui::media_pill(
+            if fav { &icons::STAR } else { &icons::STAR_OFF },
+            "Favorite",
+            true,
+            false,
+            t,
+            move |s: &mut StudioApp| s.toggle_favorite(&id),
+        ),
+        selected,
+        "tile-favorite",
+    ));
+    let id = r.id.clone();
+    top = top.child(with_key(
+        ui::media_pill(
+            &icons::COMPARE,
+            "Compare",
+            true,
+            false,
+            t,
+            move |s: &mut StudioApp| s.toggle_compare(&id),
+        ),
+        selected,
+        "tile-compare",
+    ));
+    let id = r.id.clone();
+    top = top.child(with_key(
+        ui::media_pill(
+            &icons::EXPAND,
+            "Detail",
+            true,
+            false,
+            t,
+            |_: &mut StudioApp| {},
+        )
+        .on_press_tx(move |s: &mut StudioApp, tx| {
+            s.select_result(&id);
+            open_fullscreen_viewer(s, tx)
+        }),
+        selected,
+        "tile-detail",
+    ));
     let overlay = col()
-        .absolute(0.0, 0.0)
+        .absolute(0., 0.)
         .w_full()
         .h_full()
+        .padding(10.)
+        .group_opacity(if selected { 1. } else { 0. }, 1.)
         .linear_gradient(
             std::f32::consts::PI,
             [
-                (0.0, Color::TRANSPARENT),
-                (0.48, Color::TRANSPARENT),
-                (1.0, t.p.deep.alpha(0.85)),
+                (0., Color::TRANSPARENT),
+                (0.45, Color::TRANSPARENT),
+                (1., t.p.scrim_bottom),
             ],
         )
+        .child(row().w_full().justify_end().child(top))
         .child(spacer())
-        .child(caption)
         .child(
-            el()
-                .pin(None, Some(10.0), Some(10.0), None)
-                .child(tile.actions),
-        );
-
-    let overlay = if tile.selected {
-        overlay.group_opacity(1.0, 1.0)
-    } else {
-        overlay.group_opacity(0.0, 1.0)
-    };
-
+            text(r.title.clone())
+                .font(Type::LABEL)
+                .color(t.p.glass_ink)
+                .truncate(),
+        )
+        .child(
+            text(meta_text(r))
+                .font(Type::NUM_SM)
+                .color(t.p.glass_muted)
+                .truncate(),
+        )
+        .child(with_key(buttons.mt(8.), selected, "image-actions"));
+    let mut badges = row().absolute(8., 8.).gap(4.);
+    let mut progress = None;
+    if r.animated {
+        let duration = r.frame_count.unwrap_or(0) as f32 / r.frame_rate.unwrap_or(24.);
+        let frame = s
+            .players
+            .get(&r.id)
+            .filter(|p| p.is_playing())
+            .map(|p| (p.time() * r.frame_rate.unwrap_or(24.) as f64) as usize + 1)
+            .or_else(|| {
+                s.demo_group
+                    .contains(&r.id)
+                    .then(|| s.demo_frame % r.frame_count.unwrap_or(24).max(1) as usize + 1)
+            });
+        progress = frame.map(|i| i as f32 / r.frame_count.unwrap_or(24).max(1) as f32);
+        badges = badges.child(ui::media_badge(
+            &frame.map_or_else(
+                || format!("▶ {duration:.1} s"),
+                |i| format!("{i} / {}", r.frame_count.unwrap_or(0)),
+            ),
+            None,
+            t,
+        ))
+    }
+    if r.action.needs_source() {
+        badges = badges.child(ui::media_badge(
+            r.action.lineage_label(),
+            Some(t.tint(r.action).0),
+            t,
+        ))
+    }
     let mut frame = el()
+        .role("button")
+        .label(r.title.clone())
         .w_full()
-        .aspect_ratio(aspect)
-        .radius(radius)
-        .clip_rounded(radius)
-        .fill(t.p.deep)
-        .cursor(Cursor::Pointer)
+        .aspect_ratio(sane_aspect(aspect))
+        .radius(12.)
+        .clip_rounded(12.)
+        .fill(t.p.well)
         .hover_group()
-        .child(art)
-        .child(overlay);
-
-    if tile.selected {
-        frame = frame.box_shadow(Shadow {
-            x: 0.0,
-            y: 0.0,
-            blur: 0.0,
-            spread: 2.0,
-            color: t.p.coral,
-            inset: false,
+        .cursor(Cursor::Pointer)
+        .child(with_key(
+            crate::compare::media(s, r, t, SurfaceFit::Fill)
+                .absolute(0., 0.)
+                .w_full()
+                .h_full(),
+            selected,
+            "stage-artwork",
+        ))
+        .child(overlay)
+        .child(badges);
+    if selected {
+        frame = frame.outline(2., 2., t.p.accent_text)
+    }
+    if let Some(f) = progress {
+        frame = frame.child(
+            el().pin(Some(0.), None, Some(0.), Some(0.))
+                .h(3.)
+                .fill(t.p.glass.alpha(0.4))
+                .child(
+                    el().w_frac(f.clamp(0., 1.))
+                        .h_full()
+                        .fill(t.p.media_progress),
+                ),
+        )
+    }
+    if let Some(i) = s.tray().iter().position(|id| id == &r.id) {
+        frame = frame.child(crate::compare::tag(t, i).pin(None, Some(42.), Some(8.), None))
+    }
+    if fav {
+        frame = frame.child(
+            el().pin(None, Some(8.), Some(8.), None)
+                .size(24., 24.)
+                .radius(12.)
+                .center()
+                .fill(t.p.glass)
+                .group_opacity(if selected { 0. } else { 1. }, 0.)
+                .child(icon(&icons::STAR, 14.).color(t.p.media_favorite)),
+        )
+    }
+    let id = r.id.clone();
+    let twice = id.clone();
+    let hover = id.clone();
+    let video = r.media == comfy_core::types::MediaKind::Video;
+    if video {
+        frame = frame.on_hover_change(move |s: &mut StudioApp, on, _| {
+            if !s.viewer_fullscreen && s.compare_view.is_none() {
+                s.clip_hover(&hover, on, reduced_motion)
+            }
         });
     }
-
-    if tile.favorite {
-        frame = frame.child(
-            el()
-                .pin(Some(10.0), Some(10.0), None, None)
-                .size(22.0, 22.0)
-                .radius(11.0)
-                .fill(t.p.deep.alpha(0.55))
-                .center()
-                .a11y_hidden()
-                .child(icon(&pixel_icons::STAR, 12.0).color(t.p.brass)),
-        );
+    {
+        let visible_id = id.clone();
+        frame = frame.on_visible(move |s: &mut StudioApp, on, _| {
+            if on {
+                s.visible_images.insert(visible_id.clone());
+                s.ensure_result_asset_loaded(&visible_id);
+                if video && s.players.len() < 4 && s.clip_paths.contains_key(&visible_id) {
+                    s.activate_player(&visible_id, false);
+                }
+            } else {
+                s.visible_images.remove(&visible_id);
+                if video {
+                    s.release_hidden_player(&visible_id);
+                }
+            }
+        });
     }
-
     frame
-}
-
-fn build_result_tile(
-    s: &StudioApp,
-    t: &StudioTheme,
-    res: &GenerationResult,
-    selected: bool,
-) -> El {
-    let img = s.result_images.get(&res.id);
-    let aspect = img
-        .and_then(|img| img.size())
-        .map(|[w, h]| w as f32 / h.max(1) as f32)
-        .or_else(|| recorded_aspect(res));
-    let is_fav = s.favorites.contains(&res.id);
-    let actions = result_actions(s, t, res, selected);
-    let rid_press = res.id.clone();
-    let rid_double = res.id.clone();
-    let caption: String = if res.title.is_empty() {
-        res.workflow.clone()
-    } else {
-        res.title.clone()
-    };
-
-    feed_tile(
-        t,
-        FeedTile {
-            aspect: aspect.unwrap_or(1.0),
-            selected,
-            favorite: is_fav,
-            image: img,
-            artwork_key: selected.then_some("stage-artwork"),
-            caption,
-            meta: meta_text(res),
-            actions,
-        },
-    )
-    .key(format!("filmstrip-{}", res.prompt_id))
-    .role("button")
-    .label(res.title.clone())
-    .on_press_tx(move |s: &mut StudioApp, tx: &mut Tx| {
-        if s.selected_result_id.as_deref() == Some(rid_press.as_str()) {
-            open_fullscreen_viewer(s, tx);
-        } else {
-            s.select_result(&rid_press);
-        }
-    })
-    .on_double_press_tx(move |s: &mut StudioApp, tx: &mut Tx| {
-        s.select_result(&rid_double);
-        open_fullscreen_viewer(s, tx);
-    })
+        .on_press_tx(move |s: &mut StudioApp, tx: &mut Tx| {
+            if s.selected_result_id.as_ref() == Some(&id) {
+                open_fullscreen_viewer(s, tx)
+            } else {
+                s.select_result(&id)
+            }
+        })
+        .on_double_press_tx(move |s: &mut StudioApp, tx| {
+            s.select_result(&twice);
+            open_fullscreen_viewer(s, tx)
+        })
 }
 
 fn build_live_tile(
@@ -319,7 +507,10 @@ fn build_live_tile(
     now: f64,
     reduced_motion: bool,
 ) -> El {
-    let aspect = run_aspect(s);
+    let parent = job.parent.as_ref().and_then(|id| s.take(id));
+    let aspect = parent
+        .and_then(|r| recorded_aspect(r))
+        .unwrap_or_else(|| run_aspect(s));
     let frac = if max_steps > 0 {
         (step as f32 / max_steps as f32).clamp(0.0, 1.0)
     } else {
@@ -332,35 +523,56 @@ fn build_live_tile(
             .w_full()
             .h_full()
             .pixels_fit(img.pixels(), SurfaceFit::Fill)
+    } else if let Some(parent) = parent {
+        el().absolute(0., 0.)
+            .w_full()
+            .h_full()
+            .fill(t.p.well)
+            .child(
+                crate::compare::media(s, parent, t, SurfaceFit::Fill)
+                    .w_full()
+                    .h_full()
+                    .opacity(0.35),
+            )
+            .child(
+                el().absolute(0., 0.).w_full().h_full().center().child(
+                    text(job.action.running_label())
+                        .font(Type::LABEL)
+                        .color(t.p.glass_ink),
+                ),
+            )
     } else {
         let mut placeholder = el()
             .absolute(0.0, 0.0)
             .w_full()
             .h_full()
-            .fill(t.p.card)
+            .fill(t.p.raised)
             .linear_gradient(
                 std::f32::consts::FRAC_PI_4,
                 [
-                    (0.0, t.p.card),
-                    (0.35, t.p.card.mix(t.p.ink, 0.10)),
-                    (0.65, t.p.card.mix(t.p.ink, 0.10)),
-                    (1.0, t.p.card),
+                    (0.0, t.p.raised),
+                    (0.35, t.p.raised.mix(t.p.ink, 0.10)),
+                    (0.65, t.p.raised.mix(t.p.ink, 0.10)),
+                    (1.0, t.p.raised),
                 ],
             );
         if !reduced_motion {
             placeholder = placeholder.looping(LoopSpec::opacity(3.6, 0.0, 0.70, 1.0));
         }
-        placeholder
+        placeholder.center().child(
+            text(job.action.running_label())
+                .font(Type::LABEL)
+                .color(t.p.muted),
+        )
     };
 
-    let scan = col()
-        .absolute(0.0, 0.0)
+    let scan = row()
+        .pin(Some(0.), None, Some(0.), Some(0.))
         .w_full()
-        .h_full()
-        .a11y_hidden()
-        .child(el().w_full().grow(frac.max(0.001)))
-        .child(el().w_full().h(1.0).fill(t.p.coral))
-        .child(el().w_full().grow((1.0 - frac).max(0.001)));
+        .h(3.)
+        .fill(t.p.glass.alpha(0.4))
+        .child(el().h(3.).grow(frac).fill(t.p.media_progress))
+        .child(el().grow(1. - frac));
 
     let elapsed = if started_at > 0.0 && now > started_at {
         now - started_at
@@ -368,167 +580,86 @@ fn build_live_tile(
         0.0
     };
     let mut pill = row()
-        .pin(Some(12.0), None, None, Some(12.0))
+        .pin(Some(8.0), Some(8.0), None, None)
         .h(24.0)
         .px(8.0)
         .gap(8.0)
         .center_y()
         .radius(StudioTheme::R_SM)
-        .fill(t.p.deep.alpha(0.66))
+        .fill(t.p.glass)
+        .child(el().size(6., 6.).radius(3.).fill(t.p.live))
         .child(
             text(if max_steps > 0 {
                 format!("{step} / {max_steps}")
             } else {
                 "Developing".to_string()
             })
-            .font(Type::PX)
-            .color(t.p.ink),
+            .font(Type::NUM)
+            .color(t.p.glass_ink),
         );
     if elapsed > 0.05 {
-        pill = pill.child(text(format!("{elapsed:.0}s")).font(Type::PX).color(t.p.muted));
+        pill = pill.child(
+            text(format!("{elapsed:.0}s"))
+                .font(Type::NUM)
+                .color(t.p.muted),
+        );
     }
 
-    el()
-        .key(format!("filmstrip-{}", job.prompt_id))
+    el().key(format!("filmstrip-{}", job.prompt_id))
         .label(job.workflow_name.clone())
         .w_full()
         .aspect_ratio(aspect)
         .radius(radius)
         .clip_rounded(radius)
-        .fill(t.p.card)
+        .fill(t.p.raised)
         .on_double_press_tx(|s: &mut StudioApp, tx: &mut Tx| open_fullscreen_viewer(s, tx))
         .child(art)
         .child(scan)
         .child(pill)
 }
 
-fn build_queued_tile(t: &StudioTheme, job: &QueuedJob) -> El {
-    el()
+fn build_queued_tile(s: &StudioApp, t: &StudioTheme, job: &QueuedJob, position: usize) -> El {
+    let pid = job.prompt_id.clone();
+    let aspect = job
+        .parent
+        .as_ref()
+        .and_then(|id| s.take(id))
+        .and_then(|r| recorded_aspect(r))
+        .or_else(|| prompt_aspect(&job.prompt))
+        .unwrap_or(1.);
+    col()
+        .hover_group()
+        .gap(4.)
         .key(format!("filmstrip-{}", job.prompt_id))
         .label(format!("{} queued", job.workflow_name))
         .w_full()
-        .aspect_ratio(1.0)
+        .aspect_ratio(aspect)
         .radius(StudioTheme::R_MD)
         .clip_rounded(StudioTheme::R_MD)
-        .fill(t.p.card)
+        .fill(t.p.raised)
         .center()
         .child(text("Queued").font(Type::LABEL).color(t.p.muted))
+        .child(
+            text(format!("{position} of {}", s.queue.len()))
+                .font(Type::NUM)
+                .color(t.p.faint),
+        )
+        .child(
+            ui::media_pill(
+                &icons::CLOSE,
+                "Cancel job",
+                true,
+                false,
+                t,
+                move |s: &mut StudioApp| s.cancel_queue_job(&pid),
+            )
+            .pin(None, Some(8.), Some(8.), None)
+            .group_opacity(0., 1.),
+        )
 }
 
 fn with_key(el: El, keyed: bool, key: &'static str) -> El {
     if keyed { el.key(key) } else { el }
-}
-
-/// The small ghost action row over a tile. Only the selected tile carries the stable
-/// `viewer-*` keys so each appears once in the tree.
-fn result_actions(s: &StudioApp, t: &StudioTheme, r: &GenerationResult, keyed: bool) -> El {
-    let starred = s.favorites.contains(&r.id);
-    let can_input = s
-        .active_workflow()
-        .map(|wf| has_image_input(&wf.prompt))
-        .unwrap_or(false);
-    let can_delete = s.can_delete_result(r);
-
-    let star_id = r.id.clone();
-    let rid = r.id.clone();
-    let mut bar = row()
-        .h(32.0)
-        .px(4.0)
-        .gap(1.0)
-        .center_y()
-        .radius(StudioTheme::R_SM)
-        .fill(t.p.card.alpha(0.86))
-        .child(with_key(
-            ui::icon_button(
-                if starred {
-                    &pixel_icons::STAR
-                } else {
-                    &pixel_icons::STAR_OFF
-                },
-                if starred { "Unfavorite" } else { "Favorite" },
-                starred,
-                false,
-                t,
-                move |s: &mut StudioApp| {
-                    if !s.favorites.remove(&star_id) {
-                        s.favorites.insert(star_id.clone());
-                    }
-                },
-            ),
-            keyed,
-            "viewer-favorite",
-        ))
-        .child(with_key(
-            ui::icon_button(&pixel_icons::COMPOSE, "Reuse prompt", false, false, t, {
-                let rid = rid.clone();
-                move |s: &mut StudioApp| s.reuse_result_prompt(&rid)
-            }),
-            keyed,
-            "viewer-reuse-prompt",
-        ))
-        .child(with_key(
-            ui::icon_button(&pixel_icons::RELOAD, "Reuse all inputs", false, false, t, {
-                let rid = rid.clone();
-                move |s: &mut StudioApp| s.reuse_result_all(&rid)
-            }),
-            keyed,
-            "viewer-reuse-params",
-        ))
-        .child(with_key(
-            ui::icon_button(&pixel_icons::COPY, "Make variations", false, false, t, {
-                let rid = rid.clone();
-                move |s: &mut StudioApp| s.generate_variations(&rid)
-            }),
-            keyed,
-            "viewer-variations",
-        ));
-
-    if can_input {
-        bar = bar.child(with_key(
-            ui::icon_button(&pixel_icons::IMAGE, "Use as input image", false, false, t, {
-                let rid = rid.clone();
-                move |s: &mut StudioApp| s.use_result_as_input(&rid)
-            }),
-            keyed,
-            "viewer-use-as-input",
-        ));
-    }
-
-    bar = bar.child(
-        with_key(
-            ui::icon_button(
-                &pixel_icons::EXPAND,
-                "Open detail view",
-                false,
-                false,
-                t,
-                |_: &mut StudioApp| {},
-            ),
-            keyed,
-            "viewer-fullscreen-button",
-        )
-        .on_press_tx({
-            let rid = rid.clone();
-            move |s: &mut StudioApp, tx: &mut Tx| {
-                // Open the tile that was pressed, not whichever result was selected before.
-                s.select_result(&rid);
-                open_fullscreen_viewer(s, tx)
-            }
-        }),
-    );
-
-    if can_delete {
-        bar = bar.child(with_key(
-            ui::icon_button(&pixel_icons::TRASH, "Delete image", false, false, t, {
-                let rid = rid.clone();
-                move |s: &mut StudioApp| s.delete_confirm_id = Some(rid.clone())
-            }),
-            keyed,
-            "viewer-delete",
-        ));
-    }
-
-    with_key(bar, keyed, "image-actions")
 }
 
 fn recorded_aspect(res: &GenerationResult) -> Option<f32> {
@@ -553,7 +684,7 @@ fn meta_text(res: &GenerationResult) -> String {
         .unwrap_or_default();
     let dur = res
         .duration_secs
-        .map(|d| format!("{d:.1}s"))
+        .map(|d| format!("{d:.1} s"))
         .unwrap_or_default();
     [res.workflow.clone(), dims, dur]
         .into_iter()

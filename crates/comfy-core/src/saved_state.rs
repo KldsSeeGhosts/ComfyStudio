@@ -9,7 +9,7 @@ pub const SIGNATURE_PREFIX: &str = "sha256:v1:";
 enum Work<'a> {
     Value(&'a Value, usize),
     Text(&'static str),
-    Key(String),
+    Key(&'a str),
 }
 
 /// Canonical JSON with sorted object keys and compact separators, built iteratively so deep nesting
@@ -85,7 +85,7 @@ pub fn canonical_json(value: &Value) -> Result<String, String> {
                     for (index, key) in keys.iter().enumerate().rev() {
                         let child = &map[*key];
                         pending.push(Work::Value(child, depth + 1));
-                        pending.push(Work::Key((*key).clone()));
+                        pending.push(Work::Key(key));
                         if index > 0 {
                             pending.push(Work::Text(","));
                         }

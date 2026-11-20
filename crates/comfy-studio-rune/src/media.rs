@@ -1,0 +1,414 @@
+use crate::state::StudioApp;
+use sha2::{Digest, Sha256};
+use std::{
+    fs, io,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::SystemTime,
+};
+const LIMIT: u64 = 2 * 1024 * 1024 * 1024;
+static WRITES: Mutex<()> = Mutex::new(());
+pub fn path(id: &str, name: &str) -> Option<PathBuf> {
+    let ext = name.rsplit_once('.')?.1.to_ascii_lowercase();
+    if !matches!(ext.as_str(), "mp4" | "mov" | "webm" | "mkv") {
+        return None;
+    }
+    #[cfg(windows)]
+    let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+    #[cfg(target_os = "macos")]
+    let dir = PathBuf::from(std::env::var_os("HOME")?).join("Library/Caches");
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let dir = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".cache")))?;
+    Some(
+        dir.join("comfy-studio/media")
+            .join(format!("{:x}.{ext}", Sha256::digest(id.as_bytes()))),
+    )
+}
+pub fn hit(path: &Path) -> bool {
+    fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .and_then(|f| f.set_modified(SystemTime::now()))
+        .is_ok()
+}
+pub fn store(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    store_with_limit(path, bytes, LIMIT)
+}
+fn store_with_limit(path: &Path, bytes: &[u8], limit: u64) -> io::Result<()> {
+    if bytes.len() as u64 > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Clip exceeds the media cache limit",
+        ));
+    }
+    let _guard = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = path.parent().unwrap();
+    fs::create_dir_all(dir)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.write_all(bytes)?;
+    tmp.persist(path)?;
+    let mut files = vec![];
+    let mut total = 0;
+    for entry in fs::read_dir(dir)? {
+        let e = entry?;
+        let p = e.path();
+        if !e.file_type()?.is_file()
+            || p.file_stem()
+                .and_then(|v| v.to_str())
+                .is_none_or(|s| s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            continue;
+        }
+        let m = e.metadata()?;
+        total += m.len();
+        if p != path {
+            files.push((m.modified()?, m.len(), p))
+        }
+    }
+    if total <= limit {
+        return Ok(());
+    }
+    files.sort_unstable_by_key(|e| e.0);
+    for (_, size, p) in files {
+        if total <= limit {
+            break;
+        }
+        if fs::remove_file(p).is_ok() {
+            total -= size
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn hits_preserve_recent_clips_during_eviction() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |id: &str| {
+            dir.path()
+                .join(path(id, "clip.mp4").unwrap().file_name().unwrap())
+        };
+        let a = file("a");
+        let b = file("b");
+        let c = file("c");
+        for p in [&a, &b] {
+            store_with_limit(p, b"abc", 6).unwrap();
+            fs::OpenOptions::new()
+                .write(true)
+                .open(p)
+                .unwrap()
+                .set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1000000))
+                .unwrap();
+        }
+        assert!(hit(&a));
+        store_with_limit(&c, b"def", 6).unwrap();
+        assert!(a.exists() && !b.exists());
+        assert_eq!(fs::read(c).unwrap(), b"def");
+        assert!(path("id", "../clip.exe").is_none());
+    }
+}
+impl StudioApp {
+    pub fn release_hidden_player(&mut self, id: &str) {
+        if !self.visible_images.contains(id)
+            && self.selected_result_id.as_deref() != Some(id)
+            && self.source.as_deref() != Some(id)
+            && !self.tray().iter().any(|i| i == id)
+        {
+            self.players.remove(id);
+            self.player_order.retain(|p| p != id);
+        }
+    }
+    pub fn toggle_transport(&mut self, ids: &[String]) {
+        if self.demo_mode {
+            if self.demo_group != ids {
+                self.demo_frame = 0;
+                self.playing_demo = None;
+                self.demo_group = ids.to_vec();
+            }
+            self.playing_demo = if self.playing_demo.is_some() {
+                None
+            } else {
+                Some(self.clock - self.demo_frame as f64 / 12.)
+            };
+            return;
+        }
+        let pause = ids
+            .iter()
+            .any(|id| self.players.get(id).is_some_and(|p| p.is_playing()));
+        for id in ids {
+            self.activate_player(id, false);
+            if let Some(p) = self.players.get(id) {
+                if pause { p.pause() } else { p.play() }
+            }
+        }
+    }
+    pub fn transport(&self, ids: Vec<String>, t: &crate::theme::StudioTheme) -> rune::El {
+        use crate::{icons, theme::Type, ui};
+        let clip = ids
+            .iter()
+            .find_map(|id| self.results.iter().find(|r| &r.id == id && r.animated));
+        let Some(r) = clip else { return rune::el() };
+        let p = self.players.get(&r.id);
+        let fps = r.frame_rate.unwrap_or(24.).max(1.) as f64;
+        let duration = p
+            .and_then(|p| p.duration())
+            .unwrap_or_else(|| r.frame_count.unwrap_or(0) as f64 / fps);
+        let time = p.map_or_else(
+            || {
+                if self.demo_group.contains(&r.id) {
+                    (self.demo_frame as f64 / 12.) % duration.max(1. / fps)
+                } else {
+                    0.
+                }
+            },
+            |p| p.time(),
+        );
+        let play = ids.clone();
+        let playing = p.is_some_and(|p| p.is_playing()) || self.playing_demo.is_some();
+        let fmt = |s: f64| format!("{}:{:02}", s as usize / 60, s as usize % 60);
+        rune::row()
+            .gap(6.)
+            .center_y()
+            .child(ui::icon_button(
+                if playing { &icons::PAUSE } else { &icons::PLAY },
+                if playing { "Pause" } else { "Play" },
+                false,
+                false,
+                t,
+                move |s: &mut StudioApp| s.toggle_transport(&play),
+            ))
+            .child(
+                ui::slider(
+                    "Clip position",
+                    time,
+                    0.,
+                    duration,
+                    1. / fps,
+                    t,
+                    move |s: &mut StudioApp, v| {
+                        for id in &ids {
+                            if let Some(p) = s.players.get(id) {
+                                p.seek(v)
+                            }
+                        }
+                        if s.demo_mode {
+                            s.demo_group = ids.clone();
+                            s.demo_frame = (v * 12.) as usize;
+                            if s.playing_demo.is_some() {
+                                s.playing_demo = Some(s.clock - v)
+                            }
+                        }
+                    },
+                )
+                .w(220.),
+            )
+            .child(
+                rune::text(format!("{} / {}", fmt(time), fmt(duration)))
+                    .font(Type::NUM)
+                    .color(t.p.muted),
+            )
+            .child(
+                rune::text(format!(
+                    "{} / {}",
+                    (time * fps) as usize + 1,
+                    r.frame_count.unwrap_or(0)
+                ))
+                .font(Type::NUM)
+                .color(t.p.muted),
+            )
+    }
+    pub fn load_demo_art(&mut self) {
+        self.demo_art.clear();
+        self.demo_frames.clear();
+        for (i, r) in self.results.clone().into_iter().rev().enumerate() {
+            self.render_demo_take(&r, i)
+        }
+    }
+    pub fn render_demo_take(&mut self, r: &comfy_core::types::GenerationResult, index: usize) {
+        use comfy_core::{demo::DemoArt, types::ActionKind::*};
+        let mut art = r
+            .parent
+            .as_ref()
+            .and_then(|id| self.demo_art.get(id))
+            .copied()
+            .unwrap_or(DemoArt {
+                variant: index,
+                jitter: 0.,
+                frames: 1,
+            });
+        match r.action {
+            Vary => art.jitter = 0.04 + 0.03 * (index % 3) as f32,
+            Edit => art.variant += 1,
+            Animate => art.frames = 24,
+            _ => {}
+        }
+        self.demo_art.insert(r.id.clone(), art);
+        self.render_demo_poster(r, art);
+    }
+    fn request_demo_pixels(
+        &mut self,
+        r: &comfy_core::types::GenerationResult,
+        art: comfy_core::demo::DemoArt,
+        frame: Option<usize>,
+    ) -> Option<rune::Image> {
+        let cache = self.image_cache.clone()?;
+        let d = r.dimensions.unwrap_or(comfy_core::types::Dimensions {
+            width: 320,
+            height: 320,
+        });
+        let scale = 320. / d.width.max(d.height).max(1) as f64;
+        let w = (d.width as f64 * scale).round().max(1.) as u32;
+        let h = (d.height as f64 * scale).round().max(1.) as u32;
+        let build = move || {
+            cache.rgba(
+                w,
+                h,
+                comfy_core::demo::procedural_frame_rgba(
+                    w,
+                    h,
+                    &art,
+                    1.,
+                    frame.unwrap_or(0) as f32 / art.frames as f32,
+                ),
+            )
+        };
+        if self.persist_settings
+            && let (Some(rt), Some(tx), Some(wake)) =
+                (&self.tokio_rt, self.tx.clone(), self.waker.clone())
+        {
+            let id = r.id.clone();
+            // Drop intermediate animation requests rather than queueing behind slow renders.
+            if self
+                .demo_pending
+                .iter()
+                .any(|(key, n)| key == &id && n.is_some() == frame.is_some())
+            {
+                return None;
+            }
+            self.demo_pending.insert((id.clone(), frame));
+            let epoch = self.connection_gen;
+            rt.spawn_blocking(move || {
+                let _ = tx.send(crate::state::WorkerMessage::Scoped(
+                    epoch,
+                    Box::new(crate::state::WorkerMessage::DemoPixels(id, frame, build())),
+                ));
+                wake();
+            });
+            None
+        } else {
+            Some(build())
+        }
+    }
+    pub fn render_demo_poster(
+        &mut self,
+        r: &comfy_core::types::GenerationResult,
+        art: comfy_core::demo::DemoArt,
+    ) {
+        if let Some(image) = self.request_demo_pixels(r, art, None) {
+            self.cache_image(r.id.clone(), image);
+        }
+    }
+    pub fn update_demo_frames(&mut self) {
+        self.demo_frames
+            .retain(|id, _| self.demo_group.contains(id));
+        for i in 0..self.demo_group.len() {
+            let id = &self.demo_group[i];
+            let Some(art) = self.demo_art.get(id).copied() else {
+                continue;
+            };
+            let frame = self.demo_frame % art.frames.max(1) as usize;
+            if frame == 0 {
+                self.demo_frames.remove(id);
+                continue;
+            }
+            if self.demo_frames.get(id).is_some_and(|(n, _)| *n == frame) {
+                continue;
+            }
+            if let Some(r) = self.results.iter().find(|r| &r.id == id).cloned()
+                && let Some(image) = self.request_demo_pixels(&r, art, Some(frame))
+            {
+                self.demo_frames.insert(r.id.clone(), (frame, image));
+            }
+        }
+    }
+    pub fn clip_hover(&mut self, id: &str, on: bool, reduced: bool) {
+        if self.demo_mode {
+            if on && !reduced {
+                self.demo_group = vec![id.into()];
+                self.demo_frame = 0;
+                self.playing_demo = Some(self.clock)
+            } else if self.demo_group.iter().any(|active| active == id) {
+                self.playing_demo = None;
+                self.demo_frame = 0;
+                self.demo_group.clear()
+            }
+        } else if on {
+            self.autoplay_clip = (!reduced).then(|| id.into());
+            self.activate_player(id, !reduced)
+        } else {
+            if self.autoplay_clip.as_deref() == Some(id) {
+                self.autoplay_clip = None
+            }
+            if let Some(p) = self.players.get(id) {
+                p.pause();
+                p.seek(0.)
+            }
+        }
+    }
+    pub fn stop_playback(&mut self) {
+        self.playing_demo = None;
+        self.demo_group.clear();
+        self.demo_frame = 0;
+        self.autoplay_clip = None;
+        for player in self.players.values() {
+            player.pause();
+            player.seek(0.)
+        }
+    }
+    pub fn activate_player(&mut self, id: &str, play: bool) {
+        // A cached path may have been evicted since this session fetched it.
+        if !self.players.contains_key(id) && self.clip_paths.get(id).is_some_and(|p| !p.is_file()) {
+            self.clip_paths.remove(id);
+        }
+        let Some(path) = self.clip_paths.get(id).cloned() else {
+            self.ensure_result_asset_loaded(id);
+            return;
+        };
+        if play {
+            for (other, p) in &self.players {
+                if other != id {
+                    p.pause();
+                    p.seek(0.)
+                }
+            }
+        }
+        if !self.players.contains_key(id) {
+            if self.players.len() >= 4 {
+                let index = self
+                    .player_order
+                    .iter()
+                    .position(|x| self.compare_view.is_none() || !self.tray().contains(x))
+                    .unwrap_or(0);
+                if let Some(old) = self.player_order.remove(index) {
+                    self.players.remove(&old);
+                }
+            }
+            let p = rune::Player::file(path);
+            p.set_looping(true);
+            if let Some(w) = &self.waker {
+                p.set_waker(w.clone())
+            }
+            self.players.insert(id.into(), p);
+        }
+        self.player_order.retain(|x| x != id);
+        self.player_order.push_back(id.into());
+        if play {
+            self.players[id].play()
+        }
+    }
+}

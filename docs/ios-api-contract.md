@@ -29,6 +29,8 @@ All JSON goes through one request path. Server-reported failures parse the body 
 | Tag CSV | `GET /autocomplete-plus/csv/danbooru/tags/base` | 404 = not installed |
 | Stats | `GET /system_stats` | Connection test |
 
+`POST /upload/image` may carry `subfolder=comfy-studio`.
+
 Queue item shape: `[number, prompt_id, Prompt, extra_data, messages?]`.
 
 ## Submit payload
@@ -52,13 +54,13 @@ Queue item shape: `[number, prompt_id, Prompt, extra_data, messages?]`.
 
 `ws(s)://{server}/ws?clientId={clientId}`. Text frames are `{type, data}` events. Binary frames are previews: 4-byte big-endian event tag (1 = preview with format byte: 1 jpeg, 2 png, else webp payload; 4 = metadata JSON length + JSON + payload), then base64 into a data URL. Handled events:
 
-- `connection` `{state: connected|reconnecting|denied}` — denied stops reconnecting.
-- `execution_start` `{prompt_id}` — reset progress, mark running.
-- `executing` `{node, prompt_id}` — current node; `node: null` = node done.
-- `progress` `{value, max, node}` — sampling progress.
-- `preview` `{url}` — data URL of the latest frame (the native layer converts binary frames to this).
+- `connection` reports `{state: connected|reconnecting|denied}`. A denial stops reconnection.
+- `execution_start` carries `{prompt_id}`. Reset progress and mark the run as active.
+- `executing` carries `{node, prompt_id}`. A null node means the node finished.
+- `progress` reports sampling progress as `{value, max, node}`.
+- `preview` carries `{url}`. The native layer converts the latest binary frame to a data URL.
 - `execution_success` / `execution_error` `{node_type, node_id, exception_message}` / `execution_interrupted`.
-- `status` / `executed` — throttle-driven refresh (≥1s between refreshes).
+- `status` and `executed` trigger a refresh at most once per second.
 
 Reconnect with backoff 1s doubling to 15s; reset on successful connect.
 

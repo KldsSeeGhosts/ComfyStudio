@@ -1,248 +1,172 @@
-﻿//! The pixel mark shared by the sidebar, native app icons, and favicon exports: a small sailboat.
-//! The day sail goes with the light theme and the night sail with the dark theme. Static icons
-//! that cannot follow the theme (the executable, favicons, the Mac iconset) use the night sail.
-
-pub const SIZE: usize = 32;
+use rune::Icon;
+use std::{fs, io, path::Path};
 
 pub type Rgb = [u8; 3];
-
-const fn rgb(hex: u32) -> Rgb {
-    [(hex >> 16) as u8, (hex >> 8) as u8, hex as u8]
+const fn rgb(n: u32) -> Rgb {
+    [(n >> 16) as u8, (n >> 8) as u8, n as u8]
 }
+pub const TILE_TOP: Rgb = rgb(0x2a2a2a);
+pub const TILE_BOTTOM: Rgb = rgb(0x0e0e0e);
+pub const RING: Rgb = rgb(0xf4f4f4);
+pub const TAKE: Rgb = rgb(0x5571ff);
+pub const RING_CENTER: [f32; 2] = [60., 64.];
+pub const RING_OUTER: f32 = 45.;
+pub const RING_INNER: f32 = 27.;
+pub const RING_GAP_HALF_DEG: f32 = 42.;
+pub const TAKE_RECT: [f32; 4] = [85., 49., 30., 30.];
+pub const TAKE_RADIUS: f32 = 8.5;
+pub const TILE_RADIUS: f32 = 29.;
 
-struct Scene {
-    sky_top: Rgb,
-    sky_bottom: Rgb,
-    mast: Rgb,
-    flag: Rgb,
-    sail: Rgb,
-    sail_shade: Rgb,
-    jib: Rgb,
-    jib_shade: Rgb,
-    hull: Rgb,
-    hull_shade: Rgb,
-    porthole: Rgb,
-    crest: Rgb,
-    water: Rgb,
-    deep: Rgb,
-}
-
-const DAY: Scene = Scene {
-    sky_top: rgb(0x6fb6dc),
-    sky_bottom: rgb(0xb9e0ee),
-    mast: rgb(0x8a6a2f),
-    flag: rgb(0xe07a54),
-    sail: rgb(0xf8f4ea),
-    sail_shade: rgb(0xd9d0bb),
-    jib: rgb(0x70b9ad),
-    jib_shade: rgb(0x3f8a7e),
-    hull: rgb(0xe07a54),
-    hull_shade: rgb(0xb2553a),
-    porthole: rgb(0xf4efe3),
-    crest: rgb(0xd6f1ea),
-    water: rgb(0x3f9a8c),
-    deep: rgb(0x2b7a6e),
+pub static MARK_DARK: Icon = Icon {
+    name: "MARK_DARK",
+    view: 128.0,
+    body: r##"<path d="M93.44 33.89A45 45 0 1 0 93.44 94.11L80.06 82.07A27 27 0 1 1 80.06 45.93Z" fill="currentColor"/><rect x="85" y="49" width="30" height="30" rx="8.5" fill="#5571ff"/>"##,
 };
-
-const NIGHT: Scene = Scene {
-    sky_top: rgb(0x26324d),
-    sky_bottom: rgb(0x121a2b),
-    mast: rgb(0xd3ba6b),
-    flag: rgb(0xe07a54),
-    sail: rgb(0xf4efe3),
-    sail_shade: rgb(0xd9d0bb),
-    jib: rgb(0x6aa8c8),
-    jib_shade: rgb(0x4a86a6),
-    hull: rgb(0xe07a54),
-    hull_shade: rgb(0xb2553a),
-    porthole: rgb(0xd3ba6b),
-    crest: rgb(0x6aa8c8),
-    water: rgb(0x24406a),
-    deep: rgb(0x162a48),
+pub static MARK_LIGHT: Icon = Icon {
+    name: "MARK_LIGHT",
+    view: 128.0,
+    body: r##"<path d="M93.44 33.89A45 45 0 1 0 93.44 94.11L80.06 82.07A27 27 0 1 1 80.06 45.93Z" fill="currentColor"/><rect x="85" y="49" width="30" height="30" rx="8.5" fill="#3a57e8"/>"##,
 };
-
-/// The three service dots, carried over from the earlier mark as foam on the day water.
-const DOTS: [(usize, Rgb); 3] = [(8, rgb(0x8fbc6a)), (15, rgb(0xd3ba6b)), (22, rgb(0x6aa8c8))];
-
-fn in_tile(x: usize, y: usize) -> bool {
-    const R: i32 = 7;
-    let clamp = |v: usize| v.clamp(R as usize, SIZE - 1 - R as usize) as i32;
-    let (dx, dy) = (x as i32 - clamp(x), y as i32 - clamp(y));
-    dx * dx + dy * dy <= R * R
+fn rounded(x: f32, y: f32, b: f32, r: f32) -> bool {
+    let (u, v) = ((x.abs() - b + r).max(0.), (y.abs() - b + r).max(0.));
+    u * u + v * v <= r * r
 }
-
-fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
-    std::array::from_fn(|i| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * t).round() as u8)
-}
-
-/// The boat alone, on the mark's 32 cell grid: mast, flag, sails, hull and portholes. The
-/// mark paints it over the sky, and the horizon band in the window paints it over its own.
-pub fn boat(night: bool, mut put: impl FnMut(usize, usize, Rgb)) {
-    let scene = if night { &NIGHT } else { &DAY };
-    for y in 4..=22 {
-        put(15, y, scene.mast);
-    }
-    for (x, y) in [(16, 4), (17, 4), (18, 4), (19, 4), (16, 5), (17, 5)] {
-        put(x, y, scene.flag);
-    }
-    for y in 7..=21usize {
-        let width = (((y - 6) as f32 * 0.72).round() as usize + 1).min(10);
-        for x in 16..16 + width {
-            let shade = x == 16 || y == 21;
-            put(x, y, if shade { scene.sail_shade } else { scene.sail });
-        }
-    }
-    for y in 10..=21usize {
-        let width = ((y - 9) as f32 * 0.62).round() as usize;
-        if width == 0 {
-            continue;
-        }
-        let first = 15 - width;
-        for x in first..=14 {
-            put(
-                x,
-                y,
-                if x == first {
-                    scene.jib_shade
-                } else {
-                    scene.jib
-                },
-            );
-        }
-    }
-    for x in 7..=25 {
-        put(x, 22, scene.hull);
-    }
-    for x in 8..=24 {
-        put(x, 23, scene.hull);
-    }
-    for x in 9..=23 {
-        put(x, 24, scene.hull_shade);
-    }
-    for x in [11, 15, 19] {
-        put(x, 23, scene.porthole);
-    }
-}
-
-/// A distant sail, about a third of the boat's size, on a 7 by 7 grid: a mast, a mainsail, a
-/// jib and a single row of hull, so it sits hull-down on the horizon. The keel is on row 6. Only
-/// the app draws it; the build script that shares this file does not.
-#[allow(dead_code)]
-pub fn distant_sail(night: bool, mut put: impl FnMut(usize, usize, Rgb)) {
-    let scene = if night { &NIGHT } else { &DAY };
-    for y in 0..=5 {
-        put(2, y, scene.mast);
-    }
-    for (y, width) in [(1, 1), (2, 2), (3, 2), (4, 3), (5, 3)] {
-        for x in 3..3 + width {
-            put(x, y, if y == 5 { scene.sail_shade } else { scene.sail });
-        }
-    }
-    for (x, y) in [(1, 3), (1, 4), (0, 5), (1, 5)] {
-        put(x, y, scene.jib);
-    }
-    for x in 0..=6 {
-        put(x, 6, scene.hull);
-    }
-}
-
-/// RGBA pixels of the mark. `night` selects the dark-theme night sail.
-pub fn pixels(night: bool) -> Vec<u8> {
-    let scene = if night { &NIGHT } else { &DAY };
-    let mut grid: Vec<Option<Rgb>> = vec![None; SIZE * SIZE];
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            if in_tile(x, y) {
-                let t = y as f32 / (SIZE - 1) as f32;
-                grid[y * SIZE + x] = Some(mix(scene.sky_top, scene.sky_bottom, t));
-            }
-        }
-    }
-    // Paint only inside the rounded tile.
-    let mut put = |x: usize, y: usize, color: Rgb| {
-        if x < SIZE && y < SIZE && grid[y * SIZE + x].is_some() {
-            grid[y * SIZE + x] = Some(color);
-        }
-    };
-
-    if night {
-        for (i, (x, y)) in [
-            (6, 5),
-            (10, 9),
-            (3, 13),
-            (27, 8),
-            (24, 4),
-            (29, 13),
-            (21, 10),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            put(x, y, if i % 3 == 0 { NIGHT.mast } else { NIGHT.sail });
-        }
-        // A crescent moon: a disc with an offset disc removed.
-        for y in 3..=7usize {
-            for x in 4..=8usize {
-                let (fx, fy) = (x as f32, y as f32);
-                let disc = (fx - 6.0).powi(2) + (fy - 5.0).powi(2);
-                let bite = (fx - 7.3).powi(2) + (fy - 4.3).powi(2);
-                if disc <= 5.0 && bite > 3.0 {
-                    put(x, y, NIGHT.sail);
+pub fn rgba(size: u32, scale: f32) -> Vec<u8> {
+    let device = 128. / size as f32 / scale;
+    let gap = RING_GAP_HALF_DEG.to_radians().tan();
+    let coords: Vec<_> = (0..size * 4)
+        .map(|i| (i as f32 * 0.25 + 0.125) * device + 64. - 64. / scale)
+        .collect();
+    let mut bytes = Vec::with_capacity(size as usize * size as usize * 4);
+    for ys in coords.chunks_exact(4) {
+        for xs in coords.chunks_exact(4) {
+            let mut sum = [0.; 3];
+            let mut count = 0u32;
+            for &y in ys {
+                for &x in xs {
+                    if !rounded(x - 64., y - 64., 64., TILE_RADIUS) {
+                        continue;
+                    }
+                    count += 1;
+                    let (dx, dy) = (x - RING_CENTER[0], y - RING_CENTER[1]);
+                    let d = dx * dx + dy * dy;
+                    let color = if rounded(
+                        x - TAKE_RECT[0] - 15.,
+                        y - TAKE_RECT[1] - 15.,
+                        15.,
+                        TAKE_RADIUS,
+                    ) {
+                        TAKE.map(f32::from)
+                    } else if (RING_INNER * RING_INNER..=RING_OUTER * RING_OUTER).contains(&d)
+                        && (dx < 0. || dy.abs() > dx * gap)
+                    {
+                        RING.map(f32::from)
+                    } else {
+                        let mut v = TILE_TOP[0] as f32
+                            + (TILE_BOTTOM[0] as f32 - TILE_TOP[0] as f32) * y / 128.;
+                        if !rounded(x - 64., y - 64., 62., 27.) {
+                            v = v * 0.88 + 255. * 0.12
+                        };
+                        [v; 3]
+                    };
+                    for i in 0..3 {
+                        sum[i] += color[i]
+                    }
                 }
             }
-        }
-    } else {
-        // Sun with a soft halo.
-        for y in 2..=10usize {
-            for x in 2..=10usize {
-                let d = (x as f32 - 6.0).powi(2) + (y as f32 - 6.0).powi(2);
-                if d <= 5.0 {
-                    put(x, y, rgb(0xf6d26b));
-                } else if d <= 9.0 {
-                    put(x, y, rgb(0xb8dde0));
-                }
-            }
-        }
-        // Two small clouds.
-        for (x0, y0) in [(21usize, 6usize), (25, 11)] {
-            for x in x0 + 1..=x0 + 3 {
-                put(x, y0, rgb(0xffffff));
-            }
-            for x in x0..=x0 + 5 {
-                put(x, y0 + 1, rgb(0xffffff));
-            }
-            for x in x0 + 1..=x0 + 4 {
-                put(x, y0 + 2, rgb(0xdfeef3));
-            }
+            bytes.extend(sum.map(|s| (s / count.max(1) as f32).round() as u8));
+            bytes.push(((count * 255 + 8) / 16) as u8);
         }
     }
-
-    boat(night, &mut put);
-    for y in 25..SIZE {
-        for x in 0..SIZE {
-            let color = if y == 25 && (x + 3) % 7 < 2 {
-                scene.crest
-            } else if y < 27 {
-                scene.water
-            } else {
-                scene.deep
-            };
-            put(x, y, color);
-        }
-    }
-    if !night {
-        for (x, color) in DOTS {
-            put(x, 27, color);
-            put(x + 1, 27, color);
-        }
-    }
-
-    let mut rgba = vec![0u8; SIZE * SIZE * 4];
-    for (i, cell) in grid.iter().enumerate() {
-        if let Some([r, g, b]) = cell {
-            rgba[i * 4..i * 4 + 4].copy_from_slice(&[*r, *g, *b, 255]);
-        }
-    }
-    rgba
+    bytes
 }
-
+fn bitmap(n: u32) -> Vec<u8> {
+    let pixels = rgba(n, 1.);
+    let mut out = Vec::new();
+    for v in [40, n, n * 2, 0x00200001, 0, 0, 0, 0, 0, 0] {
+        out.extend(v.to_le_bytes())
+    }
+    for row in pixels.chunks_exact(n as usize * 4).rev() {
+        for c in row.chunks_exact(4) {
+            out.extend([c[2], c[1], c[0], c[3]])
+        }
+    }
+    out.resize(out.len() + (n * n.div_ceil(32) * 4) as usize, 0);
+    out
+}
+pub fn export(dir: &Path) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
+    let png = |n, s| crate::rgba_to_png(n, n, &rgba(n, s));
+    for (name, n) in [
+        ("icon.png", 1024),
+        ("32x32.png", 32),
+        ("128x128.png", 128),
+        ("128x128@2x.png", 256),
+    ] {
+        fs::write(dir.join(name), png(n, 1.))?
+    }
+    let mut ico = vec![0, 0, 1, 0, 9, 0];
+    let mut payload = Vec::new();
+    for n in [16, 20, 24, 32, 40, 48, 64, 128, 256] {
+        let data = if n == 256 { png(n, 1.) } else { bitmap(n) };
+        ico.extend([n as u8, n as u8, 0, 0, 1, 0, 32, 0]);
+        ico.extend((data.len() as u32).to_le_bytes());
+        ico.extend((150 + payload.len() as u32).to_le_bytes());
+        payload.extend(data);
+    }
+    ico.extend(payload);
+    fs::write(dir.join("icon.ico"), ico)?;
+    let mut icns = b"icns\0\0\0\0".to_vec();
+    for (tag, n) in [
+        (b"ic11", 32),
+        (b"ic12", 64),
+        (b"ic07", 128),
+        (b"ic13", 256),
+        (b"ic08", 256),
+        (b"ic14", 512),
+        (b"ic09", 512),
+        (b"ic10", 1024),
+    ] {
+        let data = png(n, 0.8046875);
+        icns.extend(tag);
+        icns.extend((8 + data.len() as u32).to_be_bytes());
+        icns.extend(data);
+    }
+    let len = icns.len() as u32;
+    icns[4..8].copy_from_slice(&len.to_be_bytes());
+    fs::write(dir.join("icon.icns"), icns)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn mark_geometry_and_small_size() {
+        let p = rgba(128, 1.);
+        let at = |x: usize, y: usize| &p[(y * 128 + x) * 4..(y * 128 + x + 1) * 4];
+        assert_eq!(at(100, 64), [85, 113, 255, 255]);
+        assert_eq!(at(15, 64), [244, 244, 244, 255]);
+        assert_eq!(at(60, 64), [28, 28, 28, 255]);
+        assert_eq!(at(2, 2), [0, 0, 0, 0]);
+        assert!(
+            rgba(16, 1.)
+                .chunks_exact(4)
+                .filter(|p| p[..3].iter().zip(TAKE).all(|(v, t)| v.abs_diff(t) <= 24))
+                .count()
+                >= 6
+        );
+    }
+}
+/// The ICNS already contains the padded 512 px PNG used by the Dock.
+#[cfg(target_os = "macos")]
+pub fn mac_runtime_icon() -> Vec<u8> {
+    let mut entries = &include_bytes!("../assets/icons/icon.icns")[8..];
+    while entries.len() >= 8 {
+        let len = u32::from_be_bytes(entries[4..8].try_into().unwrap()) as usize;
+        let Some(body) = entries.get(8..len) else { break };
+        if &entries[..4] == b"ic09" {
+            return body.to_vec();
+        }
+        entries = &entries[len..];
+    }
+    include_bytes!("../assets/icons/128x128@2x.png").to_vec()
+}

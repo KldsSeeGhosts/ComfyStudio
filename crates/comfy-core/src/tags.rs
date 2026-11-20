@@ -141,10 +141,11 @@ pub fn search_tags(tags: &[Tag], query: &str, limit: usize, used: &HashSet<Strin
         key.clone()
     };
     let word_needle = format!("_{needle}");
+    let substring = needle.chars().take(3).count() >= 3;
     let mut groups: [Vec<Suggestion>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
     for tag in tags {
         let mut group: Option<usize> = None;
-        let mut alias: Option<String> = None;
+        let mut alias = None;
         let mut start = 0usize;
         if tag.name.starts_with(&needle) {
             group = Some(0);
@@ -153,8 +154,8 @@ pub fn search_tags(tags: &[Tag], query: &str, limit: usize, used: &HashSet<Strin
             start = pos + 1;
         } else if let Some(idx) = tag.alias_keys.iter().position(|item| item.starts_with(&needle)) {
             group = Some(2);
-            alias = Some(tag.aliases[idx].clone());
-        } else if needle.chars().count() >= 3 {
+            alias = Some(&tag.aliases[idx]);
+        } else if substring {
             if let Some(pos) = tag.name.find(&needle) {
                 group = Some(3);
                 start = pos;
@@ -168,7 +169,7 @@ pub fn search_tags(tags: &[Tag], query: &str, limit: usize, used: &HashSet<Strin
         }
         groups[g].push(Suggestion {
             tag: tag.clone(),
-            alias,
+            alias: alias.cloned(),
             start,
             length: key.len(),
             used: used.contains(&tag.name),

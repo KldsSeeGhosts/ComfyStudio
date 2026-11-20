@@ -1,0 +1,487 @@
+use crate::state::{NoticeTone, Page, StudioApp, WorkspaceMode};
+use comfy_core::{
+    capabilities::*,
+    types::*,
+    workflows::{
+        GraphEdge, GraphNodePosition, bypass_nodes, controls_for, graph_layout, prompt_text,
+        starter_workflow,
+    },
+};
+use std::{cell::OnceCell, rc::Rc};
+
+pub struct CachedRoute {
+    capabilities: WorkflowCapabilities,
+    missing: Vec<String>,
+    key: String,
+    controls: OnceCell<Rc<[Control]>>,
+    layout: OnceCell<Rc<GraphLayout>>,
+    unsaved: OnceCell<bool>,
+    models: std::cell::RefCell<Option<(String, ModelFamily, Rc<[String]>)>>,
+}
+pub type GraphLayout = (Vec<GraphNodePosition>, Vec<GraphEdge>);
+#[derive(Default)]
+pub struct Choices {
+    revision: (u64, u64, usize),
+    preferred: std::collections::BTreeMap<ActionKind, String>,
+    ordered: [Vec<usize>; 5],
+}
+
+pub fn demo_steps(action: ActionKind) -> u32 {
+    match action {
+        ActionKind::Create | ActionKind::Vary => 24,
+        ActionKind::Animate | ActionKind::Edit => 20,
+        ActionKind::Upscale => 4,
+    }
+}
+impl StudioApp {
+    pub fn refresh_stats(&self) {
+        if self.demo_mode {
+            return;
+        }
+        if let (Some(rt), Some(c), Some(tx), Some(wake)) = (
+            &self.tokio_rt,
+            self.client.clone(),
+            self.tx.clone(),
+            self.waker.clone(),
+        ) {
+            let server = self.profile.url.clone();
+            let epoch = self.connection_gen;
+            rt.spawn(async move {
+                if let Ok(value) = c.request_json(&server, "/system_stats", "GET", None).await
+                    && let Ok(stats) = serde_json::from_value(value)
+                {
+                    let _ = tx.send(crate::state::WorkerMessage::Scoped(
+                        epoch,
+                        Box::new(crate::state::WorkerMessage::StatsRefreshed(stats)),
+                    ));
+                    wake()
+                }
+            });
+        }
+    }
+    pub fn remove_local_take(&mut self, id: &str) {
+        if let Some(r) = self.results.iter().find(|r| r.id == id)
+            && let Some(p) = self
+                .projects
+                .iter_mut()
+                .find(|p| p.id == r.project.as_deref().unwrap_or("default"))
+            && !p.removed.iter().any(|v| v == id)
+        {
+            p.removed.push(id.into());
+        }
+        self.preferences_dirty |= self.favorites.remove(id);
+        self.demo_frames.remove(id);
+        self.demo_art.remove(id);
+        self.player_order.retain(|x| x != id);
+        self.demo_group.retain(|active| active != id);
+        if self.demo_group.is_empty() {
+            self.playing_demo = None
+        }
+        self.results.retain(|r| r.id != id);
+        self.invalidate_takes();
+        self.result_images.remove(id);
+        self.image_recency.retain(|i| i != id);
+        self.visible_images.remove(id);
+        self.players.remove(id);
+        self.clip_paths.remove(id);
+        self.missing_files.remove(id);
+        for p in &mut self.projects {
+            p.compare.retain(|i| i != id)
+        }
+        if self.selected_result_id.as_deref() == Some(id) {
+            let first = self.feed_results().next().map(|r| r.id.clone());
+            self.selected_result_id = first
+        }
+        if self.source.as_deref() == Some(id) {
+            self.detach_source()
+        }
+        self.mark_projects_changed()
+    }
+    pub fn pick_workflow(&mut self, id: &str) {
+        let Some(w) = self.workflows.iter().find(|w| w.id == id) else {
+            return;
+        };
+        let actions = self.allowed_actions(w);
+        self.preferences_dirty = true;
+        if actions.contains(&self.action) {
+            self.action_workflows.insert(self.action, id.into());
+            self.select_workflow(id);
+            return;
+        }
+        let Some(action) = actions.first().copied() else {
+            self.select_workflow(id);
+            return;
+        };
+        self.action_workflows.insert(action, id.into());
+        if action == ActionKind::Create {
+            self.detach_source();
+            self.select_workflow(id)
+        } else if let Some(source) = self
+            .source
+            .clone()
+            .or_else(|| self.selected_result_id.clone())
+            .filter(|id| self.results.iter().any(|r| &r.id == id && !r.animated))
+        {
+            self.arm_action(action, &source, false)
+        } else {
+            self.select_workflow(id);
+            self.push_toast(
+                NoticeTone::Info,
+                "Pick a take, then choose Vary, Edit, Upscale or Animate.",
+                None,
+            );
+        }
+    }
+    fn ensure_route(&self, w: &Workflow) {
+        let mut cache = self.route_cache.borrow_mut();
+        if cache.contains_key(&w.id) {
+            return;
+        }
+        let resolved;
+        let prompt = if w.bypassed.is_empty() {
+            &w.prompt
+        } else {
+            resolved = bypass_nodes(&w.prompt, &w.bypassed, &self.definitions).unwrap_or_default();
+            &resolved
+        };
+        cache.insert(
+            w.id.clone(),
+            CachedRoute {
+                capabilities: classify(prompt),
+                missing: missing_nodes(prompt, &self.definitions),
+                key: workflow_key(w),
+                controls: Default::default(),
+                layout: Default::default(),
+                unsaved: Default::default(),
+                models: Default::default(),
+            },
+        );
+    }
+    pub fn capabilities(&self, w: &Workflow) -> WorkflowCapabilities {
+        self.ensure_route(w);
+        self.route_cache.borrow()[&w.id].capabilities.clone()
+    }
+    pub fn controls(&self, w: &Workflow) -> Rc<[Control]> {
+        self.ensure_route(w);
+        self.route_cache.borrow()[&w.id]
+            .controls
+            .get_or_init(|| controls_for(&w.prompt, &self.definitions).into())
+            .clone()
+    }
+    pub fn graph_layout(&self, w: &Workflow) -> Rc<GraphLayout> {
+        self.ensure_route(w);
+        self.route_cache.borrow()[&w.id]
+            .layout
+            .get_or_init(|| Rc::new(graph_layout(w, &self.definitions)))
+            .clone()
+    }
+    pub fn available_actions(&self) -> [bool; 5] {
+        self.ensure_choices();
+        self.choice_cache
+            .borrow()
+            .ordered
+            .each_ref()
+            .map(|list| !list.is_empty())
+    }
+    pub fn unsaved(&self, w: &Workflow) -> bool {
+        self.ensure_route(w);
+        *self.route_cache.borrow()[&w.id]
+            .unsaved
+            .get_or_init(|| comfy_core::workflows::has_unsaved_edits(w))
+    }
+    pub fn model_choices(&self, w: &Workflow, c: &Control, f: ModelFamily) -> Rc<[String]> {
+        self.ensure_route(w);
+        let routes = self.route_cache.borrow();
+        let mut cache = routes[&w.id].models.borrow_mut();
+        if let Some((id, family, values)) = cache.as_ref()
+            && id == &c.id
+            && *family == f
+        {
+            return values.clone();
+        }
+        let values: Rc<[String]> = compatible_models(c, f)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        *cache = Some((c.id.clone(), f, values.clone()));
+        values
+    }
+    pub fn eligible_source(&self, r: &GenerationResult) -> bool {
+        !r.animated && r.media == MediaKind::Image && r.server == self.project_server()
+    }
+    pub fn allowed_actions(&self, w: &Workflow) -> Vec<ActionKind> {
+        self.ensure_route(w);
+        let cache = self.route_cache.borrow();
+        let route = &cache[&w.id];
+        let c = &route.capabilities;
+        if !route.missing.is_empty() {
+            return vec![];
+        }
+        c.allowed(self.workflow_actions.get(&route.key))
+    }
+    pub fn choices(&self, a: ActionKind, id: Option<&str>) -> Vec<&Workflow> {
+        if a.needs_source()
+            && !id
+                .and_then(|id| self.take(id))
+                .is_some_and(|r| self.eligible_source(r))
+        {
+            return vec![];
+        }
+        self.ensure_choices();
+        self.choice_cache.borrow().ordered[a as usize]
+            .iter()
+            .map(|i| &self.workflows[*i])
+            .collect()
+    }
+    fn ensure_choices(&self) {
+        let revision = (
+            self.connection_gen,
+            self.graph_revision,
+            self.workflows.len(),
+        );
+        let mut choices = self.choice_cache.borrow_mut();
+        if choices.revision == revision && choices.preferred == self.action_workflows {
+            return;
+        }
+        *choices = Choices {
+            revision,
+            preferred: self.action_workflows.clone(),
+            ..Default::default()
+        };
+        for (i, w) in self.workflows.iter().enumerate() {
+            for a in self.allowed_actions(w) {
+                choices.ordered[a as usize].push(i);
+            }
+        }
+        for a in ActionKind::ALL {
+            choices.ordered[a as usize].sort_by_cached_key(|i| {
+                let w = &self.workflows[*i];
+                (
+                    self.action_workflows.get(&a) != Some(&w.id),
+                    match w.source {
+                        WorkflowSource::Server => 0,
+                        WorkflowSource::Preset => 1,
+                        WorkflowSource::Imported | WorkflowSource::Result => 2,
+                        WorkflowSource::Starter => 3,
+                    },
+                    w.name.to_lowercase(),
+                )
+            });
+        }
+    }
+    pub fn project_server(&self) -> &str {
+        if self.demo_mode {
+            comfy_core::demo::DEMO_SERVER
+        } else {
+            &self.profile.url
+        }
+    }
+    pub fn arm_action(&mut self, a: ActionKind, id: &str, allow_run: bool) {
+        if a == ActionKind::Create {
+            self.detach_source();
+            return;
+        }
+        let Some(w) = self.choices(a, Some(id)).first().map(|w| w.id.clone()) else {
+            self.push_toast(
+                NoticeTone::Info,
+                format!(
+                    "No workflow on this server can {}. Add one in Workflows.",
+                    a.label().to_lowercase()
+                ),
+                Some((
+                    "Workflows".into(),
+                    crate::state::NoticeAction::OpenWorkflows,
+                )),
+            );
+            return;
+        };
+        self.change_source_intent();
+        let source = self.results.iter().find(|r| r.id == id).unwrap();
+        let dimensions = source.dimensions;
+        let source_prompt = prompt_text(&source.prompt);
+        self.drafts
+            .insert(self.action, self.prompt_edit.text.clone());
+        self.action = a;
+        self.source = None;
+        crate::compare::close(self);
+        self.select_workflow(&w);
+        self.source = Some(id.into());
+        self.action_workflows.insert(a, w);
+        self.preferences_dirty = true;
+        self.select_result(id);
+        self.page = Page::Studio;
+        self.workspace_mode = WorkspaceMode::App;
+        self.tile_menu = None;
+        let text = if a == ActionKind::Edit {
+            self.drafts.get(&a).cloned().unwrap_or_default()
+        } else {
+            source_prompt
+        };
+        self.prompt_edit.replace_text(&text);
+        self.prompt_edit.focus = text.len();
+        self.prompt_edit.anchor = if a == ActionKind::Animate {
+            0
+        } else {
+            text.len()
+        };
+        self.focus_composer = self
+            .active_workflow()
+            .is_some_and(|w| comfy_core::workflows::primary_prompt_target(&w.prompt).is_some());
+        self.batch_runs = if a == ActionKind::Vary {
+            self.vary_count.max(1)
+        } else {
+            1
+        };
+        if a == ActionKind::Animate
+            && let Some(d) = dimensions
+        {
+            let (w, h) = fit_dims(d.width, d.height, 901120, 32);
+            if let Some(n) = self.active_workflow_mut().and_then(|w| {
+                w.prompt.values_mut().find(|n| {
+                    n.inputs.get("width").is_some_and(|v| v.is_number())
+                        && n.inputs.get("height").is_some_and(|v| v.is_number())
+                })
+            }) {
+                n.inputs.insert("width".into(), w.into());
+                n.inputs.insert("height".into(), h.into());
+            }
+        }
+        self.prepare_source(
+            allow_run
+                && self.run_on_press
+                && !self.alt_held
+                && matches!(a, ActionKind::Vary | ActionKind::Upscale),
+        );
+    }
+    pub fn detach_source(&mut self) {
+        self.change_source_intent();
+        self.drafts
+            .insert(self.action, self.prompt_edit.text.clone());
+        self.source = None;
+        self.action = ActionKind::Create;
+        if let Some(id) = self
+            .choices(self.action, None)
+            .first()
+            .map(|w| w.id.clone())
+        {
+            self.select_workflow(&id)
+        }
+        if let Some(text) = self.drafts.get(&self.action) {
+            self.prompt_edit.replace_text(text)
+        }
+        self.batch_runs = 1;
+    }
+    pub fn run_disabled(&self) -> Option<&'static str> {
+        if !self.demo_mode && self.connection != ConnectionState::Connected {
+            return Some("The server is offline");
+        }
+        let Some(w) = self.active_workflow() else {
+            return Some("No compatible workflow");
+        };
+        if !self.allowed_actions(w).contains(&self.action) {
+            return Some("No compatible workflow");
+        }
+        if self.action.needs_source() {
+            if let Some(status) = self.source_run_blocker() {
+                return Some(status);
+            }
+            if self.source.is_none() {
+                return Some("Select an image in the feed first");
+            }
+        }
+        if self.action == ActionKind::Edit && self.prompt_edit.text.trim().is_empty() {
+            return Some("Describe the change");
+        }
+        if !self.demo_mode && w.source == WorkflowSource::Starter {
+            for n in w.prompt.values() {
+                for k in ["ckpt_name", "unet_name", "model_name"] {
+                    if let Some(v) = n.inputs.get(k)
+                        && let Some(files) = self
+                            .definitions
+                            .get(&n.class_type)
+                            .and_then(|d| d.input.required.get(k))
+                            .and_then(|v| v.get(0))
+                            .and_then(|v| v.as_array())
+                        && !files.contains(v)
+                    {
+                        return Some("Pick a model");
+                    }
+                }
+            }
+        }
+        None
+    }
+    pub fn open_result_in_graph(&mut self, id: &str) {
+        let Some(r) = self
+            .results
+            .iter()
+            .find(|r| r.id == id && !r.prompt.is_empty())
+        else {
+            return;
+        };
+        let key = format!("take-{}", r.prompt_id);
+        if !self.workflows.iter().any(|w| w.id == key) {
+            self.workflows.push(Workflow {
+                id: key.clone(),
+                source: WorkflowSource::Result,
+                name: format!("{} (take)", r.workflow),
+                prompt: r.prompt.clone(),
+                pinned: vec![],
+                ..starter_workflow()
+            })
+        }
+        crate::compare::close(self);
+        self.select_workflow(&key);
+        self.page = Page::Studio;
+        self.workspace_mode = WorkspaceMode::Graph;
+        self.tile_menu = None;
+    }
+    pub fn feed_results(&self) -> impl ExactSizeIterator<Item = &GenerationResult> {
+        self.project_indices(&self.active_project, false)
+            .iter()
+            .map(|i| self.results[*i].as_ref())
+    }
+    pub fn job_in_project(&self, j: &crate::state::QueuedJob) -> bool {
+        (if j.project.is_empty() {
+            "default"
+        } else {
+            &j.project
+        }) == self.active_project
+    }
+    pub fn project(&self) -> Option<&Project> {
+        self.projects.iter().find(|p| p.id == self.active_project)
+    }
+    pub fn tray(&self) -> &[String] {
+        self.project()
+            .map(|p| p.compare.as_slice())
+            .unwrap_or_default()
+    }
+    pub fn toggle_compare(&mut self, id: &str) {
+        if let Some(p) = self
+            .projects
+            .iter_mut()
+            .find(|p| p.id == self.active_project)
+        {
+            if p.compare.iter().any(|x| x == id) {
+                p.compare.retain(|x| x != id)
+            } else if p.compare.len() < 4 {
+                p.compare.push(id.into())
+            } else {
+                self.push_toast(
+                    NoticeTone::Info,
+                    "Compare holds four takes. Remove one first.",
+                    None,
+                );
+                return;
+            }
+            self.save_project_metadata();
+        }
+    }
+    pub fn toggle_favorite(&mut self, id: &str) {
+        self.invalidate_takes();
+        self.preferences_dirty = true;
+        if !self.favorites.remove(id) {
+            self.favorites.insert(id.into());
+        }
+    }
+}

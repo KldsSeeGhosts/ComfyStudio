@@ -1,11 +1,11 @@
-use crate::pixel_icons;
+use crate::icons;
 use crate::state::{ActiveRunPhase, StudioApp};
 use crate::theme::{StudioTheme, Type};
 use crate::ui;
-use comfy_core::workflows::{as_link, graph_layout};
+use comfy_core::workflows::as_link;
 use rune::{
-    Color, Cursor, El, LineCap, MagnifyEvent, Path, Phase, Shape, WheelEvent, canvas, col, el,
-    row, scene_clock, spacer, text,
+    Color, Cursor, El, LineCap, MagnifyEvent, Path, Phase, Shape, WheelEvent, canvas, col, el, row,
+    scene_clock, spacer, text,
 };
 use rune_kit::TextInput;
 use serde_json::Value;
@@ -18,7 +18,7 @@ pub fn build_node_graph_mode(s: &StudioApp, t: &StudioTheme) -> El {
             .key("node-graph-page")
             .w_full()
             .h_full()
-            .fill(t.p.deep)
+            .fill(t.p.well)
             .center()
             .child(
                 text("Open or create a workflow to inspect its node graph.")
@@ -27,60 +27,82 @@ pub fn build_node_graph_mode(s: &StudioApp, t: &StudioTheme) -> El {
             );
     };
 
-    let (base_positions, edges) = graph_layout(wf, &s.definitions);
+    let layout = s.graph_layout(wf);
+    let (base_positions, edges) = layout.as_ref();
     let query = s.graph_search.text.trim().to_ascii_lowercase();
 
     // Apply user drag offsets to each node's world position
-    let mut pos_map: HashMap<String, (f32, f32, f32, f32)> = HashMap::new();
-    for p in &base_positions {
+    let mut pos_map = HashMap::with_capacity(base_positions.len());
+    for p in base_positions {
         let off = s.node_offsets.get(&p.id).copied().unwrap_or([0.0, 0.0]);
-        pos_map.insert(p.id.clone(), (p.x + off[0], p.y + off[1], p.width, p.height));
-    }
-
-    // Build GPU vector Shape for 3 px dot grid in `t.p.line` + typed cubic Bezier wires
-    let mut wire_shape = Shape::new();
-    let step = 36.0f32;
-    let dot = 3.0f32;
-    for gx in 0..67 {
-        let x = gx as f32 * step;
-        for gy in 0..50 {
-            let y = gy as f32 * step;
-            wire_shape = wire_shape.fill(
-                [[x, y], [x + dot, y], [x + dot, y + dot], [x, y + dot]],
-                t.p.line,
-            );
-        }
-    }
-
-    for edge in &edges {
-        let Some(&(ox, oy, ow, _)) = pos_map.get(&edge.from_node) else {
-            continue;
-        };
-        let Some(&(tx, ty, _, _)) = pos_map.get(&edge.to_node) else {
-            continue;
-        };
-        let p0 = [ox + ow, oy + 46.0 + edge.from_slot as f32 * 22.0];
-        let p3 = [tx, ty + 46.0 + edge.to_slot as f32 * 22.0];
-        let dx = ((p3[0] - p0[0]).abs() * 0.5).clamp(48.0, 220.0);
-        let p1 = [p0[0] + dx, p0[1]];
-        let p2 = [p3[0] - dx, p3[1]];
-
-        let bypassed =
-            wf.bypassed.contains(&edge.from_node) || wf.bypassed.contains(&edge.to_node);
-        let color = if bypassed {
-            t.p.faint.alpha(0.35)
-        } else {
-            t.wire_color(&edge.data_type)
-        };
-        let path = Path::new().move_to(p0).cubic_to(p1, p2, p3);
-        wire_shape = wire_shape.stroke_path(
-            &path,
-            if bypassed { 1.2 } else { 2.2 },
-            LineCap::Round,
-            color,
+        pos_map.insert(
+            p.id.as_str(),
+            (p.x + off[0], p.y + off[1], p.width, p.height),
         );
     }
 
+    // Build GPU vector Shape for 3 px dot grid in `t.p.line` + typed cubic Bezier wires
+    let dots = rune::memo("graph-grid", t.dark, || {
+        let mut wire_shape = Shape::new();
+        let step = 36.0f32;
+        let dot = 3.0f32;
+        for gx in 0..67 {
+            let x = gx as f32 * step;
+            for gy in 0..50 {
+                let y = gy as f32 * step;
+                wire_shape = wire_shape.fill(
+                    [[x, y], [x + dot, y], [x + dot, y + dot], [x, y + dot]],
+                    t.p.line,
+                );
+            }
+        }
+        canvas(wire_shape)
+            .absolute(0., 0.)
+            .size(2400., 1800.)
+            .inert()
+    });
+
+    let wire_canvas = rune::memo(
+        "graph-wires",
+        (&wf.id, s.connection_gen, s.graph_revision, t.dark),
+        || {
+            let mut wire_shape = Shape::new();
+            for edge in edges {
+                let Some(&(ox, oy, ow, _)) = pos_map.get(edge.from_node.as_str()) else {
+                    continue;
+                };
+                let Some(&(tx, ty, _, _)) = pos_map.get(edge.to_node.as_str()) else {
+                    continue;
+                };
+                let p0 = [ox + ow, oy + 46.0 + edge.from_slot as f32 * 22.0];
+                let p3 = [tx, ty + 46.0 + edge.to_slot as f32 * 22.0];
+                let dx = ((p3[0] - p0[0]).abs() * 0.5).clamp(48.0, 220.0);
+                let p1 = [p0[0] + dx, p0[1]];
+                let p2 = [p3[0] - dx, p3[1]];
+
+                let bypassed =
+                    wf.bypassed.contains(&edge.from_node) || wf.bypassed.contains(&edge.to_node);
+                let color = if bypassed {
+                    t.p.faint.alpha(0.35)
+                } else {
+                    t.wire_color(&edge.data_type)
+                };
+                let path = Path::new().move_to(p0).cubic_to(p1, p2, p3);
+                wire_shape = wire_shape.stroke_path(
+                    &path,
+                    if bypassed { 1.2 } else { 2.2 },
+                    LineCap::Round,
+                    color,
+                );
+            }
+
+            canvas(wire_shape)
+                .key("graph-wires")
+                .absolute(0.0, 0.0)
+                .size(2400.0, 1800.0)
+                .inert()
+        },
+    );
     let executing_node = match &s.run_phase {
         ActiveRunPhase::Running { node_id, .. } => node_id.as_deref(),
         _ => None,
@@ -91,16 +113,11 @@ pub fn build_node_graph_mode(s: &StudioApp, t: &StudioTheme) -> El {
         .size(2400.0, 1800.0)
         .live_offset(&s.graph_pan)
         .live_scale(&s.graph_zoom)
-        .child(
-            canvas(wire_shape)
-                .key("graph-wires")
-                .absolute(0.0, 0.0)
-                .size(2400.0, 1800.0)
-                .inert(),
-        );
+        .child(dots)
+        .child(wire_canvas);
 
-    for pos in &base_positions {
-        let Some(&(nx, ny, nw, _)) = pos_map.get(&pos.id) else {
+    for pos in base_positions {
+        let Some(&(nx, ny, nw, _)) = pos_map.get(pos.id.as_str()) else {
             continue;
         };
         let node = &wf.prompt[&pos.id];
@@ -118,11 +135,11 @@ pub fn build_node_graph_mode(s: &StudioApp, t: &StudioTheme) -> El {
         let is_bypassed = wf.bypassed.contains(&pos.id);
 
         let border_color: Color = if is_executing || is_selected {
-            t.p.coral
+            t.p.accent_text
         } else if !query.is_empty() && matches_search {
-            t.p.sea
+            t.p.ok
         } else {
-            t.p.frame
+            t.p.line_strong
         };
 
         let nid_press = pos.id.clone();
@@ -138,9 +155,9 @@ pub fn build_node_graph_mode(s: &StudioApp, t: &StudioTheme) -> El {
             .gap(7.0)
             .center_y()
             .fill(if is_executing {
-                t.p.coral_bg
+                t.p.accent_bg
             } else {
-                t.p.sea_bg
+                t.p.raised
             })
             .border_sides([0.0, 0.0, 1.0, 0.0], t.p.line)
             .cursor(Cursor::Grab)
@@ -161,16 +178,17 @@ pub fn build_node_graph_mode(s: &StudioApp, t: &StudioTheme) -> El {
                                 nid_drag.clone(),
                                 [start[0] + d.dx / zoom, start[1] + d.dy / zoom],
                             );
+                            s.graph_revision += 1;
                         }
                     }
                 }
             })
             .child(el().size(7.0, 7.0).radius(1.0).fill(if is_executing {
-                t.p.coral
+                t.p.accent_text
             } else if is_bypassed {
                 t.p.faint
             } else {
-                t.p.sea
+                t.p.ok
             }))
             .child(
                 text(title.to_string())
@@ -180,7 +198,7 @@ pub fn build_node_graph_mode(s: &StudioApp, t: &StudioTheme) -> El {
             .child(spacer())
             .child(
                 text(format!("#{}", pos.id))
-                    .font(Type::PX)
+                    .font(Type::NUM)
                     .color(t.p.faint),
             );
 
@@ -205,11 +223,7 @@ pub fn build_node_graph_mode(s: &StudioApp, t: &StudioTheme) -> El {
                     .center_y()
                     .gap(5.0)
                     .child(el().size(7.0, 7.0).radius(1.5).fill(t.p.muted))
-                    .child(
-                        text((*inp_name).clone())
-                            .font(Type::SMALL)
-                            .color(t.p.muted),
-                    )
+                    .child(text((*inp_name).clone()).font(Type::SMALL).color(t.p.muted))
             } else {
                 row()
             };
@@ -219,7 +233,7 @@ pub fn build_node_graph_mode(s: &StudioApp, t: &StudioTheme) -> El {
                 row()
                     .center_y()
                     .gap(5.0)
-                    .child(text(out_type.clone()).font(Type::PX).color(t.p.muted))
+                    .child(text(out_type.clone()).font(Type::NUM).color(t.p.muted))
                     .child(el().size(7.0, 7.0).radius(1.5).fill(c))
             } else {
                 row()
@@ -254,12 +268,12 @@ pub fn build_node_graph_mode(s: &StudioApp, t: &StudioTheme) -> El {
                     .h(22.0)
                     .px(7.0)
                     .radius(4.0)
-                    .fill(t.p.deep)
+                    .fill(t.p.well)
                     .border(1.0, t.p.line)
                     .center_y()
                     .child(text(inp_key.clone()).font(Type::SMALL).color(t.p.faint))
                     .child(spacer())
-                    .child(text(display_val).font(Type::PX).color(t.p.ink)),
+                    .child(text(display_val).font(Type::NUM).color(t.p.ink)),
             );
         }
 
@@ -271,13 +285,18 @@ pub fn build_node_graph_mode(s: &StudioApp, t: &StudioTheme) -> El {
             .center_y()
             .child(
                 text(node.class_type.clone())
-                    .font(Type::PX)
+                    .font(Type::NUM)
                     .color(t.p.faint),
             )
             .child(spacer())
-            .child(ui::pixel_switch(!is_bypassed, false, t, move |s: &mut StudioApp| {
-                s.toggle_node_bypass(&nid_bypass);
-            }));
+            .child(ui::switch(
+                !is_bypassed,
+                false,
+                t,
+                move |s: &mut StudioApp| {
+                    s.toggle_node_bypass(&nid_bypass);
+                },
+            ));
 
         let mut card = col()
             .key(format!("graph-node-{}", pos.id))
@@ -285,9 +304,8 @@ pub fn build_node_graph_mode(s: &StudioApp, t: &StudioTheme) -> El {
             .w(nw)
             .radius(6.0)
             .clip_rounded(6.0)
-            .fill(t.p.card)
+            .fill(t.p.raised)
             .border(2.0, border_color)
-            .box_shadow(t.hard_shadow())
             .child(header)
             .child(sockets_col)
             .child(widgets_col)
@@ -312,11 +330,11 @@ pub fn build_node_graph_mode(s: &StudioApp, t: &StudioTheme) -> El {
         .px(14.0)
         .gap(8.0)
         .center_y()
-        .fill(t.p.bg)
+        .fill(t.p.canvas)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.p.line)
         .child(
             TextInput::new(&s.graph_search)
-                .leading_icon(&pixel_icons::SEARCH)
+                .leading_icon(&icons::SEARCH)
                 .placeholder("Search nodes by title or class...")
                 .width(Some(240.0))
                 .on_edit(|s: &mut StudioApp| &mut s.graph_search)
@@ -325,53 +343,45 @@ pub fn build_node_graph_mode(s: &StudioApp, t: &StudioTheme) -> El {
         )
         .child(
             t.outlined(
-                el().px(8.0)
-                    .py(3.0)
-                    .radius(4.0)
-                    .fill(t.p.card)
-                    .child(
-                        text(format!(
-                            "{} NODES · {} LINKS",
-                            base_positions.len(),
-                            edges.len()
-                        ))
-                        .font(Type::PX)
-                        .color(t.p.muted),
-                    ),
+                el().px(8.0).py(3.0).radius(4.0).fill(t.p.raised).child(
+                    text(format!(
+                        "{} NODES · {} LINKS",
+                        base_positions.len(),
+                        edges.len()
+                    ))
+                    .font(Type::NUM)
+                    .color(t.p.muted),
+                ),
             ),
         )
         .child(spacer())
-        .child(
-            ui::button(
-                "-",
-                ui::ButtonVariant::Secondary,
-                ui::ButtonSize::Sm,
-                false,
-                t,
-                |s: &mut StudioApp| {
-                    s.graph_zoom_val = (s.graph_zoom_val - 0.15).clamp(0.35, 2.2);
-                    s.graph_zoom.set(s.graph_zoom_val);
-                },
-            ),
-        )
+        .child(ui::button(
+            "-",
+            ui::ButtonVariant::Secondary,
+            ui::ButtonSize::Sm,
+            false,
+            t,
+            |s: &mut StudioApp| {
+                s.graph_zoom_val = (s.graph_zoom_val - 0.15).clamp(0.35, 2.2);
+                s.graph_zoom.set(s.graph_zoom_val);
+            },
+        ))
         .child(
             text(format!("{zoom_pct}%"))
-                .font(Type::PX)
+                .font(Type::NUM)
                 .color(t.p.muted),
         )
-        .child(
-            ui::button(
-                "+",
-                ui::ButtonVariant::Secondary,
-                ui::ButtonSize::Sm,
-                false,
-                t,
-                |s: &mut StudioApp| {
-                    s.graph_zoom_val = (s.graph_zoom_val + 0.15).clamp(0.35, 2.2);
-                    s.graph_zoom.set(s.graph_zoom_val);
-                },
-            ),
-        )
+        .child(ui::button(
+            "+",
+            ui::ButtonVariant::Secondary,
+            ui::ButtonSize::Sm,
+            false,
+            t,
+            |s: &mut StudioApp| {
+                s.graph_zoom_val = (s.graph_zoom_val + 0.15).clamp(0.35, 2.2);
+                s.graph_zoom.set(s.graph_zoom_val);
+            },
+        ))
         .child(
             ui::button(
                 "Reset",
@@ -385,13 +395,14 @@ pub fn build_node_graph_mode(s: &StudioApp, t: &StudioTheme) -> El {
                     s.graph_pan.set(s.graph_pan_val);
                     s.graph_zoom.set(1.0);
                     s.node_offsets.clear();
+                    s.graph_revision += 1;
                 },
             )
-                .key("graph-reset-view"),
+            .key("graph-reset-view"),
         )
         .child(
             ui::button(
-                if is_running { "STOP" } else { "GENERATE" },
+                if is_running { "Stop" } else { "Generate" },
                 if is_running {
                     ui::ButtonVariant::Danger
                 } else {
@@ -408,7 +419,7 @@ pub fn build_node_graph_mode(s: &StudioApp, t: &StudioTheme) -> El {
                     }
                 },
             )
-                .key("graph-queue-btn"),
+            .key("graph-queue-btn"),
         );
 
     let viewport = el()
@@ -416,7 +427,7 @@ pub fn build_node_graph_mode(s: &StudioApp, t: &StudioTheme) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .fill(t.p.deep)
+        .fill(t.p.well)
         .clip_rounded(0.0)
         .on_wheel(|s: &mut StudioApp, e: WheelEvent, tx| {
             if e.mods.cmd || e.mods.ctrl {
