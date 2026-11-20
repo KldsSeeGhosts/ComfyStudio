@@ -169,7 +169,7 @@ pub fn build_tune_drawer(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) ->
     if !model_controls.is_empty() {
         body = body.child(drawer_section_header(
             t,
-            "MODEL",
+            "Model",
             s.section_model_open,
             |s: &mut StudioApp| s.section_model_open = !s.section_model_open,
         ));
@@ -190,7 +190,7 @@ pub fn build_tune_drawer(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) ->
     // LORAS
     body = body.child(drawer_section_header(
         t,
-        "LORAS",
+        "LoRAs",
         s.section_loras_open,
         |s: &mut StudioApp| s.section_loras_open = !s.section_loras_open,
     ));
@@ -286,7 +286,7 @@ pub fn build_tune_drawer(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) ->
                         .gap(5.0)
                         .on_press(move |s: &mut StudioApp| s.add_lora_to_active(&first_lora))
                         .child(icon(&pixel_icons::PLUS, 12.0).color(t.p.ink))
-                        .child(text("ADD LORA").font(Type::PX_LABEL).color(t.p.ink)),
+                        .child(text("Add LoRA").font(Type::SMALL).color(t.p.ink)),
                 ),
             );
         }
@@ -296,7 +296,7 @@ pub fn build_tune_drawer(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) ->
     if !size_controls.is_empty() {
         body = body.child(drawer_section_header(
             t,
-            "SIZE",
+            "Size",
             s.section_size_open,
             |s: &mut StudioApp| s.section_size_open = !s.section_size_open,
         ));
@@ -317,7 +317,7 @@ pub fn build_tune_drawer(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) ->
     // SAMPLING
     body = body.child(drawer_section_header(
         t,
-        "SAMPLING",
+        "Sampling",
         s.section_sampling_open,
         |s: &mut StudioApp| s.section_sampling_open = !s.section_sampling_open,
     ));
@@ -359,7 +359,7 @@ pub fn build_tune_drawer(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) ->
     }
 
     // OUTPUT
-    body = body.child(drawer_section_label(t, "OUTPUT"));
+    body = body.child(drawer_section_label(t, "Output"));
     let out_idx = match s.output_mode {
         OutputMode::Workflow => 0,
         OutputMode::Save => 1,
@@ -398,7 +398,7 @@ pub fn build_tune_drawer(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) ->
     if !pinned_controls.is_empty() {
         body = body.child(drawer_section_header(
             t,
-            "PINNED",
+            "Pinned",
             s.section_pinned_open,
             |s: &mut StudioApp| s.section_pinned_open = !s.section_pinned_open,
         ));
@@ -441,12 +441,12 @@ pub fn build_tune_drawer(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) ->
             .child(spacer())
             .child(
                 text(format!("{} INPUTS", controls.len()))
-                    .font(Type::PX)
+                    .font(Type::SMALL)
                     .color(t.p.faint),
             ),
     );
     if all_open {
-        body = body.child(drawer_section_label(t, "ADVANCED"));
+        body = body.child(drawer_section_label(t, "Advanced"));
         for ctrl in &controls {
             body = body.child(render_tune_row(
                 s,
@@ -476,7 +476,7 @@ fn drawer_frame(t: &StudioTheme, title: &str, body: El) -> El {
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(2.0)
-                .child(text("CONTROLS").font(Type::PX_LABEL).color(t.p.coral))
+                .child(text("Controls").font(Type::SECTION).color(t.p.faint))
                 .child(text(title.to_string()).font(Type::HEADING).color(t.p.ink)),
         )
         .child(
@@ -485,7 +485,8 @@ fn drawer_frame(t: &StudioTheme, title: &str, body: El) -> El {
                 .label("Hide controls")
                 .cursor(Cursor::Pointer)
                 .size(28.0, 28.0)
-                .radius(4.0)
+                .radius(8.0)
+                .hover(t.p.ink.alpha(0.06))
                 .center()
                 .on_press(|s: &mut StudioApp| {
                     s.tune_drawer_open = false;
@@ -500,8 +501,8 @@ fn drawer_frame(t: &StudioTheme, title: &str, body: El) -> El {
         .h_full()
         .min_h(0.0)
         .fill(t.p.card)
-        .border_sides([2.0, 0.0, 0.0, 0.0], t.p.frame)
-        .box_shadow(t.hard_shadow())
+        .border_sides([1.0, 0.0, 0.0, 0.0], t.p.line)
+        .box_shadow(t.soft_shadow())
         .child(header)
         .child(
             el().key("inspector-scroll")
@@ -526,8 +527,8 @@ fn drawer_frame(t: &StudioTheme, title: &str, body: El) -> El {
         .child(panel.pin(None, Some(0.0), Some(0.0), Some(0.0)))
 }
 
-/// A collapsible group header: a quiet uppercase pixel label with a chevron, toggling the
-/// matching `section_*_open` flag on press.
+/// A collapsible group header: a quiet Inter label with a chevron, toggling the matching
+/// `section_*_open` flag on press.
 fn drawer_section_header(
     t: &StudioTheme,
     label: &str,
@@ -542,7 +543,7 @@ fn drawer_section_header(
         .gap(6.0)
         .center_y()
         .pt(6.0)
-        .radius(4.0)
+        .radius(8.0)
         .hover(t.p.ink.alpha(0.05))
         .on_press(on_toggle)
         .child(
@@ -559,9 +560,12 @@ fn drawer_section_header(
         .child(ui::section_label(label, t))
 }
 
-/// A plain uppercase pixel group header for sections that do not collapse.
+/// A plain Inter group header for sections that do not collapse.
 fn drawer_section_label(t: &StudioTheme, label: &str) -> El {
-    row().w_full().pt(6.0).child(ui::section_label(label, t))
+    row()
+        .w_full()
+        .pt(6.0)
+        .child(ui::section_label(label, t))
 }
 
 fn render_tune_row(
@@ -718,7 +722,7 @@ fn render_tune_row(
                 .as_str()
                 .map(ToOwned::to_owned)
                 .unwrap_or_else(|| ctrl.value.to_string());
-            text(s_val).font(Type::PX).color(t.p.muted)
+            text(s_val).font(Type::SMALL).color(t.p.muted)
         }
     };
     let hovered = s.hovered_tune_ctrl.as_deref() == Some(ctrl.id.as_str());
@@ -851,7 +855,7 @@ fn number_field(
         .radius(4.0)
         .fill(t.p.panel);
     if editing {
-        let input = rune::text_input(&s.number_edit, Type::PX)
+        let input = rune::text_input(&s.number_edit, Type::SMALL)
             .w_full()
             .color(t.p.ink)
             .caret(t.p.coral, t.kit.selection())
@@ -892,7 +896,7 @@ fn number_field(
         .hover(t.p.card)
         .on_press(move |s: &mut StudioApp| s.begin_number_edit(target.clone(), &current))
         .child(spacer())
-        .child(text(shown).font(Type::PX).color(t.p.ink))
+        .child(text(shown).font(Type::SMALL).color(t.p.ink))
 }
 
 fn number_json(v: f64, step: f64) -> Value {
@@ -995,7 +999,7 @@ pub(crate) fn pixel_step_btn(
         .fill(t.p.panel)
         .border(1.0, t.p.frame)
         .on_press(on_click)
-        .child(text(label.to_string()).font(Type::PX).color(t.p.ink))
+        .child(text(label.to_string()).font(Type::SMALL).color(t.p.ink))
 }
 
 pub(crate) fn pixel_switch_el(
@@ -1020,7 +1024,7 @@ pub(crate) fn compact_number_row(t: &StudioTheme, ctrl: &Control, label: &str) -
         .w_full()
         .center_y()
         .gap(6.0)
-        .child(text(label.to_string()).font(Type::PX_LABEL).color(t.p.muted))
+        .child(text(label.to_string()).font(Type::SMALL).color(t.p.muted))
         .child(spacer())
         .child(pixel_step_btn(t, "\u{2212}", move |s| {
             let next = (val - step).max(min);
@@ -1029,7 +1033,7 @@ pub(crate) fn compact_number_row(t: &StudioTheme, ctrl: &Control, label: &str) -
         .child(
             el().min_w(52.0)
                 .center()
-                .child(text(format_num(val)).font(Type::PX).color(t.p.ink)),
+                .child(text(format_num(val)).font(Type::SMALL).color(t.p.ink)),
         )
         .child(pixel_step_btn(t, "+", move |s| {
             let next = (val + step).min(max);

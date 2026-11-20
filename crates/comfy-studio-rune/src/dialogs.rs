@@ -651,10 +651,10 @@ fn mount_framed_dialog(
             row()
                 .role("button")
                 .label("Close")
-                .size(26.0, 26.0)
-                .radius(4.0)
+                .size(28.0, 28.0)
+                .radius(8.0)
                 .center()
-                .hover(p.line)
+                .hover(p.ink.alpha(0.07))
                 .cursor(Cursor::Pointer)
                 .on_press(on_close)
                 .child(icon(&icons::CLOSE, 14.0).color(p.muted)),
@@ -664,8 +664,9 @@ fn mount_framed_dialog(
         .key(key)
         .w(width)
         .max_w(width)
-        .radius(6.0)
+        .radius(StudioTheme::R_MD)
         .fill(p.card)
+        .clip_rounded(StudioTheme::R_MD)
         .on_press(|_: &mut StudioApp| {})
         .child(header)
         .child(body);
@@ -679,7 +680,7 @@ fn mount_framed_dialog(
         .fill(scrim)
         .center()
         .on_press(on_close)
-        .child(t.framed(card));
+        .child(card.border(1.0, p.line).box_shadow(t.soft_shadow()));
 
     layer.push(modal);
 }
@@ -691,32 +692,35 @@ fn pixel_segmented(
     on_pick: fn(&mut StudioApp, usize),
 ) -> El {
     let p = &t.p;
-    let mut r = row().w_full().gap(4.0).padding(3.0).radius(4.0).fill(p.panel);
+    let mut r = row()
+        .w_full()
+        .gap(3.0)
+        .padding(3.0)
+        .radius(10.0)
+        .fill(p.deep)
+        .border(1.0, p.line);
     for (idx, &lbl) in labels.iter().enumerate() {
         let active = idx == selected;
-        let mut seg = row()
+        let seg = row()
             .role("button")
             .label(lbl)
             .grow(1.0)
-            .h(26.0)
+            .h(28.0)
             .px(8.0)
-            .radius(4.0)
+            .radius(7.0)
             .center()
             .cursor(Cursor::Pointer)
             .fill(if active { p.card } else { Color::TRANSPARENT })
-            .hover(if active { p.card } else { p.line })
+            .hover(if active { p.card } else { p.ink.alpha(0.05) })
             .on_press(move |s: &mut StudioApp| on_pick(s, idx))
             .child(
                 text(lbl)
                     .font(Type::SMALL)
                     .color(if active { p.ink } else { p.muted }),
             );
-        if active {
-            seg = seg.border(1.0, p.coral);
-        }
         r = r.child(seg);
     }
-    t.outlined(r)
+    r
 }
 
 fn el_scroll(key: &str, child: El) -> El {

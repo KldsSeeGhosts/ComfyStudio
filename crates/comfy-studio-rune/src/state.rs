@@ -298,6 +298,8 @@ pub struct StudioApp {
     pub open_select: Option<String>,
     pub open_chip: Option<String>,
     pub chip_search: TextEdit,
+    /// The laid-out width of the prompt composer pill, for narrowing its control row.
+    pub composer_width: f32,
     /// "Filter parameters" box at the top of the Controls panel.
     pub controls_filter: TextEdit,
     pub generate_menu_open: bool,
@@ -699,6 +701,7 @@ impl StudioApp {
             open_select: None,
             open_chip: None,
             chip_search: TextEdit::new(""),
+            composer_width: 0.0,
             controls_filter: TextEdit::new(""),
             generate_menu_open: false,
             number_edit: TextEdit::new(""),
@@ -1815,6 +1818,15 @@ impl StudioApp {
             return true;
         }
         false
+    }
+
+    /// Whether Delete is offered for a result: the helper only removes `output` and `temp`
+    /// files that this app generated.
+    pub fn can_delete_result(&self, res: &GenerationResult) -> bool {
+        self.demo_mode
+            || (self.helper_installed
+                && res.by_studio
+                && matches!(res.asset.kind.as_str(), "output" | "temp"))
     }
 
     pub fn delete_result(&mut self, result_id: &str) {

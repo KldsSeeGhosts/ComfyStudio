@@ -1,10 +1,11 @@
 use crate::pixel_icons;
+use crate::stage::{self, FeedTile};
 use crate::state::{GalleryFilter, Page, StudioApp, WorkspaceMode};
 use crate::theme::{StudioTheme, Type};
 use crate::ui;
 use comfy_core::types::GenerationResult;
 use comfy_core::workflows::{controls_for, has_unsaved_edits};
-use rune::{Cursor, El, ScrollSpec, SurfaceFit, col, el, icon, row, spacer, text};
+use rune::{El, ScrollSpec, SurfaceFit, col, el, icon, memo, row, spacer, text};
 use rune_kit::TextInput;
 
 fn filter_matches(filter: GalleryFilter, s: &StudioApp, res: &GenerationResult) -> bool {
@@ -19,14 +20,14 @@ fn filter_matches(filter: GalleryFilter, s: &StudioApp, res: &GenerationResult) 
 fn result_meta(res: &GenerationResult) -> String {
     let dims = res
         .dimensions
-        .map(|d| format!("{}x{}", d.width, d.height))
-        .unwrap_or_else(|| "1024x1024".into());
+        .map(|d| format!("{} \u{00d7} {}", d.width, d.height))
+        .unwrap_or_else(|| "1024 \u{00d7} 1024".into());
     let dur = res
         .duration_secs
-        .map(|d| format!(" · {d:.1}S"))
+        .map(|d| format!(" \u{00b7} {d:.1}s"))
         .unwrap_or_default();
     if res.asset.kind == "temp" {
-        format!("{dims}{dur} · TEMP")
+        format!("{dims}{dur} \u{00b7} Temp")
     } else {
         format!("{dims}{dur}")
     }
@@ -41,47 +42,18 @@ fn gallery_card(s: &StudioApp, res: &GenerationResult, t: &StudioTheme) -> El {
     let is_selected = s.selected_result_id.as_deref() == Some(res.id.as_str());
     let in_compare = s.compare_pair.0.as_deref() == Some(res.id.as_str())
         || s.compare_pair.1.as_deref() == Some(res.id.as_str());
-    let deletable = s.demo_mode || (s.helper_installed && res.by_studio);
-    let short_title: String = res.title.chars().take(48).collect();
-    let caption = result_meta(res);
-
-    let mut art = el()
-        .w_full()
-        .h(210.0)
-        .radius(4.0)
-        .fill(t.p.deep)
-        .border(1.0, t.p.line);
-    if let Some(img) = s.result_images.get(&res.id) {
-        art = art.pixels_fit(img.pixels(), SurfaceFit::Fill);
-    }
-
-    // Hover PX caption overlay at bottom of artwork
-    let hover_caption = row()
-        .w_full()
-        .px(8.0)
-        .py(5.0)
-        .center_y()
-        .fill(t.p.deep.alpha(0.90))
-        .border_sides([1.0, 0.0, 0.0, 0.0], t.p.frame)
-        .group_opacity(0.0, 1.0)
-        .child(text(caption).font(Type::PX).color(t.p.ink))
-        .child(spacer())
-        .child(text("OPEN").font(Type::PX_LABEL).color(t.p.coral));
-
-    let art_box = el()
-        .w_full()
-        .h(210.0)
-        .radius(4.0)
-        .clip_rounded(4.0)
-        .child(art)
-        .child(
-            col()
-                .absolute(0.0, 0.0)
-                .w_full()
-                .h_full()
-                .child(spacer())
-                .child(hover_caption),
-        );
+    let deletable = s.can_delete_result(res);
+    let image = s.result_images.get(&res.id);
+    let aspect = image
+        .and_then(|img| img.size())
+        .filter(|[w, h]| *w > 0 && *h > 0)
+        .map(|[w, h]| w as f32 / h as f32)
+        .or_else(|| {
+            res.dimensions
+                .filter(|d| d.width > 0 && d.height > 0)
+                .map(|d| d.width as f32 / d.height as f32)
+        })
+        .unwrap_or(1.0);
 
     let fav_btn = ui::icon_button(
         if is_fav {
@@ -126,8 +98,17 @@ fn gallery_card(s: &StudioApp, res: &GenerationResult, t: &StudioTheme) -> El {
         },
     );
 
-    let delete_btn = if deletable {
-        ui::icon_button(
+    let mut actions = row()
+        .h(32.0)
+        .px(4.0)
+        .gap(1.0)
+        .center_y()
+        .radius(StudioTheme::R_SM)
+        .fill(t.p.card.alpha(0.86))
+        .child(fav_btn)
+        .child(compare_btn);
+    if deletable {
+        actions = actions.child(ui::icon_button(
             &pixel_icons::TRASH,
             "Delete image",
             false,
@@ -136,61 +117,31 @@ fn gallery_card(s: &StudioApp, res: &GenerationResult, t: &StudioTheme) -> El {
             move |s: &mut StudioApp| {
                 s.delete_confirm_id = Some(rid_del.clone());
             },
-        )
-    } else {
-        el()
-    };
-
-    let card_inner = col()
-        .key(format!("gal-card-{}", res.prompt_id))
-        .grow(1.0)
-        .min_w(0.0)
-        .padding(10.0)
-        .gap(10.0)
-        .radius(6.0)
-        .fill(t.p.card)
-        .hover(t.p.sea_bg.alpha(0.35))
-        .hover_group()
-        .cursor(Cursor::Pointer)
-        .on_press(move |s: &mut StudioApp| {
-            s.select_result(&rid_open);
-            s.ensure_result_asset_loaded(&rid_open.clone());
-            s.viewer_fullscreen = true;
-        })
-        .child(art_box)
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(8.0)
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(2.0)
-                        .child(
-                            text(short_title)
-                                .font(Type::LABEL)
-                                .color(t.p.ink)
-                                .truncate(),
-                        )
-                        .child(
-                            text(res.workflow.clone())
-                                .font(Type::SMALL)
-                                .color(t.p.muted)
-                                .truncate(),
-                        ),
-                )
-                .child(fav_btn)
-                .child(compare_btn)
-                .child(delete_btn),
-        );
-
-    if is_selected {
-        card_inner.border(2.0, t.p.coral).box_shadow(t.hard_shadow())
-    } else {
-        t.outlined(card_inner)
+        ));
     }
+
+    let meta = format!("{} \u{00b7} {}", res.workflow, result_meta(res));
+    stage::feed_tile(
+        t,
+        FeedTile {
+            aspect,
+            selected: is_selected,
+            favorite: is_fav,
+            image,
+            artwork_key: None,
+            caption: res.title.clone(),
+            meta,
+            actions,
+        },
+    )
+    .key(format!("gal-card-{}", res.prompt_id))
+    .role("button")
+    .label(res.title.clone())
+    .on_press(move |s: &mut StudioApp| {
+        s.select_result(&rid_open);
+        s.ensure_result_asset_loaded(&rid_open.clone());
+        s.viewer_fullscreen = true;
+    })
 }
 
 fn compare_pane(s: &StudioApp, t: &StudioTheme) -> El {
@@ -227,7 +178,7 @@ fn compare_pane(s: &StudioApp, t: &StudioTheme) -> El {
                     .child(art)
                     .child(text(short_title).font(Type::LABEL).color(t.p.ink))
                     .child(text(res.workflow.clone()).font(Type::SMALL).color(t.p.muted))
-                    .child(text(meta).font(Type::PX).color(t.p.faint)),
+                    .child(text(meta).font(Type::SMALL).color(t.p.faint)),
             ),
         );
     }
@@ -242,7 +193,7 @@ fn compare_pane(s: &StudioApp, t: &StudioTheme) -> El {
                 row()
                     .w_full()
                     .center_y()
-                    .child(ui::section_label("COMPARE", t))
+                    .child(ui::section_label("Compare", t))
                     .child(spacer())
                     .child(
                         ui::button(
@@ -337,28 +288,28 @@ pub fn build_gallery_page(s: &StudioApp, t: &StudioTheme) -> El {
                 .center_y()
                 .gap(8.0)
                 .child(
-                    ui::chip("ALL", "", active_filter == GalleryFilter::All, false, false, t, |s: &mut StudioApp| {
+                    ui::chip("All", "", active_filter == GalleryFilter::All, false, false, t, |s: &mut StudioApp| {
                         s.gallery_filter = GalleryFilter::All;
                         s.gallery_favorites_only = false;
                     })
                         .key("gallery-filter-all")
                 )
                 .child(
-                    ui::chip("FAVOURITES", "", active_filter == GalleryFilter::Favorites, false, false, t, |s: &mut StudioApp| {
+                    ui::chip("Favourites", "", active_filter == GalleryFilter::Favorites, false, false, t, |s: &mut StudioApp| {
                         s.gallery_filter = GalleryFilter::Favorites;
                         s.gallery_favorites_only = true;
                     })
                         .key("gallery-filter-fav")
                 )
                 .child(
-                    ui::chip("SAVED", "", active_filter == GalleryFilter::Saved, false, false, t, |s: &mut StudioApp| {
+                    ui::chip("Saved", "", active_filter == GalleryFilter::Saved, false, false, t, |s: &mut StudioApp| {
                         s.gallery_filter = GalleryFilter::Saved;
                         s.gallery_favorites_only = false;
                     })
                         .key("gallery-filter-saved")
                 )
                 .child(
-                    ui::chip("TEMP", "", active_filter == GalleryFilter::Temp, false, false, t, |s: &mut StudioApp| {
+                    ui::chip("Temp", "", active_filter == GalleryFilter::Temp, false, false, t, |s: &mut StudioApp| {
                         s.gallery_filter = GalleryFilter::Temp;
                         s.gallery_favorites_only = false;
                     })
@@ -374,18 +325,17 @@ pub fn build_gallery_page(s: &StudioApp, t: &StudioTheme) -> El {
             .center()
             .padding(32.0)
             .child(
-                t.framed(
+                t.floating(
                     col()
                         .max_w(420.0)
                         .padding(28.0)
                         .gap(12.0)
                         .center()
-                        .radius(6.0)
-                        .fill(t.p.card)
+                        .radius(StudioTheme::R_MD)
                         .child(
                             t.outlined(
                                 el().size(44.0, 44.0)
-                                    .radius(4.0)
+                                    .radius(StudioTheme::R_SM)
                                     .fill(t.p.deep)
                                     .center()
                                     .child(icon(&pixel_icons::IMAGE, 22.0).color(t.p.sea)),
@@ -425,18 +375,17 @@ pub fn build_gallery_page(s: &StudioApp, t: &StudioTheme) -> El {
             .center()
             .padding(32.0)
             .child(
-                t.framed(
+                t.floating(
                     col()
                         .max_w(420.0)
                         .padding(28.0)
                         .gap(12.0)
                         .center()
-                        .radius(6.0)
-                        .fill(t.p.card)
+                        .radius(StudioTheme::R_MD)
                         .child(
                             t.outlined(
                                 el().size(44.0, 44.0)
-                                    .radius(4.0)
+                                    .radius(StudioTheme::R_SM)
                                     .fill(t.p.deep)
                                     .center()
                                     .child(icon(&pixel_icons::SEARCH, 22.0).color(t.p.brass)),
@@ -470,33 +419,32 @@ pub fn build_gallery_page(s: &StudioApp, t: &StudioTheme) -> El {
                 ),
             )
     } else {
-        let mut grid = col()
-            .w_full()
-            .max_w(1200.0)
-            .padding(24.0)
-            .gap(14.0)
-            .child(ui::section_label("OUTPUTS", t));
+        let width = memo::layout_with("gallery-page", |[_, _, w, _]| w).unwrap_or(1440.0);
+        let columns = stage::column_count(width);
+        let mut page_body = col().w_full().gap(14.0).pt(16.0);
 
         if s.compare_open && compare_ready {
-            grid = grid.child(compare_pane(s, t));
+            page_body =
+                page_body.child(row().w_full().px(24.0).child(compare_pane(s, t).w_full()));
         }
 
-        for chunk in filtered.chunks(3) {
-            let mut r = row().w_full().gap(14.0);
-            for res in chunk {
-                r = r.child(gallery_card(s, res, t));
-            }
-            for _ in chunk.len()..3 {
-                r = r.child(el().grow(1.0));
-            }
-            grid = grid.child(r);
-        }
+        let tiles: Vec<El> = filtered
+            .iter()
+            .map(|res| gallery_card(s, res, t))
+            .collect();
+        page_body = page_body.child(stage::masonry_grid(
+            "gallery-grid",
+            columns,
+            28.0,
+            tiles,
+        ));
 
         if s.results.len() > s.result_images.len() || s.results.len() >= s.asset_fetch_limit {
-            grid = grid.child(
+            page_body = page_body.child(
                 row()
                     .w_full()
                     .center()
+                    .pb(24.0)
                     .child(
                         ui::button(
                             "Load more",
@@ -518,7 +466,7 @@ pub fn build_gallery_page(s: &StudioApp, t: &StudioTheme) -> El {
             .scroll(ScrollSpec {
                 stick_bottom: false,
             })
-            .child(grid)
+            .child(page_body)
     };
 
     col()
@@ -672,7 +620,7 @@ pub fn build_workflows_page(s: &StudioApp, t: &StudioTheme) -> El {
             .max_w(1040.0)
             .padding(24.0)
             .gap(12.0)
-            .child(ui::section_label("LIBRARY", t));
+            .child(ui::section_label("Library", t));
 
         for wf in matched {
             let controls = controls_for(&wf.prompt, &s.definitions);
@@ -727,7 +675,7 @@ pub fn build_workflows_page(s: &StudioApp, t: &StudioTheme) -> El {
                                         t,
                                     ))
                                     .child(if dirty {
-                                        ui::badge("UNSAVED", ui::BadgeTone::Warn, t)
+                                        ui::badge("Unsaved", ui::BadgeTone::Warn, t)
                                     } else {
                                         el()
                                     }),

@@ -18,7 +18,8 @@ Run from the repo root.
 - Headless scenes render deterministic PNGs:
   `cargo run --bin comfy-studio -- --scene studio-live --snap out.png --tree tree.json`.
   Scenes: `studio-live`, `studio-light`, `studio-sidebar`, `studio-empty`, `studio-tune`,
-  `studio-chip`, `studio-fullscreen`, `node-graph`, `gallery`, `manager`, `server`.
+  `studio-chip`, `studio-settings`, `studio-fullscreen`, `node-graph`, `gallery`,
+  `manager`, `server`.
 - Windows installer: build the release exe, copy it to
   `dist-installers\Comfy-Studio-Windows-x64.exe`, then run
   `makensis packaging\windows\installer.nsi` for
@@ -39,10 +40,11 @@ Run from the repo root.
   - `state.rs`: app state, server refresh, WebSocket events, queue, save and delete.
   - `settings.rs`, `theme.rs` (palette and type), `ui.rs` (the one component kit),
     `shortcuts.rs` (the one chord table).
-  - `shell_ui.rs` (topbar, sidebar, activity capsule), `stage.rs` (image well and
-    results rail), `composer.rs` (prompt, chips and popovers), `controls.rs` (Tune
-    drawer) and `dialogs.rs` (palette, save, settings, confirmations).
-  - `viewer.rs` (full screen), `library_views.rs`, `manager_views.rs`, `graph_view.rs`,
+  - `shell_ui.rs` (title strip, icon rail, workflow switcher, activity chip),
+    `stage.rs` (the feed and its tiles), `studio_view.rs` (feed plus floating composer),
+    `composer.rs` (prompt pill, settings popover), `controls.rs` (Tune drawer) and
+    `dialogs.rs` (palette, save, settings, confirmations).
+  - `viewer.rs` (detail view), `library_views.rs`, `manager_views.rs`, `graph_view.rs`,
     `scenes.rs` (starfield and harbour art), `brand.rs`, `icons.rs` and `pixel_icons.rs`.
 - `design/pixel-voyage-studio.md` is the design spec. The older files in `design/` are
   history.
@@ -87,7 +89,8 @@ Run from the repo root.
   `comfyui.service`.
 - Theme: every color comes from `StudioTheme` and `Palette` in `theme.rs` so light and
   dark both work. Keep new UI quiet; the memorable moment is the developing preview.
-  Pixel type is chrome only, never prompts, workflow names or body copy.
+  Pixel type is only for the wordmark, live step readouts and the art. No hard frames or
+  offset shadows; floating surfaces use `t.floating`.
 - UI copy and docs use sentence case, plain language and no em dashes.
 - Keep the test keys used by `main.rs` and the headless scene names working.
 - Git: commit and push only when asked. Work on a branch unless told to go straight to
@@ -95,8 +98,9 @@ Run from the repo root.
 
 ## State and ideas
 
-Done: native Rune desktop client on `main`; Pixel Voyage design with a full stage,
-floating prompt composer, inline setting chips and a slide-over Tune drawer; one
+Done: native Rune desktop client on `main`; Pixel Voyage design with an image feed, a
+floating prompt pill with one settings popover, a detail view, an icon rail and a
+slide-over Tune drawer; one
 component kit and one shortcut table; server profile switching with connection
 generations that drop stale replies; verified editor write-back with backups; recipes;
 LoRA cards; gallery compare; local launcher logs; NSIS and DMG packaging.

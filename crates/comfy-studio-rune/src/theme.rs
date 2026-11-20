@@ -1,9 +1,12 @@
-//! Pixel Voyage for Comfy Studio: the palette, type and frame language shared with Shina and the
-//! CPA dashboard. See `design/pixel-voyage-studio.md` for how each token is used.
+//! Pixel Voyage for Comfy Studio: the palette, type and surface language of the app.
 //!
-//! Pixel treatment is for chrome and identity: section labels, counts, step timers, status
-//! chips, keycaps, frames, scene art and the wordmark. Prompt text, workflow names and body
-//! copy stay Inter; page titles and greetings use Source Serif 4.
+//! One continuous canvas carries every page. `bg` and `panel` are the same colour, `card`
+//! lifts one step, `deep` sinks one step and `line` is a hairline. Nothing draws a hard
+//! frame or a hard offset shadow; surfaces that float use the blurred `soft_shadow`.
+//!
+//! Pixel type stays in the identity only: the wordmark, numeric readouts during a live run
+//! and the scene art. Everything else, including section labels and chips, uses Inter; page
+//! titles and greetings use Source Serif 4.
 
 use rune::color::hex;
 use rune::{Color, El, Family, Shadow, TextStyle};
@@ -76,6 +79,8 @@ impl Type {
     pub const BODY: TextStyle = TextStyle::new(14.0, 400.0).lh(21.0).tracking(-0.10);
     pub const LABEL: TextStyle = TextStyle::new(13.0, 500.0).lh(18.0).tracking(-0.08);
     pub const SMALL: TextStyle = TextStyle::new(12.0, 420.0).lh(16.0);
+    /// Section headings: small, medium weight, quiet.
+    pub const SECTION: TextStyle = TextStyle::new(12.0, 500.0).lh(16.0).tracking(0.15);
     /// The prompt: the one large reading field in the app.
     pub const PROMPT: TextStyle = TextStyle::new(16.0, 400.0).lh(24.0).tracking(-0.12);
 }
@@ -138,16 +143,16 @@ fn h(s: &str) -> Color {
 impl Palette {
     pub fn night() -> Self {
         Self {
-            bg: h("#101727"),
-            panel: h("#162036"),
-            card: h("#1d2a45"),
-            deep: h("#0c1220"),
+            bg: h("#0b101d"),
+            panel: h("#0b101d"),
+            card: h("#151d30"),
+            deep: h("#070b14"),
             ink: h("#f0f4fc"),
-            muted: h("#b2c3df"),
-            faint: h("#6f82a3"),
-            line: h("#f4efe31f"),
-            frame: h("#52688e"),
-            field_line: h("#3a4a6c"),
+            muted: h("#9fb0cc"),
+            faint: h("#68789a"),
+            line: h("#f4efe312"),
+            frame: h("#f4efe32b"),
+            field_line: h("#f4efe324"),
             shadow: h("#060a13"),
             slider_fill: h("#7ab4d2"),
             coral: h("#e07a54"),
@@ -172,16 +177,16 @@ impl Palette {
 
     pub fn day() -> Self {
         Self {
-            bg: h("#d5e8ef"),
-            panel: h("#f8f4ea"),
+            bg: h("#f6f3ec"),
+            panel: h("#f6f3ec"),
             card: h("#fffdf7"),
-            deep: h("#ebe6d3"),
+            deep: h("#eae4d6"),
             ink: h("#1a2438"),
             muted: h("#4b5d7a"),
-            faint: h("#7d8da8"),
-            line: h("#1f253824"),
-            frame: h("#1f2538"),
-            field_line: h("#a5a6aa"),
+            faint: h("#7d8aa3"),
+            line: h("#1f253812"),
+            frame: h("#1f25382b"),
+            field_line: h("#1f25382e"),
             shadow: h("#1f25384d"),
             slider_fill: h("#2b7a6e"),
             coral: h("#d2643c"),
@@ -244,9 +249,9 @@ impl StudioTheme {
             accent: p.coral,
         });
         kit.c.border_focus = p.coral;
-        kit.radius.sm = 4.0;
-        kit.radius.md = 6.0;
-        kit.radius.lg = 6.0;
+        kit.radius.sm = Self::R_SM;
+        kit.radius.md = Self::R_MD;
+        kit.radius.lg = 16.0;
 
         Self {
             kit,
@@ -279,28 +284,24 @@ impl StudioTheme {
         }
     }
 
-    /// A hard 2 px shadow below and to the right, never blurred.
-    pub fn hard_shadow(&self) -> Shadow {
-        Shadow {
-            x: 2.0,
-            y: 2.0,
-            blur: 0.0,
-            spread: 0.0,
-            color: self.p.shadow,
-            inset: false,
-        }
-    }
-
-    /// The pixel frame for things you can press or that float: a 2 px `frame` border and the
-    /// hard shadow. Buttons, the composer, menus, dialogs, the image frame.
-    pub fn framed(&self, el: El) -> El {
-        el.border(2.0, self.p.frame).box_shadow(self.hard_shadow())
-    }
-
     /// Corner radii for the soft surfaces: controls, cards and tiles, floating panels.
     pub const R_SM: f32 = 8.0;
     pub const R_MD: f32 = 12.0;
+    /// The composer and other large floating surfaces.
+    #[allow(dead_code)]
     pub const R_LG: f32 = 22.0;
+
+    /// Kept for call sites that still name the old frame. Returns the soft shadow now; new
+    /// code should call [`StudioTheme::soft_shadow`].
+    pub fn hard_shadow(&self) -> Shadow {
+        self.soft_shadow()
+    }
+
+    /// A floating surface frame: a 1 px hairline plus the blurred shadow. Pressable panels,
+    /// menus, dialogs and the image frame.
+    pub fn framed(&self, el: El) -> El {
+        el.border(1.0, self.p.line).box_shadow(self.soft_shadow())
+    }
 
     /// The blurred shadow under anything that floats over the canvas: the composer,
     /// popovers, drawers, dialogs.
@@ -323,9 +324,9 @@ impl StudioTheme {
             .box_shadow(self.soft_shadow())
     }
 
-    /// The frame for things that only inform (a keycap, a count, a status chip): 1 px outline,
-    /// no shadow.
+    /// A quiet hairline outline for things that only inform (a keycap, a count, a status
+    /// chip): 1 px, no shadow.
     pub fn outlined(&self, el: El) -> El {
-        el.border(1.0, self.p.frame)
+        el.border(1.0, self.p.line)
     }
 }

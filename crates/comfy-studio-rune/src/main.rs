@@ -29,7 +29,7 @@ use library_views::{build_gallery_page, build_workflows_page};
 use manager_views::{build_manager_page, build_server_page};
 use rune::{App, AppSpec, Chrome, Cx, El, Key, KeyEvent, Tx, col, row, scene_clock, text};
 use rune_kit::shell;
-use shell_ui::{build_sidebar_overlay, build_topbar};
+use shell_ui::{build_rail, build_sidebar_overlay, build_topbar};
 use state::{ActiveRunPhase, ManagerSection, Page, StudioApp, WorkspaceMode};
 use studio_view::build_studio_app_mode;
 use theme::{AppearanceMode, StudioTheme, Type};
@@ -40,10 +40,6 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
     let t = StudioTheme::build(dark);
     let p = &t.p;
     let mut layer: Vec<El> = Vec::new();
-
-    if let Some(drawer) = build_sidebar_overlay(s, &t) {
-        layer.push(drawer);
-    }
 
     let main_body = match s.page {
         Page::Studio => {
@@ -78,12 +74,14 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
                 row()
                     .key("status-banner")
                     .w_full()
-                    .px(14.0)
-                    .py(6.0)
-                    .fill(p.card)
-                    .border_sides([0.0, 0.0, 1.0, 0.0], p.line)
+                    .px(16.0)
+                    .py(8.0)
+                    .fill(p.deep)
                     .center_y()
-                    .child(text(msg.clone()).font(Type::SMALL).color(p.ink)),
+                    .child(
+                        rune::el().size(6.0, 6.0).radius(3.0).fill(p.brass).mr(10.0),
+                    )
+                    .child(text(msg.clone()).font(Type::SMALL).color(p.muted)),
             )
             // The page takes what the banner leaves, so nothing runs off the bottom.
             .child(col().w_full().grow(1.0).min_h(0.0).child(main_body))
@@ -99,11 +97,13 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
     };
 
     let topbar = build_topbar(s, &t, cx.chrome_insets(), &mut layer);
+    let rail = build_rail(s, &t);
 
     let workspace = row()
         .w_full()
         .grow(1.0)
         .min_h(0.0)
+        .child(rail)
         .child(main_with_banner);
 
     let base = col()
@@ -113,6 +113,10 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
         .child(topbar)
         .child(workspace);
 
+    // After the page's own overlays, so the switcher is never behind the Tune drawer.
+    if let Some(switcher) = build_sidebar_overlay(s, &t) {
+        layer.push(switcher);
+    }
     viewer::mount_fullscreen_viewer(s, &t, cx.is_reduced_motion(), &mut layer);
     mount_dialogs(s, &t, &mut layer);
 
@@ -243,6 +247,15 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
     {
         let delta = if ev.key == Key::Left { -1 } else { 1 };
         viewer::step_fullscreen_result(s, delta);
+        // Bring the newly selected tile into view; it may be scrolled off screen.
+        if let Some(pid) = s
+            .selected_result_id
+            .as_ref()
+            .and_then(|id| s.results.iter().find(|r| &r.id == id))
+            .map(|r| r.prompt_id.clone())
+        {
+            tx.scroll_into_view(format!("filmstrip-{pid}"));
+        }
         return true;
     }
     if (ev.is_command('f') && ev.mods.shift)
@@ -417,6 +430,14 @@ fn scene_studio_chip(s: &mut StudioApp) {
     s.open_chip = Some("size".into());
 }
 
+fn scene_studio_settings(s: &mut StudioApp) {
+    s.appearance = AppearanceMode::Dark;
+    s.select_workflow("starter-anima");
+    s.page = Page::Studio;
+    s.workspace_mode = WorkspaceMode::App;
+    s.open_chip = Some("settings".into());
+}
+
 const SCENES: &[(&str, fn(&mut StudioApp))] = &[
     ("studio-live", scene_studio_live),
     ("studio-light", scene_studio_light),
@@ -425,6 +446,7 @@ const SCENES: &[(&str, fn(&mut StudioApp))] = &[
     ("studio-empty", scene_studio_empty),
     ("studio-tune", scene_studio_tune),
     ("studio-chip", scene_studio_chip),
+    ("studio-settings", scene_studio_settings),
     ("node-graph", scene_node_graph),
     ("gallery", scene_gallery),
     ("manager", scene_manager),
@@ -769,5 +791,24 @@ mod tests {
         });
         rt.frame(0.05);
         assert!(!rt.state.viewer_fullscreen);
+    }
+
+    #[test]
+    fn delete_confirmation_stays_pressable_over_the_modal_viewer() {
+        let mut rt = test_runtime();
+        rt.key(KeyEvent {
+            key: Key::Text("f".into()),
+            mods: Mods::default(),
+        });
+        rt.frame(0.05);
+        let before = rt.state.results.len();
+        for key in ["fullscreen-delete", "confirm-delete-btn"] {
+            let (x, y) = rt.find(key).unwrap();
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.05);
+        }
+        assert_eq!(rt.state.results.len(), before - 1);
     }
 }

@@ -1,301 +1,451 @@
 use crate::pixel_icons;
-use crate::scenes;
-use crate::state::{ActiveRunPhase, Page, StudioApp};
+use crate::state::{ActiveRunPhase, QueuedJob, StudioApp};
 use crate::theme::{StudioTheme, Type};
 use crate::ui;
 use crate::viewer::open_fullscreen_viewer;
+use comfy_core::types::{GenerationResult, Prompt};
 use comfy_core::workflows::has_image_input;
 use rune::{
-    Cursor, El, SurfaceFit, Tx, col, el, icon, row, scene_clock, text,
+    Color, Cursor, El, Image, LoopSpec, ScrollSpec, Shadow, SurfaceFit, TextStyle, Tx, col, el,
+    icon, row, scene_clock, spacer, text,
 };
 
-/// The Studio stage: the current image fills the space, fitted to its own aspect, with the
-/// action pill and meta chip floating on it. The results filmstrip lives under the stage in
-/// `build_studio_app_mode`.
-pub fn build_stage(s: &StudioApp, t: &StudioTheme) -> El {
-    build_image_well(s, t, scene_clock().now)
+/// Narrowest feed tile. The column count follows the pane width, so a 920 px pane
+/// gets three columns, 1440 gets five and 2560 tops out at eight.
+const MIN_TILE: f32 = 252.0;
+const GAP: f32 = 12.0;
+const SIDE_PAD: f32 = 24.0;
+const MAX_COLUMNS: usize = 8;
+/// Most result tiles the feed mounts at once.
+const FEED_LIMIT: usize = 96;
+/// The width the first frame assumes before any element has been laid out.
+const DEFAULT_PANE: f32 = 1440.0;
+/// Room for the tallest composer (six prompt rows plus the negative field) and its offset.
+const FEED_BOTTOM_PAD: f32 = 380.0;
+
+/// A tile that has an image: a decoded result or the developing preview.
+pub struct FeedTile<'a> {
+    pub aspect: f32,
+    pub selected: bool,
+    pub favorite: bool,
+    pub image: Option<&'a Image>,
+    pub artwork_key: Option<&'a str>,
+    pub caption: String,
+    pub meta: String,
+    pub actions: El,
 }
 
-fn build_image_well(s: &StudioApp, t: &StudioTheme, now: f64) -> El {
-    let live_run = match &s.run_phase {
+/// The Studio feed: live and queued runs first, then every result newest first, laid
+/// out as independent masonry columns on the starfield.
+pub fn build_feed(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) -> El {
+    let now = scene_clock().now;
+    let width = memo_layout_width("image-well").unwrap_or(DEFAULT_PANE);
+    let columns = column_count(width);
+
+    let live = match &s.run_phase {
         ActiveRunPhase::Running {
+            prompt_id,
             step,
             max_steps,
             started_at,
             ..
-        } => Some((*step, *max_steps, *started_at)),
+        } => Some((prompt_id.as_str(), *step, *max_steps, *started_at)),
         _ => None,
     };
-    let is_running = live_run.is_some();
 
-    let selected_res = s
-        .selected_result_id
-        .as_ref()
-        .and_then(|rid| s.results.iter().find(|r| &r.id == rid))
-        .or_else(|| s.results.first());
-
-    let active_img = if is_running {
-        s.live_preview_image
-            .as_ref()
-            .or_else(|| selected_res.and_then(|r| s.result_images.get(&r.id)))
-    } else {
-        selected_res.and_then(|r| s.result_images.get(&r.id))
-    };
-
-    // The image's own aspect once decoded. Before that, a finished result's recorded
-    // dimensions stand in. With neither, the image is fitted, not filled, so a frame of the
-    // wrong shape never crops it.
-    let decoded = active_img
-        .and_then(|img| img.size())
-        .filter(|[w, h]| *w > 0 && *h > 0)
-        .map(|[w, h]| w as f32 / h as f32);
-    let recorded = selected_res
-        .filter(|_| !is_running || s.live_preview_image.is_none())
-        .and_then(|r| r.dimensions)
-        .filter(|d| d.width > 0 && d.height > 0)
-        .map(|d| d.width as f32 / d.height as f32);
-    let aspect = decoded.or(recorded);
-    let fit = if decoded.is_some() {
-        SurfaceFit::Fill
-    } else {
-        SurfaceFit::Fit
-    };
-
-    let mut well = col()
-        .key("image-well")
-        .grow(1.0)
-        .w_full()
-        .min_h(160.0)
-        .px(16.0)
-        .pt(16.0)
-        .center();
-
-    if let Some((step, max_steps, started_at)) = live_run {
-        let frac = if max_steps > 0 {
-            (step as f32 / max_steps as f32).clamp(0.0, 1.0)
+    let mut items: Vec<El> = Vec::new();
+    for job in &s.queue {
+        if let Some((live_id, step, max_steps, started_at)) = live
+            && job.prompt_id == live_id
+        {
+            items.push(build_live_tile(
+                s,
+                t,
+                job,
+                step,
+                max_steps,
+                started_at,
+                now,
+                reduced_motion,
+            ));
         } else {
-            0.0
-        };
-        let elapsed = if started_at > 0.0 && now >= started_at {
-            now - started_at
-        } else {
-            0.0
-        };
-        let step_label = if max_steps > 0 {
-            if elapsed > 0.05 {
-                format!("STEP {step} / {max_steps} \u{00b7} {elapsed:.1} S")
-            } else {
-                format!("STEP {step} / {max_steps}")
-            }
-        } else {
-            "DEVELOPING".to_string()
-        };
-
-        let mut inner = el().w_full().h_full().radius(4.0).clip_rounded(4.0).center();
-        if let Some(img) = active_img {
-            inner = inner.child(
-                el().key("stage-artwork")
-                    .w_full()
-                    .h_full()
-                    .pixels_fit(img.pixels(), fit),
-            );
-        } else {
-            inner = inner.fill(t.p.deep).child(
-                col()
-                    .center()
-                    .gap(6.0)
-                    .child(icon(&pixel_icons::IMAGE, 24.0).color(t.p.coral))
-                    .child(
-                        text("DEVELOPING")
-                            .font(Type::PX_LABEL)
-                            .color(t.p.coral),
-                    ),
-            );
+            items.push(build_queued_tile(t, job));
         }
+    }
 
-        // 1 px coral scan line stepping down the frame with progress.
-        let scan_overlay = col()
-            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-            .a11y_hidden()
-            .child(el().w_full().grow(frac.max(0.001)))
-            .child(el().w_full().h(1.0).fill(t.p.coral))
-            .child(el().w_full().grow((1.0 - frac).max(0.001)));
-
-        // Bottom-centre pill inside the frame: the progress blocks and step label.
-        let progress_pill = el()
-            .pin(Some(0.0), None, Some(0.0), Some(12.0))
-            .center()
-            .child(
-                row()
-                    .h(30.0)
-                    .px(10.0)
-                    .gap(10.0)
-                    .center_y()
-                    .radius(6.0)
-                    .fill(t.p.card.alpha(0.92))
-                    .border(1.0, t.p.frame)
-                    .box_shadow(t.hard_shadow())
-                    .child(scenes::pixel_progress_bar(
-                        16,
-                        frac,
-                        8.0,
-                        6.0,
-                        2.0,
-                        t.p.coral,
-                        t.p.line,
-                    ))
-                    .child(text(step_label).font(Type::PX).color(t.p.ink)),
-            );
-
-        let frame = el()
-            .aspect_fit(aspect.unwrap_or(4.0 / 3.0))
-            .radius(6.0)
-            .border(2.0, t.p.coral)
-            .box_shadow(t.hard_shadow())
-            .on_double_press_tx(|s: &mut StudioApp, tx: &mut Tx| open_fullscreen_viewer(s, tx))
-            .child(inner)
-            .child(scan_overlay)
-            .child(progress_pill);
-
-        well = well.child(frame);
-    } else if let Some(img) = active_img {
-        let res = selected_res;
-        let overlay_opacity = if s.stage_hovered { 1.0 } else { 0.72 };
-
-        let mut frame = el()
-            .aspect_fit(aspect.unwrap_or(4.0 / 3.0))
-            .radius(6.0)
-            .border(2.0, t.p.frame)
-            .box_shadow(t.hard_shadow())
-            .on_hover_change(|s: &mut StudioApp, hovered, _| s.stage_hovered = hovered)
-            .on_double_press_tx(|s: &mut StudioApp, tx: &mut Tx| open_fullscreen_viewer(s, tx))
-            .child(
-                el().key("stage-artwork")
-                    .w_full()
-                    .h_full()
-                    .radius(4.0)
-                    .clip_rounded(4.0)
-                    .fill(t.p.deep)
-                    .pixels_fit(img.pixels(), fit),
-            );
-
-        // Meta chip bottom-left, clear of the actions at any frame width, action pill top-right: quiet until the pointer is over the
-        // frame, always legible in headless renders.
-        frame = frame
-            .child(
-                row()
-                    .pin(Some(10.0), None, None, Some(10.0))
-                    .h(24.0)
-                    .px(8.0)
-                    .gap(8.0)
-                    .center_y()
-                    .radius(4.0)
-                    .fill(t.p.card.alpha(0.88))
-                    .border(1.0, t.p.line)
-                    .opacity(overlay_opacity)
-                    .child(
-                        text(
-                            res.map(|r| r.workflow.clone()).unwrap_or_default(),
-                        )
-                        .font(Type::SMALL)
-                        .color(t.p.muted),
-                    )
-                    .child(
-                        text(meta_text(res))
-                            .font(Type::PX)
-                            .color(t.p.faint),
-                    ),
-            )
-            .child(
-                row()
-                    .key("image-actions")
-                    .pin(None, Some(10.0), Some(10.0), None)
-                    .h(30.0)
-                    .px(6.0)
-                    .gap(2.0)
-                    .center_y()
-                    .radius(6.0)
-                    .fill(t.p.card.alpha(0.92))
-                    .border(1.0, t.p.frame)
-                    .box_shadow(t.hard_shadow())
-                    .opacity(overlay_opacity)
-                    .child(action_buttons(s, t, res)),
-            );
-
-        well = well.child(frame);
-    } else {
-        // Harbour empty state
-        let greeting = if t.dark {
-            "What shall we paint tonight?"
-        } else {
-            "What shall we paint today?"
-        };
-        well = well.child(
-            col()
+    let selected_id = s
+        .selected_result_id
+        .as_deref()
+        .or_else(|| s.results.first().map(|r| r.id.as_str()));
+    // The feed mounts the newest results only; the Gallery holds the whole library.
+    for res in s.results.iter().take(FEED_LIMIT) {
+        items.push(build_result_tile(
+            s,
+            t,
+            res,
+            selected_id == Some(res.id.as_str()),
+        ));
+    }
+    if s.results.len() > FEED_LIMIT {
+        let extra = s.results.len() - FEED_LIMIT;
+        items.push(
+            el().key("feed-more")
+                .role("button")
+                .label(format!("Open {extra} older images in the gallery"))
+                .cursor(rune::Cursor::Pointer)
+                .w_full()
+                .aspect_ratio(1.0)
+                .radius(StudioTheme::R_MD)
+                .fill(t.p.card)
+                .hover(t.p.card.mix(t.p.ink, 0.06))
                 .center()
-                .gap(14.0)
-                .child(scenes::harbour_banner(440.0, 168.0, t))
-                .child(text(greeting).font(Type::HERO).color(t.p.ink))
+                .on_press(|s: &mut StudioApp| s.page = crate::state::Page::Gallery)
                 .child(
-                    text("Write a prompt below and press Generate.")
-                        .font(Type::BODY)
+                    text(format!("{extra} older in gallery"))
+                        .font(Type::LABEL)
                         .color(t.p.muted),
                 ),
         );
     }
 
-    well
+    col()
+        .key("image-well")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .child(masonry_grid(
+            "filmstrip",
+            columns,
+            FEED_BOTTOM_PAD,
+            items,
+        ))
 }
 
-fn meta_text(res: Option<&comfy_core::types::GenerationResult>) -> String {
-    let Some(r) = res else {
-        return String::new();
+/// Lay `items` into independent columns, filling left to right so the newest images
+/// sit in the first row. Every column grows to the same width; every tile keeps its
+/// own aspect ratio, so heights stay independent.
+pub fn masonry_grid(
+    key: &str,
+    columns: usize,
+    bottom_pad: f32,
+    items: Vec<El>,
+) -> El {
+    let columns = columns.clamp(1, MAX_COLUMNS);
+    let mut buckets: Vec<Vec<El>> = (0..columns).map(|_| Vec::new()).collect();
+    for (idx, item) in items.into_iter().enumerate() {
+        buckets[idx % columns].push(item);
+    }
+
+    let mut grid = row()
+        .key(key.to_string())
+        .w_full()
+        .items_start()
+        .gap(GAP)
+        .px(SIDE_PAD)
+        .pt(SIDE_PAD)
+        .pb(bottom_pad);
+    for bucket in buckets {
+        let mut column = col().grow(1.0).min_w(0.0).items_stretch().gap(GAP);
+        for item in bucket {
+            column = column.child(item);
+        }
+        grid = grid.child(column);
+    }
+    grid
+}
+
+pub fn column_count(width: f32) -> usize {
+    let inner = (width - SIDE_PAD * 2.0).max(MIN_TILE);
+    (((inner + GAP) / (MIN_TILE + GAP)).floor() as usize).clamp(1, MAX_COLUMNS)
+}
+
+fn memo_layout_width(key: &str) -> Option<f32> {
+    rune::memo::layout_with(key, |[_, _, w, _]| w)
+}
+
+/// A result tile: the image with radius R_MD, a coral ring when selected, and the prompt
+/// and actions as an overlay. The selected tile shows its overlay all the time; the rest
+/// fade it in on hover.
+pub fn feed_tile(t: &StudioTheme, tile: FeedTile<'_>) -> El {
+    let aspect = sane_aspect(tile.aspect);
+    let radius = StudioTheme::R_MD;
+
+    let mut art = el()
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .radius(radius)
+        .clip_rounded(radius)
+        .fill(t.p.deep);
+    if let Some(key) = tile.artwork_key {
+        art = art.key(key.to_string());
+    }
+    if let Some(img) = tile.image {
+        art = art.pixels_fit(img.pixels(), SurfaceFit::Fill);
+    }
+
+    let mut caption = col().w_full().px(12.0).pb(12.0).gap(2.0).child(
+        text(tile.caption)
+            .font(TextStyle::new(13.0, 400.0).lh(18.0))
+            .color(t.p.ink)
+            .truncate(),
+    );
+    if !tile.meta.is_empty() {
+        caption = caption.child(text(tile.meta).font(Type::SMALL).color(t.p.muted).truncate());
+    }
+
+    let overlay = col()
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .linear_gradient(
+            std::f32::consts::PI,
+            [
+                (0.0, Color::TRANSPARENT),
+                (0.48, Color::TRANSPARENT),
+                (1.0, t.p.deep.alpha(0.85)),
+            ],
+        )
+        .child(spacer())
+        .child(caption)
+        .child(
+            el()
+                .pin(None, Some(10.0), Some(10.0), None)
+                .child(tile.actions),
+        );
+
+    let overlay = if tile.selected {
+        overlay.group_opacity(1.0, 1.0)
+    } else {
+        overlay.group_opacity(0.0, 1.0)
     };
-    let dims = r
-        .dimensions
-        .map(|d| format!("{}\u{00d7}{}", d.width, d.height))
-        .unwrap_or_default();
-    let dur = r
-        .duration_secs
-        .map(|d| format!("{d:.1} S"))
-        .unwrap_or_default();
-    [dims, dur]
-        .into_iter()
-        .filter(|x| !x.is_empty())
-        .collect::<Vec<_>>()
-        .join("  ")
+
+    let mut frame = el()
+        .w_full()
+        .aspect_ratio(aspect)
+        .radius(radius)
+        .clip_rounded(radius)
+        .fill(t.p.deep)
+        .cursor(Cursor::Pointer)
+        .hover_group()
+        .child(art)
+        .child(overlay);
+
+    if tile.selected {
+        frame = frame.box_shadow(Shadow {
+            x: 0.0,
+            y: 0.0,
+            blur: 0.0,
+            spread: 2.0,
+            color: t.p.coral,
+            inset: false,
+        });
+    }
+
+    if tile.favorite {
+        frame = frame.child(
+            el()
+                .pin(Some(10.0), Some(10.0), None, None)
+                .size(22.0, 22.0)
+                .radius(11.0)
+                .fill(t.p.deep.alpha(0.55))
+                .center()
+                .a11y_hidden()
+                .child(icon(&pixel_icons::STAR, 12.0).color(t.p.brass)),
+        );
+    }
+
+    frame
 }
 
-/// The icon buttons that float over the image's top-right corner.
-fn action_buttons(
+fn build_result_tile(
     s: &StudioApp,
     t: &StudioTheme,
-    res: Option<&comfy_core::types::GenerationResult>,
+    res: &GenerationResult,
+    selected: bool,
 ) -> El {
-    let Some(r) = res else {
-        return el();
+    let img = s.result_images.get(&res.id);
+    let aspect = img
+        .and_then(|img| img.size())
+        .map(|[w, h]| w as f32 / h.max(1) as f32)
+        .or_else(|| recorded_aspect(res));
+    let is_fav = s.favorites.contains(&res.id);
+    let actions = result_actions(s, t, res, selected);
+    let rid_press = res.id.clone();
+    let rid_double = res.id.clone();
+    let caption: String = if res.title.is_empty() {
+        res.workflow.clone()
+    } else {
+        res.title.clone()
     };
 
+    feed_tile(
+        t,
+        FeedTile {
+            aspect: aspect.unwrap_or(1.0),
+            selected,
+            favorite: is_fav,
+            image: img,
+            artwork_key: selected.then_some("stage-artwork"),
+            caption,
+            meta: meta_text(res),
+            actions,
+        },
+    )
+    .key(format!("filmstrip-{}", res.prompt_id))
+    .role("button")
+    .label(res.title.clone())
+    .on_press_tx(move |s: &mut StudioApp, tx: &mut Tx| {
+        if s.selected_result_id.as_deref() == Some(rid_press.as_str()) {
+            open_fullscreen_viewer(s, tx);
+        } else {
+            s.select_result(&rid_press);
+        }
+    })
+    .on_double_press_tx(move |s: &mut StudioApp, tx: &mut Tx| {
+        s.select_result(&rid_double);
+        open_fullscreen_viewer(s, tx);
+    })
+}
+
+fn build_live_tile(
+    s: &StudioApp,
+    t: &StudioTheme,
+    job: &QueuedJob,
+    step: u32,
+    max_steps: u32,
+    started_at: f64,
+    now: f64,
+    reduced_motion: bool,
+) -> El {
+    let aspect = run_aspect(s);
+    let frac = if max_steps > 0 {
+        (step as f32 / max_steps as f32).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let radius = StudioTheme::R_MD;
+
+    let art = if let Some(img) = &s.live_preview_image {
+        el().absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .pixels_fit(img.pixels(), SurfaceFit::Fill)
+    } else {
+        let mut placeholder = el()
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .fill(t.p.card)
+            .linear_gradient(
+                std::f32::consts::FRAC_PI_4,
+                [
+                    (0.0, t.p.card),
+                    (0.35, t.p.card.mix(t.p.ink, 0.10)),
+                    (0.65, t.p.card.mix(t.p.ink, 0.10)),
+                    (1.0, t.p.card),
+                ],
+            );
+        if !reduced_motion {
+            placeholder = placeholder.looping(LoopSpec::opacity(3.6, 0.0, 0.70, 1.0));
+        }
+        placeholder
+    };
+
+    let scan = col()
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .a11y_hidden()
+        .child(el().w_full().grow(frac.max(0.001)))
+        .child(el().w_full().h(1.0).fill(t.p.coral))
+        .child(el().w_full().grow((1.0 - frac).max(0.001)));
+
+    let elapsed = if started_at > 0.0 && now > started_at {
+        now - started_at
+    } else {
+        0.0
+    };
+    let mut pill = row()
+        .pin(Some(12.0), None, None, Some(12.0))
+        .h(24.0)
+        .px(8.0)
+        .gap(8.0)
+        .center_y()
+        .radius(StudioTheme::R_SM)
+        .fill(t.p.deep.alpha(0.66))
+        .child(
+            text(if max_steps > 0 {
+                format!("{step} / {max_steps}")
+            } else {
+                "Developing".to_string()
+            })
+            .font(Type::PX)
+            .color(t.p.ink),
+        );
+    if elapsed > 0.05 {
+        pill = pill.child(text(format!("{elapsed:.0}s")).font(Type::PX).color(t.p.muted));
+    }
+
+    el()
+        .key(format!("filmstrip-{}", job.prompt_id))
+        .label(job.workflow_name.clone())
+        .w_full()
+        .aspect_ratio(aspect)
+        .radius(radius)
+        .clip_rounded(radius)
+        .fill(t.p.card)
+        .on_double_press_tx(|s: &mut StudioApp, tx: &mut Tx| open_fullscreen_viewer(s, tx))
+        .child(art)
+        .child(scan)
+        .child(pill)
+}
+
+fn build_queued_tile(t: &StudioTheme, job: &QueuedJob) -> El {
+    el()
+        .key(format!("filmstrip-{}", job.prompt_id))
+        .label(format!("{} queued", job.workflow_name))
+        .w_full()
+        .aspect_ratio(1.0)
+        .radius(StudioTheme::R_MD)
+        .clip_rounded(StudioTheme::R_MD)
+        .fill(t.p.card)
+        .center()
+        .child(text("Queued").font(Type::LABEL).color(t.p.muted))
+}
+
+fn with_key(el: El, keyed: bool, key: &'static str) -> El {
+    if keyed { el.key(key) } else { el }
+}
+
+/// The small ghost action row over a tile. Only the selected tile carries the stable
+/// `viewer-*` keys so each appears once in the tree.
+fn result_actions(s: &StudioApp, t: &StudioTheme, r: &GenerationResult, keyed: bool) -> El {
     let starred = s.favorites.contains(&r.id);
-    let star_id = r.id.clone();
-    let rid = r.id.clone();
     let can_input = s
         .active_workflow()
         .map(|wf| has_image_input(&wf.prompt))
         .unwrap_or(false);
-    let can_delete = s.demo_mode || (s.helper_installed && r.by_studio);
+    let can_delete = s.can_delete_result(r);
 
+    let star_id = r.id.clone();
+    let rid = r.id.clone();
     let mut bar = row()
-        .gap(2.0)
+        .h(32.0)
+        .px(4.0)
+        .gap(1.0)
         .center_y()
-        .child(
+        .radius(StudioTheme::R_SM)
+        .fill(t.p.card.alpha(0.86))
+        .child(with_key(
             ui::icon_button(
                 if starred {
                     &pixel_icons::STAR
                 } else {
                     &pixel_icons::STAR_OFF
                 },
-                if starred { "Starred" } else { "Star" },
+                if starred { "Unfavorite" } else { "Favorite" },
                 starred,
                 false,
                 t,
@@ -304,242 +454,155 @@ fn action_buttons(
                         s.favorites.insert(star_id.clone());
                     }
                 },
-            )
-            .key("viewer-favorite"),
-        )
-        .child(
-            ui::icon_button(
-                &pixel_icons::COMPOSE,
-                "Reuse prompt",
-                false,
-                false,
-                t,
-                {
-                    let rid = rid.clone();
-                    move |s: &mut StudioApp| s.reuse_result_prompt(&rid)
-                },
-            )
-            .key("viewer-reuse-prompt"),
-        )
-        .child(
-            ui::icon_button(
-                &pixel_icons::RELOAD,
-                "Reuse all inputs",
-                false,
-                false,
-                t,
-                {
-                    let rid = rid.clone();
-                    move |s: &mut StudioApp| s.reuse_result_all(&rid)
-                },
-            )
-            .key("viewer-reuse-params"),
-        )
-        .child(
-            ui::icon_button(
-                &pixel_icons::COPY,
-                "Generate variations",
-                false,
-                false,
-                t,
-                {
-                    let rid = rid.clone();
-                    move |s: &mut StudioApp| s.generate_variations(&rid)
-                },
-            )
-            .key("viewer-variations"),
-        );
+            ),
+            keyed,
+            "viewer-favorite",
+        ))
+        .child(with_key(
+            ui::icon_button(&pixel_icons::COMPOSE, "Reuse prompt", false, false, t, {
+                let rid = rid.clone();
+                move |s: &mut StudioApp| s.reuse_result_prompt(&rid)
+            }),
+            keyed,
+            "viewer-reuse-prompt",
+        ))
+        .child(with_key(
+            ui::icon_button(&pixel_icons::RELOAD, "Reuse all inputs", false, false, t, {
+                let rid = rid.clone();
+                move |s: &mut StudioApp| s.reuse_result_all(&rid)
+            }),
+            keyed,
+            "viewer-reuse-params",
+        ))
+        .child(with_key(
+            ui::icon_button(&pixel_icons::COPY, "Make variations", false, false, t, {
+                let rid = rid.clone();
+                move |s: &mut StudioApp| s.generate_variations(&rid)
+            }),
+            keyed,
+            "viewer-variations",
+        ));
 
     if can_input {
-        bar = bar.child(
-            ui::icon_button(
-                &pixel_icons::IMAGE,
-                "Use as input image",
-                false,
-                false,
-                t,
-                {
-                    let rid = rid.clone();
-                    move |s: &mut StudioApp| s.use_result_as_input(&rid)
-                },
-            )
-            .key("viewer-use-as-input"),
-        );
+        bar = bar.child(with_key(
+            ui::icon_button(&pixel_icons::IMAGE, "Use as input image", false, false, t, {
+                let rid = rid.clone();
+                move |s: &mut StudioApp| s.use_result_as_input(&rid)
+            }),
+            keyed,
+            "viewer-use-as-input",
+        ));
     }
 
     bar = bar.child(
-        ui::icon_button(
-            &pixel_icons::EXPAND,
-            "Full screen",
-            false,
-            false,
-            t,
-            |_: &mut StudioApp| {},
-        )
-        .key("viewer-fullscreen-button")
-        // `ui::icon_button` only takes `on_press`; fullscreen needs `Tx`, so the tx
-        // handler replaces the no-op above.
-        .on_press_tx(|s: &mut StudioApp, tx: &mut Tx| open_fullscreen_viewer(s, tx)),
-    );
-
-    if can_delete {
-        bar = bar.child(
+        with_key(
             ui::icon_button(
-                &pixel_icons::TRASH,
-                "Delete image",
+                &pixel_icons::EXPAND,
+                "Open detail view",
                 false,
                 false,
                 t,
-                {
-                    let rid = rid.clone();
-                    move |s: &mut StudioApp| s.delete_confirm_id = Some(rid.clone())
-                },
-            )
-            .key("viewer-delete"),
-        );
-    }
-
-    bar
-}
-
-/// The bottom filmstrip: FOLLOW, queued and live tiles, then results newest first. Sits in
-/// the layout flow between the stage and the composer, centred, never wider than 880 px.
-/// Empty state keeps a zero-size element so the `filmstrip` key stays stable.
-pub fn build_filmstrip(s: &StudioApp, t: &StudioTheme) -> El {
-    if s.results.is_empty() && s.queue.is_empty() {
-        return el().key("filmstrip").w(0.0).h(0.0);
-    }
-
-    let mut strip = row().gap(8.0).center_y().px(4.0);
-
-    // "Auto swap to images": while on, each finished image takes the stage.
-    let follow = s.follow_latest;
-    strip = strip.child(
-        row()
-            .key("rail-follow")
-            .role("switch")
-            .label(if follow {
-                "Stop following new images"
-            } else {
-                "Follow new images"
-            })
-            .cursor(Cursor::Pointer)
-            .w(64.0)
-            .h(54.0)
-            .gap(4.0)
-            .center()
-            .radius(4.0)
-            .fill(if follow { t.p.coral_bg } else { t.p.card })
-            .border(1.0, if follow { t.p.coral } else { t.p.frame })
-            .on_press(|s: &mut StudioApp| {
-                s.follow_latest = !s.follow_latest;
-                if s.follow_latest
-                    && let Some(id) = s.results.first().map(|r| r.id.clone())
-                {
-                    s.selected_result_id = Some(id);
-                }
-            })
-            .child(
-                text("FOLLOW")
-                    .font(Type::PX)
-                    .color(if follow { t.p.coral } else { t.p.muted }),
+                |_: &mut StudioApp| {},
             ),
+            keyed,
+            "viewer-fullscreen-button",
+        )
+        .on_press_tx({
+            let rid = rid.clone();
+            move |s: &mut StudioApp, tx: &mut Tx| {
+                // Open the tile that was pressed, not whichever result was selected before.
+                s.select_result(&rid);
+                open_fullscreen_viewer(s, tx)
+            }
+        }),
     );
 
-    for job in &s.queue {
-        let is_live = job.running;
-        let tile = col()
-            .size(54.0, 54.0)
-            .radius(4.0)
-            .fill(if is_live { t.p.coral_bg } else { t.p.card })
-            .border(1.0, if is_live { t.p.coral } else { t.p.brass })
-            .center()
-            .gap(3.0)
-            .child(
-                icon(
-                    if is_live {
-                        &pixel_icons::IMAGE
-                    } else {
-                        &pixel_icons::CLOCK
-                    },
-                    14.0,
-                )
-                .color(if is_live { t.p.coral } else { t.p.brass }),
-            )
-            .child(
-                text(if is_live { "LIVE" } else { "QUEUED" })
-                    .font(Type::PX)
-                    .color(if is_live { t.p.coral } else { t.p.brass }),
-            );
-        strip = strip.child(tile);
+    if can_delete {
+        bar = bar.child(with_key(
+            ui::icon_button(&pixel_icons::TRASH, "Delete image", false, false, t, {
+                let rid = rid.clone();
+                move |s: &mut StudioApp| s.delete_confirm_id = Some(rid.clone())
+            }),
+            keyed,
+            "viewer-delete",
+        ));
     }
 
-    const STRIP_LIMIT: usize = 32;
-    for res in s.results.iter().take(STRIP_LIMIT) {
-        let rid = res.id.clone();
-        let is_sel = s.selected_result_id.as_deref() == Some(res.id.as_str());
-        let mut tile = el()
-            .key(format!("filmstrip-{}", res.prompt_id))
-            .role("button")
-            .label(res.title.clone())
-            .cursor(Cursor::Pointer)
-            .size(54.0, 54.0)
-            .radius(4.0)
-            .fill(t.p.deep)
-            .on_press(move |s: &mut StudioApp| s.select_result(&rid));
+    with_key(bar, keyed, "image-actions")
+}
 
-        if let Some(img) = s.result_images.get(&res.id) {
-            tile = tile.child(
-                el().w_full()
-                    .h_full()
-                    .radius(2.0)
-                    .clip_rounded(2.0)
-                    .pixels_fit(img.pixels(), SurfaceFit::Fill),
-            );
+fn recorded_aspect(res: &GenerationResult) -> Option<f32> {
+    res.dimensions
+        .filter(|d| d.width > 0 && d.height > 0)
+        .map(|d| d.width as f32 / d.height as f32)
+}
+
+fn sane_aspect(aspect: f32) -> f32 {
+    if aspect.is_finite() && aspect > 0.05 && aspect < 20.0 {
+        // Panoramas and tall strips are cropped to a tile that still fits its controls.
+        aspect.clamp(0.45, 2.4)
+    } else {
+        1.0
+    }
+}
+
+fn meta_text(res: &GenerationResult) -> String {
+    let dims = res
+        .dimensions
+        .map(|d| format!("{} \u{00d7} {}", d.width, d.height))
+        .unwrap_or_default();
+    let dur = res
+        .duration_secs
+        .map(|d| format!("{d:.1}s"))
+        .unwrap_or_default();
+    [res.workflow.clone(), dims, dur]
+        .into_iter()
+        .filter(|x| !x.is_empty())
+        .collect::<Vec<_>>()
+        .join("  \u{00b7}  ")
+}
+
+/// The run's own frame: the live preview ratio when there is one, otherwise the size
+/// recorded on the active workflow's latent node.
+fn run_aspect(s: &StudioApp) -> f32 {
+    if let Some(img) = &s.live_preview_image
+        && let Some([w, h]) = img.size()
+        && w > 0
+        && h > 0
+    {
+        return sane_aspect(w as f32 / h as f32);
+    }
+    if let Some(wf) = s.active_workflow()
+        && let Some(aspect) = prompt_aspect(&wf.prompt)
+    {
+        return aspect;
+    }
+    1.0
+}
+
+fn prompt_aspect(prompt: &Prompt) -> Option<f32> {
+    for node in prompt.values() {
+        let w = node.inputs.get("width").and_then(|v| v.as_f64());
+        let h = node.inputs.get("height").and_then(|v| v.as_f64());
+        if let (Some(w), Some(h)) = (w, h)
+            && w > 0.0
+            && h > 0.0
+        {
+            return Some(sane_aspect(w as f32 / h as f32));
         }
-
-        if is_sel {
-            tile = tile.border(2.0, t.p.coral).box_shadow(t.hard_shadow());
-        } else {
-            tile = t.outlined(tile);
-        }
-
-        strip = strip.child(tile);
     }
+    None
+}
 
-    if s.results.len() > STRIP_LIMIT {
-        let extra = s.results.len() - STRIP_LIMIT;
-        let more_chip = t
-            .outlined(
-                row()
-                    .role("button")
-                    .label(format!("{extra} more results"))
-                    .cursor(Cursor::Pointer)
-                    .w(60.0)
-                    .h(54.0)
-                    .radius(4.0)
-                    .fill(t.p.card)
-                    .center()
-                    .child(text(format!("{extra} MORE")).font(Type::PX).color(t.p.muted)),
-            )
-            .on_press(|s: &mut StudioApp| s.page = Page::Gallery);
-        strip = strip.child(more_chip);
+#[cfg(test)]
+mod tests {
+    use super::column_count;
+
+    #[test]
+    fn feed_columns_follow_the_pane_width() {
+        assert_eq!(column_count(300.0), 1);
+        assert_eq!(column_count(864.0), 3);
+        assert_eq!(column_count(1384.0), 5);
+        assert_eq!(column_count(2504.0), 8);
     }
-
-    // Centre the strip while letting it scroll horizontally when it overflows. The outer
-    // row is the layout slot; the scroll viewport inside it carries the tiles.
-    row()
-        .key("filmstrip")
-        .w_full()
-        .max_w(880.0)
-        .h(62.0)
-        .center()
-        .child(
-            el().max_w(880.0)
-                .min_w(0.0)
-                .h(62.0)
-                .scroll_x()
-                .scroll_edge_fade(24.0)
-                .child(strip),
-        )
 }

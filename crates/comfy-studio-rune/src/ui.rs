@@ -42,7 +42,7 @@ pub struct ToastItem {
 
 // Buttons -------------------------------------------------------------------
 
-/// Visual weight of a button. Only `Primary` gets the 2 px coral frame.
+/// Visual weight of a button. Only `Primary` gets the solid coral fill.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonVariant {
     Primary,
@@ -54,14 +54,15 @@ pub enum ButtonVariant {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonSize {
-    /// 26 px tall.
+    /// 28 px tall.
     Sm,
-    /// 32 px tall.
+    /// 34 px tall.
     Md,
 }
 
-/// A pressable labelled button with hover, press feedback, a disabled state and a focus
-/// ring. `Primary` fills coral and carries the pixel frame; `Danger` uses `p.danger`.
+/// A pressable labelled button with hover, a disabled state and a focus ring. `Primary`
+/// fills coral with `on_coral` text; `Secondary` is a `card` fill with a hairline; `Ghost`
+/// is transparent until hovered; `Danger` uses `p.danger`.
 pub fn button<S: 'static>(
     label: &str,
     variant: ButtonVariant,
@@ -72,12 +73,18 @@ pub fn button<S: 'static>(
 ) -> El {
     let p = &t.p;
     let (h, px) = match size {
-        ButtonSize::Sm => (26.0_f32, 10.0_f32),
-        ButtonSize::Md => (32.0, 14.0),
+        ButtonSize::Sm => (28.0_f32, 12.0_f32),
+        ButtonSize::Md => (34.0, 16.0),
     };
     let (fill, border_w, border_c, fg, hover) = match variant {
-        ButtonVariant::Primary => (p.coral, 2.0, p.frame, p.on_coral, p.coral.mix(p.ink, 0.12)),
-        ButtonVariant::Secondary => (p.card, 1.0, p.frame, p.ink, p.card.mix(p.ink, 0.06)),
+        ButtonVariant::Primary => (
+            p.coral,
+            0.0,
+            Color::TRANSPARENT,
+            p.on_coral,
+            p.coral.mix(p.ink, 0.12),
+        ),
+        ButtonVariant::Secondary => (p.card, 1.0, p.line, p.ink, p.card.mix(p.ink, 0.06)),
         ButtonVariant::Ghost => (
             Color::TRANSPARENT,
             0.0,
@@ -100,7 +107,7 @@ pub fn button<S: 'static>(
         .h(h)
         .px(px)
         .center()
-        .radius(4.0)
+        .radius(10.0)
         .fill(fill)
         .hover(if disabled { fill } else { hover })
         .focus_ring(2.0, 1.0, p.coral)
@@ -108,9 +115,6 @@ pub fn button<S: 'static>(
 
     if border_w > 0.0 {
         el = el.border(border_w, border_c);
-    }
-    if variant == ButtonVariant::Primary {
-        el = el.box_shadow(t.hard_shadow());
     }
 
     if disabled {
@@ -120,8 +124,8 @@ pub fn button<S: 'static>(
     }
 }
 
-/// A square pixel icon button with at least a 28x28 hit area, a hover fill, a tooltip and an
-/// accessibility label. `active` tints the icon coral.
+/// A round-cornered ghost icon button with a 32x32 hit area, a hover fill, a tooltip and an
+/// accessibility label. `active` gives it a `card` pill and an ink icon.
 pub fn icon_button<S: 'static>(
     glyph: &'static Icon,
     tip: &str,
@@ -132,25 +136,25 @@ pub fn icon_button<S: 'static>(
 ) -> El {
     let p = &t.p;
     let fg = if active {
-        p.coral
+        p.ink
     } else if disabled {
         p.faint
     } else {
         p.muted
     };
-    let bg = if active { p.coral_bg } else { Color::TRANSPARENT };
+    let bg = if active { p.card } else { Color::TRANSPARENT };
 
     let el = row()
         .role("button")
         .label(tip)
         .help(tip.to_string())
-        .size(28.0, 28.0)
+        .size(32.0, 32.0)
         .center()
-        .radius(4.0)
+        .radius(10.0)
         .fill(bg)
         .hover(if disabled { bg } else { p.ink.alpha(0.08) })
         .focus_ring(2.0, 1.0, p.coral)
-        .child(icon(glyph, 15.0).color(fg));
+        .child(icon(glyph, 16.0).color(fg));
 
     if disabled {
         el.opacity(0.45).cursor(Cursor::NotAllowed).disabled(true)
@@ -159,8 +163,8 @@ pub fn icon_button<S: 'static>(
     }
 }
 
-/// A 28 px composer chip: label (or pixel glyph) plus a value. `open` and `active` both get
-/// the coral border and tint.
+/// A quiet 28 px pill chip: label plus an optional value, sentence case in the body font.
+/// `open` or `active` gives it the `coral_bg` fill and coral text.
 pub fn chip<S: 'static>(
     label: &str,
     value: &str,
@@ -173,8 +177,8 @@ pub fn chip<S: 'static>(
     let p = &t.p;
     let lit = active || open;
     let fg = if lit { p.coral } else { p.ink };
-    let border = if lit { p.coral } else { p.line };
-    let fill = if lit { p.coral_bg } else { p.panel };
+    let border = if lit { Color::TRANSPARENT } else { p.line };
+    let fill = if lit { p.coral_bg } else { p.card };
 
     let text_content = if value.is_empty() {
         label.to_string()
@@ -186,15 +190,15 @@ pub fn chip<S: 'static>(
         .role("button")
         .label(text_content.clone())
         .h(28.0)
-        .px(9.0)
+        .px(12.0)
         .gap(5.0)
         .center_y()
-        .radius(4.0)
+        .radius(14.0)
         .fill(fill)
         .border(1.0, border)
         .hover(if disabled { fill } else { fill.mix(p.ink, 0.05) })
         .focus_ring(2.0, 1.0, p.coral)
-        .child(text(text_content).font(Type::PX).color(fg));
+        .child(text(text_content).font(Type::SMALL).color(fg));
 
     if disabled {
         el.opacity(0.45).cursor(Cursor::NotAllowed).disabled(true)
@@ -217,30 +221,29 @@ pub enum BadgeTone {
     Danger,
 }
 
-/// A small outlined status word in pixel type.
+/// A small soft status pill.
 pub fn badge(label: &str, tone: BadgeTone, t: &StudioTheme) -> El {
     let p = &t.p;
-    let (fg, bg, border) = match tone {
-        BadgeTone::Neutral => (p.muted, p.panel, p.line),
-        BadgeTone::Live => (p.coral, p.coral_bg, p.coral),
-        BadgeTone::Ok => (p.ok, p.sea_bg, p.ok),
-        BadgeTone::Warn => (p.warn, p.warn.alpha(0.15), p.warn),
-        BadgeTone::Danger => (p.danger, p.danger_bg, p.danger),
+    let (fg, bg) = match tone {
+        BadgeTone::Neutral => (p.muted, p.card),
+        BadgeTone::Live => (p.coral, p.coral_bg),
+        BadgeTone::Ok => (p.ok, p.ok.alpha(0.12)),
+        BadgeTone::Warn => (p.warn, p.warn.alpha(0.15)),
+        BadgeTone::Danger => (p.danger, p.danger_bg),
     };
     row()
         .h(20.0)
-        .px(7.0)
+        .px(9.0)
         .center_y()
-        .radius(3.0)
+        .radius(10.0)
         .fill(bg)
-        .border(1.0, border)
-        .child(text(label.to_uppercase()).font(Type::PX_LABEL).color(fg))
+        .child(text(label).font(Type::SMALL).color(fg))
 }
 
 // Switch --------------------------------------------------------------------
 
-/// The one canonical switch: a square pixel track with a sliding thumb. Coral track when
-/// on; `disabled` dims and drops the handler.
+/// The one canonical switch: a rounded track with a sliding thumb. Coral track when on;
+/// `disabled` dims and drops the handler.
 pub fn pixel_switch<S: 'static>(
     on: bool,
     disabled: bool,
@@ -248,20 +251,18 @@ pub fn pixel_switch<S: 'static>(
     on_toggle: impl Fn(&mut S) + 'static,
 ) -> El {
     let p = &t.p;
-    let track_fill = if on { p.coral } else { p.panel };
-    let thumb_fill = if on { p.on_coral } else { p.muted };
-    let border = if on { p.frame } else { p.line };
+    let track_fill = if on { p.coral } else { p.card };
+    let thumb_fill = if on { p.on_coral } else { p.faint };
 
     let track = row()
-        .w(30.0)
-        .h(16.0)
-        .padding(2.0)
-        .radius(4.0)
+        .w(34.0)
+        .h(20.0)
+        .padding(3.0)
+        .radius(10.0)
         .fill(track_fill)
-        .border(1.0, border)
         .center_y()
         .child(if on { spacer() } else { el() })
-        .child(el().size(10.0, 10.0).radius(2.0).fill(thumb_fill))
+        .child(el().size(14.0, 14.0).radius(7.0).fill(thumb_fill))
         .child(if on { el() } else { spacer() });
 
     let sw = row()
@@ -281,30 +282,30 @@ pub fn pixel_switch<S: 'static>(
 
 // Labels, keycaps, cards ----------------------------------------------------
 
-/// A quiet uppercase pixel heading in `faint`. No coral dash.
+/// A quiet section heading in `faint`, sentence case Inter.
 pub fn section_label(label: &str, t: &StudioTheme) -> El {
-    text(label.to_uppercase())
-        .font(Type::PX_LABEL)
+    text(label.to_string())
+        .font(Type::SECTION)
         .color(t.p.faint)
 }
 
 /// A keycap showing a chord in the platform's own glyphs.
 pub fn keycap(chord: &str, t: &StudioTheme) -> El {
     row()
-        .px(5.0)
-        .h(18.0)
+        .px(6.0)
+        .h(20.0)
         .center()
-        .radius(3.0)
-        .fill(t.p.panel)
+        .radius(5.0)
+        .fill(t.p.card)
         .border(1.0, t.p.line)
-        .child(text(format_chord(chord)).font(Type::PX).color(t.p.muted))
+        .child(text(format_chord(chord)).font(Type::SMALL).color(t.p.muted))
 }
 
-/// A plain card: 1 px `line` border, `card` fill, no shadow. Float it with `t.framed` when it
+/// A plain card: `card` fill, a 1 px hairline and `R_MD` corners, no shadow. Float it with `t.floating` when it
 /// should lift.
 pub fn card_surface(t: &StudioTheme, child: El) -> El {
     col()
-        .radius(6.0)
+        .radius(StudioTheme::R_MD)
         .fill(t.p.card)
         .border(1.0, t.p.line)
         .child(child)
@@ -338,10 +339,11 @@ pub fn toast_stack<S: 'static>(
             .w_full()
             .center_y()
             .fill(p.card)
-            .border(1.0, p.frame)
-            .box_shadow(t.hard_shadow())
-            .radius(6.0)
-            .child(el().w(4.0).h_full().fill(accent))
+            .border(1.0, p.line)
+            .box_shadow(t.soft_shadow())
+            .radius(StudioTheme::R_MD)
+            .clip_rounded(StudioTheme::R_MD)
+            .child(el().w(3.0).h_full().fill(accent).radius(2.0))
             .child(
                 col()
                     .grow(1.0)
@@ -365,17 +367,16 @@ pub fn toast_stack<S: 'static>(
                     .role("button")
                     .label(label.clone())
                     .cursor(Cursor::Pointer)
-                    .px(7.0)
-                    .h(20.0)
+                    .px(9.0)
+                    .h(22.0)
                     .center()
-                    .radius(3.0)
+                    .radius(11.0)
                     .fill(p.coral_bg)
-                    .border(1.0, p.coral)
                     .focus_ring(2.0, 1.0, p.coral)
                     .on_press(move |s: &mut S| on_action(s, act.clone()))
                     .child(
-                        text(label.to_uppercase())
-                            .font(Type::PX_LABEL)
+                        text(label.clone())
+                            .font(Type::SMALL)
                             .color(p.coral),
                     ),
             );
@@ -387,7 +388,7 @@ pub fn toast_stack<S: 'static>(
                 .cursor(Cursor::Pointer)
                 .size(20.0, 20.0)
                 .center()
-                .radius(3.0)
+                .radius(10.0)
                 .hover(p.ink.alpha(0.08))
                 .focus_ring(2.0, 1.0, p.coral)
                 .on_press(move |s: &mut S| dismiss(s, id))

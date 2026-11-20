@@ -96,7 +96,7 @@ cargo run --bin comfy-studio -- --scene studio-live --snap studio-live.png
 ```
 
 Scenes: `studio-live`, `studio-light`, `studio-sidebar`, `studio-empty`, `studio-tune`,
-`studio-chip`, `studio-fullscreen`, `node-graph`, `gallery`, `manager`, `server`.
+`studio-chip`, `studio-settings`, `studio-fullscreen`, `node-graph`, `gallery`, `manager`, `server`.
 
 ## Structure
 
