@@ -1,8 +1,8 @@
 use crate::brand;
-use crate::dialogs::pixel_button;
 use crate::icons;
 use crate::state::{ActiveRunPhase, Page, StudioApp, WorkspaceMode};
 use crate::theme::{StudioTheme, TITLEBAR_HEIGHT, Type};
+use crate::ui::{self, ButtonSize, ButtonVariant};
 use comfy_core::types::ConnectionState;
 use comfy_core::workflows::has_unsaved_edits;
 use rune::{
@@ -120,10 +120,13 @@ pub fn build_topbar(
     if s.page == Page::Studio && s.workspace_mode == WorkspaceMode::App {
         trailing = trailing.child(topbar_icon_btn(
             "toolbar-controls",
-            if s.inspector.is_open() { "Hide controls" } else { "Show controls" },
+            if s.tune_drawer_open { "Hide controls" } else { "Show controls" },
             &crate::pixel_icons::PANEL,
             t,
-            |s| s.inspector.toggle(),
+            |s| {
+                s.tune_drawer_open = !s.tune_drawer_open;
+                s.inspector.set_open(false);
+            },
         ));
     }
     let trailing = trailing
@@ -292,7 +295,7 @@ pub fn build_sidebar(s: &StudioApp, t: &StudioTheme) -> El {
         .pb(6.0)
         .center_y()
         .gap(6.0)
-        .child(text("WORKFLOWS").font(Type::PX_LABEL).color(p.muted))
+        .child(ui::section_label("Workflows", t))
         .child(
             text(format!("{}", s.workflows.len()))
                 .font(Type::PX)
@@ -318,11 +321,15 @@ pub fn build_sidebar(s: &StudioApp, t: &StudioTheme) -> El {
         .w_full()
         .px(6.0)
         .gap(2.0);
+    let many_tabs = s.workflows.len() > 1;
     for wf in &s.workflows {
         let id = wf.id.clone();
         let selected = s.active_workflow_id == wf.id && s.page == Page::Studio;
         let dirty = has_unsaved_edits(wf);
         let source_label = wf.source.label().to_ascii_uppercase();
+        let name_for_rename = wf.name.clone();
+        let id_for_rename = id.clone();
+        let id_for_close = id.clone();
 
         let mut wf_row = row()
             .key(format!("sb-wf-{}", wf.id))
@@ -363,16 +370,51 @@ pub fn build_sidebar(s: &StudioApp, t: &StudioTheme) -> El {
             wf_row = wf_row.child(el().size(6.0, 6.0).radius(1.0).fill(p.brass));
         }
 
-        wf_row = wf_row.child(
-            t.outlined(
-                row()
-                    .px(4.0)
-                    .py(1.0)
-                    .radius(3.0)
-                    .fill(p.panel)
-                    .child(text(source_label).font(Type::PX).color(p.faint)),
-            ),
-        );
+        if selected {
+            wf_row = wf_row
+                .child(
+                    row()
+                        .key(format!("sb-wf-ren-{}", id_for_rename))
+                        .role("button")
+                        .label("Rename workflow")
+                        .size(18.0, 18.0)
+                        .radius(3.0)
+                        .center()
+                        .hover(p.line)
+                        .cursor(Cursor::Pointer)
+                        .on_press(move |s: &mut StudioApp| {
+                            s.rename_tab_id = Some(id_for_rename.clone());
+                            s.rename_tab_input.replace_text(&name_for_rename);
+                        })
+                        .child(icon(&crate::pixel_icons::PENCIL, 11.0).color(p.muted)),
+                )
+                .child(if many_tabs {
+                    row()
+                        .key(format!("sb-wf-close-{}", id_for_close))
+                        .role("button")
+                        .label("Close workflow tab")
+                        .size(18.0, 18.0)
+                        .radius(3.0)
+                        .center()
+                        .hover(p.line)
+                        .cursor(Cursor::Pointer)
+                        .on_press(move |s: &mut StudioApp| s.close_tab(&id_for_close))
+                        .child(icon(&crate::pixel_icons::CLOSE, 10.0).color(p.muted))
+                } else {
+                    el().size(0.0, 0.0)
+                });
+        } else {
+            wf_row = wf_row.child(
+                t.outlined(
+                    row()
+                        .px(4.0)
+                        .py(1.0)
+                        .radius(3.0)
+                        .fill(p.panel)
+                        .child(text(source_label).font(Type::PX).color(p.faint)),
+                ),
+            );
+        }
 
         wf_list = wf_list.child(wf_row);
     }
@@ -420,7 +462,7 @@ pub fn build_sidebar(s: &StudioApp, t: &StudioTheme) -> El {
             row()
                 .w_full()
                 .px(12.0)
-                .child(text("RECENT").font(Type::PX_LABEL).color(p.muted)),
+                .child(ui::section_label("Recent", t)),
         )
         .child(recent_grid);
 
@@ -525,9 +567,14 @@ pub fn build_sidebar(s: &StudioApp, t: &StudioTheme) -> El {
 
     if can_start_service {
         server_card_inner = server_card_inner.child(
-            pixel_button("Start ComfyUI", true, t, |s: &mut StudioApp| {
-                s.trigger_service_action("start")
-            })
+            ui::button(
+                "Start ComfyUI",
+                ButtonVariant::Primary,
+                ButtonSize::Sm,
+                false,
+                t,
+                |s: &mut StudioApp| s.trigger_service_action("start"),
+            )
             .key("sidebar-start-comfyui-btn"),
         );
     }
@@ -683,14 +730,29 @@ fn build_activity_capsule(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) -
             .center_y()
             .gap(6.0)
             .child(trigger)
-            .child(pixel_button("Start", true, t, |s: &mut StudioApp| {
-                s.trigger_service_action("start")
-            }));
+            .child(ui::button(
+                "Start",
+                ButtonVariant::Primary,
+                ButtonSize::Sm,
+                false,
+                t,
+                |s: &mut StudioApp| s.trigger_service_action("start"),
+            ));
     }
 
     let mut pop_body = col().w(300.0).gap(8.0);
     if let Some(frac) = pct {
         pop_body = pop_body.child(pixel_progress_blocks(frac, 24, 9.0, 10.0, t));
+    }
+    if let ActiveRunPhase::Failed { message } = &s.run_phase {
+        if !message.is_empty() {
+            pop_body = pop_body.child(
+                text(message.clone())
+                    .font(Type::SMALL)
+                    .color(p.danger)
+                    .wrap(),
+            );
+        }
     }
     if s.queue.is_empty() {
         pop_body = pop_body.child(
@@ -705,49 +767,93 @@ fn build_activity_capsule(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) -
             } else {
                 job.summary.chars().take(48).collect()
             };
-            pop_body = pop_body.child(
-                t.outlined(
-                    row()
-                        .w_full()
-                        .px(8.0)
-                        .py(6.0)
-                        .gap(8.0)
-                        .radius(4.0)
-                        .fill(if job.running { p.coral_bg } else { p.panel })
-                        .center_y()
+            let pid = job.prompt_id.clone();
+            let running = job.running;
+            let mut job_row = row()
+                .w_full()
+                .px(8.0)
+                .py(6.0)
+                .gap(8.0)
+                .radius(4.0)
+                .fill(if running { p.coral_bg } else { p.panel })
+                .center_y()
+                .child(
+                    text(if running {
+                        "LIVE".to_string()
+                    } else {
+                        format!("#{idx}")
+                    })
+                    .font(Type::PX_LABEL)
+                    .color(if running { p.coral } else { p.brass }),
+                )
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .child(text(summary).font(Type::SMALL).color(p.ink))
                         .child(
-                            text(if job.running {
-                                "LIVE".to_string()
-                            } else {
-                                format!("#{idx}")
-                            })
-                            .font(Type::PX_LABEL)
-                            .color(if job.running { p.coral } else { p.brass }),
-                        )
-                        .child(
-                            col()
-                                .grow(1.0)
-                                .min_w(0.0)
-                                .child(text(summary).font(Type::SMALL).color(p.ink))
-                                .child(
-                                    text(job.workflow_name.clone())
-                                        .font(Type::SMALL)
-                                        .color(p.faint),
-                                ),
+                            text(job.workflow_name.clone())
+                                .font(Type::SMALL)
+                                .color(p.faint),
                         ),
-                ),
+                );
+            if !running {
+                job_row = job_row.child(
+                    row()
+                        .role("button")
+                        .label(format!("Cancel {pid}"))
+                        .size(18.0, 18.0)
+                        .radius(3.0)
+                        .center()
+                        .hover(p.line)
+                        .cursor(Cursor::Pointer)
+                        .on_press(move |s: &mut StudioApp| s.cancel_queue_job(&pid))
+                        .child(icon(&crate::pixel_icons::CLOSE, 10.0).color(p.muted)),
+                );
+            }
+            pop_body = pop_body.child(
+                t.outlined(job_row),
             );
         }
         pop_body = pop_body.child(
-            row().w_full().child(spacer()).child(pixel_button(
-                "Stop and clear",
-                false,
-                t,
-                |s: &mut StudioApp| {
-                    s.stop_runs();
-                    s.queue_popover_open = false;
-                },
-            )),
+            row()
+                .w_full()
+                .gap(6.0)
+                .pt(2.0)
+                .child(ui::button(
+                    "Stop current",
+                    ButtonVariant::Secondary,
+                    ButtonSize::Sm,
+                    false,
+                    t,
+                    |s: &mut StudioApp| {
+                        s.stop_current_job();
+                        s.queue_popover_open = false;
+                    },
+                ))
+                .child(ui::button(
+                    "Clear queue",
+                    ButtonVariant::Secondary,
+                    ButtonSize::Sm,
+                    false,
+                    t,
+                    |s: &mut StudioApp| {
+                        s.clear_queued_jobs();
+                        s.queue_popover_open = false;
+                    },
+                ))
+                .child(spacer())
+                .child(ui::button(
+                    "Stop all",
+                    ButtonVariant::Danger,
+                    ButtonSize::Sm,
+                    false,
+                    t,
+                    |s: &mut StudioApp| {
+                        s.stop_runs();
+                        s.queue_popover_open = false;
+                    },
+                )),
         );
     }
 

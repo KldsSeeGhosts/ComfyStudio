@@ -2,124 +2,13 @@ use crate::brand;
 use crate::pixel_icons;
 use crate::state::{EnvironmentSnapshot, ManagerSection, StudioApp, WorkerMessage};
 use crate::theme::{StudioTheme, Type};
+use crate::ui;
 use comfy_core::types::{ConnectionState, ServiceState};
 use rune::{
-    Color, Cursor, El, ScrollSpec, Shape, canvas, col, el, icon, row, spacer, text,
+    Color, El, ScrollSpec, Shape, canvas, col, el, row, spacer, text,
 };
 use rune_kit::{SegmentedControl, TextInput};
 use serde_json::Value;
-
-fn section_label(title: &str, t: &StudioTheme) -> El {
-    row()
-        .center_y()
-        .gap(8.0)
-        .child(el().size(12.0, 2.0).fill(t.p.coral))
-        .child(
-            text(title.to_ascii_uppercase())
-                .font(Type::PX_LABEL)
-                .color(t.p.muted),
-        )
-}
-
-fn px_badge(label: impl Into<String>, bg: Color, fg: Color, t: &StudioTheme) -> El {
-    t.outlined(
-        el().px(7.0)
-            .py(2.0)
-            .radius(4.0)
-            .fill(bg)
-            .child(text(label.into()).font(Type::PX).color(fg)),
-    )
-}
-
-fn px_chip(label: &str, active: bool, t: &StudioTheme) -> El {
-    let base = row()
-        .center_y()
-        .px(10.0)
-        .py(5.0)
-        .radius(4.0)
-        .cursor(Cursor::Pointer)
-        .fill(if active { t.p.coral } else { t.p.card })
-        .hover(if active { t.p.coral } else { t.p.sea_bg })
-        .child(
-            text(label.to_ascii_uppercase())
-                .font(Type::PX_LABEL)
-                .color(if active { t.p.on_coral } else { t.p.ink }),
-        );
-    if active {
-        t.framed(base)
-    } else {
-        t.outlined(base)
-    }
-}
-
-fn px_button(
-    label: &str,
-    primary: bool,
-    danger: bool,
-    disabled: bool,
-    icon_glyph: Option<&'static rune::Icon>,
-    t: &StudioTheme,
-) -> El {
-    let (bg, fg, hover_bg) = if disabled {
-        (t.p.deep, t.p.faint, t.p.deep)
-    } else if danger {
-        (t.p.danger_bg, t.p.danger, t.p.danger_bg)
-    } else if primary {
-        (t.p.coral, t.p.on_coral, t.p.coral)
-    } else {
-        (t.p.card, t.p.ink, t.p.sea_bg)
-    };
-    let mut inner = row()
-        .center_y()
-        .gap(6.0)
-        .px(12.0)
-        .py(6.0)
-        .radius(4.0)
-        .fill(bg)
-        .hover(hover_bg);
-    if !disabled {
-        inner = inner.cursor(Cursor::Pointer);
-    }
-    if let Some(g) = icon_glyph {
-        inner = inner.child(icon(g, 14.0).color(fg));
-    }
-    inner = inner.child(text(label.to_string()).font(Type::LABEL).color(fg));
-    if disabled {
-        t.outlined(inner)
-    } else {
-        t.framed(inner)
-    }
-}
-
-fn pixel_switch(
-    on: bool,
-    label: &str,
-    t: &StudioTheme,
-    on_toggle: impl Fn(&mut StudioApp) + 'static,
-) -> El {
-    let track = row()
-        .size(34.0, 18.0)
-        .padding(2.0)
-        .radius(4.0)
-        .center_y()
-        .fill(if on { t.p.coral } else { t.p.deep })
-        .border(1.0, t.p.frame)
-        .child(if on { spacer() } else { el() })
-        .child(
-            el().size(12.0, 12.0)
-                .radius(2.0)
-                .fill(if on { t.p.on_coral } else { t.p.muted }),
-        )
-        .child(if on { el() } else { spacer() });
-
-    row()
-        .center_y()
-        .gap(10.0)
-        .cursor(Cursor::Pointer)
-        .on_press(on_toggle)
-        .child(track)
-        .child(text(label.to_string()).font(Type::LABEL).color(t.p.ink))
-}
 
 fn rgb_to_color([r, g, b]: brand::Rgb) -> Color {
     Color {
@@ -373,33 +262,86 @@ fn build_harbour_hero(s: &StudioApp, t: &StudioTheme) -> El {
 
 pub fn build_server_page(s: &StudioApp, t: &StudioTheme) -> El {
     let k = &t.kit;
-    let (conn_label, conn_bg, conn_fg) = if s.demo_mode {
-        ("DEMO", t.p.coral_bg, t.p.brass)
+    let (conn_label, conn_tone) = if s.demo_mode {
+        ("DEMO", ui::BadgeTone::Warn)
     } else {
         match s.connection {
-            ConnectionState::Connected => ("CONNECTED", t.p.sea_bg, t.p.sea),
-            ConnectionState::Connecting => ("CONNECTING", t.p.coral_bg, t.p.brass),
-            ConnectionState::Denied => ("AUTH DENIED", t.p.danger_bg, t.p.danger),
-            ConnectionState::Disconnected => ("OFFLINE", t.p.danger_bg, t.p.danger),
+            ConnectionState::Connected => ("CONNECTED", ui::BadgeTone::Ok),
+            ConnectionState::Connecting => ("CONNECTING", ui::BadgeTone::Warn),
+            ConnectionState::Denied => ("AUTH DENIED", ui::BadgeTone::Danger),
+            ConnectionState::Disconnected => ("OFFLINE", ui::BadgeTone::Danger),
         }
     };
 
-    let (svc_label, svc_bg, svc_fg) = match s.service_state {
-        ServiceState::Active => ("RUNNING", t.p.sea_bg, t.p.sea),
-        ServiceState::Inactive => ("STOPPED", t.p.deep, t.p.muted),
-        ServiceState::Activating => ("STARTING", t.p.coral_bg, t.p.brass),
-        ServiceState::Deactivating => ("STOPPING", t.p.coral_bg, t.p.brass),
-        ServiceState::Failed => ("FAILED", t.p.danger_bg, t.p.danger),
-        ServiceState::Error => ("UNREACHABLE", t.p.danger_bg, t.p.danger),
-        ServiceState::Unset | ServiceState::Unknown => ("UNCHECKED", t.p.deep, t.p.muted),
+    let (svc_label, svc_tone) = match s.service_state {
+        ServiceState::Active => ("RUNNING", ui::BadgeTone::Ok),
+        ServiceState::Inactive => ("STOPPED", ui::BadgeTone::Neutral),
+        ServiceState::Activating => ("STARTING", ui::BadgeTone::Warn),
+        ServiceState::Deactivating => ("STOPPING", ui::BadgeTone::Warn),
+        ServiceState::Failed => ("FAILED", ui::BadgeTone::Danger),
+        ServiceState::Error => ("UNREACHABLE", ui::BadgeTone::Danger),
+        ServiceState::Unset | ServiceState::Unknown => ("UNCHECKED", ui::BadgeTone::Neutral),
     };
+
+    // Server profile selector: one chip per saved profile, add and remove buttons.
+    let mut profile_row = row().w_full().center_y().gap(6.0);
+    for (idx, prof) in s.server_profiles.iter().enumerate() {
+        let name = if prof.name.trim().is_empty() {
+            format!("PROFILE {}", idx + 1)
+        } else {
+            prof.name.trim().to_ascii_uppercase()
+        };
+        profile_row = profile_row.child(
+            ui::chip(
+                &name,
+                "",
+                idx == s.active_profile,
+                false,
+                false,
+                t,
+                move |s: &mut StudioApp| s.switch_server_profile(idx),
+            )
+            .key(format!("profile-chip-{idx}")),
+        );
+    }
+    profile_row = profile_row.child(
+        ui::icon_button(
+            &pixel_icons::PLUS,
+            "Add server profile",
+            false,
+            false,
+            t,
+            |s: &mut StudioApp| {
+                let n = s.server_profiles.len() + 1;
+                s.add_server_profile(crate::settings::ServerProfile {
+                    name: format!("Server {n}"),
+                    ..Default::default()
+                });
+            },
+        )
+        .key("profile-add-btn"),
+    );
+    if s.server_profiles.len() > 1 {
+        let remove_idx = s.active_profile;
+        profile_row = profile_row.child(
+            ui::icon_button(
+                &pixel_icons::CLOSE,
+                "Remove active profile",
+                false,
+                false,
+                t,
+                move |s: &mut StudioApp| s.remove_server_profile(remove_idx),
+            )
+            .key("profile-remove-btn"),
+        );
+    }
 
     // Connection form card
     let conn_card = col()
         .grow(1.25)
         .min_w(0.0)
         .gap(10.0)
-        .child(section_label("CONNECTION", t))
+        .child(ui::section_label("CONNECTION", t))
         .child(
             t.framed(
                 col()
@@ -414,8 +356,9 @@ pub fn build_server_page(s: &StudioApp, t: &StudioTheme) -> El {
                             .center_y()
                             .child(text("Server profile").font(Type::HEADING).color(t.p.ink))
                             .child(spacer())
-                            .child(px_badge(conn_label, conn_bg, conn_fg, t)),
+                            .child(ui::badge(conn_label, conn_tone, t)),
                     )
+                    .child(profile_row)
                     .child(labeled_input(
                         k,
                         t,
@@ -455,15 +398,14 @@ pub fn build_server_page(s: &StudioApp, t: &StudioTheme) -> El {
                             .center_y()
                             .child(spacer())
                             .child(
-                                px_button(
+                                ui::button(
                                     "Connect",
-                                    true,
+                                    ui::ButtonVariant::Primary,
+                                    ui::ButtonSize::Md,
                                     false,
-                                    false,
-                                    Some(&pixel_icons::BOLT),
                                     t,
+                                    |s: &mut StudioApp| s.connect_live_server(),
                                 )
-                                .on_press(|s: &mut StudioApp| s.connect_live_server())
                                 .key("server-connect-btn"),
                             ),
                     ),
@@ -475,7 +417,7 @@ pub fn build_server_page(s: &StudioApp, t: &StudioTheme) -> El {
         .grow(0.85)
         .min_w(0.0)
         .gap(10.0)
-        .child(section_label("SERVICE", t))
+        .child(ui::section_label("SERVICE", t))
         .child(
             t.framed(
                 col()
@@ -490,7 +432,7 @@ pub fn build_server_page(s: &StudioApp, t: &StudioTheme) -> El {
                             .center_y()
                             .child(text("ComfyUI service").font(Type::HEADING).color(t.p.ink))
                             .child(spacer())
-                            .child(px_badge(svc_label, svc_bg, svc_fg, t)),
+                            .child(ui::badge(svc_label, svc_tone, t)),
                     )
                     .child(
                         text("Start, restart, or stop the remote systemd unit or local launcher.")
@@ -502,39 +444,36 @@ pub fn build_server_page(s: &StudioApp, t: &StudioTheme) -> El {
                             .w_full()
                             .gap(8.0)
                             .child(
-                                px_button(
+                                ui::button(
                                     "Start",
-                                    true,
+                                    ui::ButtonVariant::Primary,
+                                    ui::ButtonSize::Sm,
                                     false,
-                                    false,
-                                    Some(&pixel_icons::PLAY),
                                     t,
+                                    |s: &mut StudioApp| s.trigger_service_action("start"),
                                 )
-                                .on_press(|s: &mut StudioApp| s.trigger_service_action("start")),
                             )
                             .child(
-                                px_button(
+                                ui::button(
                                     "Restart",
+                                    ui::ButtonVariant::Secondary,
+                                    ui::ButtonSize::Sm,
                                     false,
-                                    false,
-                                    false,
-                                    Some(&pixel_icons::RELOAD),
                                     t,
+                                    |s: &mut StudioApp| {
+                                        s.trigger_service_action("restart")
+                                    },
                                 )
-                                .on_press(|s: &mut StudioApp| {
-                                    s.trigger_service_action("restart")
-                                }),
                             )
                             .child(
-                                px_button(
+                                ui::button(
                                     "Stop",
+                                    ui::ButtonVariant::Danger,
+                                    ui::ButtonSize::Sm,
                                     false,
-                                    true,
-                                    false,
-                                    Some(&pixel_icons::STOP),
                                     t,
+                                    |s: &mut StudioApp| s.trigger_service_action("stop"),
                                 )
-                                .on_press(|s: &mut StudioApp| s.trigger_service_action("stop")),
                             ),
                     ),
             ),
@@ -544,19 +483,25 @@ pub fn build_server_page(s: &StudioApp, t: &StudioTheme) -> El {
                 row()
                     .w_full()
                     .padding(14.0)
+                    .gap(10.0)
                     .center_y()
                     .radius(6.0)
                     .fill(t.p.card)
                     .child(
-                        pixel_switch(s.demo_mode, "Use demo workspace", t, |s: &mut StudioApp| {
-                            if s.demo_mode {
-                                s.leave_demo();
-                            } else {
-                                s.enter_demo();
-                            }
-                            s.save_settings();
-                        })
+                        ui::pixel_switch(s.demo_mode, false, t, |s: &mut StudioApp| {
+                                if s.demo_mode {
+                                    s.leave_demo();
+                                } else {
+                                    s.enter_demo();
+                                }
+                                s.save_settings();
+                            })
                         .key("server-demo-switch"),
+                    )
+                    .child(
+                        text("Use demo workspace")
+                            .font(Type::LABEL)
+                            .color(t.p.ink),
                     ),
             ),
         );
@@ -575,14 +520,14 @@ pub fn build_server_page(s: &StudioApp, t: &StudioTheme) -> El {
 
         const TOTAL_BLOCKS: usize = 24;
         let filled_blocks = ((ratio * TOTAL_BLOCKS as f32).round() as usize).min(TOTAL_BLOCKS);
-        let fill_color = if ratio > 0.85 { t.p.coral } else { t.p.sea };
+        let fill_color = if ratio > 0.85 { t.p.danger } else if ratio > 0.65 { t.p.brass } else { t.p.sea };
         let mut vram_blocks = row().gap(3.0).center_y();
         for idx in 0..TOTAL_BLOCKS {
             let filled = idx < filled_blocks;
             vram_blocks = vram_blocks.child(
                 el().size(12.0, 14.0)
                     .radius(2.0)
-                    .fill(if filled { fill_color } else { t.p.deep })
+                    .fill(if filled { fill_color } else { t.p.slider_fill })
                     .border(1.0, if filled { t.p.frame } else { t.p.line }),
             );
         }
@@ -590,7 +535,7 @@ pub fn build_server_page(s: &StudioApp, t: &StudioTheme) -> El {
         col()
             .w_full()
             .gap(10.0)
-            .child(section_label("SYSTEM", t))
+            .child(ui::section_label("SYSTEM", t))
             .child(
                 t.framed(
                     col()
@@ -605,10 +550,9 @@ pub fn build_server_page(s: &StudioApp, t: &StudioTheme) -> El {
                                 .center_y()
                                 .child(text(gpu_name.to_string()).font(Type::HEADING).color(t.p.ink))
                                 .child(spacer())
-                                .child(px_badge(
-                                    format!("{used_gb:.1} / {tot_gb:.1} GB VRAM"),
-                                    t.p.deep,
-                                    t.p.sea,
+                                .child(ui::badge(
+                                    &format!("{used_gb:.1} / {tot_gb:.1} GB VRAM"),
+                                    ui::BadgeTone::Ok,
                                     t,
                                 )),
                         )
@@ -641,12 +585,73 @@ pub fn build_server_page(s: &StudioApp, t: &StudioTheme) -> El {
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], t.p.line)
         .child(text("Server").font(Type::TITLE).color(t.p.ink))
-        .child(px_badge(conn_label, conn_bg, conn_fg, t))
+        .child(ui::badge(conn_label, conn_tone, t))
         .child(spacer())
         .child(
             text(s.profile.url.clone())
                 .font(Type::PX)
                 .color(t.p.muted),
+        );
+
+    // Local logs card: tails the local launcher's comfyui-studio.log.
+    let logs_card = col()
+        .w_full()
+        .gap(10.0)
+        .child(ui::section_label("LOCAL LOGS", t))
+        .child(
+            ui::card_surface(
+                t,
+                col()
+                    .w_full()
+                    .padding(16.0)
+                    .gap(10.0)
+                    .child(
+                        row()
+                            .w_full()
+                            .center_y()
+                            .child(
+                                text("Local launcher output")
+                                    .font(Type::HEADING)
+                                    .color(t.p.ink),
+                            )
+                            .child(spacer())
+                            .child(
+                                ui::button(
+                                    "Refresh logs",
+                                    ui::ButtonVariant::Secondary,
+                                    ui::ButtonSize::Sm,
+                                    false,
+                                    t,
+                                    |s: &mut StudioApp| s.refresh_local_logs(),
+                                )
+                                .key("server-refresh-logs"),
+                            ),
+                    )
+                    .child(if s.local_log_lines.is_empty() {
+                        el().child(
+                            text("No log lines yet. Refresh to tail the local launcher's log.")
+                                .font(Type::SMALL)
+                                .color(t.p.muted),
+                        )
+                    } else {
+                        let mut term = col()
+                            .w_full()
+                            .padding(12.0)
+                            .gap(4.0)
+                            .radius(4.0)
+                            .fill(t.p.deep);
+                        for line in &s.local_log_lines {
+                            term = term.child(
+                                text(line.clone())
+                                    .font(Type::PX)
+                                    .color(t.p.ink)
+                                    .selectable(true)
+                                    .selection_color(k.selection()),
+                            );
+                        }
+                        el().child(term)
+                    }),
+            ),
         );
 
     let page_body = col()
@@ -662,7 +667,8 @@ pub fn build_server_page(s: &StudioApp, t: &StudioTheme) -> El {
                 .child(conn_card)
                 .child(service_col),
         )
-        .child(system_section);
+        .child(system_section)
+        .child(logs_card);
 
     col()
         .key("server-page")
@@ -696,10 +702,9 @@ pub fn build_manager_page(s: &StudioApp, t: &StudioTheme) -> El {
             .center_y()
             .border_sides([0.0, 0.0, 1.0, 0.0], t.p.line)
             .child(text("Models").font(Type::TITLE).color(t.p.ink))
-            .child(px_badge(
-                format!("{} FILES", s.model_files.len()),
-                t.p.card,
-                t.p.muted,
+            .child(ui::badge(
+                &format!("{} FILES", s.model_files.len()),
+                ui::BadgeTone::Neutral,
                 t,
             ))
             .child(spacer());
@@ -748,7 +753,7 @@ pub fn build_manager_page(s: &StudioApp, t: &StudioTheme) -> El {
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], t.p.line)
         .child(text("Models & Manager").font(Type::TITLE).color(t.p.ink))
-        .child(px_badge("DEMO", t.p.coral_bg, t.p.brass, t))
+        .child(ui::badge("DEMO", ui::BadgeTone::Warn, t))
         .child(spacer())
         .child(
             SegmentedControl::new(
@@ -807,27 +812,30 @@ fn build_extensions_tab(s: &StudioApp, t: &StudioTheme) -> El {
         .max_w(1040.0)
         .padding(24.0)
         .gap(12.0)
-        .child(section_label("CUSTOM NODES", t));
+        .child(ui::section_label("CUSTOM NODES", t));
 
     for (idx, pack) in s.extension_packs.iter().enumerate() {
         let mut status_badges = row().center_y().gap(6.0);
-        status_badges = status_badges.child(px_badge(
-            format!("V{}", pack.version),
-            t.p.deep,
-            t.p.muted,
+        status_badges = status_badges.child(ui::badge(
+            &format!("V{}", pack.version),
+            ui::BadgeTone::Neutral,
             t,
         ));
         if pack.update_available {
-            status_badges = status_badges.child(px_badge(
+            status_badges = status_badges.child(ui::badge(
                 "UPDATE",
-                t.p.coral_bg,
-                t.p.brass,
+                ui::BadgeTone::Warn,
                 t,
             ));
         }
 
         let action_btn = if pack.update_available {
-            px_button("Update", true, false, false, Some(&pixel_icons::RELOAD), t).on_press(
+            ui::button(
+                "Update",
+                ui::ButtonVariant::Primary,
+                ui::ButtonSize::Sm,
+                false,
+                t,
                 move |s: &mut StudioApp| {
                     if let Some(p) = s.extension_packs.get_mut(idx) {
                         p.update_available = false;
@@ -837,7 +845,12 @@ fn build_extensions_tab(s: &StudioApp, t: &StudioTheme) -> El {
                 },
             )
         } else if pack.installed {
-            px_button("Installed", false, false, false, Some(&pixel_icons::CHECK), t).on_press(
+            ui::button(
+                "Installed",
+                ui::ButtonVariant::Secondary,
+                ui::ButtonSize::Sm,
+                false,
+                t,
                 move |s: &mut StudioApp| {
                     if let Some(p) = s.extension_packs.get_mut(idx) {
                         p.installed = false;
@@ -845,7 +858,12 @@ fn build_extensions_tab(s: &StudioApp, t: &StudioTheme) -> El {
                 },
             )
         } else {
-            px_button("Install", true, false, false, Some(&pixel_icons::PLUS), t).on_press(
+            ui::button(
+                "Install",
+                ui::ButtonVariant::Primary,
+                ui::ButtonSize::Sm,
+                false,
+                t,
                 move |s: &mut StudioApp| {
                     if let Some(p) = s.extension_packs.get_mut(idx) {
                         p.installed = true;
@@ -900,61 +918,73 @@ fn build_models_tab(s: &StudioApp, t: &StudioTheme) -> El {
     for folder in &s.model_folders {
         let f_clone = folder.clone();
         let active = &s.active_model_folder == folder;
-        folder_pills = folder_pills.child(px_chip(folder.as_str(), active, t).on_press(
-            move |s: &mut StudioApp| {
-                s.active_model_folder = f_clone.clone();
-                if s.demo_mode {
-                    s.model_files = match f_clone.as_str() {
-                        "loras" => vec![
-                            "ink_wash_lighting.safetensors".into(),
-                            "kodak_vision3_grain.safetensors".into(),
-                            "architectural_detail_v2.safetensors".into(),
-                        ],
-                        "vae" => vec!["sdxl_vae_fp16fix.safetensors".into()],
-                        _ => vec![
-                            "sd_xl_base_1.0.safetensors".into(),
-                            "anima_xl_v4.safetensors".into(),
-                            "flux1_dev_fp8.safetensors".into(),
-                        ],
-                    };
-                } else if let (Some(rt), Some(client), Some(tx), Some(waker)) = (
-                    s.tokio_rt.clone(),
-                    s.client.clone(),
-                    s.tx.clone(),
-                    s.waker.clone(),
-                ) {
-                    let server = s.profile.url.clone();
-                    let folders = s.model_folders.clone();
-                    let folder = f_clone.clone();
-                    rt.spawn(async move {
-                        let files: Vec<String> = client
-                            .request_json(&server, &format!("/models/{folder}"), "GET", None)
-                            .await
-                            .ok()
-                            .and_then(|v| v.as_array().cloned())
-                            .map(|arr| {
-                                arr.iter()
-                                    .filter_map(Value::as_str)
-                                    .map(ToOwned::to_owned)
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        let _ = tx.send(WorkerMessage::ModelsLoaded {
-                            folders,
-                            folder,
-                            files,
+        folder_pills = folder_pills.child(
+            ui::chip(
+                &folder.to_ascii_uppercase(),
+                "",
+                active,
+                false,
+                false,
+                t,
+                move |s: &mut StudioApp| {
+                    s.active_model_folder = f_clone.clone();
+                    if s.demo_mode {
+                        s.model_files = match f_clone.as_str() {
+                            "loras" => vec![
+                                "ink_wash_lighting.safetensors".into(),
+                                "kodak_vision3_grain.safetensors".into(),
+                                "architectural_detail_v2.safetensors".into(),
+                            ],
+                            "vae" => vec!["sdxl_vae_fp16fix.safetensors".into()],
+                            _ => vec![
+                                "sd_xl_base_1.0.safetensors".into(),
+                                "anima_xl_v4.safetensors".into(),
+                                "flux1_dev_fp8.safetensors".into(),
+                            ],
+                        };
+                    } else if let (Some(rt), Some(client), Some(tx), Some(waker)) = (
+                        s.tokio_rt.clone(),
+                        s.client.clone(),
+                        s.tx.clone(),
+                        s.waker.clone(),
+                    ) {
+                        let server = s.profile.url.clone();
+                        let folders = s.model_folders.clone();
+                        let folder = f_clone.clone();
+                        let epoch = s.connection_gen;
+                        rt.spawn(async move {
+                            let files: Vec<String> = client
+                                .request_json(&server, &format!("/models/{folder}"), "GET", None)
+                                .await
+                                .ok()
+                                .and_then(|v| v.as_array().cloned())
+                                .map(|arr| {
+                                    arr.iter()
+                                        .filter_map(Value::as_str)
+                                        .map(ToOwned::to_owned)
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            let _ = tx.send(WorkerMessage::Scoped(
+                                epoch,
+                                Box::new(WorkerMessage::ModelsLoaded {
+                                    folders,
+                                    folder,
+                                    files,
+                                }),
+                            ));
+                            waker();
                         });
-                        waker();
-                    });
-                }
-            },
-        ));
+                    }
+                },
+            ),
+        );
     }
 
     let body = col()
         .w_full()
         .gap(12.0)
-        .child(section_label("MODELS", t))
+        .child(ui::section_label("MODELS", t))
         .child(
             row()
                 .w_full()
@@ -1018,7 +1048,7 @@ fn build_models_tab(s: &StudioApp, t: &StudioTheme) -> El {
                 .py(11.0)
                 .center_y()
                 .gap(10.0)
-                .child(px_badge(ext, t.p.deep, t.p.sea, t))
+                .child(ui::badge(&ext, ui::BadgeTone::Ok, t))
                 .child(text(file.clone()).font(Type::LABEL).color(t.p.ink))
                 .child(spacer())
                 .child(
@@ -1042,20 +1072,30 @@ fn build_launch_args_card(s: &StudioApp, t: &StudioTheme) -> El {
     ] {
         let f_owned = flag.to_string();
         let enabled = s.profile.launch_args.iter().any(|a| flag.contains(a.as_str()));
-        args_row = args_row.child(px_chip(flag, enabled, t).on_press(move |s: &mut StudioApp| {
-            let first = f_owned.split_whitespace().next().unwrap_or("").to_string();
-            if s.profile.launch_args.contains(&first) {
-                s.profile.launch_args.retain(|x| x != &first);
-            } else {
-                s.profile.launch_args.push(first);
-            }
-        }));
+        args_row = args_row.child(
+            ui::chip(
+                flag,
+                "",
+                enabled,
+                false,
+                false,
+                t,
+                move |s: &mut StudioApp| {
+                    let first = f_owned.split_whitespace().next().unwrap_or("").to_string();
+                    if s.profile.launch_args.contains(&first) {
+                        s.profile.launch_args.retain(|x| x != &first);
+                    } else {
+                        s.profile.launch_args.push(first);
+                    }
+                },
+            ),
+        );
     }
 
     col()
         .w_full()
         .gap(10.0)
-        .child(section_label("LAUNCH ARGUMENTS", t))
+        .child(ui::section_label("LAUNCH ARGUMENTS", t))
         .child(
             t.framed(
                 col()
@@ -1075,7 +1115,7 @@ fn build_snapshots_tab(s: &StudioApp, t: &StudioTheme) -> El {
         .max_w(1040.0)
         .padding(24.0)
         .gap(12.0)
-        .child(section_label("SNAPSHOTS", t))
+        .child(ui::section_label("SNAPSHOTS", t))
         .child(
             row()
                 .w_full()
@@ -1087,8 +1127,13 @@ fn build_snapshots_tab(s: &StudioApp, t: &StudioTheme) -> El {
                 )
                 .child(spacer())
                 .child(
-                    px_button("Create snapshot", true, false, false, Some(&pixel_icons::PLUS), t)
-                        .on_press(|s: &mut StudioApp| {
+                    ui::button(
+                        "Create snapshot",
+                        ui::ButtonVariant::Primary,
+                        ui::ButtonSize::Sm,
+                        false,
+                        t,
+                        |s: &mut StudioApp| {
                             let n = s.snapshots.len() + 1;
                             s.snapshots.insert(
                                 0,
@@ -1105,7 +1150,8 @@ fn build_snapshots_tab(s: &StudioApp, t: &StudioTheme) -> El {
                                     active: false,
                                 },
                             );
-                        })
+                        },
+                    )
                         .key("create-snapshot"),
                 ),
         );
@@ -1134,9 +1180,9 @@ fn build_snapshots_tab(s: &StudioApp, t: &StudioTheme) -> El {
                                             .color(t.p.ink),
                                     )
                                     .child(if snap.active {
-                                        px_badge("ACTIVE", t.p.sea_bg, t.p.sea, t)
+                                        ui::badge("ACTIVE", ui::BadgeTone::Ok, t)
                                     } else {
-                                        px_badge("SAVED", t.p.deep, t.p.muted, t)
+                                        ui::badge("SAVED", ui::BadgeTone::Neutral, t)
                                     }),
                             )
                             .child(
@@ -1149,23 +1195,22 @@ fn build_snapshots_tab(s: &StudioApp, t: &StudioTheme) -> El {
                             ),
                     )
                     .child(
-                        px_button(
+                        ui::button(
                             if snap.active { "Current" } else { "Restore" },
-                            false,
-                            false,
+                            ui::ButtonVariant::Secondary,
+                            ui::ButtonSize::Sm,
                             snap.active,
-                            None,
                             t,
-                        )
-                        .on_press(move |s: &mut StudioApp| {
-                            for (i, item) in s.snapshots.iter_mut().enumerate() {
-                                item.active = i == idx;
-                            }
-                            s.server_logs.push(
-                                "[Snapshot] Staged restore-snapshot.json for next ComfyUI restart."
-                                    .into(),
-                            );
-                        }),
+                            move |s: &mut StudioApp| {
+                                for (i, item) in s.snapshots.iter_mut().enumerate() {
+                                    item.active = i == idx;
+                                }
+                                s.server_logs.push(
+                                    "[Snapshot] Staged restore-snapshot.json for next ComfyUI restart."
+                                        .into(),
+                                );
+                            },
+                        ),
                     ),
             ),
         );
@@ -1192,7 +1237,7 @@ fn build_terminal_tab(s: &StudioApp, t: &StudioTheme) -> El {
         .max_w(1040.0)
         .padding(24.0)
         .gap(12.0)
-        .child(section_label("SERVER LOGS", t))
+        .child(ui::section_label("SERVER LOGS", t))
         .child(t.framed(term))
 }
 

@@ -1,6 +1,7 @@
 use crate::pixel_icons;
 use crate::state::{ActiveRunPhase, StudioApp};
 use crate::theme::{StudioTheme, Type};
+use crate::ui;
 use comfy_core::workflows::{as_link, graph_layout};
 use rune::{
     Color, Cursor, El, LineCap, MagnifyEvent, Path, Phase, Shape, WheelEvent, canvas, col, el,
@@ -9,53 +10,6 @@ use rune::{
 use rune_kit::TextInput;
 use serde_json::Value;
 use std::collections::HashMap;
-
-fn px_hud_button(label: &str, primary: bool, danger: bool, t: &StudioTheme) -> El {
-    let (bg, fg, hover_bg) = if danger {
-        (t.p.danger_bg, t.p.danger, t.p.danger_bg)
-    } else if primary {
-        (t.p.coral, t.p.on_coral, t.p.coral)
-    } else {
-        (t.p.card, t.p.ink, t.p.sea_bg)
-    };
-    let inner = row()
-        .center_y()
-        .px(10.0)
-        .py(4.0)
-        .radius(4.0)
-        .cursor(Cursor::Pointer)
-        .fill(bg)
-        .hover(hover_bg)
-        .child(text(label.to_string()).font(Type::PX).color(fg));
-    if primary || danger {
-        t.framed(inner)
-    } else {
-        t.outlined(inner)
-    }
-}
-
-fn pixel_bypass_switch(
-    active: bool,
-    t: &StudioTheme,
-    on_toggle: impl Fn(&mut StudioApp) + 'static,
-) -> El {
-    row()
-        .size(30.0, 16.0)
-        .padding(2.0)
-        .radius(4.0)
-        .center_y()
-        .cursor(Cursor::Pointer)
-        .fill(if active { t.p.coral } else { t.p.deep })
-        .border(1.0, t.p.frame)
-        .on_press(on_toggle)
-        .child(if active { spacer() } else { el() })
-        .child(
-            el().size(10.0, 10.0)
-                .radius(2.0)
-                .fill(if active { t.p.on_coral } else { t.p.muted }),
-        )
-        .child(if active { el() } else { spacer() })
-}
 
 pub fn build_node_graph_mode(s: &StudioApp, t: &StudioTheme) -> El {
     let k = &t.kit;
@@ -321,7 +275,7 @@ pub fn build_node_graph_mode(s: &StudioApp, t: &StudioTheme) -> El {
                     .color(t.p.faint),
             )
             .child(spacer())
-            .child(pixel_bypass_switch(!is_bypassed, t, move |s: &mut StudioApp| {
+            .child(ui::pixel_switch(!is_bypassed, false, t, move |s: &mut StudioApp| {
                 s.toggle_node_bypass(&nid_bypass);
             }));
 
@@ -388,10 +342,17 @@ pub fn build_node_graph_mode(s: &StudioApp, t: &StudioTheme) -> El {
         )
         .child(spacer())
         .child(
-            px_hud_button("-", false, false, t).on_press(|s: &mut StudioApp| {
-                s.graph_zoom_val = (s.graph_zoom_val - 0.15).clamp(0.35, 2.2);
-                s.graph_zoom.set(s.graph_zoom_val);
-            }),
+            ui::button(
+                "-",
+                ui::ButtonVariant::Secondary,
+                ui::ButtonSize::Sm,
+                false,
+                t,
+                |s: &mut StudioApp| {
+                    s.graph_zoom_val = (s.graph_zoom_val - 0.15).clamp(0.35, 2.2);
+                    s.graph_zoom.set(s.graph_zoom_val);
+                },
+            ),
         )
         .child(
             text(format!("{zoom_pct}%"))
@@ -399,37 +360,55 @@ pub fn build_node_graph_mode(s: &StudioApp, t: &StudioTheme) -> El {
                 .color(t.p.muted),
         )
         .child(
-            px_hud_button("+", false, false, t).on_press(|s: &mut StudioApp| {
-                s.graph_zoom_val = (s.graph_zoom_val + 0.15).clamp(0.35, 2.2);
-                s.graph_zoom.set(s.graph_zoom_val);
-            }),
+            ui::button(
+                "+",
+                ui::ButtonVariant::Secondary,
+                ui::ButtonSize::Sm,
+                false,
+                t,
+                |s: &mut StudioApp| {
+                    s.graph_zoom_val = (s.graph_zoom_val + 0.15).clamp(0.35, 2.2);
+                    s.graph_zoom.set(s.graph_zoom_val);
+                },
+            ),
         )
         .child(
-            px_hud_button("RESET", false, false, t)
-                .on_press(|s: &mut StudioApp| {
+            ui::button(
+                "RESET",
+                ui::ButtonVariant::Secondary,
+                ui::ButtonSize::Sm,
+                false,
+                t,
+                |s: &mut StudioApp| {
                     s.graph_pan_val = [24.0, 24.0];
                     s.graph_zoom_val = 1.0;
                     s.graph_pan.set(s.graph_pan_val);
                     s.graph_zoom.set(1.0);
                     s.node_offsets.clear();
-                })
+                },
+            )
                 .key("graph-reset-view"),
         )
         .child(
-            px_hud_button(
+            ui::button(
                 if is_running { "STOP" } else { "GENERATE" },
-                !is_running,
-                is_running,
-                t,
-            )
-            .on_press(|s: &mut StudioApp| {
-                if matches!(s.run_phase, ActiveRunPhase::Running { .. }) {
-                    s.stop_runs();
+                if is_running {
+                    ui::ButtonVariant::Danger
                 } else {
-                    s.generate(scene_clock().now);
-                }
-            })
-            .key("graph-queue-btn"),
+                    ui::ButtonVariant::Primary
+                },
+                ui::ButtonSize::Sm,
+                false,
+                t,
+                |s: &mut StudioApp| {
+                    if matches!(s.run_phase, ActiveRunPhase::Running { .. }) {
+                        s.stop_runs();
+                    } else {
+                        s.generate(scene_clock().now);
+                    }
+                },
+            )
+                .key("graph-queue-btn"),
         );
 
     let viewport = el()

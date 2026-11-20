@@ -433,6 +433,805 @@ pub fn ui_to_prompt(graph: &Value, definitions: &NodeDefinitions) -> Result<(Pro
     Ok((prompt, deduped))
 }
 
+fn valid_id_value(v: &Value) -> bool {
+    match v {
+        Value::String(s) => !s.is_empty(),
+        Value::Number(n) => n.as_i64().is_some_and(|i| i >= 0) || n.as_u64().is_some(),
+        _ => false,
+    }
+}
+
+fn valid_slot_value(v: &Value) -> bool {
+    v.as_i64().is_some_and(|i| i >= 0)
+}
+
+/// Structural check for a ComfyUI editor (UI) workflow: a `nodes` array and a `links`
+/// table in either the array or object serialization litegraph produces.
+fn is_editor_graph(value: &Value) -> bool {
+    let Some(root) = value.as_object() else {
+        return false;
+    };
+    let (Some(nodes), Some(links)) = (
+        root.get("nodes").and_then(Value::as_array),
+        root.get("links").and_then(Value::as_array),
+    ) else {
+        return false;
+    };
+    let valid_node = |node: &Value| -> bool {
+        let Some(obj) = node.as_object() else {
+            return false;
+        };
+        if !obj.get("id").is_some_and(valid_id_value) {
+            return false;
+        }
+        if !obj
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|t| !t.is_empty())
+        {
+            return false;
+        }
+        match obj.get("title") {
+            None | Some(Value::Null) | Some(Value::String(_)) => {}
+            Some(_) => return false,
+        }
+        match obj.get("inputs") {
+            None | Some(Value::Null) => {}
+            Some(Value::Array(inputs)) => {
+                let valid_input = |inp: &Value| -> bool {
+                    let Some(io) = inp.as_object() else {
+                        return false;
+                    };
+                    if !io.get("name").is_some_and(|n| n.is_string()) {
+                        return false;
+                    }
+                    match io.get("link") {
+                        None | Some(Value::Null) => {}
+                        Some(link) if valid_id_value(link) => {}
+                        Some(_) => return false,
+                    }
+                    match io.get("widget") {
+                        None | Some(Value::Null) => {}
+                        Some(Value::Object(w)) => match w.get("name") {
+                            None | Some(Value::Null) | Some(Value::String(_)) => {}
+                            Some(_) => return false,
+                        },
+                        Some(_) => return false,
+                    }
+                    true
+                };
+                if !inputs.iter().all(valid_input) {
+                    return false;
+                }
+            }
+            Some(_) => return false,
+        }
+        match obj.get("widgets_values") {
+            None | Some(Value::Null) | Some(Value::Array(_)) | Some(Value::Object(_)) => true,
+            Some(_) => false,
+        }
+    };
+    let valid_link = |link: &Value| -> bool {
+        if let Some(arr) = link.as_array() {
+            arr.len() >= 6
+                && valid_id_value(&arr[0])
+                && valid_id_value(&arr[1])
+                && valid_slot_value(&arr[2])
+                && valid_id_value(&arr[3])
+                && valid_slot_value(&arr[4])
+        } else if let Some(obj) = link.as_object() {
+            obj.get("id").is_some_and(valid_id_value)
+                && obj.get("origin_id").is_some_and(valid_id_value)
+                && obj.get("origin_slot").is_some_and(valid_slot_value)
+                && obj.get("target_id").is_some_and(valid_id_value)
+                && obj.get("target_slot").is_some_and(valid_slot_value)
+        } else {
+            false
+        }
+    };
+    nodes.iter().all(valid_node) && links.iter().all(valid_link)
+}
+
+/// A numeric counter for litegraph ids: numbers pass through, numeric strings parse,
+/// anything else counts as 0 (mirrors `counter` in `src/workflows.ts`).
+fn counter(value: &Value) -> i64 {
+    match value {
+        Value::Number(n) => n.as_i64().or_else(|| n.as_u64().map(|u| u as i64)).unwrap_or(0),
+        Value::String(s) if !s.is_empty() => s.parse::<i64>().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+/// Reads a `[x, y]` pair from a JSON value, falling back when absent or malformed.
+fn point_pair(value: Option<&Value>, fallback: [f64; 2]) -> [f64; 2] {
+    let Some(arr) = value.and_then(Value::as_array) else {
+        return fallback;
+    };
+    match (arr.first().and_then(Value::as_f64), arr.get(1).and_then(Value::as_f64)) {
+        (Some(x), Some(y)) => [x, y],
+        _ => fallback,
+    }
+}
+
+/// `(id, origin_id, origin_slot, target_id, target_slot)` for either link serialization.
+fn link_parts(raw: &Value) -> Option<(String, String, usize, String, usize)> {
+    if let Some(arr) = raw.as_array() {
+        if arr.len() < 5 {
+            return None;
+        }
+        Some((
+            id_str(&arr[0])?,
+            id_str(&arr[1])?,
+            arr[2].as_u64()? as usize,
+            id_str(&arr[3])?,
+            arr.get(4).and_then(Value::as_u64).unwrap_or(0) as usize,
+        ))
+    } else if let Some(obj) = raw.as_object() {
+        Some((
+            id_str(obj.get("id")?)?,
+            id_str(obj.get("origin_id")?)?,
+            obj.get("origin_slot")?.as_u64()? as usize,
+            id_str(obj.get("target_id")?)?,
+            obj.get("target_slot").and_then(Value::as_u64).unwrap_or(0) as usize,
+        ))
+    } else {
+        None
+    }
+}
+
+fn socket_type_name(kind: &Value) -> String {
+    match kind {
+        Value::String(s) => s.clone(),
+        Value::Array(arr) => arr
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(","),
+        _ => "*".to_string(),
+    }
+}
+
+/// Mirrors LoRA loaders added or removed in `prompt` into the editor `graph`: new nodes
+/// with their links, removed nodes with theirs, and consumers rewired. Any other
+/// structural difference is left alone, so the round-trip check in `patch_editor_graph`
+/// fails and the workflow stays recipe-only.
+fn mirror_lora_structure(
+    graph: &mut serde_json::Map<String, Value>,
+    prompt: &Prompt,
+    definitions: &NodeDefinitions,
+) {
+    let Some(nodes_arr) = graph.get("nodes").and_then(Value::as_array) else {
+        return;
+    };
+    let present: HashSet<String> = nodes_arr
+        .iter()
+        .filter_map(|n| n.get("id").and_then(id_str))
+        .collect();
+    let added: HashSet<String> = prompt
+        .keys()
+        .filter(|id| !present.contains(*id) && is_lora_class(&prompt[*id].class_type, definitions))
+        .cloned()
+        .collect();
+    let removed: HashSet<String> = nodes_arr
+        .iter()
+        .filter_map(Value::as_object)
+        .filter(|node| {
+            let mode = node.get("mode").and_then(Value::as_i64).unwrap_or(0);
+            let id = node.get("id").and_then(id_str).unwrap_or_default();
+            let node_type = node.get("type").and_then(Value::as_str).unwrap_or("");
+            mode == 0 && !id.is_empty() && !prompt.contains_key(&id)
+                && is_lora_class(node_type, definitions)
+        })
+        .filter_map(|node| node.get("id").and_then(id_str))
+        .collect();
+    if added.is_empty() && removed.is_empty() {
+        return;
+    }
+
+    let as_objects = graph
+        .get("links")
+        .and_then(Value::as_array)
+        .and_then(|l| l.first())
+        .is_some_and(Value::is_object);
+    let mut next_link: i64 = [
+        graph.get("last_link_id").map(counter).unwrap_or(0),
+        graph
+            .get("state")
+            .and_then(Value::as_object)
+            .and_then(|s| s.get("lastLinkId"))
+            .map(counter)
+            .unwrap_or(0),
+    ]
+    .into_iter()
+    .chain(
+        graph
+            .get("links")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|l| link_parts(l).map(|p| counter(&json!(p.0))))
+            .collect::<Vec<_>>(),
+    )
+    .max()
+    .unwrap_or(0)
+        + 1;
+
+    // Removes one link by id and clears its endpoint references on both nodes.
+    fn drop_link(nodes: &mut Vec<Value>, links: &mut Vec<Value>, link_id: &str) {
+        let Some(index) = links.iter().position(|l| {
+            link_parts(l).is_some_and(|p| p.0 == link_id)
+        }) else {
+            return;
+        };
+        let Some((_, origin_id, origin_slot, target_id, _)) = link_parts(&links[index]) else {
+            return;
+        };
+        links.remove(index);
+        fn node_at<'a>(nodes: &'a mut Vec<Value>, id: &str) -> Option<&'a mut Value> {
+            let pos = nodes.iter().position(|n| {
+                n.get("id").and_then(id_str).as_deref() == Some(id)
+            })?;
+            nodes.get_mut(pos)
+        }
+        if let Some(origin) = node_at(nodes, &origin_id) {
+            if let Some(output) = origin
+                .get_mut("outputs")
+                .and_then(Value::as_array_mut)
+                .and_then(|outs| outs.get_mut(origin_slot))
+            {
+                if let Some(list) = output.get_mut("links").and_then(Value::as_array_mut) {
+                    list.retain(|item| id_str(item).as_deref() != Some(link_id));
+                }
+            }
+        }
+        if let Some(target) = node_at(nodes, &target_id) {
+            if let Some(inputs) = target.get_mut("inputs").and_then(Value::as_array_mut) {
+                for inp in inputs.iter_mut() {
+                    if inp.get("link").and_then(id_str).as_deref() == Some(link_id) {
+                        inp.as_object_mut().map(|o| o.insert("link".into(), Value::Null));
+                    }
+                }
+            }
+        }
+    }
+
+    // Removed loaders take every link that touches them along.
+    let mut detached: HashSet<String> = HashSet::new();
+    {
+        // Take both arrays out so they can be borrowed mutably at once.
+        let mut nodes_val = graph.remove("nodes").unwrap_or_else(|| json!([]));
+        let mut links_val = graph.remove("links").unwrap_or_else(|| json!([]));
+        let (Some(nodes_arr), Some(links_arr)) =
+            (nodes_val.as_array_mut(), links_val.as_array_mut())
+        else {
+            graph.insert("nodes".into(), nodes_val);
+            graph.insert("links".into(), links_val);
+            return;
+        };
+        // Collect first; borrows stay disjoint this way.
+        let touching: Vec<String> = links_arr
+            .iter()
+            .filter_map(link_parts)
+            .filter(|p| removed.contains(&p.1) || removed.contains(&p.3))
+            .map(|p| {
+                if removed.contains(&p.1) {
+                    detached.insert(format!("{}:{}", p.3, p.4));
+                }
+                p.0
+            })
+            .collect();
+        for link_id in touching {
+            drop_link(nodes_arr, links_arr, &link_id);
+        }
+        nodes_arr.retain(|n| {
+            n.get("id")
+                .and_then(id_str)
+                .is_some_and(|id| !removed.contains(&id))
+        });
+        graph.insert("nodes".into(), nodes_val);
+        graph.insert("links".into(), links_val);
+    }
+
+    // New loaders sit below the node their model comes from.
+    let mut stacked = 0usize;
+    for id in &added {
+        let node = &prompt[id];
+        let Some(definition) = definitions.get(&node.class_type) else {
+            continue;
+        };
+        let declared = declared_inputs(Some(definition));
+        let mut stub = serde_json::Map::new();
+        stub.insert("id".into(), json!(id));
+        stub.insert("type".into(), json!(node.class_type));
+        let widgets = widget_keys_for_ui_node(&stub, definitions);
+        let widget_set: HashSet<&String> = widgets.iter().collect();
+        let sockets: Vec<(String, DeclaredInput)> = declared
+            .into_iter()
+            .filter(|(k, _)| !widget_set.contains(k))
+            .collect();
+        let source_id = node
+            .inputs
+            .get("model")
+            .and_then(|v| as_link(v, prompt))
+            .map(|l| l.0);
+        let source = source_id.as_deref().and_then(|sid| {
+            graph
+                .get("nodes")
+                .and_then(Value::as_array)
+                .and_then(|arr| {
+                    arr.iter().find(|n| {
+                        n.get("id").and_then(id_str).as_deref() == Some(sid)
+                    })
+                })
+        });
+        let [x, y] = point_pair(source.and_then(|s| s.get("pos")), [0.0, 0.0]);
+        let [_, height] = point_pair(source.and_then(|s| s.get("size")), [315.0, 98.0]);
+
+        let node_id_value = if id.chars().all(|c| c.is_ascii_digit()) && !id.is_empty() {
+            id.parse::<u64>().map(|n| json!(n)).unwrap_or_else(|_| json!(id))
+        } else {
+            json!(id)
+        };
+        let title = node
+            ._meta
+            .as_ref()
+            .and_then(|m| m.title.clone())
+            .unwrap_or_else(|| node.class_type.clone());
+        let inputs_json: Vec<Value> = sockets
+            .iter()
+            .map(|(key, decl)| {
+                json!({ "name": key, "type": socket_type_name(&decl.kind), "link": null })
+            })
+            .collect();
+        let outputs_json: Vec<Value> = definition
+            .output
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .enumerate()
+            .map(|(slot, t)| {
+                json!({ "name": t, "type": t, "links": [], "slot_index": slot })
+            })
+            .collect();
+        let widgets_json: Vec<Value> = widgets
+            .iter()
+            .map(|key| node.inputs.get(key).cloned().unwrap_or(Value::Null))
+            .collect();
+        let order = graph
+            .get("nodes")
+            .and_then(Value::as_array)
+            .map(|a| a.len())
+            .unwrap_or(0);
+        let new_node = json!({
+            "id": node_id_value,
+            "type": node.class_type,
+            "title": title,
+            "pos": [x, y + height + 60.0 + stacked as f64 * 160.0],
+            "size": [315.0, if sockets.len() > 1 { 126.0 } else { 82.0 }],
+            "flags": {},
+            "order": order,
+            "mode": 0,
+            "inputs": inputs_json,
+            "outputs": outputs_json,
+            "properties": { "Node name for S&R": node.class_type },
+            "widgets_values": widgets_json,
+        });
+        stacked += 1;
+        if let Some(arr) = graph.get_mut("nodes").and_then(Value::as_array_mut) {
+            arr.push(new_node);
+        }
+    }
+
+    // Inputs that now read from a new loader, belong to one, or lost their source are
+    // reconnected as the prompt says.
+    let node_ids: HashSet<String> = graph
+        .get("nodes")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|n| n.get("id").and_then(id_str))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut additions: Vec<(String, usize, String, usize)> = Vec::new();
+    for (id, node) in prompt {
+        if !node_ids.contains(id) {
+            continue;
+        }
+        let target = graph
+            .get("nodes")
+            .and_then(Value::as_array)
+            .and_then(|arr| {
+                arr.iter().find(|n| {
+                    n.get("id").and_then(id_str).as_deref() == Some(id.as_str())
+                })
+            });
+        let Some(inputs) = target
+            .and_then(|t| t.get("inputs"))
+            .and_then(Value::as_array)
+        else {
+            continue;
+        };
+        for (slot, inp) in inputs.iter().enumerate() {
+            let Some(name) = inp.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(value) = node.inputs.get(name) else {
+                continue;
+            };
+            let Some((src, src_slot)) = as_link(value, prompt) else {
+                continue;
+            };
+            if !added.contains(id)
+                && !added.contains(&src)
+                && !detached.contains(&format!("{id}:{slot}"))
+            {
+                continue;
+            }
+            if !node_ids.contains(&src) {
+                continue;
+            }
+            additions.push((id.clone(), slot, src, src_slot));
+        }
+    }
+
+    {
+        let mut nodes_val = graph.remove("nodes").unwrap_or_else(|| json!([]));
+        let mut links_val = graph.remove("links").unwrap_or_else(|| json!([]));
+        let (Some(nodes_arr), Some(links_arr)) =
+            (nodes_val.as_array_mut(), links_val.as_array_mut())
+        else {
+            graph.insert("nodes".into(), nodes_val);
+            graph.insert("links".into(), links_val);
+            return;
+        };
+    for (target_id, slot, src, src_slot) in additions {
+        // Drop the existing link on that input, if any.
+        let existing = nodes_arr
+            .iter()
+            .find(|n| {
+                n.get("id").and_then(id_str).as_deref() == Some(target_id.as_str())
+            })
+            .and_then(|t| t.get("inputs"))
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.get(slot))
+            .and_then(|inp| inp.get("link"))
+            .and_then(id_str);
+        if let Some(old) = existing {
+            drop_link(nodes_arr, links_arr, &old);
+        }
+        let link_id = next_link;
+        next_link += 1;
+        let link_type = nodes_arr
+            .iter()
+            .find(|n| n.get("id").and_then(id_str).as_deref() == Some(src.as_str()))
+            .and_then(|o| o.get("outputs"))
+            .and_then(Value::as_array)
+            .and_then(|outs| outs.get(src_slot))
+            .and_then(|o| o.get("type"))
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned)
+            .or_else(|| {
+                nodes_arr
+                    .iter()
+                    .find(|n| {
+                        n.get("id").and_then(id_str).as_deref() == Some(target_id.as_str())
+                    })
+                    .and_then(|t| t.get("inputs"))
+                    .and_then(Value::as_array)
+                    .and_then(|arr| arr.get(slot))
+                    .and_then(|inp| inp.get("type"))
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned)
+            })
+            .unwrap_or_else(|| "*".to_string());
+        let origin_id_value = nodes_arr
+            .iter()
+            .find(|n| n.get("id").and_then(id_str).as_deref() == Some(src.as_str()))
+            .and_then(|n| n.get("id"))
+            .cloned()
+            .unwrap_or_else(|| json!(src));
+        let target_id_value = nodes_arr
+            .iter()
+            .find(|n| n.get("id").and_then(id_str).as_deref() == Some(target_id.as_str()))
+            .and_then(|n| n.get("id"))
+            .cloned()
+            .unwrap_or_else(|| json!(target_id));
+        links_arr.push(if as_objects {
+            json!({
+                "id": link_id,
+                "origin_id": origin_id_value,
+                "origin_slot": src_slot,
+                "target_id": target_id_value,
+                "target_slot": slot,
+                "type": link_type,
+            })
+        } else {
+            json!([link_id, origin_id_value, src_slot, target_id_value, slot, link_type])
+        });
+        if let Some(target) = nodes_arr.iter_mut().find(|n| {
+            n.get("id").and_then(id_str).as_deref() == Some(target_id.as_str())
+        }) {
+            if let Some(inp) = target
+                .get_mut("inputs")
+                .and_then(Value::as_array_mut)
+                .and_then(|arr| arr.get_mut(slot))
+                .and_then(Value::as_object_mut)
+            {
+                inp.insert("link".into(), json!(link_id));
+            }
+        }
+        if let Some(origin) = nodes_arr.iter_mut().find(|n| {
+            n.get("id").and_then(id_str).as_deref() == Some(src.as_str())
+        }) {
+            if let Some(output) = origin
+                .get_mut("outputs")
+                .and_then(Value::as_array_mut)
+                .and_then(|outs| outs.get_mut(src_slot))
+                .and_then(Value::as_object_mut)
+            {
+                let links_entry = output
+                    .entry("links".to_string())
+                    .or_insert_with(|| json!([]));
+                if !links_entry.is_array() {
+                    *links_entry = json!([]);
+                }
+                if let Some(l) = links_entry.as_array_mut() {
+                    l.push(json!(link_id));
+                }
+            }
+        }
+    }
+        graph.insert("nodes".into(), nodes_val);
+        graph.insert("links".into(), links_val);
+    }
+
+    let last_node = [
+        graph.get("last_node_id").map(counter).unwrap_or(0),
+    ]
+    .into_iter()
+    .chain(
+        graph
+            .get("nodes")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|n| n.get("id").map(counter))
+            .collect::<Vec<_>>(),
+    )
+    .max()
+    .unwrap_or(0);
+    if graph.contains_key("last_node_id") {
+        graph.insert("last_node_id".into(), json!(last_node));
+    }
+    if graph.contains_key("last_link_id") {
+        graph.insert("last_link_id".into(), json!(next_link - 1));
+    }
+    if let Some(state) = graph.get_mut("state").and_then(Value::as_object_mut) {
+        if state.contains_key("lastNodeId") {
+            let current = state.get("lastNodeId").map(counter).unwrap_or(0);
+            state.insert("lastNodeId".into(), json!(current.max(last_node)));
+        }
+        if state.contains_key("lastLinkId") {
+            state.insert("lastLinkId".into(), json!(next_link - 1));
+        }
+    }
+}
+
+/// The result of writing a run prompt back into its source editor workflow.
+#[derive(Clone, Debug)]
+pub struct PatchedGraph {
+    pub graph: Value,
+    pub verified: bool,
+}
+
+/// Writes the current input values back into a copy of the original editor workflow,
+/// keeping its layout, groups and notes. `verified` is true only when converting the
+/// patched graph reproduces `prompt` exactly, so a file the app cannot map safely is
+/// never saved.
+pub fn patch_editor_graph(
+    original: &Value,
+    prompt: &Prompt,
+    definitions: &NodeDefinitions,
+) -> PatchedGraph {
+    let prompt_value = match serde_json::to_value(prompt) {
+        Ok(v) => v,
+        Err(_) => {
+            return PatchedGraph {
+                graph: original.clone(),
+                verified: false,
+            }
+        }
+    };
+    if canonical_json(original).is_err()
+        || canonical_json(&prompt_value).is_err()
+        || !is_editor_graph(original)
+    {
+        return PatchedGraph {
+            graph: original.clone(),
+            verified: false,
+        };
+    }
+    let mut graph = original.clone();
+    let graph_obj = match graph.as_object_mut() {
+        Some(obj) => obj,
+        None => {
+            return PatchedGraph {
+                graph: original.clone(),
+                verified: false,
+            }
+        }
+    };
+    mirror_lora_structure(graph_obj, prompt, definitions);
+
+    // Widget and primitive-node write-back.
+    let link_origin: HashMap<String, String> = graph_obj
+        .get("links")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|l| link_parts(l).map(|p| (p.0, p.1)))
+        .collect();
+    let primitive_sources: HashSet<String> = graph_obj
+        .get("nodes")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|n| n.get("type").and_then(Value::as_str) == Some("PrimitiveNode"))
+        .filter_map(|n| n.get("id").and_then(id_str))
+        .collect();
+
+    if let Some(nodes_arr) = graph_obj.get_mut("nodes").and_then(Value::as_array_mut) {
+        for node in nodes_arr.iter_mut() {
+            let Some(obj) = node.as_object_mut() else {
+                continue;
+            };
+            let Some(id) = obj.get("id").and_then(id_str) else {
+                continue;
+            };
+            let node_type = obj.get("type").and_then(Value::as_str).unwrap_or("");
+            if UI_ONLY.contains(&node_type) {
+                continue;
+            }
+            let Some(target) = prompt.get(&id) else {
+                continue;
+            };
+            let editable = |key: &str| -> bool {
+                target
+                    .inputs
+                    .get(key)
+                    .is_some_and(|v| as_link(v, prompt).is_none())
+            };
+            match obj.get("widgets_values") {
+                Some(Value::Array(_)) => {
+                    let keys = widget_keys_for_ui_node(obj, definitions);
+                    if let Some(values) =
+                        obj.get_mut("widgets_values").and_then(Value::as_array_mut)
+                    {
+                        let mut cursor = 0usize;
+                        for key in &keys {
+                            if key == "upload" {
+                                if cursor < values.len() {
+                                    cursor += 1;
+                                }
+                                continue;
+                            }
+                            if cursor >= values.len() {
+                                continue;
+                            }
+                            if editable(key) {
+                                values[cursor] = target.inputs[key].clone();
+                            }
+                            cursor += 1;
+                            if key.to_ascii_lowercase().contains("seed")
+                                && values
+                                    .get(cursor)
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|m| SEED_MODES.contains(&m))
+                            {
+                                cursor += 1;
+                            }
+                        }
+                    }
+                }
+                Some(Value::Object(_)) => {
+                    let updates: Vec<(String, Value)> = obj
+                        .get("widgets_values")
+                        .and_then(Value::as_object)
+                        .map(|m| {
+                            m.keys()
+                                .filter(|k| editable(k))
+                                .map(|k| (k.clone(), target.inputs[k].clone()))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if let Some(map) = obj
+                        .get_mut("widgets_values")
+                        .and_then(Value::as_object_mut)
+                    {
+                        for (k, v) in updates {
+                            map.insert(k, v);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // A widget driven by a primitive node takes its value from that node. Applied in a
+    // second pass since the primitive node may sit anywhere in the nodes array.
+    let mut primitive_writes: Vec<(String, Value)> = Vec::new();
+    if let Some(nodes_arr) = graph_obj.get("nodes").and_then(Value::as_array) {
+        for node in nodes_arr {
+            let Some(obj) = node.as_object() else {
+                continue;
+            };
+            let Some(id) = obj.get("id").and_then(id_str) else {
+                continue;
+            };
+            let node_type = obj.get("type").and_then(Value::as_str).unwrap_or("");
+            if UI_ONLY.contains(&node_type) {
+                continue;
+            }
+            let Some(target) = prompt.get(&id) else {
+                continue;
+            };
+            let Some(inputs) = obj.get("inputs").and_then(Value::as_array) else {
+                continue;
+            };
+            for inp in inputs.iter().filter_map(Value::as_object) {
+                let Some(name) = inp.get("name").and_then(Value::as_str) else {
+                    continue;
+                };
+                let Some(link_id) = inp.get("link").and_then(id_str) else {
+                    continue;
+                };
+                let editable = target
+                    .inputs
+                    .get(name)
+                    .is_some_and(|v| as_link(v, prompt).is_none());
+                if !editable {
+                    continue;
+                }
+                let Some(origin) = link_origin.get(&link_id) else {
+                    continue;
+                };
+                if primitive_sources.contains(origin) {
+                    primitive_writes.push((origin.clone(), target.inputs[name].clone()));
+                }
+            }
+        }
+    }
+    if let Some(nodes_arr) = graph_obj.get_mut("nodes").and_then(Value::as_array_mut) {
+        for (origin_id, value) in primitive_writes {
+            if let Some(source) = nodes_arr.iter_mut().find(|n| {
+                n.get("id").and_then(id_str).as_deref() == Some(origin_id.as_str())
+            }) {
+                if let Some(first) = source
+                    .get_mut("widgets_values")
+                    .and_then(Value::as_array_mut)
+                    .and_then(|arr| arr.first_mut())
+                {
+                    *first = value;
+                }
+            }
+        }
+    }
+
+    let verified = match ui_to_prompt(&graph, definitions) {
+        Ok((check, issues)) => {
+            issues.is_empty()
+                && canonical_json(&serde_json::to_value(&check).unwrap_or_default())
+                    .ok()
+                    .as_deref()
+                    == canonical_json(&prompt_value).ok().as_deref()
+        }
+        Err(_) => false,
+    };
+    PatchedGraph { graph, verified }
+}
+
 pub fn import_workflow(
     raw: &Value,
     name: &str,
@@ -574,6 +1373,61 @@ fn is_sampling_key(key: &str) -> bool {
     KEYS.iter().any(|pat| key.contains(pat))
 }
 
+/// Combo inputs ComfyUI renders as dropdowns. When the server is offline there are no
+/// node definitions, but these keys must still classify as selects so the inspector
+/// does not offer a free-text field for model or sampler names.
+const KNOWN_COMBO_KEYS: [&str; 12] = [
+    "ckpt_name",
+    "unet_name",
+    "vae_name",
+    "clip_name",
+    "clip_name1",
+    "clip_name2",
+    "lora_name",
+    "sampler_name",
+    "scheduler",
+    "model_name",
+    "control_net_name",
+    "upscale_model",
+];
+
+/// Deliberate, human-first ordering of controls inside one node. Prompt fields lead,
+/// then model and loader names, sizes, and sampling. Unknown keys sort after known
+/// ones, then by node id and key for stability.
+fn control_order_key(control: &Control) -> (usize, String, String) {
+    let rank = match (control.group, control.key.as_str(), control.label.as_str()) {
+        (ControlGroup::Prompt, _, "Prompt") => 0,
+        (ControlGroup::Prompt, _, "Negative prompt") => 1,
+        (ControlGroup::Prompt, _, _) => 2,
+        (_, "ckpt_name", _) => 10,
+        (_, "unet_name", _) => 11,
+        (_, "clip_name", _) => 12,
+        (_, "clip_name1", _) => 13,
+        (_, "clip_name2", _) => 14,
+        (_, "vae_name", _) => 15,
+        (_, "lora_name", _) => 16,
+        (_, "strength_model", _) => 17,
+        (_, "strength_clip", _) => 18,
+        (_, "width", _) => 20,
+        (_, "height", _) => 21,
+        (_, "batch_size", _) => 22,
+        (_, "length", _) => 23,
+        (_, "frames", _) => 24,
+        (_, "frame_rate", _) => 25,
+        (_, "steps", _) => 30,
+        (_, "cfg", _) => 31,
+        (_, "sampler_name", _) => 32,
+        (_, "scheduler", _) => 33,
+        (_, "seed", _) => 34,
+        (_, "noise_seed", _) => 35,
+        (_, "denoise", _) => 36,
+        (_, "guidance", _) => 37,
+        (ControlGroup::Sampling, _, _) => 40,
+        _ => 50,
+    };
+    (rank, control.node_id.clone(), control.key.clone())
+}
+
 pub fn controls_for(prompt: &Prompt, definitions: &NodeDefinitions) -> Vec<Control> {
     let positives = text_sources(prompt, "positive");
     let negatives = text_sources(prompt, "negative");
@@ -601,7 +1455,10 @@ pub fn controls_for(prompt: &Prompt, definitions: &NodeDefinitions) -> Vec<Contr
                 .and_then(|d| d.kind.as_array())
                 .cloned()
                 .unwrap_or_default();
+            let offline_combo = choices.is_empty() && KNOWN_COMBO_KEYS.contains(&key.as_str());
             let mut kind = if !choices.is_empty() {
+                ControlKind::Select
+            } else if offline_combo {
                 ControlKind::Select
             } else if value.is_number() {
                 ControlKind::Number
@@ -666,8 +1523,17 @@ pub fn controls_for(prompt: &Prompt, definitions: &NodeDefinitions) -> Vec<Contr
         }
     }
 
-    controls.sort_by_key(|c| usize::from(c.label == "Negative prompt"));
+    controls.sort_by_key(control_order_key);
     controls
+}
+
+/// True when the workflow loads at least one reference image through a `LoadImage`
+/// node, so img2img or reference-image workflows can offer image inputs.
+pub fn has_image_input(prompt: &Prompt) -> bool {
+    prompt.values().any(|node| {
+        node.class_type.to_ascii_lowercase().contains("loadimage")
+            && node.inputs.get("image").is_some_and(Value::is_string)
+    })
 }
 
 pub fn prompt_text(prompt: &Prompt) -> String {
@@ -1417,5 +2283,404 @@ mod tests {
         let saved = apply_output_mode(&preview, OutputMode::Save, "My Study");
         assert_eq!(saved["7"].class_type, "SaveImage");
         assert_eq!(saved["7"].inputs["filename_prefix"], json!("ComfyStudio/My_Study"));
+    }
+
+    fn sdxl_definitions() -> NodeDefinitions {
+        let mut defs = NodeDefinitions::new();
+        // `order` mirrors ComfyUI's input_order so widget keys follow widgets_values.
+        let spec = |required: &[(&str, Value)], order: &[&str]| NodeDefinition {
+            input: crate::types::NodeInputsSpec {
+                required: required.iter().cloned().map(|(k, v)| (k.to_string(), v)).collect(),
+                optional: BTreeMap::new(),
+            },
+            input_order: Some(crate::types::NodeInputOrder {
+                required: order.iter().map(|s| s.to_string()).collect(),
+                optional: Vec::new(),
+            }),
+            ..Default::default()
+        };
+        defs.insert(
+            "CheckpointLoaderSimple".into(),
+            NodeDefinition {
+                output: Some(vec!["MODEL".into(), "CLIP".into(), "VAE".into()]),
+                ..spec(
+                    &[("ckpt_name", json!([["sd_xl_base_1.0.safetensors", "other.safetensors"]]))],
+                    &["ckpt_name"],
+                )
+            },
+        );
+        defs.insert(
+            "CLIPTextEncode".into(),
+            spec(
+                &[("text", json!(["STRING", { "multiline": true }])), ("clip", json!(["CLIP"]))],
+                &["clip", "text"],
+            ),
+        );
+        defs.insert(
+            "EmptyLatentImage".into(),
+            NodeDefinition {
+                output: Some(vec!["LATENT".into()]),
+                ..spec(
+                    &[
+                        ("width", json!(["INT", { "default": 512 }])),
+                        ("height", json!(["INT", { "default": 512 }])),
+                        ("batch_size", json!(["INT", { "default": 1 }])),
+                    ],
+                    &["width", "height", "batch_size"],
+                )
+            },
+        );
+        defs.insert(
+            "KSampler".into(),
+            NodeDefinition {
+                output: Some(vec!["LATENT".into()]),
+                ..spec(
+                    &[
+                        ("model", json!(["MODEL"])),
+                        ("positive", json!(["CONDITIONING"])),
+                        ("negative", json!(["CONDITIONING"])),
+                        ("latent_image", json!(["LATENT"])),
+                        ("seed", json!(["INT", { "default": 0 }])),
+                        ("steps", json!(["INT", { "default": 20 }])),
+                        ("cfg", json!(["FLOAT", { "default": 8.0 }])),
+                        ("sampler_name", json!([["euler", "dpmpp_2m"]])),
+                        ("scheduler", json!([["normal", "karras"]])),
+                        ("denoise", json!(["FLOAT", { "default": 1.0 }])),
+                    ],
+                    &[
+                        "model", "positive", "negative", "latent_image", "seed", "steps",
+                        "cfg", "sampler_name", "scheduler", "denoise",
+                    ],
+                )
+            },
+        );
+        defs.insert(
+            "VAEDecode".into(),
+            spec(
+                &[("samples", json!(["LATENT"])), ("vae", json!(["VAE"]))],
+                &["samples", "vae"],
+            ),
+        );
+        defs.insert(
+            "SaveImage".into(),
+            spec(
+                &[("images", json!(["IMAGE"])), ("filename_prefix", json!(["STRING"]))],
+                &["images", "filename_prefix"],
+            ),
+        );
+        defs.insert(
+            "LoraLoader".into(),
+            NodeDefinition {
+                output: Some(vec!["MODEL".into(), "CLIP".into()]),
+                ..spec(
+                    &[
+                        ("model", json!(["MODEL"])),
+                        ("clip", json!(["CLIP"])),
+                        ("lora_name", json!([["a.safetensors", "b.safetensors"]])),
+                        ("strength_model", json!(["FLOAT", { "default": 1.0 }])),
+                        ("strength_clip", json!(["FLOAT", { "default": 1.0 }])),
+                    ],
+                    &["model", "clip", "lora_name", "strength_model", "strength_clip"],
+                )
+            },
+        );
+        defs.insert(
+            "LoraLoaderModelOnly".into(),
+            NodeDefinition {
+                output: Some(vec!["MODEL".into()]),
+                ..spec(
+                    &[
+                        ("model", json!(["MODEL"])),
+                        ("lora_name", json!([["a.safetensors", "b.safetensors"]])),
+                        ("strength_model", json!(["FLOAT", { "default": 1.0 }])),
+                    ],
+                    &["model", "lora_name", "strength_model"],
+                )
+            },
+        );
+        defs
+    }
+
+    /// A minimal editor (UI) workflow matching the starter SDXL prompt.
+    fn sdxl_editor_graph() -> Value {
+        json!({
+            "last_node_id": 7,
+            "last_link_id": 6,
+            "nodes": [
+                { "id": 1, "type": "CheckpointLoaderSimple", "title": "Load Checkpoint",
+                  "pos": [40, 40], "size": [315, 98], "order": 0, "mode": 0,
+                  "outputs": [
+                      { "name": "MODEL", "type": "MODEL", "links": [1], "slot_index": 0 },
+                      { "name": "CLIP", "type": "CLIP", "links": [2, 3], "slot_index": 1 },
+                      { "name": "VAE", "type": "VAE", "links": [4], "slot_index": 2 }
+                  ],
+                  "widgets_values": ["sd_xl_base_1.0.safetensors"] },
+                { "id": 2, "type": "CLIPTextEncode", "title": "Positive Prompt",
+                  "pos": [400, 40], "size": [315, 120], "order": 1, "mode": 0,
+                  "inputs": [{ "name": "clip", "type": "CLIP", "link": 2 }],
+                  "outputs": [{ "name": "CONDITIONING", "type": "CONDITIONING", "links": [5], "slot_index": 0 }],
+                  "widgets_values": ["cinematic architectural courtyard at dusk, warm lantern light, rain reflections on slate stone, 35mm film"] },
+                { "id": 3, "type": "CLIPTextEncode", "title": "Negative Prompt",
+                  "pos": [400, 200], "size": [315, 120], "order": 2, "mode": 0,
+                  "inputs": [{ "name": "clip", "type": "CLIP", "link": 3 }],
+                  "outputs": [{ "name": "CONDITIONING", "type": "CONDITIONING", "links": [6], "slot_index": 0 }],
+                  "widgets_values": ["blurry, watermark, oversaturated, deformed"] },
+                { "id": 4, "type": "EmptyLatentImage", "title": "Empty Latent",
+                  "pos": [40, 300], "size": [315, 110], "order": 3, "mode": 0,
+                  "outputs": [{ "name": "LATENT", "type": "LATENT", "links": [7], "slot_index": 0 }],
+                  "widgets_values": [1024, 1024, 1] },
+                { "id": 5, "type": "KSampler", "title": "KSampler",
+                  "pos": [760, 40], "size": [315, 262], "order": 4, "mode": 0,
+                  "inputs": [
+                      { "name": "model", "type": "MODEL", "link": 1 },
+                      { "name": "positive", "type": "CONDITIONING", "link": 5 },
+                      { "name": "negative", "type": "CONDITIONING", "link": 6 },
+                      { "name": "latent_image", "type": "LATENT", "link": 7 }
+                  ],
+                  "outputs": [{ "name": "LATENT", "type": "LATENT", "links": [8], "slot_index": 0 }],
+                  "widgets_values": [420819, "randomize", 28, 6.5, "dpmpp_2m", "karras", 1.0] },
+                { "id": 6, "type": "VAEDecode", "title": "VAE Decode",
+                  "pos": [1100, 40], "size": [315, 82], "order": 5, "mode": 0,
+                  "inputs": [
+                      { "name": "samples", "type": "LATENT", "link": 8 },
+                      { "name": "vae", "type": "VAE", "link": 4 }
+                  ],
+                  "outputs": [{ "name": "IMAGE", "type": "IMAGE", "links": [9], "slot_index": 0 }] },
+                { "id": 7, "type": "SaveImage", "title": "Save Image",
+                  "pos": [1450, 40], "size": [315, 98], "order": 6, "mode": 0,
+                  "inputs": [{ "name": "images", "type": "IMAGE", "link": 9 }],
+                  "widgets_values": ["ComfyStudio"] }
+            ],
+            "links": [
+                [1, 1, 0, 5, 0, "MODEL"],
+                [2, 1, 1, 2, 0, "CLIP"],
+                [3, 1, 1, 3, 0, "CLIP"],
+                [4, 1, 2, 6, 1, "VAE"],
+                [5, 2, 0, 5, 1, "CONDITIONING"],
+                [6, 3, 0, 5, 2, "CONDITIONING"],
+                [7, 4, 0, 5, 3, "LATENT"],
+                [8, 5, 0, 6, 0, "LATENT"],
+                [9, 6, 0, 7, 0, "IMAGE"]
+            ]
+        })
+    }
+
+    #[test]
+    fn patch_editor_graph_writes_widget_values_and_verifies() {
+        let defs = sdxl_definitions();
+        let graph = sdxl_editor_graph();
+        let wf = starter_workflow();
+        // Round-trip sanity: the editor graph converts back to the starter prompt.
+        let (converted, issues) = ui_to_prompt(&graph, &defs).unwrap();
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(converted, wf.prompt);
+
+        let edited = with_input(&wf.prompt, "5", "steps", json!(40));
+        let patched = patch_editor_graph(&graph, &edited, &defs);
+        assert!(patched.verified);
+        let ksampler = patched.graph["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["id"] == json!(5))
+            .unwrap();
+        assert_eq!(ksampler["widgets_values"][2], json!(40));
+    }
+
+    #[test]
+    fn patch_editor_graph_mirrors_added_and_removed_loras() {
+        let defs = sdxl_definitions();
+        let graph = sdxl_editor_graph();
+        let wf = starter_workflow();
+
+        let (with_lora, lora_id) = add_lora(&wf.prompt, &defs, "a.safetensors").unwrap();
+        let patched = patch_editor_graph(&graph, &with_lora, &defs);
+        assert!(patched.verified);
+        let nodes = patched.graph["nodes"].as_array().unwrap();
+        let lora_node = nodes
+            .iter()
+            .find(|n| n["id"] == json!(lora_id.parse::<u64>().unwrap()))
+            .expect("added LoRA node mirrored into the graph");
+        assert_eq!(lora_node["type"], json!("LoraLoader"));
+        // Sampler model input now reads from the LoRA.
+        let links = patched.graph["links"].as_array().unwrap();
+        let model_link = links
+            .iter()
+            .find(|l| {
+                l[3] == json!(5) && l[4] == json!(0)
+            })
+            .unwrap();
+        assert_eq!(model_link[1], json!(lora_id.parse::<u64>().unwrap()));
+
+        // Removing it again restores the original wiring.
+        let removed = remove_lora(&with_lora, &lora_id, &defs).unwrap();
+        let restored = patch_editor_graph(&patched.graph, &removed, &defs);
+        assert!(restored.verified);
+        assert!(!restored.graph["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["type"] == json!("LoraLoader")));
+    }
+
+    #[test]
+    fn patch_editor_graph_updates_primitive_driven_widgets() {
+        let defs = sdxl_definitions();
+        let mut graph = sdxl_editor_graph();
+        // Rewire KSampler steps through a PrimitiveNode.
+        let nodes = graph["nodes"].as_array_mut().unwrap();
+        let sampler = nodes.iter_mut().find(|n| n["id"] == json!(5)).unwrap();
+        let inputs = sampler["inputs"].as_array_mut().unwrap();
+        for (name, ty) in [
+            ("seed", "INT"),
+            ("steps", "INT"),
+            ("cfg", "FLOAT"),
+            ("sampler_name", "COMBO"),
+            ("scheduler", "COMBO"),
+            ("denoise", "FLOAT"),
+        ] {
+            inputs.push(json!({
+                "name": name, "type": ty,
+                "link": if name == "steps" { json!(100) } else { Value::Null },
+                "widget": { "name": name }
+            }));
+        }
+        nodes.push(json!({
+            "id": 8, "type": "PrimitiveNode", "title": "Steps",
+            "pos": [760, 340], "size": [200, 82], "order": 7, "mode": 0,
+            "outputs": [{ "name": "INT", "type": "INT", "links": [100], "slot_index": 0 }],
+            "widgets_values": [28]
+        }));
+        graph["links"].as_array_mut().unwrap().push(json!([100, 8, 0, 5, 4, "INT"]));
+        graph["last_node_id"] = json!(8);
+        graph["last_link_id"] = json!(100);
+
+        let wf = starter_workflow();
+        let (converted, issues) = ui_to_prompt(&graph, &defs).unwrap();
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(converted, wf.prompt);
+
+        let edited = with_input(&wf.prompt, "5", "steps", json!(50));
+        let patched = patch_editor_graph(&graph, &edited, &defs);
+        assert!(patched.verified);
+        let primitive = patched.graph["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["id"] == json!(8))
+            .unwrap();
+        assert_eq!(primitive["widgets_values"][0], json!(50));
+    }
+
+    #[test]
+    fn patch_editor_graph_rejects_non_editor_and_structural_mismatch() {
+        let defs = sdxl_definitions();
+        let graph = sdxl_editor_graph();
+        let wf = starter_workflow();
+
+        // API-format input is not an editor graph.
+        let api = serde_json::to_value(&wf.prompt).unwrap();
+        assert!(!patch_editor_graph(&api, &wf.prompt, &defs).verified);
+
+        // A dropped non-LoRA node cannot be mirrored.
+        let mut missing_node = wf.prompt.clone();
+        missing_node.remove("4");
+        missing_node.get_mut("5").unwrap().inputs.remove("latent_image");
+        let patched = patch_editor_graph(&graph, &missing_node, &defs);
+        assert!(!patched.verified);
+    }
+
+    #[test]
+    fn controls_order_prompt_then_model_size_sampling() {
+        let wf = starter_workflow();
+        let defs = sdxl_definitions();
+        let controls = controls_for(&wf.prompt, &defs);
+        let order: Vec<(&str, &str)> = controls
+            .iter()
+            .map(|c| (c.key.as_str(), c.label.as_str()))
+            .collect();
+
+        let pos = |key: &str, label: Option<&str>| {
+            controls
+                .iter()
+                .position(|c| c.key == key && label.is_none_or(|l| c.label == l))
+                .unwrap_or(usize::MAX)
+        };
+        // Prompt group leads.
+        assert_eq!(pos("text", Some("Prompt")), 0);
+        assert_eq!(pos("text", Some("Negative prompt")), 1);
+        // Model names before sizes before sampling.
+        assert!(pos("ckpt_name", None) < pos("width", None));
+        assert!(pos("width", None) < pos("height", None));
+        assert!(pos("height", None) < pos("batch_size", None));
+        assert!(pos("batch_size", None) < pos("steps", None));
+        assert!(pos("steps", None) < pos("cfg", None));
+        assert!(pos("cfg", None) < pos("sampler_name", None));
+        assert!(pos("sampler_name", None) < pos("scheduler", None));
+        assert!(pos("scheduler", None) < pos("seed", None));
+        assert!(pos("seed", None) < pos("denoise", None));
+        let _ = order;
+    }
+
+    #[test]
+    fn controls_classify_known_combo_keys_as_select_offline() {
+        let wf = starter_workflow();
+        let controls = controls_for(&wf.prompt, &NodeDefinitions::new());
+        let sampler = controls.iter().find(|c| c.key == "sampler_name").unwrap();
+        assert_eq!(sampler.kind, ControlKind::Select);
+        assert!(sampler.options.is_empty());
+        let ckpt = controls.iter().find(|c| c.key == "ckpt_name").unwrap();
+        assert_eq!(ckpt.kind, ControlKind::Select);
+        let scheduler = controls.iter().find(|c| c.key == "scheduler").unwrap();
+        assert_eq!(scheduler.kind, ControlKind::Select);
+        // Non-combo keys still classify normally.
+        let steps = controls.iter().find(|c| c.key == "steps").unwrap();
+        assert_eq!(steps.kind, ControlKind::Number);
+    }
+
+    #[test]
+    fn has_image_input_detects_loadimage_nodes() {
+        let wf = starter_workflow();
+        assert!(!has_image_input(&wf.prompt));
+        let mut prompt = wf.prompt.clone();
+        prompt.insert(
+            "9".into(),
+            PromptNode {
+                class_type: "LoadImage".into(),
+                inputs: BTreeMap::from([("image".into(), json!("ref.png"))]),
+                _meta: None,
+            },
+        );
+        assert!(has_image_input(&prompt));
+    }
+
+    #[test]
+    fn patch_editor_graph_initializes_null_output_links_array() {
+        let defs = sdxl_definitions();
+        let mut graph = sdxl_editor_graph();
+        if let Some(nodes) = graph.get_mut("nodes").and_then(Value::as_array_mut) {
+            if let Some(ckpt) = nodes.iter_mut().find(|n| n.get("id") == Some(&json!(1))) {
+                if let Some(outs) = ckpt.get_mut("outputs").and_then(Value::as_array_mut) {
+                    for out in outs.iter_mut().take(2) {
+                        if let Some(obj) = out.as_object_mut() {
+                            obj.insert("links".into(), Value::Null);
+                        }
+                    }
+                }
+            }
+        }
+        let wf = starter_workflow();
+        let (with_lora, _) = add_lora(&wf.prompt, &defs, "a.safetensors").unwrap();
+        let patched = patch_editor_graph(&graph, &with_lora, &defs);
+        assert!(patched.verified);
+        let ckpt = patched.graph["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["id"] == json!(1))
+            .unwrap();
+        let outs = ckpt["outputs"].as_array().unwrap();
+        assert!(outs[0]["links"].as_array().is_some_and(|a| !a.is_empty()));
+        assert!(outs[1]["links"].as_array().is_some_and(|a| !a.is_empty()));
     }
 }

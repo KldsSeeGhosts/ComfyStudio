@@ -2,6 +2,7 @@ use crate::pixel_icons;
 use crate::scenes;
 use crate::state::{ActiveRunPhase, StudioApp};
 use crate::theme::{StudioTheme, Type};
+use crate::ui;
 use rune::{Cursor, El, Icon, SurfaceFit, Tx, col, el, icon, row, scene_clock, spacer, text};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -48,57 +49,6 @@ pub fn step_fullscreen_result(s: &mut StudioApp, delta: isize) {
         let id = res.id.clone();
         s.select_result(&id);
     }
-}
-
-fn pixel_icon_btn(
-    t: &StudioTheme,
-    glyph: &'static Icon,
-    label: &str,
-    disabled: bool,
-) -> El {
-    let fg = if disabled { t.p.faint } else { t.p.ink };
-    let mut btn = el()
-        .role("button")
-        .label(label)
-        .size(28.0, 28.0)
-        .radius(4.0)
-        .center()
-        .fill(t.p.panel)
-        .border(1.0, if disabled { t.p.line } else { t.p.frame })
-        .child(icon(glyph, 14.0).color(fg));
-    if !disabled {
-        btn = btn.cursor(Cursor::Pointer);
-    }
-    btn
-}
-
-fn pixel_switch(t: &StudioTheme, on: bool, label: &str) -> El {
-    let track_fill = if on { t.p.coral } else { t.p.panel };
-    let thumb_fill = if on { t.p.on_coral } else { t.p.ink };
-    let track = row()
-        .w(28.0)
-        .h(16.0)
-        .padding(2.0)
-        .radius(4.0)
-        .fill(track_fill)
-        .border(1.0, t.p.frame)
-        .center_y()
-        .child(if on { spacer() } else { el() })
-        .child(el().size(10.0, 10.0).radius(2.0).fill(thumb_fill))
-        .child(if on { el() } else { spacer() });
-
-    row()
-        .role("switch")
-        .label(label)
-        .center_y()
-        .gap(6.0)
-        .cursor(Cursor::Pointer)
-        .child(track)
-        .child(
-            text("FOLLOW")
-                .font(Type::PX_LABEL)
-                .color(if on { t.p.ink } else { t.p.muted }),
-        )
 }
 
 pub fn mount_fullscreen_viewer(
@@ -185,16 +135,119 @@ pub fn mount_fullscreen_viewer(
     let prev_disabled = selected_idx.is_none_or(|i| i == 0);
     let next_disabled = selected_idx.is_none_or(|i| i + 1 >= total);
 
-    let mut prev_btn = pixel_icon_btn(t, &pixel_icons::CHEVRON_LEFT, "Previous image", prev_disabled)
-        .key("fullscreen-prev");
-    if !prev_disabled {
-        prev_btn = prev_btn.on_press(|s: &mut StudioApp| step_fullscreen_result(s, -1));
-    }
+    let prev_btn = ui::icon_button(
+        &pixel_icons::CHEVRON_LEFT,
+        "Previous image",
+        false,
+        prev_disabled,
+        t,
+        |s: &mut StudioApp| step_fullscreen_result(s, -1),
+    )
+    .key("fullscreen-prev");
 
-    let mut next_btn = pixel_icon_btn(t, &pixel_icons::CHEVRON_RIGHT, "Next image", next_disabled)
-        .key("fullscreen-next");
-    if !next_disabled {
-        next_btn = next_btn.on_press(|s: &mut StudioApp| step_fullscreen_result(s, 1));
+    let next_btn = ui::icon_button(
+        &pixel_icons::CHEVRON_RIGHT,
+        "Next image",
+        false,
+        next_disabled,
+        t,
+        |s: &mut StudioApp| step_fullscreen_result(s, 1),
+    )
+    .key("fullscreen-next");
+
+    let selected_id = selected_res.map(|r| r.id.clone());
+    let is_fav = selected_id
+        .as_deref()
+        .map(|id| s.favorites.contains(id))
+        .unwrap_or(false);
+    let deletable = selected_res
+        .map(|r| s.demo_mode || (s.helper_installed && r.by_studio))
+        .unwrap_or(false);
+
+    let mut action_btns = row().center_y().gap(4.0);
+    if let Some(rid) = selected_id.clone() {
+        let rid_fav = rid.clone();
+        let rid_prompt = rid.clone();
+        let rid_seed = rid.clone();
+        let rid_copy = rid.clone();
+        let rid_save = rid.clone();
+        let rid_del = rid.clone();
+
+        action_btns = action_btns
+            .child(
+                ui::icon_button(
+                    if is_fav { &pixel_icons::STAR } else { &pixel_icons::STAR_OFF },
+                    if is_fav { "Unfavorite" } else { "Favorite" },
+                    is_fav,
+                    false,
+                    t,
+                    move |s: &mut StudioApp| {
+                        if !s.favorites.remove(&rid_fav) {
+                            s.favorites.insert(rid_fav.clone());
+                        }
+                    },
+                )
+                .key("fullscreen-fav"),
+            )
+            .child(
+                ui::icon_button(
+                    &pixel_icons::RELOAD,
+                    "Reuse prompt",
+                    false,
+                    false,
+                    t,
+                    move |s: &mut StudioApp| s.reuse_result_prompt(&rid_prompt),
+                )
+                .key("fullscreen-reuse-prompt"),
+            )
+            .child(
+                ui::icon_button(
+                    &pixel_icons::BRANCH,
+                    "Reuse seed",
+                    false,
+                    false,
+                    t,
+                    move |s: &mut StudioApp| s.reuse_result_seed(&rid_seed),
+                )
+                .key("fullscreen-reuse-seed"),
+            )
+            .child(
+                ui::icon_button(
+                    &pixel_icons::COPY,
+                    "Copy prompt",
+                    false,
+                    false,
+                    t,
+                    move |s: &mut StudioApp| s.copy_result_prompt(&rid_copy),
+                )
+                .key("fullscreen-copy-prompt"),
+            )
+            .child(
+                ui::icon_button(
+                    &pixel_icons::FILE,
+                    "Save image",
+                    false,
+                    false,
+                    t,
+                    move |s: &mut StudioApp| s.save_result_as(&rid_save),
+                )
+                .key("fullscreen-save"),
+            )
+            .child(if deletable {
+                ui::icon_button(
+                    &pixel_icons::TRASH,
+                    "Delete image",
+                    false,
+                    false,
+                    t,
+                    move |s: &mut StudioApp| {
+                        s.delete_confirm_id = Some(rid_del.clone());
+                    },
+                )
+                .key("fullscreen-delete")
+            } else {
+                el()
+            });
     }
 
     let mut bottom_capsule = row()
@@ -243,22 +296,40 @@ pub fn mount_fullscreen_viewer(
     }
 
     bottom_capsule = bottom_capsule
+        .child(action_btns)
+        .child(el().w(1.0).h(16.0).fill(t.p.line))
         .child(
-            pixel_switch(t, s.follow_latest, "Follow latest")
-                .key("fullscreen-follow-latest")
-                .on_press(|s: &mut StudioApp| {
-                    s.follow_latest = !s.follow_latest;
-                    if s.follow_latest
-                        && let Some(first) = s.results.first()
-                    {
-                        let id = first.id.clone();
-                        s.select_result(&id);
-                    }
-                }),
+            row()
+                .center_y()
+                .gap(6.0)
+                .child(
+                    ui::pixel_switch(s.follow_latest, false, t, |s: &mut StudioApp| {
+                        s.follow_latest = !s.follow_latest;
+                        if s.follow_latest
+                            && let Some(first) = s.results.first()
+                        {
+                            let id = first.id.clone();
+                            s.select_result(&id);
+                        }
+                    })
+                    .key("fullscreen-follow-latest"),
+                )
+                .child(
+                    text("FOLLOW")
+                        .font(Type::PX_LABEL)
+                        .color(if s.follow_latest { t.p.ink } else { t.p.muted }),
+                ),
         )
         .child(el().w(1.0).h(16.0).fill(t.p.line))
         .child(
-            pixel_icon_btn(t, &pixel_icons::CLOSE, "Close full screen", false)
+            ui::icon_button(
+                &pixel_icons::CLOSE,
+                "Close full screen",
+                false,
+                false,
+                t,
+                |_: &mut StudioApp| {},
+            )
                 .key("fullscreen-close")
                 .on_press_tx(|s: &mut StudioApp, tx: &mut Tx| close_fullscreen_viewer(s, tx)),
         );

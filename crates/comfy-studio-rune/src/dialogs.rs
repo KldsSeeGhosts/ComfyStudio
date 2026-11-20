@@ -1,6 +1,7 @@
 use crate::icons;
-use crate::state::{Page, StudioApp, WorkspaceMode};
+use crate::state::{Page, SaveMode, StudioApp, WorkspaceMode};
 use crate::theme::{AppearanceMode, StudioTheme, Type};
+use crate::ui::{self, ButtonSize, ButtonVariant};
 use comfy_core::tags::TagStyle;
 use comfy_core::types::PreviewMethod;
 use rune::{Color, Cursor, El, ScrollSpec, col, el, icon, row, scene_clock, spacer, text};
@@ -17,13 +18,13 @@ pub fn mount_dialogs(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) {
             (
                 "Generate",
                 "Actions",
-                "⌘↵",
+                "mod+enter",
                 Box::new(|s| s.generate(scene_clock().now)),
             ),
             (
                 "Switch to Studio app mode",
                 "Workspace",
-                "⌘1",
+                "mod+1",
                 Box::new(|s| {
                     s.page = Page::Studio;
                     s.workspace_mode = WorkspaceMode::App;
@@ -32,51 +33,66 @@ pub fn mount_dialogs(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) {
             (
                 "Switch to node graph",
                 "Workspace",
-                "⌘G",
+                "mod+g",
                 Box::new(|s| {
                     s.page = Page::Studio;
                     s.workspace_mode = WorkspaceMode::Graph;
                 }),
             ),
             (
-                "Open Gallery",
+                "Open gallery",
                 "Navigation",
-                "⌘2",
+                "mod+2",
                 Box::new(|s| s.page = Page::Gallery),
             ),
             (
-                "Open Workflows",
+                "Open workflows",
                 "Navigation",
-                "⌘3",
+                "mod+3",
                 Box::new(|s| s.page = Page::Workflows),
             ),
             (
                 if s.demo_mode {
-                    "Open Manager"
+                    "Open manager"
                 } else {
-                    "Open Models"
+                    "Open models"
                 },
                 "Navigation",
-                "⌘4",
+                "mod+4",
                 Box::new(|s| s.page = Page::Manager),
             ),
             (
-                "Open Server",
+                "Open server",
                 "Navigation",
-                "⌘5",
+                "mod+5",
                 Box::new(|s| s.page = Page::Server),
             ),
             (
                 "New workflow tab",
                 "Workspace",
-                "⌘T",
+                "mod+t",
                 Box::new(|s| s.new_workflow_tab()),
+            ),
+            (
+                "Toggle Tune drawer",
+                "Studio",
+                "mod+e",
+                Box::new(|s| {
+                    s.tune_drawer_open = !s.tune_drawer_open;
+                    s.inspector.set_open(false);
+                }),
             ),
             (
                 "Save recipe or workflow",
                 "Actions",
-                "⌘S",
+                "mod+s",
                 Box::new(|s| s.save_dialog_open = true),
+            ),
+            (
+                "Keyboard shortcuts",
+                "General",
+                "?",
+                Box::new(|s| s.shortcut_sheet_open = true),
             ),
         ];
 
@@ -112,7 +128,7 @@ pub fn mount_dialogs(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) {
                             .child(text(label).font(Type::LABEL).color(p.ink))
                             .child(text(group).font(Type::SMALL).color(p.faint)),
                     )
-                    .child(keycap(keybind, t)),
+                    .child(ui::keycap(keybind, t)),
             );
         }
 
@@ -148,20 +164,60 @@ pub fn mount_dialogs(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) {
 
     // 2. Save Dialog (Cmd+S)
     if s.save_dialog_open {
+        let mode_idx = match s.save_mode {
+            SaveMode::Recipe => 0,
+            SaveMode::NewWorkflow => 1,
+            SaveMode::UpdateWorkflow => 2,
+        };
+        let mode_desc = match s.save_mode {
+            SaveMode::Recipe => {
+                "A Comfy Studio recipe: prompt values, pinned controls and bypassed LoRAs, without touching the server workflow file."
+            }
+            SaveMode::NewWorkflow => {
+                "A new ComfyUI workflow file in workflows/ on the server, with current values written back when the round-trip is verified."
+            }
+            SaveMode::UpdateWorkflow => {
+                "Overwrite the server workflow file this tab came from; the previous file is backed up first."
+            }
+        };
+        let name_label = match s.save_mode {
+            SaveMode::Recipe => "Recipe name",
+            SaveMode::NewWorkflow => "Workflow name",
+            SaveMode::UpdateWorkflow => "Saved as",
+        };
+
         let body = col()
             .w_full()
             .px(16.0)
             .pb(16.0)
             .gap(12.0)
             .child(
-                text("Saves prompt values, pinned controls, and bypassed LoRAs to comfy-studio/recipes without overwriting existing files.")
+                col()
+                    .w_full()
+                    .gap(6.0)
+                    .child(ui::section_label("Save as", t))
+                    .child(pixel_segmented(
+                        &["Recipe", "New workflow", "Update file"],
+                        mode_idx,
+                        t,
+                        |s: &mut StudioApp, idx| {
+                            s.save_mode = match idx {
+                                1 => SaveMode::NewWorkflow,
+                                2 => SaveMode::UpdateWorkflow,
+                                _ => SaveMode::Recipe,
+                            };
+                        },
+                    )),
+            )
+            .child(
+                text(mode_desc)
                     .font(Type::SMALL)
                     .color(p.muted)
                     .wrap(),
             )
             .child(
                 TextInput::new(&s.save_name_edit)
-                    .label("Recipe name")
+                    .label(name_label)
                     .placeholder("My studio recipe")
                     .width(None)
                     .on_edit(|s: &mut StudioApp| &mut s.save_name_edit)
@@ -174,16 +230,20 @@ pub fn mount_dialogs(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) {
                     .gap(8.0)
                     .pt(4.0)
                     .child(spacer())
-                    .child(pixel_button(
+                    .child(ui::button(
                         "Cancel",
+                        ButtonVariant::Secondary,
+                        ButtonSize::Sm,
                         false,
                         t,
                         |s: &mut StudioApp| s.save_dialog_open = false,
                     ))
                     .child(
-                        pixel_button(
-                            "Save recipe",
-                            true,
+                        ui::button(
+                            "Save",
+                            ButtonVariant::Primary,
+                            ButtonSize::Sm,
+                            false,
                             t,
                             |s: &mut StudioApp| s.save_recipe_to_server_or_local(),
                         )
@@ -230,7 +290,7 @@ pub fn mount_dialogs(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) {
                 col()
                     .w_full()
                     .gap(6.0)
-                    .child(text("APPEARANCE").font(Type::PX_LABEL).color(p.muted))
+                    .child(ui::section_label("Appearance", t))
                     .child(pixel_segmented(
                         &["Match system", "Light", "Dark"],
                         app_idx,
@@ -249,11 +309,7 @@ pub fn mount_dialogs(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) {
                 col()
                     .w_full()
                     .gap(6.0)
-                    .child(
-                        text("LIVE PREVIEW DECODER")
-                            .font(Type::PX_LABEL)
-                            .color(p.muted),
-                    )
+                    .child(ui::section_label("Live preview decoder", t))
                     .child(pixel_segmented(
                         &["Auto", "TAESD", "Latent2RGB", "Off"],
                         prev_idx,
@@ -273,11 +329,7 @@ pub fn mount_dialogs(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) {
                 col()
                     .w_full()
                     .gap(6.0)
-                    .child(
-                        text("TAG INSERTION STYLE")
-                            .font(Type::PX_LABEL)
-                            .color(p.muted),
-                    )
+                    .child(ui::section_label("Tag insertion style", t))
                     .child(pixel_segmented(
                         &["Spaces (long hair)", "Underscores (long_hair)"],
                         tag_idx,
@@ -292,20 +344,43 @@ pub fn mount_dialogs(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) {
                     )),
             )
             .child(
-                pixel_switch_row(
-                    "settings-demo-switch",
-                    s.demo_mode,
-                    "Demo workspace",
-                    Some("Simulate runs and preview frames without a ComfyUI server."),
-                    t,
-                    |s: &mut StudioApp| {
-                        if s.demo_mode {
-                            s.leave_demo();
-                        } else {
-                            s.enter_demo();
-                        }
-                    },
-                ),
+                row()
+                    .key("settings-demo-switch")
+                    .role("switch")
+                    .checked(s.demo_mode)
+                    .label("Demo workspace")
+                    .w_full()
+                    .padding(8.0)
+                    .gap(10.0)
+                    .radius(4.0)
+                    .fill(p.panel)
+                    .border(1.0, p.line)
+                    .center_y()
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .gap(2.0)
+                            .child(text("Demo workspace").font(Type::LABEL).color(p.ink))
+                            .child(
+                                text("Simulate runs and preview frames without a ComfyUI server.")
+                                    .font(Type::SMALL)
+                                    .color(p.muted)
+                                    .wrap(),
+                            ),
+                    )
+                    .child(ui::pixel_switch(
+                        s.demo_mode,
+                        false,
+                        t,
+                        |s: &mut StudioApp| {
+                            if s.demo_mode {
+                                s.leave_demo();
+                            } else {
+                                s.enter_demo();
+                            }
+                        },
+                    )),
             );
 
         mount_framed_dialog(
@@ -315,6 +390,233 @@ pub fn mount_dialogs(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) {
             None,
             t,
             |s| s.settings_open = false,
+            body,
+            layer,
+        );
+    }
+
+    // 4. Shortcut Sheet (?)
+    if s.shortcut_sheet_open {
+        let mut groups: Vec<(&'static str, Vec<&crate::shortcuts::ShortcutDef>)> = Vec::new();
+        for def in crate::shortcuts::all_shortcuts() {
+            if let Some((_, list)) = groups.iter_mut().find(|(g, _)| *g == def.group) {
+                list.push(def);
+            } else {
+                groups.push((def.group, vec![def]));
+            }
+        }
+
+        let mut sheet = col().w_full().gap(10.0).px(16.0).pb(16.0);
+        for (group, defs) in groups {
+            let mut section = col().w_full().gap(4.0).child(ui::section_label(group, t));
+            for def in defs {
+                section = section.child(
+                    row()
+                        .w_full()
+                        .py(3.0)
+                        .center_y()
+                        .child(
+                            text(def.label)
+                                .font(Type::SMALL)
+                                .color(p.ink)
+                                .grow(1.0)
+                                .min_w(0.0),
+                        )
+                        .child(ui::keycap(def.chord, t)),
+                );
+            }
+            sheet = sheet.child(section);
+        }
+
+        mount_framed_dialog(
+            "shortcut-sheet",
+            "Keyboard shortcuts",
+            400.0,
+            Some(480.0),
+            t,
+            |s| s.shortcut_sheet_open = false,
+            el_scroll("shortcut-sheet-scroll", sheet),
+            layer,
+        );
+    }
+
+    // 5. Delete confirmation
+    if let Some(rid) = s.delete_confirm_id.clone() {
+        let (title, filename) = s
+            .results
+            .iter()
+            .find(|r| r.id == rid)
+            .map(|r| (r.title.clone(), r.asset.filename.clone()))
+            .unwrap_or_else(|| ("This image".to_string(), String::new()));
+
+        let body = col()
+            .w_full()
+            .px(16.0)
+            .pb(16.0)
+            .gap(12.0)
+            .child(
+                col()
+                    .w_full()
+                    .gap(2.0)
+                    .child(text(title).font(Type::LABEL).color(p.ink).wrap())
+                    .child(text(filename).font(Type::PX).color(p.faint)),
+            )
+            .child(
+                text("Deleting removes the file from the server. This cannot be undone.")
+                    .font(Type::SMALL)
+                    .color(p.muted)
+                    .wrap(),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .pt(4.0)
+                    .child(spacer())
+                    .child(ui::button(
+                        "Cancel",
+                        ButtonVariant::Secondary,
+                        ButtonSize::Sm,
+                        false,
+                        t,
+                        |s: &mut StudioApp| s.delete_confirm_id = None,
+                    ))
+                    .child(
+                        ui::button(
+                            "Delete",
+                            ButtonVariant::Danger,
+                            ButtonSize::Sm,
+                            false,
+                            t,
+                            move |s: &mut StudioApp| s.delete_result(&rid),
+                        )
+                        .key("confirm-delete-btn"),
+                    ),
+            );
+
+        mount_framed_dialog(
+            "delete-confirm",
+            "Delete this image?",
+            400.0,
+            None,
+            t,
+            |s| s.delete_confirm_id = None,
+            body,
+            layer,
+        );
+    }
+
+    // 6. Rename tab
+    if let Some(wid) = s.rename_tab_id.clone() {
+        let body = col()
+            .w_full()
+            .px(16.0)
+            .pb(16.0)
+            .gap(12.0)
+            .child(
+                TextInput::new(&s.rename_tab_input)
+                    .label("Workflow name")
+                    .placeholder("Workflow name")
+                    .width(None)
+                    .on_edit(|s: &mut StudioApp| &mut s.rename_tab_input)
+                    .build(k)
+                    .key("rename-tab-input"),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .pt(4.0)
+                    .child(spacer())
+                    .child(ui::button(
+                        "Cancel",
+                        ButtonVariant::Secondary,
+                        ButtonSize::Sm,
+                        false,
+                        t,
+                        |s: &mut StudioApp| s.rename_tab_id = None,
+                    ))
+                    .child(
+                        ui::button(
+                            "Rename",
+                            ButtonVariant::Primary,
+                            ButtonSize::Sm,
+                            false,
+                            t,
+                            move |s: &mut StudioApp| {
+                                let name = s.rename_tab_input.text.clone();
+                                s.rename_tab(&wid, name);
+                            },
+                        )
+                        .key("confirm-rename-btn"),
+                    ),
+            );
+
+        mount_framed_dialog(
+            "rename-tab",
+            "Rename workflow",
+            400.0,
+            None,
+            t,
+            |s| s.rename_tab_id = None,
+            body,
+            layer,
+        );
+    }
+
+    // 7. Service stop/restart confirmation when runs are queued
+    if let Some(action) = s.service_confirm_action {
+        let verb = if action == "stop" { "Stop" } else { "Restart" };
+        let queued = s.queue.len();
+        let summary = format!(
+            "{queued} queued {} will be interrupted if you {} ComfyUI now.",
+            if queued == 1 { "run" } else { "runs" },
+            action
+        );
+        let body = col()
+            .w_full()
+            .px(16.0)
+            .pb(16.0)
+            .gap(12.0)
+            .child(text(summary).font(Type::SMALL).color(p.muted).wrap())
+            .child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .pt(4.0)
+                    .child(spacer())
+                    .child(ui::button(
+                        "Cancel",
+                        ButtonVariant::Secondary,
+                        ButtonSize::Sm,
+                        false,
+                        t,
+                        |s: &mut StudioApp| s.service_confirm_action = None,
+                    ))
+                    .child(
+                        ui::button(
+                            &format!("{verb} ComfyUI"),
+                            ButtonVariant::Danger,
+                            ButtonSize::Sm,
+                            false,
+                            t,
+                            |s: &mut StudioApp| s.confirm_service_action(),
+                        )
+                        .key("confirm-service-btn"),
+                    ),
+            );
+
+        mount_framed_dialog(
+            "service-confirm",
+            if action == "stop" {
+                "Stop ComfyUI?"
+            } else {
+                "Restart ComfyUI?"
+            },
+            420.0,
+            None,
+            t,
+            |s| s.service_confirm_action = None,
             body,
             layer,
         );
@@ -382,45 +684,6 @@ fn mount_framed_dialog(
     layer.push(modal);
 }
 
-pub fn keycap(label: &str, t: &StudioTheme) -> El {
-    let p = &t.p;
-    t.outlined(
-        row()
-            .px(6.0)
-            .py(2.0)
-            .radius(4.0)
-            .fill(p.panel)
-            .center()
-            .child(text(label).font(Type::PX).color(p.muted)),
-    )
-}
-
-pub fn pixel_button(
-    label: &str,
-    primary: bool,
-    t: &StudioTheme,
-    on_press: fn(&mut StudioApp),
-) -> El {
-    let p = &t.p;
-    let btn = row()
-        .role("button")
-        .label(label)
-        .h(30.0)
-        .px(12.0)
-        .radius(4.0)
-        .center()
-        .cursor(Cursor::Pointer)
-        .fill(if primary { p.coral } else { p.panel })
-        .hover(if primary { p.coral } else { p.line })
-        .on_press(on_press)
-        .child(
-            text(label)
-                .font(Type::LABEL)
-                .color(if primary { p.on_coral } else { p.ink }),
-        );
-    t.framed(btn)
-}
-
 fn pixel_segmented(
     labels: &[&'static str],
     selected: usize,
@@ -454,61 +717,6 @@ fn pixel_segmented(
         r = r.child(seg);
     }
     t.outlined(r)
-}
-
-pub fn pixel_switch_row(
-    key: &'static str,
-    on: bool,
-    title: &'static str,
-    description: Option<&'static str>,
-    t: &StudioTheme,
-    on_toggle: fn(&mut StudioApp),
-) -> El {
-    let p = &t.p;
-    let mut track = row()
-        .w(30.0)
-        .h(18.0)
-        .radius(4.0)
-        .padding(2.0)
-        .center_y()
-        .fill(if on { p.coral } else { p.deep })
-        .border(1.0, p.frame);
-    if on {
-        track = track.justify_end();
-    }
-    track = track.child(
-        el().size(12.0, 12.0)
-            .radius(2.0)
-            .fill(p.card)
-            .border(1.0, if on { p.on_coral } else { p.frame }),
-    );
-
-    let mut left = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(2.0)
-        .child(text(title).font(Type::LABEL).color(p.ink));
-    if let Some(desc) = description {
-        left = left.child(text(desc).font(Type::SMALL).color(p.muted).wrap());
-    }
-
-    row()
-        .key(key)
-        .role("switch")
-        .checked(on)
-        .label(title)
-        .w_full()
-        .padding(8.0)
-        .gap(10.0)
-        .radius(4.0)
-        .fill(p.panel)
-        .border(1.0, p.line)
-        .hover(p.coral_bg)
-        .cursor(Cursor::Pointer)
-        .center_y()
-        .on_press(on_toggle)
-        .child(left)
-        .child(track)
 }
 
 fn el_scroll(key: &str, child: El) -> El {

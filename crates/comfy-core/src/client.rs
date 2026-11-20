@@ -342,7 +342,31 @@ pub fn service_ssh_args<'a>(target: &'a str, command: &'a str) -> [&'a str; 8] {
     ]
 }
 
-pub async fn server_service(ssh: &str, service: &str, action: &str) -> Result<String, String> {
+pub enum ServiceOutcome {
+    State(String),
+    Launched(LocalLaunch),
+}
+
+pub struct LocalLaunch {
+    child: tokio::process::Child,
+    log: std::path::PathBuf,
+}
+
+impl LocalLaunch {
+    /// Launchers can hand off to another process and exit successfully. Only a nonzero
+    /// exit is a startup failure; the caller still checks whether the server is ready.
+    pub async fn startup_error(mut self, window: Duration) -> Option<String> {
+        let exit = tokio::time::timeout(window, self.child.wait()).await.ok()?;
+        let problem = match exit {
+            Ok(status) if status.success() => return None,
+            Ok(status) => format!("The ComfyUI launcher exited with {status}."),
+            Err(err) => format!("Could not read the ComfyUI launcher exit status: {err}."),
+        };
+        Some(format!("{problem} See {}.", self.log.display()))
+    }
+}
+
+pub async fn server_service(ssh: &str, service: &str, action: &str) -> Result<ServiceOutcome, String> {
     if ssh.trim().eq_ignore_ascii_case("local") {
         return local_service(service, action).await;
     }
@@ -377,7 +401,9 @@ pub async fn server_service(ssh: &str, service: &str, action: &str) -> Result<St
         });
     }
     if action == "status" && !stdout.is_empty() {
-        return Ok(stdout.lines().next().unwrap_or("unknown").to_string());
+        return Ok(ServiceOutcome::State(
+            stdout.lines().next().unwrap_or("unknown").to_string(),
+        ));
     }
     if !output.status.success() {
         return Err(if stderr.is_empty() {
@@ -386,7 +412,7 @@ pub async fn server_service(ssh: &str, service: &str, action: &str) -> Result<St
             stderr
         });
     }
-    Ok(action.to_string())
+    Ok(ServiceOutcome::State(action.to_string()))
 }
 
 #[cfg(windows)]
@@ -402,7 +428,6 @@ fn local_launcher(value: &str) -> Option<std::path::PathBuf> {
 
 #[cfg(windows)]
 async fn local_comfy_pids(dir: &std::path::Path, kill: bool) -> Result<usize, String> {
-    use std::os::windows::process::CommandExt;
     const SCRIPT: &str = "$d = $env:COMFY_STUDIO_DIR.TrimEnd('\\') + '\\'; \
         $p = @(Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | Where-Object { \
         $_.CommandLine -like '*main.py*' -and $_.ExecutablePath -and \
@@ -429,52 +454,65 @@ async fn local_comfy_pids(dir: &std::path::Path, kill: bool) -> Result<usize, St
 }
 
 #[cfg(windows)]
-async fn local_service(service: &str, action: &str) -> Result<String, String> {
+fn spawn_local_launcher(
+    launcher: &std::path::Path,
+    dir: &std::path::Path,
+) -> Result<LocalLaunch, String> {
     use std::os::windows::process::CommandExt;
+    let log = dir.join("comfyui-studio.log");
+    let mut cmd = std::process::Command::new("cmd");
+    cmd.raw_arg(format!(
+        "/d /c \"\"{}\" >> \"{}\" 2>&1\"",
+        launcher.display(),
+        log.display()
+    ))
+    .current_dir(dir)
+    // Redirected Python output otherwise uses the Windows ANSI code page.
+    .env("PYTHONIOENCODING", "utf-8")
+    .stdin(std::process::Stdio::null())
+    .stdout(std::process::Stdio::null())
+    .stderr(std::process::Stdio::null())
+    .creation_flags(0x0800_0000 | 0x0000_0200);
+    // Dropping the wait handle must not stop the server.
+    let child = tokio::process::Command::from(cmd)
+        .spawn()
+        .map_err(|e| format!("Could not start the launcher: {e}"))?;
+    Ok(LocalLaunch { child, log })
+}
+
+#[cfg(windows)]
+async fn local_service(service: &str, action: &str) -> Result<ServiceOutcome, String> {
     let launcher = local_launcher(service).ok_or(
         "Enter the full path of your ComfyUI launcher, such as D:\\AiStack\\ComfyUI\\run_comfyui.bat.",
     )?;
     let dir = launcher
         .parent()
-        .ok_or("The launcher has no folder.")?
-        .to_path_buf();
-    let running = local_comfy_pids(&dir, false).await? > 0;
+        .ok_or("The launcher has no folder.")?;
+    let running = local_comfy_pids(dir, false).await? > 0;
     match action {
-        "status" => Ok(if running { "active" } else { "inactive" }.to_string()),
+        "status" => Ok(ServiceOutcome::State(
+            if running { "active" } else { "inactive" }.to_string(),
+        )),
         "start" | "restart" => {
             if running && action == "start" {
-                return Ok(action.to_string());
+                return Ok(ServiceOutcome::State(action.to_string()));
             }
             if running {
-                local_comfy_pids(&dir, true).await?;
+                local_comfy_pids(dir, true).await?;
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
-            let log = dir.join("comfyui-studio.log");
-            let mut cmd = std::process::Command::new("cmd");
-            cmd.raw_arg(format!(
-                "/d /c \"\"{}\" >> \"{}\" 2>&1\"",
-                launcher.display(),
-                log.display()
-            ))
-            .current_dir(&dir)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .creation_flags(0x0800_0000 | 0x0000_0200);
-            cmd.spawn()
-                .map_err(|e| format!("Could not start the launcher: {e}"))?;
-            Ok(action.to_string())
+            spawn_local_launcher(&launcher, dir).map(ServiceOutcome::Launched)
         }
         "stop" => {
-            local_comfy_pids(&dir, true).await?;
-            Ok(action.to_string())
+            local_comfy_pids(dir, true).await?;
+            Ok(ServiceOutcome::State(action.to_string()))
         }
         _ => Err("This service action is not supported.".into()),
     }
 }
 
 #[cfg(not(windows))]
-async fn local_service(_service: &str, _action: &str) -> Result<String, String> {
+async fn local_service(_service: &str, _action: &str) -> Result<ServiceOutcome, String> {
     Err("A local service is only supported on Windows. Use an SSH host instead.".into())
 }
 
@@ -687,6 +725,54 @@ impl ComfyClient {
             .map_err(|e| e.to_string())?
             .cancel(transfer_id)
     }
+
+    /// Removes queued runs that have not started yet. `prompt_ids` are sent as
+    /// `{"delete": [...]}` to `/queue`, which is already allowlisted.
+    pub async fn delete_queue_items(&self, server: &str, prompt_ids: &[String]) -> Result<(), String> {
+        self.request_json(
+            server,
+            "/queue",
+            "POST",
+            Some(&json!({ "delete": prompt_ids })),
+        )
+        .await
+        .map(|_| ())
+    }
+}
+
+/// The log a local Windows launcher writes next to its `.bat`/`.cmd` file
+/// (`<launcher dir>/comfyui-studio.log`, matching `spawn_local_launcher`).
+/// Returns `None` for SSH units or paths that are not local launchers.
+#[cfg(windows)]
+pub fn local_launcher_log_path(service: &str) -> Option<std::path::PathBuf> {
+    local_launcher(service).map(|launcher| {
+        launcher
+            .parent()
+            .map(|dir| dir.join("comfyui-studio.log"))
+            .unwrap_or_else(|| std::path::PathBuf::from("comfyui-studio.log"))
+    })
+}
+
+#[cfg(not(windows))]
+pub fn local_launcher_log_path(_service: &str) -> Option<std::path::PathBuf> {
+    None
+}
+
+/// The last `max_lines` lines of the local launcher log, for the Server page Logs
+/// panel. Errors explain what went wrong in plain language.
+pub fn read_local_launcher_log_tail(service: &str, max_lines: usize) -> Result<Vec<String>, String> {
+    let Some(path) = local_launcher_log_path(service) else {
+        return Err("No local ComfyUI launcher is configured.".into());
+    };
+    let text = std::fs::read_to_string(&path).map_err(|e| {
+        format!("Could not read the launcher log at {}: {e}", path.display())
+    })?;
+    let lines: Vec<String> = text
+        .lines()
+        .map(|l| l.trim_end_matches('\r').to_string())
+        .collect();
+    let skip = lines.len().saturating_sub(max_lines.max(1));
+    Ok(lines.into_iter().skip(skip).collect())
 }
 
 async fn open_socket(
@@ -849,6 +935,43 @@ pub fn spawn_socket_listener(
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_launcher_sets_utf8_and_reports_unsuccessful_exit() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("Comfy UI");
+        std::fs::create_dir(&dir).unwrap();
+        let launcher = dir.join("run comfy.cmd");
+        let window = Duration::from_secs(10);
+
+        std::fs::write(
+            &launcher,
+            "@echo off\r\necho python encoding: %PYTHONIOENCODING%\r\nexit /b 7\r\n",
+        )
+        .unwrap();
+        let error = spawn_local_launcher(&launcher, &dir)
+            .unwrap()
+            .startup_error(window)
+            .await
+            .unwrap();
+        let log = dir.join("comfyui-studio.log");
+        assert!(error.contains("exit code: 7"), "{error}");
+        assert!(error.contains(&*log.to_string_lossy()), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(log).unwrap().trim(),
+            "python encoding: utf-8"
+        );
+
+        std::fs::write(&launcher, "@echo off\r\nexit /b 0\r\n").unwrap();
+        assert!(
+            spawn_local_launcher(&launcher, &dir)
+                .unwrap()
+                .startup_error(window)
+                .await
+                .is_none()
+        );
+    }
+
     #[test]
     fn allowlist_matches_comfy_studio_contract() {
         let base = "http://localhost:8188";
@@ -857,11 +980,38 @@ mod tests {
         assert!(endpoint(base, "/userdata/workflows%2FSDXL.json?overwrite=true", "POST").is_ok());
         assert!(endpoint(base, "/userdata/workflows%2F..%2Fsecret.json", "GET").is_err());
         assert!(endpoint(base, "/free", "POST").is_err());
+        assert!(endpoint(base, "/queue", "POST").is_ok());
+        assert!(endpoint(base, "/upload/image", "POST").is_ok());
         assert!(endpoint(base, TAG_CSV_ROUTE, "GET").is_ok());
         assert!(endpoint(base, TAG_CSV_ROUTE, "POST").is_err());
         assert!(endpoint(base, HELPER_STATUS_ROUTE, "GET").is_ok());
         assert!(endpoint(base, HELPER_DELETE_ROUTE, "POST").is_ok());
         assert!(server_url("https://user:pass@example.com").is_err());
+    }
+
+    #[test]
+    fn local_launcher_log_path_sits_beside_the_launcher() {
+        // SSH unit names and missing files never resolve to a log path.
+        assert!(local_launcher_log_path("comfyui.service").is_none());
+        assert!(local_launcher_log_path("not-a-launcher").is_none());
+
+        #[cfg(windows)]
+        {
+            let temp = tempfile::tempdir().unwrap();
+            let launcher = temp.path().join("run_comfyui.bat");
+            std::fs::write(&launcher, "@echo off\r\n").unwrap();
+            let path = local_launcher_log_path(launcher.to_str().unwrap()).unwrap();
+            assert_eq!(path, temp.path().join("comfyui-studio.log"));
+
+            std::fs::write(&path, "first\nsecond\nthird\n").unwrap();
+            let tail = read_local_launcher_log_tail(launcher.to_str().unwrap(), 2).unwrap();
+            assert_eq!(tail, vec!["second".to_string(), "third".to_string()]);
+        }
+
+        #[cfg(not(windows))]
+        {
+            assert!(read_local_launcher_log_tail("anything", 5).is_err());
+        }
     }
 
     #[test]

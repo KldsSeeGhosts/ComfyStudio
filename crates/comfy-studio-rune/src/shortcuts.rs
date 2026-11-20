@@ -1,0 +1,243 @@
+//! The single shortcut table for the app. Chords are written once here and rendered for the
+//! user's platform by [`format_chord`], so Windows never shows macOS glyphs.
+
+/// One row in the shortcut sheet and the source of truth for key handling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShortcutDef {
+    /// Stable id, used for tests and dispatch.
+    pub id: &'static str,
+    /// What the user sees in the shortcut sheet.
+    pub label: &'static str,
+    /// Portable chord, e.g. `mod+enter`, `mod+shift+f`, `left`, `?`.
+    /// `mod` means Command on macOS and Ctrl elsewhere.
+    pub chord: &'static str,
+    /// Grouping for the shortcut sheet.
+    pub group: &'static str,
+}
+
+/// Every shortcut the app registers, in sheet order.
+pub fn all_shortcuts() -> &'static [ShortcutDef] {
+    const LIST: &[ShortcutDef] = &[
+        ShortcutDef {
+            id: "generate",
+            label: "Generate",
+            chord: "mod+enter",
+            group: "Studio",
+        },
+        ShortcutDef {
+            id: "command-palette",
+            label: "Command palette",
+            chord: "mod+k",
+            group: "General",
+        },
+        ShortcutDef {
+            id: "page-studio",
+            label: "Studio",
+            chord: "mod+1",
+            group: "Pages",
+        },
+        ShortcutDef {
+            id: "page-gallery",
+            label: "Gallery",
+            chord: "mod+2",
+            group: "Pages",
+        },
+        ShortcutDef {
+            id: "page-workflows",
+            label: "Workflows",
+            chord: "mod+3",
+            group: "Pages",
+        },
+        ShortcutDef {
+            id: "page-manager",
+            label: "Models & manager",
+            chord: "mod+4",
+            group: "Pages",
+        },
+        ShortcutDef {
+            id: "page-server",
+            label: "Server",
+            chord: "mod+5",
+            group: "Pages",
+        },
+        ShortcutDef {
+            id: "toggle-sidebar",
+            label: "Toggle sidebar",
+            chord: "mod+b",
+            group: "General",
+        },
+        ShortcutDef {
+            id: "tune-drawer",
+            label: "Tune drawer",
+            chord: "mod+e",
+            group: "Studio",
+        },
+        ShortcutDef {
+            id: "save",
+            label: "Save",
+            chord: "mod+s",
+            group: "General",
+        },
+        ShortcutDef {
+            id: "settings",
+            label: "Settings",
+            chord: "mod+,",
+            group: "General",
+        },
+        ShortcutDef {
+            id: "fullscreen",
+            label: "Full screen image",
+            chord: "mod+shift+f",
+            group: "Studio",
+        },
+        ShortcutDef {
+            id: "prompt-weight-up",
+            label: "Increase prompt weight",
+            chord: "mod+up",
+            group: "Prompt",
+        },
+        ShortcutDef {
+            id: "prompt-weight-down",
+            label: "Decrease prompt weight",
+            chord: "mod+down",
+            group: "Prompt",
+        },
+        ShortcutDef {
+            id: "prompt-history-prev",
+            label: "Previous prompt",
+            chord: "alt+up",
+            group: "Prompt",
+        },
+        ShortcutDef {
+            id: "prompt-history-next",
+            label: "Next prompt",
+            chord: "alt+down",
+            group: "Prompt",
+        },
+        ShortcutDef {
+            id: "result-prev",
+            label: "Previous result",
+            chord: "left",
+            group: "Studio",
+        },
+        ShortcutDef {
+            id: "result-next",
+            label: "Next result",
+            chord: "right",
+            group: "Studio",
+        },
+        ShortcutDef {
+            id: "close-overlay",
+            label: "Close overlay",
+            chord: "esc",
+            group: "General",
+        },
+        ShortcutDef {
+            id: "shortcut-sheet",
+            label: "Shortcut sheet",
+            chord: "?",
+            group: "General",
+        },
+    ];
+    LIST
+}
+
+/// Render a portable chord for the current platform. `mod+enter` shows as `⌘↵` on macOS
+/// and `Ctrl+↵` elsewhere.
+pub fn format_chord(chord: &str) -> String {
+    let mut out = String::new();
+    for part in chord.split('+') {
+        let piece = match part {
+            "mod" => {
+                if cfg!(target_os = "macos") {
+                    "\u{2318}"
+                } else {
+                    "Ctrl+"
+                }
+            }
+            "shift" => {
+                if cfg!(target_os = "macos") {
+                    "\u{21e7}"
+                } else {
+                    "Shift+"
+                }
+            }
+            "alt" => {
+                if cfg!(target_os = "macos") {
+                    "\u{2325}"
+                } else {
+                    "Alt+"
+                }
+            }
+            "enter" => "\u{21b5}",
+            "up" => "\u{2191}",
+            "down" => "\u{2193}",
+            "left" => "\u{2190}",
+            "right" => "\u{2192}",
+            "esc" => "Esc",
+            "space" => "Space",
+            "tab" => "Tab",
+            other => {
+                if cfg!(target_os = "macos") {
+                    // Plain key after symbols: uppercase it.
+                    out.push_str(&other.to_uppercase());
+                    continue;
+                }
+                out.push_str(&other.to_uppercase());
+                continue;
+            }
+        };
+        out.push_str(piece);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_mod_for_the_platform() {
+        let s = format_chord("mod+k");
+        if cfg!(target_os = "macos") {
+            assert_eq!(s, "\u{2318}K");
+        } else {
+            assert_eq!(s, "Ctrl+K");
+        }
+    }
+
+    #[test]
+    fn formats_mod_enter() {
+        let s = format_chord("mod+enter");
+        if cfg!(target_os = "macos") {
+            assert_eq!(s, "\u{2318}\u{21b5}");
+        } else {
+            assert_eq!(s, "Ctrl+\u{21b5}");
+        }
+    }
+
+    #[test]
+    fn formats_mod_shift() {
+        let s = format_chord("mod+shift+f");
+        if cfg!(target_os = "macos") {
+            assert_eq!(s, "\u{2318}\u{21e7}F");
+        } else {
+            assert_eq!(s, "Ctrl+Shift+F");
+        }
+    }
+
+    #[test]
+    fn formats_bare_keys() {
+        assert_eq!(format_chord("esc"), "Esc");
+        assert_eq!(format_chord("?"), "?");
+        assert_eq!(format_chord("left"), "\u{2190}");
+    }
+
+    #[test]
+    fn table_ids_are_unique() {
+        let mut ids: Vec<&'static str> = all_shortcuts().iter().map(|d| d.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), all_shortcuts().len());
+    }
+}

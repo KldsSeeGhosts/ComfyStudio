@@ -326,6 +326,113 @@ pub fn format_count(count: u64) -> String {
     }
 }
 
+/// Adjusts the `(tag:weight)` wrapper of the tag under `cursor_byte` by `delta`
+/// (typically ±0.1). Returns the new text and the byte offset the caret should keep.
+/// A weight of exactly 1.0 unwraps back to the bare tag, and weights clamp to 0.1..=2.0.
+/// Bare tokens wrap as `(tag:1.1)` or `(tag:0.9)`. Safe on any UTF-8 boundary.
+pub fn adjust_prompt_weight(text: &str, cursor_byte: usize, delta: f32) -> (String, usize) {
+    let caret = cursor_byte.min(text.len());
+    if !text.is_char_boundary(caret) || text.is_empty() {
+        return (text.to_string(), caret);
+    }
+
+    // Find the comma/newline/pipe-delimited region around the caret. Parentheses do
+    // not split here: the weighted group `(blue hair:1.2)` is one region.
+    let bytes = text.as_bytes();
+    let region_sep = |b: u8| matches!(b, b',' | b'\n' | b'|');
+    // Walk left/right while tracking unescaped parenthesis depth so commas inside a
+    // weighted group like `(red, blue:1.2)` keep the whole group together.
+    let is_escaped = |pos: usize| -> bool {
+        let mut bs = 0usize;
+        let mut k = pos;
+        while k > 0 && bytes[k - 1] == b'\\' {
+            bs += 1;
+            k -= 1;
+        }
+        bs % 2 == 1
+    };
+    let mut start = 0usize;
+    let mut depth = 0i32;
+    let mut i = 0usize;
+    while i < caret {
+        let ch = text[i..].chars().next().unwrap();
+        let len = ch.len_utf8();
+        if ch == '(' && !is_escaped(i) {
+            depth += 1;
+        } else if ch == ')' && !is_escaped(i) {
+            depth = (depth - 1).max(0);
+        } else if depth == 0 && ch.is_ascii() && region_sep(bytes[i]) {
+            start = i + len;
+        }
+        i += len;
+    }
+    let mut end = caret;
+    let mut end_depth = depth;
+    while end < text.len() {
+        let ch = text[end..].chars().next().unwrap();
+        let len = ch.len_utf8();
+        if ch == '(' && !is_escaped(end) {
+            end_depth += 1;
+        } else if ch == ')' && !is_escaped(end) {
+            end_depth = (end_depth - 1).max(0);
+        } else if end_depth == 0 && ch.is_ascii() && region_sep(bytes[end]) {
+            break;
+        }
+        end += len;
+    }
+
+    let region = &text[start..end];
+    let leading_ws = region.len() - region.trim_start().len();
+    let trailing_ws = region.len() - region.trim_end().len();
+    let inner_start = start + leading_ws;
+    let inner_end = end - trailing_ws;
+    if inner_start >= inner_end {
+        return (text.to_string(), caret);
+    }
+    let inner = &text[inner_start..inner_end];
+
+    // Parse `(phrase:weight)` or `(phrase)`. Unescaped parentheses only.
+    let (phrase, weight) = parse_weighted(inner).unwrap_or((inner, 1.0_f32));
+
+    let next = ((weight + delta) * 10.0).round() / 10.0;
+    let next = next.clamp(0.1, 2.0);
+    let replacement = if (next - 1.0).abs() < f32::EPSILON {
+        phrase.to_string()
+    } else {
+        format!("({phrase}:{next:.1})")
+    };
+
+    let mut out = String::with_capacity(text.len() + 8);
+    out.push_str(&text[..inner_start]);
+    out.push_str(&replacement);
+    out.push_str(&text[inner_end..]);
+    // Keep the caret over the same tag: land it at the end of the replaced region.
+    let new_caret = inner_start + replacement.len();
+    (out, new_caret)
+}
+
+/// Parses `(phrase:weight)` or `(phrase)` with unescaped parens. A bare
+/// parenthesized group gets weight 1.0 so it adjusts like any other tag.
+fn parse_weighted(inner: &str) -> Option<(&str, f32)> {
+    let stripped = inner.strip_prefix('(')?;
+    if !stripped.ends_with(')') || inner.ends_with("\\)") {
+        return None;
+    }
+    let body = &stripped[..stripped.len() - 1];
+    if let Some(colon) = body.rfind(':') {
+        let weight_str = &body[colon + 1..];
+        if let Ok(w) = weight_str.parse::<f32>() {
+            if !body[..colon].is_empty() {
+                return Some((&body[..colon], w));
+            }
+        }
+    }
+    if !body.is_empty() {
+        return Some((body, 1.0));
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -349,5 +456,55 @@ mod tests {
         let (next, caret) = insert_tag(prompt, &tok, "long_hair", TagStyle::Spaces);
         assert_eq!(next, "1girl, long hair, ");
         assert_eq!(caret, next.len());
+    }
+
+    #[test]
+    fn adjust_prompt_weight_wraps_unwraps_and_clamps() {
+        // Bare token: wraps up and down.
+        let (up, caret) = adjust_prompt_weight("lantern light", 3, 0.1);
+        assert_eq!(up, "(lantern light:1.1)");
+        assert_eq!(caret, up.len());
+        let (down, _) = adjust_prompt_weight("lantern light", 3, -0.1);
+        assert_eq!(down, "(lantern light:0.9)");
+
+        // Weighted token adjusts in both directions.
+        let (up, _) = adjust_prompt_weight("1girl, (blue hair:1.2), rain", 12, 0.1);
+        assert_eq!(up, "1girl, (blue hair:1.3), rain");
+        let (down, _) = adjust_prompt_weight("1girl, (blue hair:1.2), rain", 12, -0.3);
+        assert_eq!(down, "1girl, (blue hair:0.9), rain");
+
+        // Landing on 1.0 unwraps.
+        let (plain, _) = adjust_prompt_weight("(solo:1.1)", 4, -0.1);
+        assert_eq!(plain, "solo");
+
+        // Clamps at both ends.
+        let (max, _) = adjust_prompt_weight("(solo:2.0)", 4, 0.5);
+        assert_eq!(max, "(solo:2.0)");
+        let (min, _) = adjust_prompt_weight("(solo:0.1)", 4, -0.5);
+        assert_eq!(min, "(solo:0.1)");
+
+        // UTF-8: cursor in the middle of a multibyte tag stays safe.
+        let text = "雪景色, (猫:1.0), ok";
+        let byte_at_cat = text.find('猫').unwrap();
+        let (out, _) = adjust_prompt_weight(text, byte_at_cat, 0.1);
+        assert_eq!(out, "雪景色, (猫:1.1), ok");
+
+        // A caret that is not on a char boundary leaves the text unchanged.
+        let (out, _) = adjust_prompt_weight(text, byte_at_cat + 1, 0.1);
+        assert_eq!(out, text);
+
+        // Cursor past the end clamps to the text length.
+        let (out, _) = adjust_prompt_weight(text, text.len() + 10, 0.1);
+        assert_eq!(out, "雪景色, (猫:1.0), (ok:1.1)");
+
+        // A bare parenthesized phrase adjusts from 1.0.
+        let (out, _) = adjust_prompt_weight("(flying whales)", 5, 0.1);
+        assert_eq!(out, "(flying whales:1.1)");
+
+        // Commas inside a parenthesized weighted group stay together as one group.
+        let (out, _) = adjust_prompt_weight("1girl, (red, blue:1.2), sky", 12, 0.1);
+        assert_eq!(out, "1girl, (red, blue:1.3), sky");
+        let (out, _) = adjust_prompt_weight("1girl, (red, blue:1.1), sky", 17, -0.1);
+        assert_eq!(out, "1girl, red, blue, sky");
     }
 }
