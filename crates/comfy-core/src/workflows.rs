@@ -2335,6 +2335,26 @@ pub fn starter_workflows() -> Vec<Workflow> {
             include_str!("../starters/animate.json"),
             &["12:length", "30:fps", "5:steps"],
         ),
+        // MiniMax H3 is the first choice for Create, Edit and Animate whenever the
+        // server has its models; the starters above are the fallbacks.
+        (
+            "starter-h3-create",
+            "MiniMax H3 Image",
+            include_str!("../starters/h3_create.json"),
+            &["5:width", "5:height", "7:steps"],
+        ),
+        (
+            "starter-h3-edit",
+            "MiniMax H3 Image edit",
+            include_str!("../starters/h3_edit.json"),
+            &["7:steps"],
+        ),
+        (
+            "starter-h3-animate",
+            "MiniMax H3 image to video",
+            include_str!("../starters/h3_animate.json"),
+            &["104:length", "9:steps"],
+        ),
     ] {
         workflows.push(Workflow {
             id: id.into(),
@@ -2345,6 +2365,12 @@ pub fn starter_workflows() -> Vec<Workflow> {
         });
     }
     workflows
+}
+
+/// Built-in workflows in the order they're offered for a mode: MiniMax H3 first, then
+/// the rest. Workflows that aren't starters all rank the same.
+pub fn starter_preference(id: &str) -> u8 {
+    u8::from(!id.starts_with("starter-h3-"))
 }
 
 pub fn anime_lora_workflow() -> Workflow {
@@ -2483,6 +2509,9 @@ pub fn adopt_server_models(
 /// prompt and sampler, with the empty latent swapped for the picture, encoded by the
 /// same VAE that decodes it. `None` when the graph has no empty latent to swap.
 pub fn variation_from(prompt: &Prompt, denoise: f64) -> Option<Prompt> {
+    if let Some(next) = h3_variation_from(prompt) {
+        return Some(next);
+    }
     let is_empty_latent = |class: &str| {
         let lc = class.to_ascii_lowercase();
         lc.starts_with("empty") && lc.contains("latent")
@@ -2550,6 +2579,47 @@ pub fn variation_from(prompt: &Prompt, denoise: f64) -> Option<Prompt> {
     Some(next)
 }
 
+/// MiniMax H3-Image makes its own latent, so there's no empty latent to swap. Its
+/// edit path is the variation: the take goes in as the first reference picture at its
+/// own size, and the same prompt runs on it again.
+fn h3_variation_from(prompt: &Prompt) -> Option<Prompt> {
+    let cond = prompt.iter().find_map(|(id, n)| {
+        (n.class_type == "MiniMaxH3ImageConditioning"
+            && !n.inputs.keys().any(|k| k.starts_with("images.")))
+        .then(|| id.clone())
+    })?;
+    let mut next = prompt.clone();
+    let top = prompt
+        .keys()
+        .filter_map(|k| k.parse::<u64>().ok())
+        .max()
+        .unwrap_or(0);
+    let (load, size) = ((top + 1).to_string(), (top + 2).to_string());
+    next.insert(
+        load.clone(),
+        PromptNode {
+            class_type: "LoadImage".into(),
+            inputs: BTreeMap::from([("image".into(), json!("source.png"))]),
+            _meta: Some(PromptMeta {
+                title: Some("Source image".into()),
+            }),
+        },
+    );
+    next.insert(
+        size.clone(),
+        PromptNode {
+            class_type: "GetImageSize".into(),
+            inputs: BTreeMap::from([("image".into(), json!([load, 0]))]),
+            _meta: None,
+        },
+    );
+    let node = next.get_mut(&cond)?;
+    node.inputs.insert("images.image_1".into(), json!([load, 0]));
+    node.inputs.insert("width".into(), json!([size, 0]));
+    node.inputs.insert("height".into(), json!([size, 1]));
+    Some(next)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -2565,6 +2635,24 @@ mod tests {
         assert_eq!(v["5"].inputs["model"], json!(["8", 0]), "keeps its own model");
         let caps = crate::capabilities::classify(&v);
         assert_eq!(caps.actions, vec![ActionKind::Vary]);
+        assert!(variation_from(&v, 0.5).is_none(), "already a variation");
+    }
+
+    #[test]
+    fn an_h3_picture_varies_through_its_edit_path() {
+        let w = starter_workflows()
+            .into_iter()
+            .find(|w| w.id == "starter-h3-create")
+            .unwrap();
+        let v = variation_from(&w.prompt, 0.55).expect("h3 varies");
+        let cond = &v["5"].inputs;
+        assert_eq!(cond["images.image_1"], json!(["10", 0]));
+        assert_eq!(v["10"].class_type, "LoadImage");
+        assert_eq!(cond["width"], json!(["11", 0]));
+        assert_eq!(cond["prompt"], w.prompt["5"].inputs["prompt"], "same prompt");
+        assert_eq!(v["7"].inputs["latent_image"], json!(["5", 1]), "its own latent");
+        let caps = crate::capabilities::classify(&v);
+        assert!(caps.actions.contains(&ActionKind::Edit));
         assert!(variation_from(&v, 0.5).is_none(), "already a variation");
     }
 

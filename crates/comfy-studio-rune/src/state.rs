@@ -238,6 +238,8 @@ pub enum WorkerMessage {
     AssetReady {
         result_id: String,
         image: Image,
+        /// The picture's own size, when it's shown from a smaller copy.
+        full: Option<[u32; 2]>,
         _permit: tokio::sync::OwnedSemaphorePermit,
     },
     ServiceStatus {
@@ -2890,8 +2892,8 @@ impl StudioApp {
 
     /// A take whose size was never recorded learns it from its decoded picture, so its
     /// tile gets the right shape instead of a square.
-    fn learn_dimensions(&mut self, id: &str, image: &Image) {
-        let Some([w, h]) = image.size() else {
+    fn learn_dimensions(&mut self, id: &str, size: Option<[u32; 2]>) {
+        let Some([w, h]) = size else {
             return;
         };
         if w == 0 || h == 0 {
@@ -3302,19 +3304,16 @@ impl StudioApp {
                 let result = async {
                     let cache = cache.ok_or("Image cache is unavailable.")?;
                     let bytes = c.fetch_asset(&s, &asset, &tid).await?;
-                    tokio::task::spawn_blocking(move || {
-                        let image = cache.load(bytes);
-                        image.wait().map_err(|e| e.0.clone())?;
-                        Ok::<_, String>(image)
-                    })
+                    tokio::task::spawn_blocking(move || crate::media::load_still(&cache, bytes))
                     .await
                     .map_err(|e| e.to_string())?
                 }
                 .await;
                 let msg = match result {
-                    Ok(image) => WorkerMessage::AssetReady {
+                    Ok((image, full)) => WorkerMessage::AssetReady {
                         result_id: rid,
                         image,
+                        full,
                         _permit: permit,
                     },
                     Err(e) => WorkerMessage::AssetFailed(rid, e),
@@ -3746,6 +3745,7 @@ impl StudioApp {
                         self.graph_revision += 1;
                         self.route_cache.get_mut().clear();
                         self.adopt_starter_models();
+                        self.prefer_runnable_create_starter();
                     }
                     self.helper_installed = helper_installed;
                     self.result_images.clear();
@@ -3877,7 +3877,10 @@ impl StudioApp {
                     }
                 }
                 WorkerMessage::AssetReady {
-                    result_id, image, ..
+                    result_id,
+                    image,
+                    full,
+                    ..
                 } => {
                     self.fetching_assets.remove(&result_id);
                     self.asset_retry.remove(&result_id);
@@ -3887,7 +3890,7 @@ impl StudioApp {
                         if just_made(r.created) && !self.reduced_motion.get() {
                             tx.animated();
                         }
-                        self.learn_dimensions(&result_id, &image);
+                        self.learn_dimensions(&result_id, full.or(image.size()));
                         self.cache_image(result_id, image);
                     }
                 }
@@ -5103,6 +5106,59 @@ mod tests {
         assert_eq!(w.prompt["1"].inputs["unet_name"], json!("anima-preview.safetensors"));
         assert!(w.prompt.values().any(|n| n.class_type == "LoadImage"));
         assert_eq!(app.action, ActionKind::Vary);
+    }
+
+    #[test]
+    fn minimax_h3_leads_each_mode_when_the_server_has_it() {
+        let mut app = StudioApp::init();
+        app.action_workflows.clear();
+        // The server has H3's diffusion models; its encoders and VAEs come in with the
+        // starters' own option lists.
+        app.definitions
+            .get_mut("UNETLoader")
+            .and_then(|d| d.input.required.get_mut("unet_name"))
+            .and_then(|v| v.get_mut(0))
+            .and_then(Value::as_array_mut)
+            .unwrap()
+            .extend([
+                json!("minimax_h3_image_pruned_int8_convrot.safetensors"),
+                json!("minimax_h3_fl2va_pruned_int8_convrot.safetensors"),
+            ]);
+        app.route_cache.get_mut().clear();
+        app.graph_revision += 1;
+        let take = app
+            .feed_results()
+            .find(|r| !r.animated && r.media == MediaKind::Image && app.eligible_source(r))
+            .map(|r| r.id.clone())
+            .unwrap();
+        let first = |app: &StudioApp, a: ActionKind| {
+            app.choices(a, Some(&take))
+                .first()
+                .map(|w| w.id.clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(first(&app, ActionKind::Edit), "starter-h3-edit");
+        assert_eq!(first(&app, ActionKind::Animate), "starter-h3-animate");
+        app.select_workflow("starter-sdxl");
+        app.prefer_runnable_create_starter();
+        assert_eq!(app.active_workflow_id, "starter-h3-create");
+
+        // Without H3's models on the server, the other built-ins take over.
+        let unets = app
+            .definitions
+            .get_mut("UNETLoader")
+            .and_then(|d| d.input.required.get_mut("unet_name"))
+            .and_then(|v| v.get_mut(0))
+            .and_then(Value::as_array_mut)
+            .unwrap();
+        unets.retain(|v| !v.as_str().unwrap_or("").contains("minimax"));
+        app.route_cache.get_mut().clear();
+        app.graph_revision += 1;
+        assert!(!first(&app, ActionKind::Edit).starts_with("starter-h3"));
+        assert!(!first(&app, ActionKind::Animate).starts_with("starter-h3"));
+        app.select_workflow("starter-sdxl");
+        app.prefer_runnable_create_starter();
+        assert!(!app.active_workflow_id.starts_with("starter-h3"));
     }
 
     #[test]

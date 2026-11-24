@@ -262,6 +262,7 @@ impl StudioApp {
                         WorkflowSource::Imported | WorkflowSource::Result => 2,
                         WorkflowSource::Starter => 3,
                     },
+                    comfy_core::workflows::starter_preference(&w.id),
                     w.name.to_lowercase(),
                 )
             });
@@ -292,7 +293,10 @@ impl StudioApp {
         // Say what the closest workflow is missing, so the fix is obvious.
         let verb = a.label().to_lowercase();
         let cache = self.route_cache.borrow();
-        for w in &self.workflows {
+        // The default models speak first, so the reason says what they need.
+        let mut workflows: Vec<_> = self.workflows.iter().collect();
+        workflows.sort_by_key(|w| comfy_core::workflows::starter_preference(&w.id));
+        for w in workflows {
             let Some(route) = cache.get(&w.id) else {
                 continue;
             };
@@ -300,6 +304,11 @@ impl StudioApp {
                 continue;
             }
             if let Some(node) = route.missing.first() {
+                if let Some(min) = minimax_min_version(node)
+                    && self.server_older_than(min)
+                {
+                    return Some(format!("Needs ComfyUI {min} or later"));
+                }
                 return Some(format!("Needs the {node} node on the server"));
             }
             if let Some(m) = route.missing_models.first() {
@@ -310,6 +319,21 @@ impl StudioApp {
             }
         }
         Some(format!("No workflow can {verb} yet"))
+    }
+
+    /// Whether the connected server reports a ComfyUI version below `min`. An unknown
+    /// version counts as not older, so the missing node is named instead.
+    pub fn server_older_than(&self, min: &str) -> bool {
+        let parse = |v: &str| -> Option<Vec<u32>> {
+            v.trim_start_matches('v')
+                .split('.')
+                .map(|p| p.chars().take_while(char::is_ascii_digit).collect::<String>().parse().ok())
+                .collect()
+        };
+        let Some(have) = self.stats.as_ref().and_then(|s| parse(&s.system.comfyui_version)) else {
+            return false;
+        };
+        parse(min).is_some_and(|min| have < min)
     }
 
     /// The graph that made `r`, turned into a variation of it, when it can be.
@@ -405,6 +429,27 @@ impl StudioApp {
         self.definitions = defs;
         self.route_cache.get_mut().clear();
         self.graph_revision += 1;
+    }
+
+    /// While the studio is on a built-in workflow, it moves to the first built-in one this
+    /// server can run, so MiniMax H3 Image leads whenever its models are there. A Create
+    /// workflow picked by hand stays first in the order, so it's kept.
+    pub fn prefer_runnable_create_starter(&mut self) {
+        if self.source.is_some()
+            || self
+                .active_workflow()
+                .is_some_and(|w| w.source != WorkflowSource::Starter)
+        {
+            return;
+        }
+        let best = self
+            .choices(ActionKind::Create, None)
+            .into_iter()
+            .find(|w| w.source == WorkflowSource::Starter)
+            .map(|w| w.id.clone());
+        if let Some(id) = best {
+            self.switch_workflow_keeping_prompt(&id);
+        }
     }
 
     pub fn arm_action(&mut self, a: ActionKind, id: &str, allow_run: bool) {
@@ -617,5 +662,16 @@ impl StudioApp {
         if !self.favorites.remove(id) {
             self.favorites.insert(id.into());
         }
+    }
+}
+
+/// The first ComfyUI release with MiniMax's nodes: H3-Image came in 0.45, H3 video in 0.30.
+fn minimax_min_version(node: &str) -> Option<&'static str> {
+    if node.starts_with("MiniMaxH3Image") {
+        Some("0.45.0")
+    } else if node.starts_with("MiniMaxH3") || node.starts_with("ModelSamplingMiniMax") {
+        Some("0.30.0")
+    } else {
+        None
     }
 }

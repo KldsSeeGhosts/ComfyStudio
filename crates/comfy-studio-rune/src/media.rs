@@ -412,3 +412,85 @@ impl StudioApp {
         }
     }
 }
+
+/// The most pixels a picture is kept at for showing. MiniMax H3-Image renders near
+/// 16 MP, and a grid of those at full size would fill the GPU; 8 MP still covers a 4K
+/// screen.
+pub const SHOWN_PIXELS: u64 = 8 * 1024 * 1024;
+
+/// Decodes a still for the screen. One over `SHOWN_PIXELS` is scaled down first, and
+/// its own size comes back beside it so the take still records what was made.
+pub fn load_still(
+    cache: &rune::ImageCache,
+    bytes: Vec<u8>,
+) -> Result<(rune::Image, Option<[u32; 2]>), String> {
+    match shrink(&bytes) {
+        Some((w, h, rgba, full)) => {
+            let image = cache.rgba(w, h, rgba);
+            image.wait().map_err(|e| e.0.clone())?;
+            Ok((image, Some(full)))
+        }
+        None => {
+            let image = cache.load(bytes);
+            image.wait().map_err(|e| e.0.clone())?;
+            Ok((image, None))
+        }
+    }
+}
+
+/// The smaller copy of a picture over `SHOWN_PIXELS`, as width, height, RGBA and its
+/// own size. `None` for one that fits, or one this can't read (the cache says why).
+fn shrink(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>, [u32; 2])> {
+    let reader = || {
+        let mut r = image::ImageReader::new(io::Cursor::new(bytes))
+            .with_guessed_format()
+            .ok()?;
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(16_384);
+        limits.max_image_height = Some(16_384);
+        limits.max_alloc = Some(1024 * 1024 * 1024);
+        r.limits(limits);
+        Some(r)
+    };
+    let (w, h) = reader()?.into_dimensions().ok()?;
+    let (nw, nh) = shown_size(w, h)?;
+    let picture = reader()?.decode().ok()?.into_rgba8();
+    let small = image::imageops::resize(&picture, nw, nh, image::imageops::FilterType::Triangle);
+    Some((nw, nh, small.into_raw(), [w, h]))
+}
+
+/// The size a `w` by `h` picture is shown at, when it's over `SHOWN_PIXELS`.
+pub fn shown_size(w: u32, h: u32) -> Option<(u32, u32)> {
+    let pixels = u64::from(w) * u64::from(h);
+    if pixels <= SHOWN_PIXELS || w == 0 || h == 0 {
+        return None;
+    }
+    let k = (SHOWN_PIXELS as f64 / pixels as f64).sqrt();
+    let side = |v: u32| ((f64::from(v) * k).floor() as u32).max(1);
+    Some((side(w), side(h)))
+}
+
+#[cfg(test)]
+mod still_tests {
+    use super::*;
+
+    #[test]
+    fn big_pictures_are_shown_from_a_smaller_copy() {
+        assert_eq!(shown_size(1024, 1024), None);
+        assert_eq!(shown_size(2048, 2048), None, "4 MP stays as it is");
+        let (w, h) = shown_size(4096, 4096).unwrap();
+        assert!(u64::from(w) * u64::from(h) <= SHOWN_PIXELS);
+        assert_eq!(w, h);
+        let (w, h) = shown_size(6272, 2688).unwrap();
+        assert!((f64::from(w) / f64::from(h) - 6272.0 / 2688.0).abs() < 0.01, "keeps its shape");
+
+        let mut png = Vec::new();
+        image::RgbaImage::new(3200, 3200)
+            .write_to(&mut io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let (w, h, rgba, full) = shrink(&png).expect("over 8 MP");
+        assert_eq!(full, [3200, 3200]);
+        assert_eq!(rgba.len(), (w * h * 4) as usize);
+        assert!(shrink(b"not a picture").is_none());
+    }
+}

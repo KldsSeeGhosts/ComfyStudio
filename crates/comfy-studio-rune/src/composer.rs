@@ -754,19 +754,33 @@ fn aspect_box(w: i64, h: i64) -> (f32, f32) {
 /// The ratio text on the aspect button: a named preset when the size matches one, else the
 /// raw dimensions.
 fn aspect_label(w: i64, h: i64) -> String {
-    let presets: [(i64, i64, &str); 5] = [
-        (1024, 1024, "1:1"),
-        (896, 1152, "3:4"),
-        (1152, 896, "4:3"),
-        (1344, 768, "16:9"),
-        (768, 1344, "9:16"),
-    ];
-    for (pw, ph, name) in presets {
+    for (name, pw, ph) in size_presets(w, h) {
         if w == pw && h == ph {
             return name.to_string();
         }
     }
     format!("{w} \u{00d7} {h}")
+}
+
+/// The aspect presets at about the current size's pixel count, so a model that works
+/// at 4 MP or 16 MP (MiniMax H3-Image) keeps its size when the shape changes. Near
+/// 1 MP they are the usual SDXL sizes. Edges stay multiples of 32.
+fn size_presets(w: i64, h: i64) -> [(&'static str, i64, i64); 5] {
+    let base = [
+        ("1:1", 1024, 1024),
+        ("3:4", 896, 1152),
+        ("4:3", 1152, 896),
+        ("16:9", 1344, 768),
+        ("9:16", 768, 1344),
+    ];
+    let k = ((w.max(1) * h.max(1)) as f64 / (1024.0 * 1024.0)).sqrt();
+    if (0.85..1.2).contains(&k) {
+        return base;
+    }
+    base.map(|(name, pw, ph)| {
+        let snap = |v: i64| (((v as f64 * k) / 32.0).round() as i64 * 32).max(256);
+        (name, snap(pw), snap(ph))
+    })
 }
 
 /// A quiet control-row button: transparent at rest, a `line`-toned hover fill, rounded
@@ -1551,13 +1565,12 @@ fn mount_chip_popover(
         "size" => {
             let cur_w = width_ctrl.and_then(|c| c.value.as_i64()).unwrap_or(1024);
             let cur_h = height_ctrl.and_then(|c| c.value.as_i64()).unwrap_or(1024);
-            let presets: [(&str, i64, i64, f32, f32); 5] = [
-                ("1:1", 1024, 1024, 18.0, 18.0),
-                ("3:4", 896, 1152, 15.0, 20.0),
-                ("4:3", 1152, 896, 20.0, 15.0),
-                ("16:9", 1344, 768, 24.0, 14.0),
-                ("9:16", 768, 1344, 14.0, 24.0),
-            ];
+            let glyphs = [(18.0, 18.0), (15.0, 20.0), (20.0, 15.0), (24.0, 14.0), (14.0, 24.0)];
+            let presets: Vec<(&str, i64, i64, f32, f32)> = size_presets(cur_w, cur_h)
+                .into_iter()
+                .zip(glyphs)
+                .map(|((lbl, pw, ph), (rw, rh))| (lbl, pw, ph, rw, rh))
+                .collect();
             let mut tiles = row().w_full().gap(6.0);
             let width_target = width_ctrl.map(|c| (c.node_id.clone(), c.key.clone()));
             let height_target = height_ctrl.map(|c| (c.node_id.clone(), c.key.clone()));
@@ -1932,4 +1945,20 @@ fn family_of_current(
     }
     wf.map(|w| s.capabilities(w).family)
         .unwrap_or(comfy_core::capabilities::ModelFamily::Unknown)
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::*;
+
+    #[test]
+    fn presets_keep_the_pixel_count() {
+        assert_eq!(size_presets(1024, 1024)[3], ("16:9", 1344, 768));
+        assert_eq!(size_presets(2048, 2048)[0], ("1:1", 2048, 2048));
+        assert_eq!(size_presets(2048, 2048)[3], ("16:9", 2688, 1536));
+        assert_eq!(aspect_label(2048, 2048), "1:1");
+        for (_, w, h) in size_presets(4096, 4096) {
+            assert_eq!((w % 32, h % 32), (0, 0));
+        }
+    }
 }

@@ -619,6 +619,7 @@ version = "0.2.0"
 dependencies = [
  "comfy-core",
  "flate2",
+ "image",
  "rune",
  "rune-kit",
  "serde",

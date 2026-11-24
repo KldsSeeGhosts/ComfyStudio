@@ -191,8 +191,14 @@ pub fn classify(prompt: &Prompt) -> WorkflowCapabilities {
                 "omnigen",
                 "fluxfill",
             ],
-        ) || node.inputs.iter().any(|(k, v)| {
-            k.ends_with("_name")
+        ) || (lc == "minimaxh3imageconditioning"
+            // H3 Image edits when a picture is wired into its image list.
+            && node
+                .inputs
+                .iter()
+                .any(|(k, v)| k.starts_with("images.") && v.is_array()))
+            || node.inputs.iter().any(|(k, v)| {
+                k.ends_with("_name")
                 && v.as_str().is_some_and(|s| {
                     contains(
                         &s.to_ascii_lowercase(),
@@ -655,6 +661,16 @@ mod tests {
             classify(&anime_lora_workflow().prompt).actions,
             [ActionKind::Create]
         );
+        for (id, a) in [
+            ("starter-h3-create", ActionKind::Create),
+            ("starter-h3-edit", ActionKind::Edit),
+            ("starter-h3-animate", ActionKind::Animate),
+        ] {
+            let w = starter_workflows().into_iter().find(|w| w.id == id).unwrap();
+            assert_eq!(classify(&w.prompt).actions, [a], "{id}");
+            assert!(missing_nodes(&w.prompt, &defs).is_empty(), "{id}");
+            assert!(crate::workflows::primary_prompt_target(&w.prompt).is_some(), "{id}");
+        }
         let w = &starter_workflows()[1];
         let c = controls_for(&w.prompt, &defs);
         let model = c.iter().find(|c| c.key == "ckpt_name").unwrap();
