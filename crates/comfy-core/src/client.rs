@@ -836,10 +836,15 @@ fn parse_text_socket_event(raw: &str) -> Option<SocketEvent> {
                 .and_then(|d| d.get("node"))
                 .and_then(Value::as_str)
                 .map(ToOwned::to_owned);
+            let prompt_id = data
+                .and_then(|d| d.get("prompt_id"))
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
             Some(SocketEvent::Progress {
                 value,
                 max,
                 node_id,
+                prompt_id,
             })
         }
         "execution_success" => {
@@ -858,14 +863,18 @@ fn parse_text_socket_event(raw: &str) -> Option<SocketEvent> {
                 .and_then(|d| d.get("node_id"))
                 .and_then(Value::as_str)
                 .map(ToOwned::to_owned);
-            let message = data
-                .and_then(|d| d.get("exception_message"))
-                .and_then(Value::as_str)
-                .unwrap_or("Execution error on server.")
-                .to_string();
+            let text = |key: &str| {
+                data.and_then(|d| d.get(key))
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned)
+            };
+            let message = text("exception_message")
+                .unwrap_or_else(|| "ComfyUI gave no reason.".to_string());
             Some(SocketEvent::ExecutionError {
                 prompt_id,
                 node_id,
+                node_type: text("node_type"),
+                exception_type: text("exception_type"),
                 message,
             })
         }
@@ -880,6 +889,9 @@ fn parse_text_socket_event(raw: &str) -> Option<SocketEvent> {
         _ => None,
     }
 }
+
+const SOCKET_PING_EVERY: Duration = Duration::from_secs(15);
+const SOCKET_SILENCE_LIMIT: Duration = Duration::from_secs(45);
 
 pub fn spawn_socket_listener(
     runtime: &tokio::runtime::Handle,
@@ -903,7 +915,27 @@ pub fn spawn_socket_listener(
                         state: ConnectionState::Connected,
                         message: None,
                     });
-                    while let Some(message) = stream.next().await {
+                    // A socket that silently dies (sleep, Wi-Fi change, a proxy dropping
+                    // idle connections) never yields an error, so ping every 15 s and
+                    // treat 45 s with nothing at all as a lost connection.
+                    let mut ping = tokio::time::interval(SOCKET_PING_EVERY);
+                    ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                    ping.tick().await;
+                    let mut last_heard = tokio::time::Instant::now();
+                    loop {
+                        let message = tokio::select! {
+                            message = stream.next() => message,
+                            _ = ping.tick() => {
+                                if last_heard.elapsed() >= SOCKET_SILENCE_LIMIT
+                                    || stream.send(Message::Ping(Vec::new().into())).await.is_err()
+                                {
+                                    break;
+                                }
+                                continue;
+                            }
+                        };
+                        let Some(message) = message else { break };
+                        last_heard = tokio::time::Instant::now();
                         match message {
                             Ok(Message::Text(text)) => {
                                 if let Some(ev) = parse_text_socket_event(&text) {

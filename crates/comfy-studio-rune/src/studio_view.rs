@@ -3,7 +3,9 @@ use crate::controls;
 use crate::stage;
 use crate::state::StudioApp;
 use crate::theme::{StudioTheme, Type};
-use rune::{Color, El, col, el, text};
+use crate::imports::IMAGE_EXTENSIONS;
+use comfy_core::types::ActionKind;
+use rune::{Color, El, col, el, row, text};
 
 /// The Studio page in app mode: the prompt composer floats over a masonry feed of
 /// generations, with the tune drawer and chip popovers in the overlay layer. With no
@@ -25,14 +27,16 @@ pub fn build_studio_app_mode(
     }
     layer.extend(drawer_popups);
 
-    let has_feed = s.feed_results().next().is_some() || s.queue.iter().any(|j| s.job_in_project(j));
+    let has_feed = s.feed_results().next().is_some()
+        || s.queue.iter().any(|j| s.job_in_project(j))
+        || s.settled.iter().any(|j| s.job_in_project(j));
 
     if !has_feed {
         let greeting = s
             .project()
             .map_or_else(|| "Main".into(), |p| p.name.clone());
 
-        return el()
+        return with_image_drop(s, t, el()
             .key("studio-app-mode")
             .w_full()
             .grow(1.0)
@@ -60,11 +64,11 @@ pub fn build_studio_app_mode(
                             .child(composer_card),
                     )
                     .child(rune::row().gap(6.).center_y()
-                        .child(crate::ui::keycap("Ctrl+Enter",t)).child(text("to generate").font(Type::SMALL).color(t.p.faint))
-                        .child(crate::ui::keycap("Ctrl+G",t)).child(text("for the graph").font(Type::SMALL).color(t.p.faint)))
+                        .child(crate::ui::keycap("mod+enter",t)).child(text("to generate").font(Type::SMALL).color(t.p.faint))
+                        .child(crate::ui::keycap("mod+g",t)).child(text("for the graph").font(Type::SMALL).color(t.p.faint)))
                     // The feed is absent here; keep the key stable for tests and tours.
                     .child(el().key("filmstrip").size(0.0, 0.0)),
-            );
+            ));
     }
 
     let scrim = el()
@@ -89,12 +93,100 @@ pub fn build_studio_app_mode(
                 .child(composer_card),
         );
 
-    el().key("studio-app-mode")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .fill(t.p.canvas)
-        .child(stage::build_feed(s, t, reduced_motion))
-        .child(scrim)
-        .child(floating_composer)
+    with_image_drop(
+        s,
+        t,
+        el().key("studio-app-mode")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .fill(t.p.canvas)
+            .child(stage::build_feed(s, t, reduced_motion))
+            .child(scrim)
+            .child(floating_composer),
+    )
+}
+
+/// The whole Studio takes dropped images. While a drag is over it, three zones say
+/// what the image can be for; dropping anywhere else just adds it to the feed.
+fn with_image_drop(s: &StudioApp, t: &StudioTheme, root: El) -> El {
+    let root = root
+        .on_drop_files(|s: &mut StudioApp, files, _| {
+            s.drop_hover = false;
+            s.drop_zone = None;
+            s.import_paths(files, None)
+        })
+        .accepts_extensions(IMAGE_EXTENSIONS)
+        .on_drop_hover(|s: &mut StudioApp, over, _| s.drop_hover = over);
+    if !(s.drop_hover || s.drop_zone.is_some()) {
+        return root;
+    }
+    let available = s.available_actions();
+    let zone = |action: ActionKind, glyph: &'static rune::Icon, title: &'static str, line: &'static str| {
+        let on = s.drop_zone == Some(action);
+        let ready = available[action as usize];
+        col()
+            .key(format!("drop-zone-{}", action.label().to_lowercase()))
+            .w(220.0)
+            .h(168.0)
+            .padding(18.0)
+            .gap(6.0)
+            .justify_end()
+            .radius(StudioTheme::R_LG)
+            .fill(if on { t.p.accent_bg } else { t.p.floating })
+            .border(if on { 2.0 } else { 1.0 }, if on { t.p.accent } else { t.p.line_strong })
+            .child(rune::icon(glyph, 22.0).color(if on { t.p.accent_text } else { t.p.muted }))
+            .child(rune::spacer())
+            .child(
+                text(title)
+                    .font(Type::LABEL)
+                    .color(if on { t.p.accent_text } else { t.p.ink }),
+            )
+            .child(
+                text(if ready { line } else { "No workflow for this yet. It will just be added." })
+                    .font(Type::SMALL)
+                    .color(t.p.muted)
+                    .wrap(),
+            )
+            .on_drop_files(move |s: &mut StudioApp, files, _| {
+                s.drop_hover = false;
+                s.drop_zone = None;
+                s.import_paths(files, Some(action))
+            })
+            .accepts_extensions(IMAGE_EXTENSIONS)
+            .on_drop_hover(move |s: &mut StudioApp, over, _| {
+                if over {
+                    s.drop_zone = Some(action)
+                } else if s.drop_zone == Some(action) {
+                    s.drop_zone = None
+                }
+            })
+    };
+    root.child(
+        col()
+            .key("drop-overlay")
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .center()
+            .gap(18.0)
+            .fill(t.p.canvas.alpha(0.86))
+            .child(
+                text("Drop to add this image")
+                    .font(Type::TITLE)
+                    .color(t.p.ink),
+            )
+            .child(
+                row()
+                    .gap(12.0)
+                    .child(zone(ActionKind::Edit, &crate::icons::EDIT, "Edit it", "Change parts of it with a prompt."))
+                    .child(zone(ActionKind::Vary, &crate::icons::VARY, "Make variations", "Keep the idea, try new takes."))
+                    .child(zone(ActionKind::Animate, &crate::icons::ANIMATE, "Animate it", "Turn it into a short clip.")),
+            )
+            .child(
+                text("Or drop anywhere else to just add it to the feed.")
+                    .font(Type::SMALL)
+                    .color(t.p.muted),
+            ),
+    )
 }

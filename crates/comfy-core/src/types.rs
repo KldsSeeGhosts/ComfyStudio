@@ -416,6 +416,8 @@ pub enum SocketEvent {
         value: u32,
         max: u32,
         node_id: Option<String>,
+        /// Newer servers name the prompt; older ones leave it out.
+        prompt_id: Option<String>,
     },
     Preview {
         mime: String,
@@ -427,6 +429,8 @@ pub enum SocketEvent {
     ExecutionError {
         prompt_id: Option<String>,
         node_id: Option<String>,
+        node_type: Option<String>,
+        exception_type: Option<String>,
         message: String,
     },
     ExecutionInterrupted {

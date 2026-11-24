@@ -6,6 +6,7 @@ use comfy_core::client::{
     ComfyClient, HELPER_DELETE_ROUTE, ServiceOutcome, TAG_CSV_ROUTE, check_port,
     read_local_launcher_log_tail, server_service, server_url, spawn_socket_listener,
 };
+use comfy_core::jobs::{JobBook, JobFailure, JobState, Routed, ServerQueue, friendly_submit_error};
 use comfy_core::demo::{
     DEMO_SERVER, demo_definitions, demo_results, demo_stats, demo_tags, procedural_artwork_rgba,
 };
@@ -85,11 +86,41 @@ pub struct QueuedJob {
     pub prompt_id: String,
     pub workflow_name: String,
     pub summary: String,
-    pub running: bool,
+    /// The job's own state. Active jobs live in `StudioApp::queue`; failed and
+    /// stopped ones move to `StudioApp::settled` and stay on the feed until dismissed.
+    pub state: JobState,
     pub action: ActionKind,
     pub parent: Option<String>,
     pub project: String,
     pub prompt: Prompt,
+}
+
+impl QueuedJob {
+    pub fn running(&self) -> bool {
+        self.state.is_running()
+    }
+    pub fn failure(&self) -> Option<&JobFailure> {
+        match &self.state {
+            JobState::Failed(f) => Some(f),
+            _ => None,
+        }
+    }
+}
+
+/// The friendly name of a node in a prompt: its title, else its class's display name.
+pub fn node_label(prompt: &Prompt, definitions: &NodeDefinitions, id: &str) -> Option<String> {
+    let node = prompt.get(id)?;
+    node._meta
+        .as_ref()
+        .and_then(|m| m.title.clone())
+        .filter(|t| !t.trim().is_empty())
+        .or_else(|| {
+            definitions
+                .get(&node.class_type)
+                .and_then(|d| d.display_name.clone())
+                .filter(|t| !t.trim().is_empty())
+        })
+        .or_else(|| Some(node.class_type.clone()))
 }
 
 #[derive(Clone, Debug)]
@@ -157,6 +188,11 @@ pub struct NoticeToast {
 }
 
 pub enum WorkerMessage {
+    /// An image dropped, pasted or picked, uploaded and ready to add as a take.
+    ImageImported(
+        Box<Result<crate::imports::Imported, String>>,
+        Option<ActionKind>,
+    ),
     DemoPixels(String, Option<usize>, Image),
     SourcePrepared(String, Result<String, String>),
     SourceRejected(crate::source::Retry),
@@ -181,6 +217,9 @@ pub enum WorkerMessage {
     },
     Socket(SocketEvent),
     HistoryResults(Vec<GenerationResult>),
+    /// `/history/<id>` stayed empty after every retry.
+    HistoryMissing(String),
+    QueueSnapshot(ServerQueue),
     PromptSubmitFailed {
         prompt_id: String,
         message: String,
@@ -300,9 +339,18 @@ pub struct StudioApp {
     pub live_preview: bool,
     pub auto_queue: bool,
     pub batch_runs: u32,
+    pub quality: comfy_core::models::Quality,
 
     pub run_phase: ActiveRunPhase,
     pub queue: Vec<QueuedJob>,
+    /// Failed and stopped jobs, newest first, shown as tiles until dismissed.
+    pub settled: Vec<QueuedJob>,
+    /// Images being read or uploaded right now.
+    pub imports_pending: usize,
+    /// A file drag is over the Studio, so the drop zones show.
+    pub drop_hover: bool,
+    /// The drop zone under a file drag, when it's over one.
+    pub drop_zone: Option<ActionKind>,
     pub demo_next_tick: Option<f64>,
 
     pub results: Vec<Arc<GenerationResult>>,
@@ -582,15 +630,19 @@ impl StudioApp {
 
     pub(crate) fn init_with_settings(settings: AppSettings) -> Self {
         let wf1 = starter_workflow();
-        let wf2 = anime_lora_workflow();
+        let demo = settings.demo_mode;
+        // The Anima workflow names files only the demo has, so a live server never
+        // sees it as an open tab that fails on first run.
+        let wf2 = demo.then(anime_lora_workflow);
         let active_id = wf1.id.clone();
-        let open_tabs = vec![wf1.id.clone(), wf2.id.clone()];
+        let open_tabs: Vec<String> = std::iter::once(wf1.id.clone())
+            .chain(wf2.iter().map(|w| w.id.clone()))
+            .collect();
         let initial_prompt = prompt_text(&wf1.prompt);
         let initial_neg = negative_prompt_text(&wf1.prompt)
             .map(|(_, _, t)| t)
             .unwrap_or_default();
 
-        let demo = settings.demo_mode;
         let results = if demo { demo_results() } else { Vec::new() };
         let selected_result_id = results.first().map(|r| r.id.clone());
 
@@ -687,7 +739,7 @@ impl StudioApp {
 
             workflows: comfy_core::workflows::starter_workflows()
                 .into_iter()
-                .chain([wf2])
+                .chain(wf2)
                 .collect(),
             action: Default::default(),
             source: None,
@@ -745,9 +797,14 @@ impl StudioApp {
             live_preview: settings.live_preview,
             auto_queue: false,
             batch_runs,
+            quality: settings.quality,
 
             run_phase: ActiveRunPhase::Idle,
             queue: Vec::new(),
+            settled: Vec::new(),
+            imports_pending: 0,
+            drop_hover: false,
+            drop_zone: None,
             demo_next_tick: None,
 
             results: results.into_iter().map(Arc::new).collect(),
@@ -942,6 +999,7 @@ impl StudioApp {
             }
             .to_string(),
             image_count: self.batch_runs,
+            quality: self.quality,
             batch_mode: match self.batch_mode {
                 BatchMode::Queue => "queue",
                 BatchMode::Latent => "latent",
@@ -1344,14 +1402,15 @@ impl StudioApp {
             return;
         };
         let Some(wf) = self.build_run(wf) else { return };
-        self.submit_run(
-            wf,
-            self.action,
-            self.source.clone(),
-            self.seed_mode,
-            self.batch_runs.max(1),
-            now,
-        );
+        let count = self.batch_runs.max(1);
+        self.submit_run(wf, self.action, self.source.clone(), self.seed_mode, count, now);
+        // Increment means the next press continues where this one stopped, so the
+        // same seeds (and the same images) never come back by accident.
+        if self.seed_mode == SeedMode::Increment
+            && let Some(wf) = self.active_workflow_mut()
+        {
+            wf.prompt = run_prompt(&wf.prompt, SeedMode::Increment, count as u64);
+        }
     }
 
     fn build_run(&self, mut wf: Workflow) -> Option<Workflow> {
@@ -1427,8 +1486,13 @@ impl StudioApp {
         count: u32,
         now: f64,
     ) {
+        let family = self.capabilities(&wf).family;
         for i in 0..count {
-            let seeded = run_prompt(&wf.prompt, seed_mode, i as u64);
+            let seeded = comfy_core::models::apply_quality(
+                &run_prompt(&wf.prompt, seed_mode, i as u64),
+                family,
+                self.quality,
+            );
             let unbypassed = match if wf.bypassed.is_empty() {
                 Ok(seeded)
             } else {
@@ -1451,7 +1515,15 @@ impl StudioApp {
                     prompt_id: prompt_id.clone(),
                     workflow_name: wf.name.clone(),
                     summary,
-                    running: start_now,
+                    state: if start_now {
+                        JobState::Running {
+                            step: 1,
+                            max: demo_steps(action),
+                            node: Some("5".into()),
+                        }
+                    } else {
+                        JobState::Queued
+                    },
                     action,
                     parent: parent.clone(),
                     project: self.active_project.clone(),
@@ -1492,11 +1564,13 @@ impl StudioApp {
                         "preview_method": preview,
                     }
                 });
+                // Queued until the server says it started. Nothing is "running"
+                // on our word alone.
                 self.queue.push(QueuedJob {
                     prompt_id: prompt_id.clone(),
                     workflow_name: wf.name.clone(),
                     summary,
-                    running: self.queue.is_empty(),
+                    state: JobState::Queued,
                     action,
                     parent: parent.clone(),
                     project: self.active_project.clone(),
@@ -1523,8 +1597,8 @@ impl StudioApp {
         }
     }
 
-    /// Stop any active/queued runs on the server first, then submit the current prompt
-    /// sequentially so `/interrupt` cannot race ahead of or behind the replacement run.
+    /// Stop our own running and queued jobs, then submit the current prompt. The stop
+    /// is scoped to our prompt ids, so another client's work on the server carries on.
     pub fn interrupt_and_generate(&mut self, now: f64) {
         if self.demo_mode {
             self.stop_runs();
@@ -1532,154 +1606,92 @@ impl StudioApp {
             return;
         }
         self.auto_queue = false;
-        self.sync_prompt_edits_to_workflow();
-        self.record_prompt_history(&self.prompt_edit.text.clone());
-        let Some(wf) = self.active_workflow().cloned() else {
-            return;
-        };
         if self.run_disabled().is_some() {
             return;
         }
-        let Some(wf) = self.build_run(wf) else { return };
-        let seeded = run_prompt(&wf.prompt, self.seed_mode, 0);
-        let unbypassed = match if wf.bypassed.is_empty() {
-            Ok(seeded)
-        } else {
-            bypass_nodes(&seeded, &wf.bypassed, &self.definitions)
-        } {
-            Ok(p) => p,
-            Err(err) => {
-                self.status_banner = Some(err.clone());
-                self.push_toast(NoticeTone::Error, err, None);
-                return;
-            }
-        };
-        let final_prompt = apply_output_mode_owned(unbypassed, self.output_mode, &wf.name);
-        let prompt_id = Uuid::new_v4().to_string();
-        let summary = prompt_text(&final_prompt);
-        let pending: Vec<String> = self
-            .queue
-            .iter()
-            .filter(|j| !j.running)
-            .map(|j| j.prompt_id.clone())
-            .collect();
-        self.queue.clear();
-        self.queue.push(QueuedJob {
-            prompt_id: prompt_id.clone(),
-            workflow_name: wf.name.clone(),
-            summary,
-            running: true,
-            action: self.action,
-            parent: self.source.clone(),
-            project: self.active_project.clone(),
-            prompt: final_prompt.clone(),
-        });
-        self.run_phase = ActiveRunPhase::Idle;
-
-        if let (Some(rt), Some(client), Some(tx), Some(waker)) = (
-            self.tokio_rt.clone(),
-            self.client.clone(),
-            self.tx.clone(),
-            self.waker.clone(),
-        ) {
-            let server = self.profile.url.clone();
-            let client_id = self.client_id.clone();
-            let preview = if self.live_preview {
-                self.preview_method.as_str()
-            } else {
-                "none"
-            };
-            let payload = json!({
-                "prompt": final_prompt,
-                "client_id": client_id,
-                "prompt_id": prompt_id,
-                "extra_data": {
-                    "studio_workflow": wf.name,
-                    "studio_action": self.action, "studio_parent":self.source, "studio_project":self.active_project,
-                    "create_time": SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64,
-                    "preview_method": preview,
-                }
-            });
-            let pid_err = prompt_id.clone();
-            let epoch = self.connection_gen;
-            let retry = self.retry_context(self.source.as_deref(), &payload);
-            rt.spawn(async move {
-                if !pending.is_empty() {
-                    let _ = client
-                        .request_json(
-                            &server,
-                            "/queue",
-                            "POST",
-                            Some(&json!({ "delete": pending })),
-                        )
-                        .await;
-                }
-                let _ = client
-                    .request_json(&server, "/interrupt", "POST", Some(&json!({})))
-                    .await;
-                if let Err(err) = client
-                    .request_json(&server, "/prompt", "POST", Some(&payload))
-                    .await
-                {
-                    let _ = tx.send(WorkerMessage::Scoped(
-                        epoch,
-                        Box::new(crate::source::submission_failure(
-                            err, pid_err, retry, payload,
-                        )),
-                    ));
-                    waker();
-                }
-            });
-        }
+        let (running, pending) = self.take_active_jobs(true);
+        self.request_stop(running, pending, None);
+        self.generate(now);
     }
 
+    /// Stop everything of ours: the running job and every queued one.
     pub fn stop_runs(&mut self) {
         self.change_source_intent();
         self.auto_queue = false;
         if self.demo_mode {
-            self.queue.clear();
+            let (running, _) = self.take_active_jobs(true);
+            let _ = running;
             self.run_phase = ActiveRunPhase::Stopped;
             self.demo_next_tick = None;
             self.live_preview_image = None;
             return;
         }
-        if let (Some(rt), Some(client), Some(tx), Some(waker)) = (
+        let (running, pending) = self.take_active_jobs(true);
+        self.run_phase = ActiveRunPhase::Stopped;
+        self.live_preview_image = None;
+        self.request_stop(running, pending, Some("Stopped your runs."));
+    }
+
+    /// Remove our active jobs from the queue. The running one is kept on the feed as a
+    /// Stopped tile when `keep_running` is set; queued ones simply go away.
+    fn take_active_jobs(&mut self, keep_running: bool) -> (Option<String>, Vec<String>) {
+        let mut running = None;
+        let mut pending = Vec::new();
+        for mut job in std::mem::take(&mut self.queue) {
+            if job.running() {
+                running = Some(job.prompt_id.clone());
+                if keep_running {
+                    job.state = JobState::Cancelled;
+                    self.settle(job);
+                }
+            } else {
+                pending.push(job.prompt_id);
+            }
+        }
+        (running, pending)
+    }
+
+    /// Keep a failed or stopped job on the feed, newest first, at most 24 of them.
+    pub(crate) fn settle(&mut self, job: QueuedJob) {
+        self.settled.retain(|j| j.prompt_id != job.prompt_id);
+        self.settled.insert(0, job);
+        self.settled.truncate(24);
+    }
+
+    /// Ask the server to drop `pending` from its queue and to interrupt `running`
+    /// only while that prompt is the one executing (`/interrupt` with a prompt id).
+    fn request_stop(&self, running: Option<String>, pending: Vec<String>, note: Option<&str>) {
+        if running.is_none() && pending.is_empty() {
+            return;
+        }
+        let (Some(rt), Some(client), Some(tx), Some(waker)) = (
             self.tokio_rt.clone(),
             self.client.clone(),
             self.tx.clone(),
             self.waker.clone(),
-        ) {
-            let server = self.profile.url.clone();
-            let pending: Vec<String> = self
-                .queue
-                .iter()
-                .filter(|j| !j.running)
-                .map(|j| j.prompt_id.clone())
-                .collect();
-            self.queue.clear();
-            self.run_phase = ActiveRunPhase::Stopped;
-            let epoch = self.connection_gen;
-            rt.spawn(async move {
+        ) else {
+            return;
+        };
+        let server = self.profile.url.clone();
+        let epoch = self.connection_gen;
+        let note = note.map(str::to_string);
+        rt.spawn(async move {
+            if !pending.is_empty() {
+                let _ = client.delete_queue_items(&server, &pending).await;
+            }
+            if let Some(pid) = running {
                 let _ = client
-                    .request_json(&server, "/interrupt", "POST", Some(&json!({})))
+                    .request_json(&server, "/interrupt", "POST", Some(&json!({ "prompt_id": pid })))
                     .await;
-                if !pending.is_empty() {
-                    let _ = client
-                        .request_json(
-                            &server,
-                            "/queue",
-                            "POST",
-                            Some(&json!({ "delete": pending })),
-                        )
-                        .await;
-                }
+            }
+            if let Some(note) = note {
                 let _ = tx.send(WorkerMessage::Scoped(
                     epoch,
-                    Box::new(WorkerMessage::SavedMessage("Stopped active runs.".into())),
+                    Box::new(WorkerMessage::SavedMessage(note)),
                 ));
                 waker();
-            });
-        }
+            }
+        });
     }
 
     fn update_demo_preview(&mut self, step: u32, max_steps: u32) {
@@ -2465,53 +2477,50 @@ impl StudioApp {
         }
     }
 
+    /// Stop one job of ours. A queued job leaves the server queue; the running one is
+    /// interrupted by its own prompt id and stays on the feed as Stopped.
     pub fn cancel_queue_job(&mut self, prompt_id: &str) {
-        self.finish_queue_job(Some(prompt_id));
-        if !self.demo_mode {
-            if let (Some(rt), Some(client)) = (self.tokio_rt.clone(), self.client.clone()) {
-                let server = self.profile.url.clone();
-                let pid = prompt_id.to_string();
-                rt.spawn(async move {
-                    let _ = client.delete_queue_items(&server, &[pid]).await;
-                });
+        let Some(pos) = self.queue.iter().position(|j| j.prompt_id == prompt_id) else {
+            return;
+        };
+        let mut job = self.queue.remove(pos);
+        let was_running = job.running();
+        if was_running {
+            self.auto_queue = false;
+            job.state = JobState::Cancelled;
+            self.settle(job);
+            self.run_phase = ActiveRunPhase::Stopped;
+            self.live_preview_image = None;
+        }
+        if self.demo_mode {
+            if was_running {
+                self.start_next_demo_job(self.clock);
             }
+            return;
+        }
+        if was_running {
+            self.request_stop(Some(prompt_id.to_string()), Vec::new(), None);
+        } else {
+            self.request_stop(None, vec![prompt_id.to_string()], None);
         }
     }
 
     pub fn stop_current_job(&mut self) {
-        self.auto_queue = false;
-        if self.demo_mode {
-            self.queue.retain(|j| !j.running);
-            self.run_phase = ActiveRunPhase::Stopped;
-            self.demo_next_tick = None;
-            self.live_preview_image = None;
-            return;
-        }
-        if let (Some(rt), Some(client), Some(tx), Some(waker)) = (
-            self.tokio_rt.clone(),
-            self.client.clone(),
-            self.tx.clone(),
-            self.waker.clone(),
-        ) {
-            let server = self.profile.url.clone();
-            self.queue.retain(|j| !j.running);
-            self.run_phase = ActiveRunPhase::Stopped;
-            rt.spawn(async move {
-                let _ = client
-                    .request_json(&server, "/interrupt", "POST", Some(&json!({})))
-                    .await;
-                let _ = tx.send(WorkerMessage::SavedMessage(
-                    "Stopped the current run.".into(),
-                ));
-                waker();
-            });
+        if let Some(pid) = self.queue.iter().find(|j| j.running()).map(|j| j.prompt_id.clone()) {
+            self.cancel_queue_job(&pid);
         }
     }
 
     pub fn clear_queued_jobs(&mut self) {
         self.auto_queue = false;
+        let pending: Vec<String> = self
+            .queue
+            .iter()
+            .filter(|j| !j.running())
+            .map(|j| j.prompt_id.clone())
+            .collect();
+        self.queue.retain(|j| j.running());
         if self.demo_mode {
-            self.queue.retain(|j| j.running);
             if self.queue.is_empty() {
                 self.run_phase = ActiveRunPhase::Idle;
                 self.demo_next_tick = None;
@@ -2519,38 +2528,46 @@ impl StudioApp {
             }
             return;
         }
-        if let (Some(rt), Some(client), Some(tx), Some(waker)) = (
-            self.tokio_rt.clone(),
-            self.client.clone(),
-            self.tx.clone(),
-            self.waker.clone(),
-        ) {
-            let server = self.profile.url.clone();
-            let pending: Vec<String> = self
-                .queue
-                .iter()
-                .filter(|j| !j.running)
-                .map(|j| j.prompt_id.clone())
-                .collect();
-            self.queue.retain(|j| j.running);
-            let epoch = self.connection_gen;
-            rt.spawn(async move {
-                if !pending.is_empty() {
-                    let _ = client
-                        .request_json(
-                            &server,
-                            "/queue",
-                            "POST",
-                            Some(&json!({ "delete": pending })),
-                        )
-                        .await;
-                }
-                let _ = tx.send(WorkerMessage::Scoped(
-                    epoch,
-                    Box::new(WorkerMessage::SavedMessage("Cleared queued runs.".into())),
-                ));
-                waker();
-            });
+        self.request_stop(None, pending, Some("Cleared your queued runs."));
+    }
+
+    /// Run a failed or stopped job again with the same graph and seed.
+    pub fn retry_settled(&mut self, prompt_id: &str) {
+        let Some(pos) = self.settled.iter().position(|j| j.prompt_id == prompt_id) else {
+            return;
+        };
+        let job = self.settled.remove(pos);
+        let wf = Workflow {
+            name: job.workflow_name.clone(),
+            prompt: job.prompt.clone(),
+            ..starter_workflow()
+        };
+        self.submit_run(wf, job.action, job.parent.clone(), SeedMode::Fixed, 1, self.clock);
+    }
+
+    pub fn dismiss_settled(&mut self, prompt_id: &str) {
+        self.settled.retain(|j| j.prompt_id != prompt_id);
+    }
+
+    /// Start the next queued demo job, if any.
+    fn start_next_demo_job(&mut self, now: f64) {
+        if let Some(next) = self.queue.first_mut() {
+            let max = demo_steps(next.action);
+            next.state = JobState::Running {
+                step: 1,
+                max,
+                node: Some("5".into()),
+            };
+            self.run_phase = ActiveRunPhase::Running {
+                prompt_id: next.prompt_id.clone(),
+                step: 1,
+                max_steps: max,
+                node_id: Some("5".into()),
+                started_at: now,
+            };
+            self.demo_next_tick = Some(now + 0.08);
+        } else {
+            self.demo_next_tick = None;
         }
     }
 
@@ -3016,25 +3033,52 @@ impl StudioApp {
             }
             _ => "/history?max_items=10".to_string(),
         };
+        let specific = prompt_id.filter(|_| route.starts_with("/history/"));
         rt.spawn(async move {
-            match client.request_json(&server, &route, "GET", None).await {
-                Ok(history) => {
-                    let results = results_from_history(&history, &server);
-                    if !results.is_empty() {
+            // ComfyUI can announce success a moment before it stores the history,
+            // so an empty answer for a known prompt is retried, not dropped.
+            let delays: &[u64] = if specific.is_some() {
+                &[0, 300, 700, 1500, 3000, 5000]
+            } else {
+                &[0]
+            };
+            for (attempt, delay) in delays.iter().enumerate() {
+                if *delay > 0 {
+                    tokio::time::sleep(Duration::from_millis(*delay)).await;
+                }
+                match client.request_json(&server, &route, "GET", None).await {
+                    Ok(history) => {
+                        let results = results_from_history(&history, &server);
+                        if !results.is_empty() {
+                            let _ = sender.send(WorkerMessage::Scoped(
+                                epoch,
+                                Box::new(WorkerMessage::HistoryResults(results)),
+                            ));
+                            waker();
+                            return;
+                        }
+                        // A prompt with no image outputs still has a history entry.
+                        if history.as_object().is_some_and(|m| !m.is_empty()) {
+                            return;
+                        }
+                    }
+                    Err(err) if attempt + 1 == delays.len() => {
                         let _ = sender.send(WorkerMessage::Scoped(
                             epoch,
-                            Box::new(WorkerMessage::HistoryResults(results)),
+                            Box::new(WorkerMessage::ErrorMessage(err)),
                         ));
                         waker();
+                        return;
                     }
+                    Err(_) => {}
                 }
-                Err(err) => {
-                    let _ = sender.send(WorkerMessage::Scoped(
-                        epoch,
-                        Box::new(WorkerMessage::ErrorMessage(err)),
-                    ));
-                    waker();
-                }
+            }
+            if let Some(pid) = specific {
+                let _ = sender.send(WorkerMessage::Scoped(
+                    epoch,
+                    Box::new(WorkerMessage::HistoryMissing(pid)),
+                ));
+                waker();
             }
         });
     }
@@ -3106,14 +3150,158 @@ impl StudioApp {
     fn finish_queue_job(&mut self, prompt_id: Option<&str>) {
         if let Some(pid) = prompt_id {
             self.queue.retain(|j| j.prompt_id != pid);
-        } else if let Some(pos) = self.queue.iter().position(|j| j.running) {
-            self.queue.remove(pos);
-        } else if !self.queue.is_empty() {
-            self.queue.remove(0);
         }
-        for (idx, job) in self.queue.iter_mut().enumerate() {
-            job.running = idx == 0;
+    }
+
+    /// Mirror the running job of ours into `run_phase`, which the capsule, graph and
+    /// detail views read. Only our own jobs ever reach it.
+    fn sync_run_phase(&mut self, now: f64) {
+        let Some(job) = self.queue.iter().find(|j| j.running()) else {
+            return;
+        };
+        let JobState::Running { step, max, node } = &job.state else {
+            return;
+        };
+        let started_at = match &self.run_phase {
+            ActiveRunPhase::Running {
+                prompt_id,
+                started_at,
+                ..
+            } if *prompt_id == job.prompt_id => *started_at,
+            _ => now,
+        };
+        self.run_phase = ActiveRunPhase::Running {
+            prompt_id: job.prompt_id.clone(),
+            step: *step,
+            max_steps: *max,
+            node_id: node.clone(),
+            started_at,
+        };
+    }
+
+    /// Route one execution event to the job it belongs to. Events for prompts that
+    /// are not ours change nothing.
+    fn route_job_event(&mut self, ev: SocketEvent, now: f64) {
+        let mut book = JobBook {
+            jobs: self
+                .queue
+                .iter()
+                .chain(&self.settled)
+                .map(|j| comfy_core::jobs::Job {
+                    prompt_id: j.prompt_id.clone(),
+                    state: j.state.clone(),
+                })
+                .collect(),
+        };
+        let job_prompt = match &ev {
+            SocketEvent::ExecutionError {
+                prompt_id: Some(pid),
+                ..
+            } => self
+                .queue
+                .iter()
+                .find(|j| &j.prompt_id == pid)
+                .map(|j| j.prompt.clone()),
+            _ => None,
+        };
+        let defs = &self.definitions;
+        let routed = book.apply(&ev, |node| {
+            job_prompt
+                .as_ref()
+                .and_then(|p| node_label(p, defs, node))
+        });
+        if routed == Routed::Ignore {
+            return;
         }
+        for job in self.queue.iter_mut().chain(self.settled.iter_mut()) {
+            if let Some(b) = book.get(&job.prompt_id) {
+                job.state = b.state.clone();
+            }
+        }
+        match routed {
+            Routed::Ignore => {}
+            Routed::Changed { .. } => self.sync_run_phase(now),
+            Routed::Finished { prompt_id } => {
+                let dur = match &self.run_phase {
+                    ActiveRunPhase::Running {
+                        prompt_id: p,
+                        started_at,
+                        ..
+                    } if *p == prompt_id => (now - started_at).max(0.1),
+                    _ => 1.0,
+                };
+                self.refresh_stats();
+                self.finish_queue_job(Some(&prompt_id));
+                self.settled.retain(|j| j.prompt_id != prompt_id);
+                self.live_preview_image = None;
+                self.run_phase = ActiveRunPhase::Done { duration_secs: dur };
+                self.sync_run_phase(now);
+                self.fetch_prompt_history(Some(prompt_id));
+                if self.auto_queue && self.queue.is_empty() && !self.demo_mode {
+                    self.generate(now);
+                }
+            }
+            Routed::Failed { prompt_id } | Routed::Cancelled { prompt_id } => {
+                if let Some(pos) = self.queue.iter().position(|j| j.prompt_id == prompt_id) {
+                    let job = self.queue.remove(pos);
+                    self.run_phase = match job.failure() {
+                        Some(f) => ActiveRunPhase::Failed {
+                            message: f.title.clone(),
+                        },
+                        None => ActiveRunPhase::Stopped,
+                    };
+                    self.settle(job);
+                }
+                self.live_preview_image = None;
+                self.refresh_stats();
+                self.sync_run_phase(now);
+            }
+        }
+    }
+
+    /// A job the server no longer has and whose history never arrived.
+    fn job_lost(&mut self, prompt_id: &str) {
+        if let Some(pos) = self.queue.iter().position(|j| j.prompt_id == prompt_id) {
+            let mut job = self.queue.remove(pos);
+            job.state = JobState::Failed(JobFailure {
+                title: "Lost when the server restarted".into(),
+                hint: "ComfyUI dropped this run while the app was reconnecting.".into(),
+                node: None,
+                raw: String::new(),
+            });
+            self.settle(job);
+            if self.queue.iter().all(|j| !j.running()) {
+                self.run_phase = ActiveRunPhase::Idle;
+                self.live_preview_image = None;
+            }
+        }
+    }
+
+    /// After the socket comes back, ask the server what it is doing and settle any
+    /// job of ours it no longer knows.
+    fn reconcile_queue(&self) {
+        if self.queue.is_empty() || self.demo_mode {
+            return;
+        }
+        let (Some(rt), Some(client), Some(tx), Some(waker)) = (
+            self.tokio_rt.clone(),
+            self.client.clone(),
+            self.tx.clone(),
+            self.waker.clone(),
+        ) else {
+            return;
+        };
+        let server = self.profile.url.clone();
+        let epoch = self.connection_gen;
+        rt.spawn(async move {
+            if let Ok(value) = client.request_json(&server, "/queue", "GET", None).await {
+                let _ = tx.send(WorkerMessage::Scoped(
+                    epoch,
+                    Box::new(WorkerMessage::QueueSnapshot(ServerQueue::parse(&value))),
+                ));
+                waker();
+            }
+        });
     }
 
     pub fn poll(&mut self, now: f64, tx: &mut rune::Tx) -> bool {
@@ -3315,12 +3503,60 @@ impl StudioApp {
                     self.model_revision += 1;
                 }
                 WorkerMessage::HistoryResults(results) => {
+                    let done: HashSet<String> =
+                        results.iter().map(|r| r.prompt_id.clone()).collect();
+                    self.queue.retain(|j| !done.contains(&j.prompt_id));
+                    self.settled.retain(|j| !done.contains(&j.prompt_id));
                     self.apply_history_results(results);
                 }
+                WorkerMessage::ImageImported(result, role) => {
+                    self.image_imported(*result, role);
+                }
+                WorkerMessage::HistoryMissing(prompt_id) => {
+                    if self.queue.iter().any(|j| j.prompt_id == prompt_id) {
+                        self.job_lost(&prompt_id);
+                    } else {
+                        self.push_toast(
+                            NoticeTone::Error,
+                            "A finished image never arrived from ComfyUI. It may still be in its output folder.",
+                            None,
+                        );
+                    }
+                }
+                WorkerMessage::QueueSnapshot(server_queue) => {
+                    let mut book = JobBook {
+                        jobs: self
+                            .queue
+                            .iter()
+                            .map(|j| comfy_core::jobs::Job {
+                                prompt_id: j.prompt_id.clone(),
+                                state: j.state.clone(),
+                            })
+                            .collect(),
+                    };
+                    let gone = book.reconcile(&server_queue);
+                    for job in &mut self.queue {
+                        if let Some(b) = book.get(&job.prompt_id) {
+                            job.state = b.state.clone();
+                        }
+                    }
+                    self.sync_run_phase(now);
+                    for pid in gone {
+                        self.fetch_prompt_history(Some(pid));
+                    }
+                }
                 WorkerMessage::PromptSubmitFailed { prompt_id, message } => {
-                    self.finish_queue_job(Some(&prompt_id));
-                    self.status_banner = Some(message.clone());
-                    self.push_toast(NoticeTone::Error, message, None);
+                    if let Some(pos) = self.queue.iter().position(|j| j.prompt_id == prompt_id) {
+                        let mut job = self.queue.remove(pos);
+                        let defs = &self.definitions;
+                        let failure =
+                            friendly_submit_error(&message, |id| node_label(&job.prompt, defs, id));
+                        self.run_phase = ActiveRunPhase::Failed {
+                            message: failure.title.clone(),
+                        };
+                        job.state = JobState::Failed(failure);
+                        self.settle(job);
+                    }
                 }
                 WorkerMessage::AssetReady {
                     result_id, image, ..
@@ -3335,109 +3571,36 @@ impl StudioApp {
                         if !(self.connection == ConnectionState::Disconnected
                             && state == ConnectionState::Connecting)
                         {
+                            let was = self.connection;
                             self.connection = state;
                             if state == ConnectionState::Connected {
                                 self.reconnect_at = None;
                                 self.status_banner = None;
+                                if was != ConnectionState::Connected {
+                                    self.reconcile_queue();
+                                }
                             }
                         }
                         if let Some(m) = message {
                             self.status_banner = Some(m);
                         }
                     }
-                    SocketEvent::ExecutionStart { prompt_id } => {
-                        for job in &mut self.queue {
-                            job.running = job.prompt_id == prompt_id;
-                        }
-                        self.run_phase = ActiveRunPhase::Running {
-                            prompt_id,
-                            step: 0,
-                            max_steps: 1,
-                            node_id: None,
-                            started_at: now,
-                        };
-                    }
-                    SocketEvent::Executing { prompt_id, node_id } => {
-                        if let ActiveRunPhase::Running {
-                            node_id: cur_node, ..
-                        } = &mut self.run_phase
-                        {
-                            *cur_node = node_id.clone();
-                        } else if let Some(pid) = prompt_id {
-                            for job in &mut self.queue {
-                                job.running = job.prompt_id == pid;
-                            }
-                            self.run_phase = ActiveRunPhase::Running {
-                                prompt_id: pid,
-                                step: 0,
-                                max_steps: 1,
-                                node_id,
-                                started_at: now,
-                            };
-                        }
-                    }
-                    SocketEvent::Progress {
-                        value,
-                        max,
-                        node_id,
-                    } => {
-                        if let ActiveRunPhase::Running {
-                            step,
-                            max_steps,
-                            node_id: cur_node,
-                            ..
-                        } = &mut self.run_phase
-                        {
-                            *step = value;
-                            *max_steps = max.max(1);
-                            if node_id.is_some() {
-                                *cur_node = node_id;
-                            }
-                        }
-                    }
                     SocketEvent::Preview { bytes, .. } => {
-                        if self.live_preview {
+                        // Previews carry no prompt id; show them only while a job of
+                        // ours is the one running.
+                        if self.live_preview && self.queue.iter().any(|j| j.running()) {
                             if let Some(cache) = &self.image_cache {
                                 self.live_preview_image = Some(cache.load(bytes));
                             }
                         }
                     }
-                    SocketEvent::ExecutionSuccess { prompt_id } => {
-                        self.refresh_stats();
-                        let dur = if let ActiveRunPhase::Running { started_at, .. } = self.run_phase
-                        {
-                            (now - started_at).max(0.1)
-                        } else {
-                            1.0
-                        };
-                        let lookup_pid = prompt_id.clone().or_else(|| {
-                            self.queue
-                                .iter()
-                                .find(|j| j.running)
-                                .map(|j| j.prompt_id.clone())
-                        });
-                        self.run_phase = ActiveRunPhase::Done { duration_secs: dur };
-                        self.live_preview_image = None;
-                        self.finish_queue_job(prompt_id.as_deref());
-                        self.fetch_prompt_history(lookup_pid);
-                        if self.auto_queue && self.queue.is_empty() && !self.demo_mode {
-                            self.generate(now);
-                        }
-                    }
-                    SocketEvent::ExecutionError {
-                        prompt_id, message, ..
-                    } => {
-                        self.finish_queue_job(prompt_id.as_deref());
-                        self.run_phase = ActiveRunPhase::Failed {
-                            message: message.clone(),
-                        };
-                        self.live_preview_image = None;
-                        self.status_banner = Some(message);
-                    }
-                    SocketEvent::ExecutionInterrupted { prompt_id } => {
-                        self.finish_queue_job(prompt_id.as_deref());
-                        self.run_phase = ActiveRunPhase::Stopped;
-                        self.live_preview_image = None;
+                    ev @ (SocketEvent::ExecutionStart { .. }
+                    | SocketEvent::Executing { .. }
+                    | SocketEvent::Progress { .. }
+                    | SocketEvent::ExecutionSuccess { .. }
+                    | SocketEvent::ExecutionError { .. }
+                    | SocketEvent::ExecutionInterrupted { .. }) => {
+                        self.route_job_event(ev, now);
                     }
                     SocketEvent::StatusChanged => {}
                 },
@@ -3608,17 +3771,8 @@ impl StudioApp {
                         }
                         self.live_preview_image = None;
 
-                        if let Some(next_job) = self.queue.first_mut() {
-                            next_job.running = true;
-                            let pid = next_job.prompt_id.clone();
-                            self.run_phase = ActiveRunPhase::Running {
-                                prompt_id: pid,
-                                step: 1,
-                                max_steps: demo_steps(next_job.action),
-                                node_id: Some("5".into()),
-                                started_at: now,
-                            };
-                            self.demo_next_tick = Some(now + 0.08);
+                        if !self.queue.is_empty() {
+                            self.start_next_demo_job(now);
                             tx.wake_after(std::time::Duration::from_millis(80));
                         } else if self.auto_queue {
                             self.demo_next_tick = None;
@@ -3928,45 +4082,152 @@ mod tests {
     }
 
     #[test]
-    fn finish_queue_job_drops_by_prompt_id_and_advances_running() {
+    fn finish_queue_job_drops_by_prompt_id_only() {
         let mut app = StudioApp::init_with_settings(AppSettings::default());
         app.queue = vec![
             QueuedJob {
                 prompt_id: "p1".into(),
                 workflow_name: "WF".into(),
                 summary: "one".into(),
-                running: true,
+                state: JobState::Running { step: 0, max: 0, node: None },
                 ..Default::default()
             },
             QueuedJob {
                 prompt_id: "p2".into(),
                 workflow_name: "WF".into(),
                 summary: "two".into(),
-                running: false,
+                state: JobState::Queued,
                 ..Default::default()
             },
             QueuedJob {
                 prompt_id: "p3".into(),
                 workflow_name: "WF".into(),
                 summary: "three".into(),
-                running: false,
+                state: JobState::Queued,
                 ..Default::default()
             },
         ];
 
-        // Drop middle job by prompt_id (e.g. out-of-order completion/error)
+        // Drop the middle job by prompt id (out-of-order completion or error).
         app.finish_queue_job(Some("p2"));
         assert_eq!(app.queue.len(), 2);
-        assert_eq!(app.queue[0].prompt_id, "p1");
-        assert!(app.queue[0].running);
+        assert!(app.queue[0].running());
         assert_eq!(app.queue[1].prompt_id, "p3");
-        assert!(!app.queue[1].running);
 
-        // Drop first job and verify next becomes running
+        // Finishing the running job does not make the next one "running": only the
+        // server's execution_start does that.
         app.finish_queue_job(Some("p1"));
         assert_eq!(app.queue.len(), 1);
-        assert_eq!(app.queue[0].prompt_id, "p3");
-        assert!(app.queue[0].running);
+        assert!(!app.queue[0].running());
+    }
+
+    fn live_app_with(ids: &[&str]) -> StudioApp {
+        let mut app = StudioApp::init_with_settings(AppSettings::default());
+        app.demo_mode = false;
+        app.queue = ids
+            .iter()
+            .map(|id| QueuedJob {
+                prompt_id: (*id).into(),
+                workflow_name: "WF".into(),
+                ..Default::default()
+            })
+            .collect();
+        app
+    }
+
+    #[test]
+    fn a_finished_run_never_flips_back_to_running() {
+        let mut app = live_app_with(&["a"]);
+        app.route_job_event(SocketEvent::ExecutionStart { prompt_id: "a".into() }, 1.0);
+        assert!(matches!(app.run_phase, ActiveRunPhase::Running { .. }));
+        app.route_job_event(SocketEvent::ExecutionSuccess { prompt_id: Some("a".into()) }, 2.0);
+        app.route_job_event(
+            SocketEvent::Executing { prompt_id: Some("a".into()), node_id: None },
+            2.1,
+        );
+        assert!(app.queue.is_empty());
+        assert!(matches!(app.run_phase, ActiveRunPhase::Done { .. }), "{:?}", app.run_phase);
+    }
+
+    #[test]
+    fn another_clients_prompt_changes_nothing() {
+        let mut app = live_app_with(&["ours"]);
+        app.route_job_event(SocketEvent::ExecutionStart { prompt_id: "theirs".into() }, 1.0);
+        app.route_job_event(
+            SocketEvent::ExecutionError {
+                prompt_id: Some("theirs".into()),
+                node_id: None,
+                node_type: None,
+                exception_type: None,
+                message: "boom".into(),
+            },
+            1.5,
+        );
+        assert!(matches!(app.run_phase, ActiveRunPhase::Idle));
+        assert!(app.settled.is_empty());
+        assert_eq!(app.queue[0].state, JobState::Queued);
+    }
+
+    #[test]
+    fn a_failed_run_stays_on_the_feed_until_dismissed() {
+        let mut app = live_app_with(&["a", "b"]);
+        app.route_job_event(SocketEvent::ExecutionStart { prompt_id: "a".into() }, 1.0);
+        app.route_job_event(
+            SocketEvent::ExecutionError {
+                prompt_id: Some("a".into()),
+                node_id: Some("8".into()),
+                node_type: Some("VAEDecode".into()),
+                exception_type: Some("torch.OutOfMemoryError".into()),
+                message: "CUDA out of memory.".into(),
+            },
+            2.0,
+        );
+        assert_eq!(app.queue.len(), 1);
+        assert_eq!(app.settled.len(), 1);
+        assert_eq!(app.settled[0].failure().unwrap().title, "Ran out of GPU memory");
+        assert!(app.status_banner.is_none(), "no raw banner");
+        app.dismiss_settled("a");
+        assert!(app.settled.is_empty());
+    }
+
+    #[test]
+    fn stopping_one_job_leaves_the_others_queued() {
+        let mut app = live_app_with(&["a", "b", "c"]);
+        app.route_job_event(SocketEvent::ExecutionStart { prompt_id: "a".into() }, 1.0);
+        app.cancel_queue_job("b");
+        assert_eq!(app.queue.iter().map(|j| j.prompt_id.as_str()).collect::<Vec<_>>(), ["a", "c"]);
+        app.cancel_queue_job("a");
+        assert_eq!(app.queue.len(), 1);
+        assert_eq!(app.settled[0].state, JobState::Cancelled);
+        // The server's own interrupted message for it is then a no-op.
+        app.route_job_event(
+            SocketEvent::ExecutionInterrupted { prompt_id: Some("a".into()) },
+            2.0,
+        );
+        assert_eq!(app.settled.len(), 1);
+    }
+
+    #[test]
+    fn a_submit_error_becomes_a_readable_failure_tile() {
+        let mut app = live_app_with(&["a"]);
+        app.queue[0].prompt = serde_json::from_value(json!({
+            "4": {"class_type": "CheckpointLoaderSimple", "inputs": {}, "_meta": {"title": "Load Checkpoint"}}
+        }))
+        .unwrap();
+        let (tx, rx) = mpsc::channel();
+        app.rx = Some(rx);
+        tx.send(WorkerMessage::PromptSubmitFailed {
+            prompt_id: "a".into(),
+            message: json!({"node_errors": {"4": {"errors": [{"message": "Value not in list", "details": "ckpt_name: 'x' not in []"}], "class_type": "CheckpointLoaderSimple"}}}).to_string(),
+        })
+        .unwrap();
+        let mut rt = rune::Tx::default();
+        app.poll(1.0, &mut rt);
+        assert!(app.queue.is_empty());
+        assert_eq!(
+            app.settled[0].failure().unwrap().title,
+            "Load Checkpoint names a file the server doesn't have"
+        );
     }
 
     #[test]
@@ -4441,7 +4702,7 @@ mod tests {
             prompt_id: "p1".into(),
             workflow_name: "SDXL Studio".into(),
             summary: "test".into(),
-            running: true,
+            state: JobState::Running { step: 0, max: 0, node: None },
             ..Default::default()
         });
         app.service_state = ServiceState::Active;
@@ -4495,14 +4756,14 @@ mod tests {
                 prompt_id: "running-1".into(),
                 workflow_name: "SDXL Studio".into(),
                 summary: "live".into(),
-                running: true,
+                state: JobState::Running { step: 0, max: 0, node: None },
                 ..Default::default()
             },
             QueuedJob {
                 prompt_id: "pending-2".into(),
                 workflow_name: "SDXL Studio".into(),
                 summary: "queued".into(),
-                running: false,
+                state: JobState::Queued,
                 ..Default::default()
             },
         ];

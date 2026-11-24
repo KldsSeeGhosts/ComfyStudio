@@ -1,6 +1,8 @@
 pub mod capabilities;
 pub mod client;
 pub mod demo;
+pub mod jobs;
+pub mod models;
 pub mod saved_state;
 pub mod server_files;
 pub mod tags;

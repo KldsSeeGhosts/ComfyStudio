@@ -10,6 +10,7 @@ mod controls;
 mod dialogs;
 mod graph_view;
 mod icons;
+mod imports;
 mod library_views;
 mod manager_views;
 mod media;
@@ -93,7 +94,15 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
                     .fill(p.well)
                     .center_y()
                     .child(rune::el().size(6.0, 6.0).radius(3.0).fill(p.warn).mr(10.0))
-                    .child(text(msg.clone()).font(Type::SMALL).color(p.muted)),
+                    .child(text(msg.clone()).font(Type::SMALL).color(p.muted).grow(1.0))
+                    .child(ui::icon_button(
+                        &icons::CLOSE,
+                        "Dismiss",
+                        false,
+                        false,
+                        &t,
+                        |s: &mut StudioApp| s.status_banner = None,
+                    )),
             )
             // The page takes what the banner leaves, so nothing runs off the bottom.
             .child(col().w_full().grow(1.0).min_h(0.0).child(main_body))
@@ -236,7 +245,12 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
         );
     }
 
-    rune_kit::root(base, layer)
+    // A paste with no field focused: images and image files land in the Studio feed.
+    rune_kit::root(base, layer).on_paste_content(|s: &mut StudioApp, content, _| {
+        if s.page == Page::Studio {
+            s.paste_images(content);
+        }
+    })
 }
 
 fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -461,7 +475,11 @@ fn scene_studio_live(s: &mut StudioApp) {
         prompt_id: "live-01".into(),
         workflow_name: "Anima Portrait + LoRA".into(),
         summary: "1girl, solo, observatory dome, starlight, brass telescope".into(),
-        running: true,
+        state: comfy_core::jobs::JobState::Running {
+            step: 16,
+            max: 24,
+            node: Some("5".into()),
+        },
         ..Default::default()
     });
     s.run_phase = ActiveRunPhase::Running {
@@ -471,6 +489,40 @@ fn scene_studio_live(s: &mut StudioApp) {
         node_id: Some("5".into()),
         started_at: 0.0,
     };
+}
+
+/// Every job state on the feed at once: running, two waiting, one failed, one stopped.
+fn scene_studio_states(s: &mut StudioApp) {
+    use comfy_core::jobs::{JobFailure, JobState};
+    scene_studio_live(s);
+    let prompt = s.active_workflow().map(|w| w.prompt.clone()).unwrap_or_default();
+    for id in ["queued-01", "queued-02"] {
+        s.queue.push(state::QueuedJob {
+            prompt_id: id.into(),
+            workflow_name: "Anima Portrait + LoRA".into(),
+            prompt: prompt.clone(),
+            ..Default::default()
+        });
+    }
+    s.settle(state::QueuedJob {
+        prompt_id: "stopped-01".into(),
+        workflow_name: "Anima Portrait + LoRA".into(),
+        prompt: prompt.clone(),
+        state: JobState::Cancelled,
+        ..Default::default()
+    });
+    s.settle(state::QueuedJob {
+        prompt_id: "failed-01".into(),
+        workflow_name: "Anima Portrait + LoRA".into(),
+        prompt,
+        state: JobState::Failed(JobFailure {
+            title: "Ran out of GPU memory".into(),
+            hint: "Try a smaller size or fewer images at once.".into(),
+            node: Some("VAE Decode".into()),
+            raw: "CUDA out of memory.".into(),
+        }),
+        ..Default::default()
+    });
 }
 
 fn scene_studio_light(s: &mut StudioApp) {
@@ -520,7 +572,11 @@ fn scene_studio_fullscreen(s: &mut StudioApp) {
         prompt_id: "live-fs-01".into(),
         workflow_name: "Anima Portrait + LoRA".into(),
         summary: "1girl, solo, observatory dome, starlight, brass telescope".into(),
-        running: true,
+        state: comfy_core::jobs::JobState::Running {
+            step: 16,
+            max: 24,
+            node: Some("5".into()),
+        },
         ..Default::default()
     });
     s.run_phase = ActiveRunPhase::Running {
@@ -592,12 +648,27 @@ const SCENES: &[(&str, fn(&mut StudioApp))] = &[
     }),
     ("icon-sheet", |s| s.icon_sheet = true),
     ("studio-live", scene_studio_live),
+    ("studio-states", scene_studio_states),
+    ("studio-drop", |s| {
+        scene_studio_live(s);
+        s.drop_hover = true;
+        s.drop_zone = Some(comfy_core::types::ActionKind::Edit)
+    }),
+    ("studio-states-light", |s| {
+        scene_studio_states(s);
+        s.appearance = AppearanceMode::Light
+    }),
     ("studio-light", scene_studio_light),
     ("studio-sidebar", scene_studio_sidebar),
     ("studio-fullscreen", scene_studio_fullscreen),
     ("studio-empty", scene_studio_empty),
     ("studio-tune", scene_studio_tune),
     ("studio-chip", scene_studio_chip),
+    ("studio-model", |s| {
+        scene_studio_chip(s);
+        s.open_chip = Some("model".into());
+        s.quality = comfy_core::models::Quality::Draft
+    }),
     ("studio-settings", scene_studio_settings),
     ("node-graph", scene_node_graph),
     ("gallery", scene_gallery),
@@ -639,7 +710,11 @@ fn scene_vary(s: &mut StudioApp) {
         workflow_name: "Image variation".into(),
         action: ActionKind::Vary,
         parent: s.source.clone(),
-        running: true,
+        state: comfy_core::jobs::JobState::Running {
+            step: 16,
+            max: 24,
+            node: Some("5".into()),
+        },
         ..Default::default()
     });
     s.run_phase = ActiveRunPhase::Running {

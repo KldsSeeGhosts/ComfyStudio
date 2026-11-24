@@ -250,15 +250,25 @@ pub fn load(dir: &Path, server: &str) -> io::Result<Vec<Project>> {
         if entry.path().extension().is_none_or(|x| x != "json") {
             continue;
         }
-        let mut p: Project = serde_json::from_reader(fs::File::open(entry.path())?)?;
+        // One damaged file must not hide every other project. It is renamed to
+        // `.json.unreadable` (kept, never deleted) so the next save of the same
+        // project can't write over it and it is not read again.
+        let parsed = fs::File::open(entry.path())
+            .map_err(|e| e.to_string())
+            .and_then(|f| serde_json::from_reader::<_, Project>(f).map_err(|e| e.to_string()));
+        let mut p = match parsed {
+            Ok(p) => p,
+            Err(e) => {
+                set_aside(&entry.path(), &e);
+                continue;
+            }
+        };
         if p.server != server {
             continue;
         }
         if !valid(&p) || entry.file_name().to_string_lossy() != filename(&p) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Invalid project file",
-            ));
+            set_aside(&entry.path(), "invalid project file");
+            continue;
         }
         p.compare.retain(|id| p.takes.iter().any(|r| r.id == *id));
         p.compare.truncate(4);
@@ -269,6 +279,13 @@ pub fn load(dir: &Path, server: &str) -> io::Result<Vec<Project>> {
     }
     projects.sort_by_key(|p| std::cmp::Reverse(p.updated));
     Ok(projects)
+}
+fn set_aside(path: &Path, why: &str) {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".unreadable");
+    let target = path.with_file_name(name);
+    eprintln!("[projects] set aside {} ({why})", path.display());
+    let _ = fs::rename(path, target);
 }
 pub fn save(dir: &Path, p: &Project) -> io::Result<()> {
     if !valid(p) {
@@ -288,6 +305,18 @@ pub fn save(dir: &Path, p: &Project) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn one_damaged_project_file_does_not_hide_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = main_project("http://localhost:8188");
+        p.updated = 3;
+        save(dir.path(), &p).unwrap();
+        fs::write(dir.path().join("broken.json"), "{half a proj").unwrap();
+        let loaded = load(dir.path(), &p.server).unwrap();
+        assert_eq!(loaded, [p]);
+        assert!(dir.path().join("broken.json.unreadable").exists());
+        assert!(!dir.path().join("broken.json").exists());
+    }
     #[test]
     fn read_and_shutdown_flush_pending_projects() {
         let dir = tempfile::tempdir().unwrap();

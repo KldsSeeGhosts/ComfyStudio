@@ -247,19 +247,20 @@ pub fn build_gallery_page(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) 
         let mut page_body = col().w_full().gap(14.0).pt(16.0);
 
         let available = s.available_actions();
-        let tiles: Vec<El> = filtered
+        let tiles: Vec<(El, f32)> = filtered
             .iter()
             .take(s.asset_fetch_limit)
             .map(|i| {
                 let res = &s.results[*i];
-                stage::build_result_tile(
+                let tile = stage::build_result_tile(
                     s,
                     t,
                     res,
                     s.selected_result_id.as_ref() == Some(&res.id),
                     reduced_motion,
                     &available,
-                )
+                );
+                (tile, stage::tile_aspect(res))
             })
             .collect();
         page_body = page_body.child(stage::masonry_grid("gallery-grid", columns, 28.0, tiles));

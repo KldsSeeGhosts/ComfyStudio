@@ -890,7 +890,7 @@ fn build_activity_capsule(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) -
                 job.summary.chars().take(48).collect()
             };
             let pid = job.prompt_id.clone();
-            let running = job.running;
+            let running = job.running();
             let mut job_row = row()
                 .w_full()
                 .px(10.0)

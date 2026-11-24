@@ -31,7 +31,10 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
         .py(10.0)
         .gap(8.0)
         .radius(20.0)
-        .fill(t.p.floating)
+        // Frosted glass: the feed scrolls under the bar blurred, so images stay readable
+        // as colour while the prompt stays legible. One blur per frame from here.
+        .backdrop_blur(22.0)
+        .fill(t.p.floating.alpha(0.8))
         .border(
             1.0,
             if focused {
@@ -221,6 +224,8 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
         )
         .caret(t.p.accent_text, k.selection())
         .on_edit(|s: &mut StudioApp| &mut s.prompt_edit)
+        // A pasted screenshot or copied image file becomes a take, not text.
+        .on_input_paste(|s: &mut StudioApp, content, _| s.paste_images(content))
         .on_input_change(|s: &mut StudioApp, _| {
             s.tag_index = 0;
             s.sync_prompt_edits_to_workflow();
@@ -356,6 +361,17 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
     }
     leading = leading.child(wf_chip);
 
+    // Bring in an image of your own: it becomes a take you can edit, vary or animate.
+    let adding = s.imports_pending > 0;
+    let mut add_image = ghost_button(t, "chip-add-image", "Add an image", false, |_: &mut StudioApp| {})
+        .help("Add an image (or drop or paste one)".to_string())
+        .on_press_tx(|_: &mut StudioApp, tx| StudioApp::pick_images(tx))
+        .child(icon(&icons::IMAGE, 16.).color(t.p.muted));
+    if adding {
+        add_image = add_image.child(text("Adding").font(Type::LABEL).color(t.p.muted));
+    }
+    leading = leading.child(add_image);
+
     if let Some(ref mc) = model_ctrl {
         let model_name = if s.run_disabled() == Some("Pick a model") {
             "Pick a model".into()
@@ -489,6 +505,36 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
                 text(format!("\u{00d7} {}", s.batch_runs))
                     .font(Type::LABEL)
                     .color(t.p.muted),
+            ),
+        );
+    }
+    // Draft or Final. Draft lowers the sampler steps for this run only, so a quick look
+    // and the keeper share one workflow.
+    if steps_ctrl.is_some() {
+        use comfy_core::models::Quality;
+        let draft = s.quality == Quality::Draft;
+        leading = leading.child(
+            ghost_button(
+                t,
+                "chip-quality",
+                &format!("Quality {}", s.quality.label()),
+                draft,
+                |s: &mut StudioApp| {
+                    s.quality = match s.quality {
+                        Quality::Draft => Quality::Final,
+                        Quality::Final => Quality::Draft,
+                    }
+                },
+            )
+            .help(if draft {
+                "Draft: fewer steps, for quick looks. Press for Final.".to_string()
+            } else {
+                "Final: the workflow's own steps. Press for Draft.".to_string()
+            })
+            .child(
+                text(s.quality.label())
+                    .font(Type::LABEL)
+                    .color(if draft { t.p.accent_text } else { t.p.muted }),
             ),
         );
     }
@@ -1256,12 +1302,81 @@ fn mount_chip_popover(
                     .on_edit(|s: &mut StudioApp| &mut s.chip_search)
                     .build(k);
 
+                // What this kind of model does, then the other kinds the workspace has
+                // workflows for. A new family appears here from the model table alone.
+                let profile = comfy_core::models::profile(family_of_current(s, wf, current));
+                let mut tags = row().gap(4.0);
+                for tag in profile.caps.tags() {
+                    tags = tags.child(
+                        row()
+                            .h(20.0)
+                            .px(7.0)
+                            .center_y()
+                            .radius(10.0)
+                            .fill(t.p.hover)
+                            .child(text(tag).font(Type::SMALL).color(t.p.muted)),
+                    );
+                }
+                let mut others = col().w_full().gap(2.0);
+                let mut any_other = false;
+                for section in comfy_core::models::Section::ALL {
+                    let in_section: Vec<_> = s
+                        .workflows
+                        .iter()
+                        .filter(|w| Some(&w.id) != wf.map(|c| &c.id))
+                        .filter(|w| comfy_core::models::profile(s.capabilities(w).family).section == section)
+                        .take(4)
+                        .collect();
+                    if in_section.is_empty() {
+                        continue;
+                    }
+                    any_other = true;
+                    others = others.child(
+                        text(section.label())
+                            .font(Type::SMALL)
+                            .color(t.p.faint)
+                            .pt(6.0),
+                    );
+                    for w in in_section {
+                        let id = w.id.clone();
+                        let kind = comfy_core::models::profile(s.capabilities(w).family).name;
+                        others = others.child(
+                            row()
+                                .key(format!("model-switch-{}", w.id))
+                                .role("button")
+                                .label(format!("Switch to {}", w.name))
+                                .cursor(Cursor::Pointer)
+                                .w_full()
+                                .px(8.0)
+                                .py(6.0)
+                                .gap(6.0)
+                                .center_y()
+                                .radius(8.0)
+                                .hover(t.p.hover)
+                                .on_press(move |s: &mut StudioApp| {
+                                    s.select_workflow(&id);
+                                    s.open_chip = None;
+                                })
+                                .child(text(w.name.clone()).font(Type::SMALL).color(t.p.ink).truncate())
+                                .child(spacer())
+                                .child(text(kind).font(Type::SMALL).color(t.p.faint)),
+                        );
+                    }
+                }
                 body = Some(
                     col()
-                        .w(280.0)
-                        .max_h(320.0)
+                        .w(300.0)
+                        .max_h(460.0)
                         .gap(8.0)
-                        .child(popover_label(t, "Model"))
+                        .child(
+                            row()
+                                .w_full()
+                                .center_y()
+                                .child(popover_label(t, "Model"))
+                                .child(spacer())
+                                .child(text(profile.name).font(Type::SMALL).color(t.p.faint)),
+                        )
+                        .child(tags)
                         .child(search)
                         .child(
                             col()
@@ -1272,7 +1387,23 @@ fn mount_chip_popover(
                                     stick_bottom: false,
                                 })
                                 .child(list),
-                        ),
+                        )
+                        .child(if any_other {
+                            col()
+                                .w_full()
+                                .border_sides([1.0, 0.0, 0.0, 0.0], t.p.line)
+                                .pt(4.0)
+                                .child(popover_label(t, "Other kinds"))
+                                .child(
+                                    col()
+                                        .w_full()
+                                        .max_h(150.0)
+                                        .scroll(ScrollSpec { stick_bottom: false })
+                                        .child(others),
+                                )
+                        } else {
+                            el()
+                        }),
                 );
             }
         }
@@ -1646,4 +1777,18 @@ fn mount_chip_popover(
             6.0,
         ));
     }
+}
+
+/// The family of the model file the workflow loads now, else the workflow's own.
+fn family_of_current(
+    s: &StudioApp,
+    wf: Option<&comfy_core::types::Workflow>,
+    current: &str,
+) -> comfy_core::capabilities::ModelFamily {
+    let from_file = comfy_core::capabilities::model_family(current);
+    if from_file != comfy_core::capabilities::ModelFamily::Unknown {
+        return from_file;
+    }
+    wf.map(|w| s.capabilities(w).family)
+        .unwrap_or(comfy_core::capabilities::ModelFamily::Unknown)
 }

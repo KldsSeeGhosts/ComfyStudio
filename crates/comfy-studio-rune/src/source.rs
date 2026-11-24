@@ -512,6 +512,37 @@ mod tests {
         request(&rx, "POST /prompt ");
     }
     #[test]
+    fn a_dropped_image_is_uploaded_once_and_becomes_an_editable_take() {
+        let (mut s, requests) = fixture(
+            "LoadImage",
+            vec![(200, r#"{"subfolder":"comfy-studio","name":"cs-from-server.webp"}"#)],
+        );
+        // An all-ASCII WebP header (16 x 12), so the test server can read the body as text.
+        let mut webp = b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\0\0\0\0".to_vec();
+        webp.extend_from_slice(&[0x0f, 0, 0, 0x0b, 0, 0]);
+        let (expected, _) = crate::imports::upload_name(&webp, "webp");
+        s.import_images(
+            vec![crate::imports::ImportSource::Bytes(webp, "Sketch".into())],
+            Some(ActionKind::Vary),
+        );
+        assert_eq!(s.imports_pending, 1);
+        let body = request(&requests, "POST /upload/image");
+        assert!(body.contains(&format!("filename=\"{expected}\"")), "{body}");
+        assert!(body.contains("comfy-studio"), "{body}");
+        message(&mut s);
+        assert_eq!(s.imports_pending, 0);
+        let take = s.results.iter().find(|r| r.title == "Sketch").expect("take added");
+        assert_eq!(take.input_ref.as_deref(), Some("comfy-studio/cs-from-server.webp"));
+        assert_eq!(take.dimensions.map(|d| (d.width, d.height)), Some((16, 12)));
+        assert_eq!(s.selected_result_id.as_deref(), Some(take.id.as_str()));
+        // Vary is armed with it as the source, nothing runs yet, and no second upload
+        // is needed when it does.
+        assert_eq!(s.action, ActionKind::Vary);
+        assert!(s.queue.is_empty());
+        assert_eq!(s.source.as_deref(), Some(take.id.as_str()));
+    }
+
+    #[test]
     fn annotated_rejection_retries_same_payload_once() {
         let (mut s, rx) = fixture(
             "LoadImage",

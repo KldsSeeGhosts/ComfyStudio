@@ -118,6 +118,8 @@ pub struct AppSettings {
     pub server_profiles: Vec<ServerProfile>,
     pub active_profile: usize,
     pub prompt_history: Vec<String>,
+    /// Draft runs fast for exploring; Final runs the workflow as saved.
+    pub quality: comfy_core::models::Quality,
 }
 
 impl Default for AppSettings {
@@ -146,6 +148,7 @@ impl Default for AppSettings {
             server_profiles: Vec::new(),
             active_profile: 0,
             prompt_history: Vec::new(),
+            quality: Default::default(),
         }
     }
 }
@@ -227,11 +230,26 @@ impl AppSettings {
         Self::load_from_path(&path)
     }
 
+    /// Reads settings, falling back to the last good copy (`settings.json.bak`).
+    /// A file that will not parse is moved aside to `settings.json.unreadable`
+    /// rather than left in place, so the next save can never write defaults over
+    /// the only copy of someone's real settings.
     pub fn load_from_path(path: &Path) -> Self {
         let Ok(raw) = std::fs::read_to_string(path) else {
-            return Self::default();
+            return Self::read_backup(path).unwrap_or_default();
         };
-        serde_json::from_str(&raw).unwrap_or_default()
+        match serde_json::from_str(&raw) {
+            Ok(settings) => settings,
+            Err(_) => {
+                let _ = std::fs::rename(path, sibling(path, "unreadable"));
+                Self::read_backup(path).unwrap_or_default()
+            }
+        }
+    }
+
+    fn read_backup(path: &Path) -> Option<Self> {
+        let raw = std::fs::read_to_string(sibling(path, "bak")).ok()?;
+        serde_json::from_str(&raw).ok()
     }
 
     #[cfg_attr(test, allow(dead_code))]
@@ -242,13 +260,45 @@ impl AppSettings {
         self.save_to_path(&path)
     }
 
+    /// Writes to a temp file and renames it into place, so a crash or a full disk
+    /// mid-write leaves the previous file intact. The previous file is kept as
+    /// `.bak` when it still parses.
     pub fn save_to_path(&self, path: &Path) -> Result<(), String> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::write(path, json).map_err(|e| e.to_string())
+        write_atomic(path, json.as_bytes())?;
+        Ok(())
     }
+}
+
+fn sibling(path: &Path, ext: &str) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".");
+    name.push(ext);
+    path.with_file_name(name)
+}
+
+/// Atomic replace: write `path.tmp`, fsync, keep a parseable old file as `.bak`,
+/// then rename over `path`.
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let tmp = sibling(path, "tmp");
+    {
+        let mut file = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+        file.write_all(bytes).map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
+    }
+    if let Ok(old) = std::fs::read(path) {
+        if serde_json::from_slice::<serde_json::Value>(&old).is_ok() {
+            let _ = std::fs::write(sibling(path, "bak"), old);
+        }
+    }
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })
 }
 
 #[cfg(test)]
@@ -309,10 +359,27 @@ mod tests {
         assert_eq!(partial.appearance, AppearanceMode::System);
         assert_eq!(partial.profile.url, DEFAULT_SERVER_URL);
 
-        // Corrupt JSON falls back cleanly to default
+        // Corrupt JSON falls back to the last good copy and is moved aside, so a
+        // save can't overwrite it.
+        s.save_to_path(&path).unwrap();
+        s.save_to_path(&path).expect("second save keeps the first as .bak");
         std::fs::write(&path, "{not json").unwrap();
         let corrupt = AppSettings::load_from_path(&path);
-        assert_eq!(corrupt, AppSettings::default());
+        assert_eq!(corrupt.profile.name, "Workstation");
+        assert_eq!(
+            std::fs::read_to_string(sibling(&path, "unreadable")).unwrap(),
+            "{not json"
+        );
+        corrupt.save_to_path(&path).unwrap();
+        assert!(!sibling(&path, "tmp").exists());
+
+        // With no backup either, defaults come back but the bad file survives.
+        let _ = std::fs::remove_file(sibling(&path, "bak"));
+        std::fs::write(&path, "{still not json").unwrap();
+        assert_eq!(AppSettings::load_from_path(&path), AppSettings::default());
+        assert!(std::fs::read_to_string(sibling(&path, "unreadable"))
+            .unwrap()
+            .contains("still"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -40,7 +40,12 @@ pub fn build_feed(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) -> El {
         _ => None,
     };
 
-    let mut items: Vec<El> = Vec::new();
+    // Runs in flight and runs that need a decision (failed, stopped) sit at the top,
+    // left to right. They come and go, so they never move a finished image.
+    let mut pending: Vec<El> = Vec::new();
+    for job in s.settled.iter().filter(|j| s.job_in_project(j)) {
+        pending.push(build_settled_tile(s, t, job));
+    }
     for (index, job) in s
         .queue
         .iter()
@@ -50,7 +55,7 @@ pub fn build_feed(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) -> El {
         if let Some((live_id, step, max_steps, started_at)) = live
             && job.prompt_id == live_id
         {
-            items.push(build_live_tile(
+            pending.push(build_live_tile(
                 s,
                 t,
                 job,
@@ -61,7 +66,7 @@ pub fn build_feed(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) -> El {
                 reduced_motion,
             ));
         } else {
-            items.push(build_queued_tile(s, t, job, index + 1));
+            pending.push(build_queued_tile(s, t, job, index + 1));
         }
     }
 
@@ -74,9 +79,20 @@ pub fn build_feed(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) -> El {
     let total = s.feed_results().len();
     let indices = s.project_indices(&s.active_project, s.feed_favorites);
     let visible = indices.len();
-    for i in indices.iter().take(FEED_LIMIT) {
+    // Place every take oldest first into the shortest column, then show each column
+    // newest on top. A new image lands at the top of one column and nothing else
+    // moves sideways.
+    let aspects: Vec<f32> = indices
+        .iter()
+        .rev()
+        .map(|i| tile_aspect(&s.results[*i]))
+        .collect();
+    let placement = place_shortest(&aspects, columns);
+    let mut buckets: Vec<Vec<El>> = (0..columns).map(|_| Vec::new()).collect();
+    for (k, i) in indices.iter().enumerate().take(FEED_LIMIT) {
+        let column = placement[visible - 1 - k];
         let res = &s.results[*i];
-        items.push(build_result_tile(
+        buckets[column].push(build_result_tile(
             s,
             t,
             res,
@@ -85,9 +101,13 @@ pub fn build_feed(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) -> El {
             &available,
         ));
     }
+    for (k, tile) in pending.into_iter().enumerate() {
+        buckets[k % columns].insert(k / columns, tile);
+    }
     if visible > FEED_LIMIT {
         let extra = visible - FEED_LIMIT;
-        items.push(
+        let shortest = (0..columns).min_by_key(|c| buckets[*c].len()).unwrap_or(0);
+        buckets[shortest].push(
             el().key("feed-more")
                 .role("button")
                 .label(format!("Open {extra} older images in the gallery"))
@@ -144,19 +164,40 @@ pub fn build_feed(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) -> El {
                         .color(t.p.faint),
                 ),
         )
-        .child(masonry_grid("filmstrip", columns, FEED_BOTTOM_PAD, items))
+        .child(masonry_columns("filmstrip", FEED_BOTTOM_PAD, buckets))
 }
 
-/// Lay `items` into independent columns, filling left to right so the newest images
-/// sit in the first row. Every column grows to the same width; every tile keeps its
-/// own aspect ratio, so heights stay independent.
-pub fn masonry_grid(key: &str, columns: usize, bottom_pad: f32, items: Vec<El>) -> El {
+/// Lay `items` into independent columns by shortest column, in order, so a run of
+/// tall images can't pile up in one column. `aspects` are width over height.
+pub fn masonry_grid(key: &str, columns: usize, bottom_pad: f32, items: Vec<(El, f32)>) -> El {
     let columns = columns.clamp(1, MAX_COLUMNS);
+    let aspects: Vec<f32> = items.iter().map(|(_, a)| *a).collect();
+    let placement = place_shortest(&aspects, columns);
     let mut buckets: Vec<Vec<El>> = (0..columns).map(|_| Vec::new()).collect();
-    for (idx, item) in items.into_iter().enumerate() {
-        buckets[idx % columns].push(item);
+    for ((item, _), column) in items.into_iter().zip(placement) {
+        buckets[column].push(item);
     }
+    masonry_columns(key, bottom_pad, buckets)
+}
 
+/// Each item goes to the column whose stack is shortest so far (leftmost on a tie).
+/// Heights are in tile widths: a tile of aspect `a` is `1 / a` tall.
+pub fn place_shortest(aspects: &[f32], columns: usize) -> Vec<usize> {
+    let columns = columns.clamp(1, MAX_COLUMNS);
+    let mut heights = vec![0.0f32; columns];
+    aspects
+        .iter()
+        .map(|a| {
+            let column = (0..columns)
+                .min_by(|x, y| heights[*x].total_cmp(&heights[*y]))
+                .unwrap_or(0);
+            heights[column] += 1.0 / sane_aspect(*a) + 0.05;
+            column
+        })
+        .collect()
+}
+
+pub fn masonry_columns(key: &str, bottom_pad: f32, buckets: Vec<Vec<El>>) -> El {
     let mut grid = row()
         .key(key.to_string())
         .w_full()
@@ -173,6 +214,11 @@ pub fn masonry_grid(key: &str, columns: usize, bottom_pad: f32, items: Vec<El>) 
         grid = grid.child(column);
     }
     grid
+}
+
+/// The ratio a take's tile is drawn at.
+pub fn tile_aspect(r: &GenerationResult) -> f32 {
+    sane_aspect(recorded_aspect(r).unwrap_or(1.0))
 }
 
 pub fn column_count(width: f32) -> usize {
@@ -570,8 +616,9 @@ fn build_live_tile(
         .pin(Some(0.), None, Some(0.), Some(0.))
         .w_full()
         .h(3.)
-        .fill(t.p.glass.alpha(0.4))
-        .child(el().h(3.).grow(frac).fill(t.p.media_progress))
+        .fill(t.p.line)
+        // Accent, not the white media colour: over a light placeholder white vanishes.
+        .child(el().h(3.).grow(frac).fill(t.p.accent))
         .child(el().grow(1. - frac));
 
     let elapsed = if started_at > 0.0 && now > started_at {
@@ -592,7 +639,7 @@ fn build_live_tile(
             text(if max_steps > 0 {
                 format!("{step} / {max_steps}")
             } else {
-                "Developing".to_string()
+                "Loading model".to_string()
             })
             .font(Type::NUM)
             .color(t.p.glass_ink),
@@ -605,8 +652,10 @@ fn build_live_tile(
         );
     }
 
+    let pid = job.prompt_id.clone();
     el().key(format!("filmstrip-{}", job.prompt_id))
         .label(job.workflow_name.clone())
+        .hover_group()
         .w_full()
         .aspect_ratio(aspect)
         .radius(radius)
@@ -616,38 +665,56 @@ fn build_live_tile(
         .child(art)
         .child(scan)
         .child(pill)
+        .child(
+            ui::media_pill(
+                &icons::CLOSE,
+                "Stop this run",
+                true,
+                false,
+                t,
+                move |s: &mut StudioApp| s.cancel_queue_job(&pid),
+            )
+            .key("tile-stop")
+            .pin(None, Some(8.), Some(8.), None)
+            .group_opacity(0., 1.),
+        )
 }
 
 fn build_queued_tile(s: &StudioApp, t: &StudioTheme, job: &QueuedJob, position: usize) -> El {
     let pid = job.prompt_id.clone();
-    let aspect = job
-        .parent
-        .as_ref()
-        .and_then(|id| s.take(id))
-        .and_then(|r| recorded_aspect(r))
-        .or_else(|| prompt_aspect(&job.prompt))
-        .unwrap_or(1.);
+    let aspect = job_aspect(s, job);
+    // Jobs still waiting ahead of this one; the one running doesn't count, so the
+    // first behind it reads "Up next".
+    let waiting_ahead = s
+        .queue
+        .iter()
+        .take(position.saturating_sub(1))
+        .filter(|j| !j.running())
+        .count();
+    let label = job.state.label(Some(waiting_ahead + 1));
     col()
         .hover_group()
         .gap(4.)
         .key(format!("filmstrip-{}", job.prompt_id))
-        .label(format!("{} queued", job.workflow_name))
+        .label(format!("{}: {label}", job.workflow_name))
         .w_full()
         .aspect_ratio(aspect)
         .radius(StudioTheme::R_MD)
         .clip_rounded(StudioTheme::R_MD)
         .fill(t.p.raised)
+        .outline(1., 0., t.p.line)
         .center()
-        .child(text("Queued").font(Type::LABEL).color(t.p.muted))
+        .child(text(label).font(Type::LABEL).color(t.p.muted))
         .child(
-            text(format!("{position} of {}", s.queue.len()))
-                .font(Type::NUM)
-                .color(t.p.faint),
+            text(job.workflow_name.clone())
+                .font(Type::SMALL)
+                .color(t.p.faint)
+                .truncate(),
         )
         .child(
             ui::media_pill(
                 &icons::CLOSE,
-                "Cancel job",
+                "Remove from queue",
                 true,
                 false,
                 t,
@@ -656,6 +723,90 @@ fn build_queued_tile(s: &StudioApp, t: &StudioTheme, job: &QueuedJob, position: 
             .pin(None, Some(8.), Some(8.), None)
             .group_opacity(0., 1.),
         )
+}
+
+/// A run that ended without an image: it failed, or someone stopped it. It stays
+/// in the feed with what happened and what to do until it is retried or dismissed.
+fn build_settled_tile(s: &StudioApp, t: &StudioTheme, job: &QueuedJob) -> El {
+    let aspect = job_aspect(s, job);
+    let failure = job.failure();
+    let (title, hint) = match failure {
+        Some(f) => (f.title.clone(), f.hint.clone()),
+        None => (
+            "Stopped".to_string(),
+            "Nothing was saved from this run.".to_string(),
+        ),
+    };
+    let tone = if failure.is_some() { t.p.danger } else { t.p.faint };
+    let retry_id = job.prompt_id.clone();
+    let dismiss_id = job.prompt_id.clone();
+    let mut body = col()
+        .w_full()
+        .h_full()
+        .padding(16.)
+        .gap(6.)
+        .justify_center()
+        .child(
+            row()
+                .gap(8.)
+                .center_y()
+                .child(el().size(8., 8.).radius(4.).fill(tone))
+                .child(text(title).font(Type::LABEL).color(t.p.ink).wrap()),
+        )
+        .child(text(hint).font(Type::SMALL).color(t.p.muted).wrap());
+    if let Some(node) = failure.and_then(|f| f.node.clone()) {
+        body = body.child(
+            text(format!("At {node}"))
+                .font(Type::SMALL)
+                .color(t.p.faint)
+                .truncate(),
+        );
+    }
+    body = body.child(
+        row()
+            .mt(8.)
+            .gap(6.)
+            .child(
+                ui::button(
+                    "Retry",
+                    ui::ButtonVariant::Secondary,
+                    ui::ButtonSize::Sm,
+                    job.prompt.is_empty(),
+                    t,
+                    move |s: &mut StudioApp| s.retry_settled(&retry_id),
+                )
+                .key("tile-retry"),
+            )
+            .child(
+                ui::button(
+                    "Dismiss",
+                    ui::ButtonVariant::Ghost,
+                    ui::ButtonSize::Sm,
+                    false,
+                    t,
+                    move |s: &mut StudioApp| s.dismiss_settled(&dismiss_id),
+                )
+                .key("tile-dismiss"),
+            ),
+    );
+    el().key(format!("settled-{}", job.prompt_id))
+        .label(format!("{}: {}", job.workflow_name, job.state.label(None)))
+        .w_full()
+        .aspect_ratio(aspect.max(1.0))
+        .radius(StudioTheme::R_MD)
+        .clip_rounded(StudioTheme::R_MD)
+        .fill(if failure.is_some() { t.p.danger_bg } else { t.p.raised })
+        .outline(1., 0., if failure.is_some() { t.p.danger.alpha(0.35) } else { t.p.line })
+        .child(body)
+}
+
+fn job_aspect(s: &StudioApp, job: &QueuedJob) -> f32 {
+    job.parent
+        .as_ref()
+        .and_then(|id| s.take(id))
+        .and_then(|r| recorded_aspect(r))
+        .or_else(|| prompt_aspect(&job.prompt))
+        .unwrap_or(1.)
 }
 
 fn with_key(el: El, keyed: bool, key: &'static str) -> El {
@@ -727,7 +878,23 @@ fn prompt_aspect(prompt: &Prompt) -> Option<f32> {
 
 #[cfg(test)]
 mod tests {
-    use super::column_count;
+    use super::{column_count, place_shortest};
+
+    #[test]
+    fn tall_images_spread_out_instead_of_piling_in_one_column() {
+        // Round robin would put both portraits in column 0.
+        let placed = place_shortest(&[0.5, 1.0, 0.5, 1.0, 1.0], 2);
+        assert_eq!(placed, [0, 1, 1, 0, 0]);
+    }
+
+    #[test]
+    fn adding_a_newer_image_never_moves_older_ones() {
+        let older = [1.0, 0.66, 1.5, 1.0, 0.75];
+        let before = place_shortest(&older, 3);
+        let mut newer = older.to_vec();
+        newer.push(1.0);
+        assert_eq!(&place_shortest(&newer, 3)[..older.len()], &before[..]);
+    }
 
     #[test]
     fn feed_columns_follow_the_pane_width() {
