@@ -1,0 +1,21 @@
+{
+  "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors", "weight_dtype": "default"}, "_meta": {"title": "Load high noise model"}},
+  "2": {"class_type": "UNETLoader", "inputs": {"unet_name": "wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors", "weight_dtype": "default"}, "_meta": {"title": "Load low noise model"}},
+  "3": {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["1", 0], "lora_name": "wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors", "strength_model": 1.0}, "_meta": {"title": "LightX2V high noise"}},
+  "4": {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["2", 0], "lora_name": "wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors", "strength_model": 1.0}, "_meta": {"title": "LightX2V low noise"}},
+  "5": {"class_type": "ModelSamplingSD3", "inputs": {"model": ["3", 0], "shift": 5.0}},
+  "6": {"class_type": "ModelSamplingSD3", "inputs": {"model": ["4", 0], "shift": 5.0}},
+  "7": {"class_type": "CLIPLoader", "inputs": {"clip_name": "umt5_xxl_fp8_e4m3fn_scaled.safetensors", "type": "wan", "device": "default"}, "_meta": {"title": "Load text encoder"}},
+  "8": {"class_type": "VAELoader", "inputs": {"vae_name": "wan_2.1_vae.safetensors"}, "_meta": {"title": "Load VAE"}},
+  "30": {"class_type": "LoadImage", "inputs": {"image": ""}, "_meta": {"title": "Source image"}},
+  "31": {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": ["30", 0], "upscale_method": "lanczos", "megapixels": 0.41, "resolution_steps": 16}, "_meta": {"title": "Video size"}},
+  "32": {"class_type": "GetImageSize", "inputs": {"image": ["31", 0]}},
+  "10": {"class_type": "CLIPTextEncode", "inputs": {"text": "", "clip": ["7", 0]}, "_meta": {"title": "Positive prompt"}},
+  "11": {"class_type": "CLIPTextEncode", "inputs": {"text": "", "clip": ["7", 0]}, "_meta": {"title": "Negative prompt"}},
+  "12": {"class_type": "WanImageToVideo", "inputs": {"positive": ["10", 0], "negative": ["11", 0], "vae": ["8", 0], "start_image": ["31", 0], "width": ["32", 0], "height": ["32", 1], "length": 81, "batch_size": 1}},
+  "13": {"class_type": "KSamplerAdvanced", "inputs": {"model": ["5", 0], "positive": ["12", 0], "negative": ["12", 1], "latent_image": ["12", 2], "add_noise": "enable", "noise_seed": 264244, "steps": 4, "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple", "start_at_step": 0, "end_at_step": 2, "return_with_leftover_noise": "enable"}, "_meta": {"title": "High noise pass"}},
+  "14": {"class_type": "KSamplerAdvanced", "inputs": {"model": ["6", 0], "positive": ["12", 0], "negative": ["12", 1], "latent_image": ["13", 0], "add_noise": "disable", "noise_seed": 0, "steps": 4, "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple", "start_at_step": 2, "end_at_step": 10000, "return_with_leftover_noise": "disable"}, "_meta": {"title": "Low noise pass"}},
+  "15": {"class_type": "VAEDecode", "inputs": {"samples": ["14", 0], "vae": ["8", 0]}, "_meta": {"title": "VAE decode"}},
+  "16": {"class_type": "CreateVideo", "inputs": {"images": ["15", 0], "fps": 16}, "_meta": {"title": "Create video"}},
+  "17": {"class_type": "SaveVideo", "inputs": {"video": ["16", 0], "filename_prefix": "ComfyStudio/Wan", "format": "auto", "codec": "auto"}, "_meta": {"title": "Save video"}}
+}

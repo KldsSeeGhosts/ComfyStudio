@@ -11,6 +11,8 @@ pub enum ModelFamily {
     Flux3,
     MiniMaxH3Image,
     MiniMaxH3,
+    Anima,
+    ZImage,
     QwenEdit,
     QwenImage,
     WanImageToVideo,
@@ -40,6 +42,10 @@ pub fn model_family(name: &str) -> ModelFamily {
         // Before Qwen: H3's text encoder is a Qwen3-VL build named for H3.
         x if x.contains("minimax") && x.contains("h3") && x.contains("image") => MiniMaxH3Image,
         x if x.contains("minimax") && x.contains("h3") => MiniMaxH3,
+        // The encoders some newer models load by name, before the broad Qwen rules.
+        x if contains(x, &["qwen_3_06b", "qwen3_06b", "qwen3-0.6b"]) => Anima,
+        x if contains(x, &["qwen_3_4b", "qwen3_4b", "qwen3-4b"]) => ZImage,
+        x if x.contains("qwen3vl_4b") => Flux3,
         x if x.contains("kontext") => FluxKontext,
         x if x.contains("qwen") && x.contains("edit") => QwenEdit,
         x if x.contains("qwen") => QwenImage,
@@ -49,6 +55,14 @@ pub fn model_family(name: &str) -> ModelFamily {
         x if x.contains("hunyuan") && x.contains("video") => HunyuanVideo,
         x if contains(x, &["svd", "stable_video"]) => Svd,
         x if contains(x, &["flux3", "flux-3", "flux_3", "flux.3", "flux 3"]) => Flux3,
+        x if contains(x, &["z_image", "z-image", "zimage"]) => ZImage,
+        // Anima is a Cosmos-based DiT, not SDXL. Animagine and other "xl" names are SDXL,
+        // and AnimateDiff is a motion module.
+        x if x.contains("anima")
+            && !contains(x, &["animagine", "animate", "animation", "xl"]) =>
+        {
+            Anima
+        }
         x if x.contains("flux") => Flux,
         x if x.contains("sd3") => Sd3,
         x if contains(x, &["esrgan", "ultrasharp", "swinir"])
@@ -56,7 +70,7 @@ pub fn model_family(name: &str) -> ModelFamily {
         {
             Upscaler
         }
-        x if contains(x, &["xl", "pony", "illustrious", "noob", "anima"]) => Sdxl,
+        x if contains(x, &["xl", "pony", "illustrious", "noob", "animagine"]) => Sdxl,
         x if contains(x, &["sd15", "v1-5", "1.5"]) => Sd15,
         _ => Unknown,
     }
@@ -186,6 +200,7 @@ pub fn classify(prompt: &Prompt) -> WorkflowCapabilities {
                 "imageedit",
                 "instructpix",
                 "referencelatent",
+                "referencemultilatent",
                 "setlatentnoisemask",
                 "differentialdiffusion",
                 "omnigen",
@@ -665,12 +680,31 @@ mod tests {
             ("starter-h3-create", ActionKind::Create),
             ("starter-h3-edit", ActionKind::Edit),
             ("starter-h3-animate", ActionKind::Animate),
+            ("starter-anima-dit", ActionKind::Create),
+            ("starter-h3-gguf-create", ActionKind::Create),
+            ("starter-h3-gguf-edit", ActionKind::Edit),
+            ("starter-flux3-create", ActionKind::Create),
+            ("starter-flux3-edit", ActionKind::Edit),
+            ("starter-zimage-create", ActionKind::Create),
+            ("starter-qwen-edit", ActionKind::Edit),
+            ("starter-ltx-animate", ActionKind::Animate),
+            ("starter-wan22-animate", ActionKind::Animate),
         ] {
             let w = starter_workflows().into_iter().find(|w| w.id == id).unwrap();
             assert_eq!(classify(&w.prompt).actions, [a], "{id}");
+            assert!(w.pinned.iter().all(|p| {
+                let (n, k) = p.split_once(':').unwrap();
+                w.prompt.get(n).is_some_and(|n| n.inputs.contains_key(k))
+            }), "{id} pins");
             assert!(missing_nodes(&w.prompt, &defs).is_empty(), "{id}");
             assert!(crate::workflows::primary_prompt_target(&w.prompt).is_some(), "{id}");
         }
+        let family = |id: &str| {
+            classify(&starter_workflows().into_iter().find(|w| w.id == id).unwrap().prompt).family
+        };
+        assert_eq!(family("starter-anima-dit"), ModelFamily::Anima);
+        assert_eq!(family("starter-h3-gguf-create"), ModelFamily::MiniMaxH3Image);
+        assert_eq!(family("starter-zimage-create"), ModelFamily::ZImage);
         let w = &starter_workflows()[1];
         let c = controls_for(&w.prompt, &defs);
         let model = c.iter().find(|c| c.key == "ckpt_name").unwrap();
@@ -751,6 +785,19 @@ mod tests {
             ("sd35", Sd3),
             ("4x-test", Upscaler),
             ("pony", Sdxl),
+            ("anima-base-v1.0.safetensors", Anima),
+            ("anima_aesthetic_v1.1.safetensors", Anima),
+            ("Anima-Turbo-v1.1.safetensors", Anima),
+            ("qwen_3_06b_base.safetensors", Anima),
+            ("anima_xl_v4.safetensors", Sdxl),
+            ("animagine-xl-4.0.safetensors", Sdxl),
+            ("NoobAI-XL-v1.1.safetensors", Sdxl),
+            ("waiIllustriousSDXL_v150.safetensors", Sdxl),
+            ("mm_sd15_animatediff_v3.ckpt", Sd15),
+            ("z_image_turbo_bf16.safetensors", ZImage),
+            ("qwen_3_4b.safetensors", ZImage),
+            ("qwen3vl_4b_int8_convrot.safetensors", Flux3),
+            ("MiniMax-H3-Image-AD-Q6_K.gguf", MiniMaxH3Image),
             ("SD15", Sd15),
             ("other", Unknown),
         ] {

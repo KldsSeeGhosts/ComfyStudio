@@ -5142,6 +5142,30 @@ mod tests {
         app.select_workflow("starter-sdxl");
         app.prefer_runnable_create_starter();
         assert_eq!(app.active_workflow_id, "starter-h3-create");
+        assert!(
+            !app.action_workflows.contains_key(&ActionKind::Create),
+            "picking for them isn't their pick"
+        );
+
+        // Someone who picked Anima for anime keeps it, launch after launch.
+        app.definitions
+            .get_mut("UNETLoader")
+            .and_then(|d| d.input.required.get_mut("unet_name"))
+            .and_then(|v| v.get_mut(0))
+            .and_then(Value::as_array_mut)
+            .unwrap()
+            .push(json!("anima_aesthetic_v1.1.safetensors"));
+        app.route_cache.get_mut().clear();
+        app.graph_revision += 1;
+        app.adopt_starter_models();
+        let anima = app.workflows.iter().find(|w| w.id == "starter-anima-dit").unwrap();
+        assert_eq!(anima.prompt["1"].inputs["unet_name"], json!("anima_aesthetic_v1.1.safetensors"));
+        assert_eq!(anima.prompt["4"].inputs["width"], json!(1024), "Anima's own size");
+        app.pick_workflow("starter-anima-dit");
+        app.select_workflow("starter-sdxl");
+        app.prefer_runnable_create_starter();
+        assert_eq!(app.active_workflow_id, "starter-anima-dit");
+        app.action_workflows.remove(&ActionKind::Create);
 
         // Without H3's models on the server, the other built-ins take over.
         let unets = app
@@ -5159,6 +5183,30 @@ mod tests {
         app.select_workflow("starter-sdxl");
         app.prefer_runnable_create_starter();
         assert!(!app.active_workflow_id.starts_with("starter-h3"));
+    }
+
+    #[test]
+    fn a_model_from_another_size_class_brings_its_own_size() {
+        let mut app = StudioApp::init();
+        app.select_workflow("starter-sdxl");
+        let (node, key) = app
+            .active_workflow()
+            .unwrap()
+            .prompt
+            .iter()
+            .find(|(_, n)| n.inputs.contains_key("ckpt_name"))
+            .map(|(id, _)| (id.clone(), "ckpt_name"))
+            .unwrap();
+        let area = |app: &StudioApp| {
+            let p = &app.active_workflow().unwrap().prompt;
+            let n = p.values().find(|n| n.inputs.contains_key("width")).unwrap();
+            n.inputs["width"].as_u64().unwrap() * n.inputs["height"].as_u64().unwrap()
+        };
+        let before = area(&app);
+        app.choose_model(&node, key, "v1-5-pruned-emaonly.safetensors");
+        assert!(area(&app) < before / 2, "SD 1.5 works at about 512 square");
+        app.choose_model(&node, key, "animagine-xl-4.0.safetensors");
+        assert!((900_000..1_200_000).contains(&area(&app)), "back to about 1 MP");
     }
 
     #[test]

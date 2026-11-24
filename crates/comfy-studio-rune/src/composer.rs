@@ -1417,7 +1417,7 @@ fn mount_chip_popover(
                             .radius(8.0)
                             .fill(if is_cur { t.p.accent_bg } else { t.p.raised })
                             .on_press(move |s: &mut StudioApp| {
-                                s.update_control_value(&nid_c, &key_c, json!(chosen));
+                                s.choose_model(&nid_c, &key_c, &chosen);
                                 s.open_chip = None;
                             })
                             .child(

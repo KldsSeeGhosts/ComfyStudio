@@ -96,6 +96,20 @@ const fn caps(create: bool, edit: bool, references: bool, video: bool) -> Caps {
     }
 }
 
+/// The pixel count a family was trained at and the multiple its edges snap to. Video and
+/// upscale models have none, since their size comes from the source.
+pub fn native_area(family: ModelFamily) -> Option<(u32, u32)> {
+    use ModelFamily::*;
+    match family {
+        Sd15 => Some((512 * 512, 64)),
+        Sdxl | Sd3 | Flux | Flux3 | FluxKontext | Anima | ZImage => Some((1024 * 1024, 64)),
+        QwenImage | QwenEdit => Some((1328 * 1328, 32)),
+        // H3 Image is tuned for 2048 x 2048 of area and works up to about 16 MP.
+        MiniMaxH3Image => Some((2048 * 2048, 32)),
+        _ => None,
+    }
+}
+
 pub fn profile(family: ModelFamily) -> ModelProfile {
     use ModelFamily::*;
     let (name, section, caps, draft_steps) = match family {
@@ -106,6 +120,8 @@ pub fn profile(family: ModelFamily) -> ModelProfile {
         Flux3 => ("Flux 3", Section::Create, caps(true, true, false, false), 10),
         MiniMaxH3Image => ("MiniMax H3 Image", Section::Create, caps(true, true, true, false), 6),
         MiniMaxH3 => ("MiniMax H3", Section::Video, caps(true, true, true, true), 8),
+        Anima => ("Anima", Section::Create, caps(true, true, false, false), 12),
+        ZImage => ("Z-Image", Section::Create, caps(true, true, false, false), 8),
         QwenImage => ("Qwen Image", Section::Create, caps(true, false, false, false), 12),
         FluxKontext => ("Flux Kontext", Section::Edit, caps(false, true, true, false), 12),
         QwenEdit => ("Qwen Edit", Section::Edit, caps(false, true, true, false), 12),

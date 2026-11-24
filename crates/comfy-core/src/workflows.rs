@@ -2355,6 +2355,63 @@ pub fn starter_workflows() -> Vec<Workflow> {
             include_str!("../starters/h3_animate.json"),
             &["104:length", "9:steps"],
         ),
+        // Anima (CircleStone Labs, built on Cosmos-Predict2) is the anime model.
+        (
+            "starter-anima-dit",
+            "Anima",
+            include_str!("../starters/anima.json"),
+            &["4:width", "4:height", "7:steps", "7:cfg"],
+        ),
+        // H3 Image from a GGUF build, for when the int8 files don't fit in 32 GB.
+        (
+            "starter-h3-gguf-create",
+            "MiniMax H3 Image (GGUF)",
+            include_str!("../starters/h3_create_gguf.json"),
+            &["5:width", "5:height", "7:steps"],
+        ),
+        (
+            "starter-h3-gguf-edit",
+            "MiniMax H3 Image edit (GGUF)",
+            include_str!("../starters/h3_edit_gguf.json"),
+            &["7:steps"],
+        ),
+        // The fallbacks, in the order issue #10 lists them.
+        (
+            "starter-flux3-create",
+            "FLUX 3 Klein",
+            include_str!("../starters/flux3_klein.json"),
+            &["6:width", "6:height", "7:steps"],
+        ),
+        (
+            "starter-flux3-edit",
+            "FLUX 3 Klein edit",
+            include_str!("../starters/flux3_klein_edit.json"),
+            &["7:steps"],
+        ),
+        (
+            "starter-zimage-create",
+            "Z-Image Turbo",
+            include_str!("../starters/z_image_turbo.json"),
+            &["7:width", "7:height", "8:steps"],
+        ),
+        (
+            "starter-qwen-edit",
+            "Qwen Image Edit 2511",
+            include_str!("../starters/qwen_edit_2511.json"),
+            &["7:steps"],
+        ),
+        (
+            "starter-ltx-animate",
+            "LTX-2.5 image to video",
+            include_str!("../starters/ltx25_animate.json"),
+            &["20:length", "22:frames_number"],
+        ),
+        (
+            "starter-wan22-animate",
+            "Wan 2.2 image to video",
+            include_str!("../starters/wan22_animate.json"),
+            &["12:length"],
+        ),
     ] {
         workflows.push(Workflow {
             id: id.into(),
@@ -2367,10 +2424,18 @@ pub fn starter_workflows() -> Vec<Workflow> {
     workflows
 }
 
-/// Built-in workflows in the order they're offered for a mode: MiniMax H3 first, then
-/// the rest. Workflows that aren't starters all rank the same.
+/// Built-in workflows in the order they're offered for a mode: MiniMax H3 first, its
+/// GGUF build next, then Anima for anime, then the fallbacks from issue #10, then the
+/// older built-ins. Workflows that aren't starters all rank the same.
 pub fn starter_preference(id: &str) -> u8 {
-    u8::from(!id.starts_with("starter-h3-"))
+    match id {
+        x if x.starts_with("starter-h3-gguf-") => 1,
+        x if x.starts_with("starter-h3-") => 0,
+        "starter-anima-dit" => 2,
+        "starter-flux3-create" | "starter-flux3-edit" | "starter-ltx-animate" => 3,
+        "starter-zimage-create" | "starter-qwen-edit" | "starter-wan22-animate" => 4,
+        _ => 5,
+    }
 }
 
 pub fn anime_lora_workflow() -> Workflow {

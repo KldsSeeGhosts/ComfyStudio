@@ -405,7 +405,9 @@ pub fn model_folder(class_type: &str, key: &str) -> &'static str {
     match key {
         "clip_name" if class_type.starts_with("CLIPVision") => "clip_vision",
         "ckpt_name" => "checkpoints",
+        "unet_name" if class_type == "UnetLoaderGGUF" => "unet",
         "unet_name" => "diffusion_models",
+        "model_name" if class_type == "LatentUpscaleModelLoader" => "latent_upscale_models",
         "vae_name" => "vae",
         "lora_name" => "loras",
         "control_net_name" => "controlnet",

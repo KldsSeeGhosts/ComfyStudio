@@ -321,6 +321,39 @@ impl StudioApp {
         Some(format!("No workflow can {verb} yet"))
     }
 
+    /// Picks a model file in the active workflow. When the new model was trained at a
+    /// different size than the old one (Anima or SDXL at about 1 MP, H3 Image at 4 MP),
+    /// the picture size moves to the new model's, keeping its shape.
+    pub fn choose_model(&mut self, node_id: &str, key: &str, name: &str) {
+        use comfy_core::{capabilities::model_family, models::native_area};
+        let before = self
+            .active_workflow()
+            .and_then(|w| w.prompt.get(node_id))
+            .and_then(|n| n.inputs.get(key))
+            .and_then(serde_json::Value::as_str)
+            .map(model_family);
+        self.update_control_value(node_id, key, serde_json::json!(name));
+        let after = native_area(model_family(name));
+        let Some((area, multiple)) = after else {
+            return;
+        };
+        if before.map(native_area) == Some(after) {
+            return;
+        }
+        let size = self.active_workflow().and_then(|w| {
+            w.prompt.iter().find_map(|(id, n)| {
+                let w = n.inputs.get("width")?.as_u64()?;
+                let h = n.inputs.get("height")?.as_u64()?;
+                Some((id.clone(), w as u32, h as u32))
+            })
+        });
+        if let Some((id, w, h)) = size {
+            let (w, h) = comfy_core::capabilities::fit_dims(w, h, area, multiple);
+            self.update_control_value(&id, "width", serde_json::json!(w));
+            self.update_control_value(&id, "height", serde_json::json!(h));
+        }
+    }
+
     /// Whether the connected server reports a ComfyUI version below `min`. An unknown
     /// version counts as not older, so the missing node is named instead.
     pub fn server_older_than(&self, min: &str) -> bool {
@@ -434,6 +467,10 @@ impl StudioApp {
     /// While the studio is on a built-in workflow, it moves to the first built-in one this
     /// server can run, so MiniMax H3 Image leads whenever its models are there. A Create
     /// workflow picked by hand stays first in the order, so it's kept.
+    /// On connect, opens Create on the model the person last picked for it when it can
+    /// run (Anima for anime, say), and otherwise on the first runnable built-in, which is
+    /// MiniMax H3 Image when the server has it. Picking for them isn't recorded as their
+    /// pick, so installing H3 later still makes it the default.
     pub fn prefer_runnable_create_starter(&mut self) {
         if self.source.is_some()
             || self
@@ -442,14 +479,23 @@ impl StudioApp {
         {
             return;
         }
-        let best = self
-            .choices(ActionKind::Create, None)
-            .into_iter()
-            .find(|w| w.source == WorkflowSource::Starter)
+        let picked = self.action_workflows.get(&ActionKind::Create).cloned();
+        let choices = self.choices(ActionKind::Create, None);
+        let best = choices
+            .iter()
+            .find(|w| picked.as_deref() == Some(w.id.as_str()))
+            .or_else(|| choices.iter().find(|w| w.source == WorkflowSource::Starter))
             .map(|w| w.id.clone());
-        if let Some(id) = best {
-            self.switch_workflow_keeping_prompt(&id);
-        }
+        let Some(id) = best else {
+            return;
+        };
+        let dirty = self.preferences_dirty;
+        self.switch_workflow_keeping_prompt(&id);
+        match picked {
+            Some(p) => self.action_workflows.insert(ActionKind::Create, p),
+            None => self.action_workflows.remove(&ActionKind::Create),
+        };
+        self.preferences_dirty = dirty;
     }
 
     pub fn arm_action(&mut self, a: ActionKind, id: &str, allow_run: bool) {

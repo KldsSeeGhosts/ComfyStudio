@@ -1,0 +1,12 @@
+{
+  "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "flux3-image-klein-int8-convrot.safetensors", "weight_dtype": "default"}, "_meta": {"title": "Load FLUX 3 Klein"}},
+  "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": "qwen3vl_4b_int8_convrot.safetensors", "type": "flux3", "device": "default"}, "_meta": {"title": "Load text encoder"}},
+  "3": {"class_type": "VAELoader", "inputs": {"vae_name": "flux2-vae.safetensors"}, "_meta": {"title": "Load VAE"}},
+  "10": {"class_type": "LoadImage", "inputs": {"image": ""}, "_meta": {"title": "Source image"}},
+  "4": {"class_type": "CLIPTextEncode", "inputs": {"text": "", "clip": ["2", 0]}, "_meta": {"title": "Edit instruction"}},
+  "11": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["4", 0]}, "_meta": {"title": "Empty negative"}},
+  "12": {"class_type": "ReferenceMultiLatent", "inputs": {"positive": ["4", 0], "negative": ["11", 0], "vae": ["3", 0], "resolution": "resize", "resolution.megapixels": 1.0, "images.image0": ["10", 0]}, "_meta": {"title": "Reference the source"}},
+  "7": {"class_type": "KSampler", "inputs": {"model": ["1", 0], "positive": ["12", 0], "negative": ["12", 1], "latent_image": ["12", 2], "seed": 563228, "steps": 16, "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple", "denoise": 1.0}, "_meta": {"title": "KSampler"}},
+  "8": {"class_type": "VAEDecode", "inputs": {"samples": ["7", 0], "vae": ["3", 0]}, "_meta": {"title": "VAE decode"}},
+  "9": {"class_type": "SaveImage", "inputs": {"images": ["8", 0], "filename_prefix": "ComfyStudio/Flux3-Edit"}, "_meta": {"title": "Save image"}}
+}
