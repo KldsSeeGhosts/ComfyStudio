@@ -6,10 +6,10 @@ use comfy_core::client::{
     ComfyClient, HELPER_DELETE_ROUTE, ServiceOutcome, TAG_CSV_ROUTE, check_port,
     read_local_launcher_log_tail, server_service, server_url, spawn_socket_listener,
 };
-use comfy_core::jobs::{JobBook, JobFailure, JobState, Routed, ServerQueue, friendly_submit_error};
 use comfy_core::demo::{
     DEMO_SERVER, demo_definitions, demo_results, demo_stats, demo_tags, procedural_artwork_rgba,
 };
+use comfy_core::jobs::{JobBook, JobFailure, JobState, Routed, ServerQueue, friendly_submit_error};
 use comfy_core::server_files::{
     RECIPE_DIR, WORKFLOW_DIR, backup_path, build_recipe_file, safe_name, userdata_route,
     workflow_from_recipe,
@@ -108,6 +108,17 @@ impl QueuedJob {
 }
 
 /// The friendly name of a node in a prompt: its title, else its class's display name.
+/// The first seed in a prompt, as ComfyUI samplers name it.
+pub fn take_seed(prompt: &Prompt) -> Option<Value> {
+    prompt.values().find_map(|n| {
+        n.inputs
+            .get("seed")
+            .or_else(|| n.inputs.get("noise_seed"))
+            .filter(|v| v.is_number())
+            .cloned()
+    })
+}
+
 pub fn node_label(prompt: &Prompt, definitions: &NodeDefinitions, id: &str) -> Option<String> {
     let node = prompt.get(id)?;
     node._meta
@@ -1403,7 +1414,14 @@ impl StudioApp {
         };
         let Some(wf) = self.build_run(wf) else { return };
         let count = self.batch_runs.max(1);
-        self.submit_run(wf, self.action, self.source.clone(), self.seed_mode, count, now);
+        self.submit_run(
+            wf,
+            self.action,
+            self.source.clone(),
+            self.seed_mode,
+            count,
+            now,
+        );
         // Increment means the next press continues where this one stopped, so the
         // same seeds (and the same images) never come back by accident.
         if self.seed_mode == SeedMode::Increment
@@ -1453,6 +1471,9 @@ impl StudioApp {
         self.workspace_mode = WorkspaceMode::Graph;
     }
 
+    /// Make the take again: the same workflow, model and settings it was made with, and a
+    /// new seed. The run lands in the take's own project and keeps the take's quality, so a
+    /// Final never comes back as a Draft because the chip changed since.
     pub fn rerun(&mut self, id: &str) {
         let Some(r) = self
             .results
@@ -1467,13 +1488,16 @@ impl StudioApp {
             prompt: r.prompt.clone(),
             ..starter_workflow()
         };
-        self.submit_run(
+        let project = Some(r.project.clone().unwrap_or_else(|| "default".into()));
+        self.submit_job(
             wf,
             r.action,
             r.parent.clone(),
             SeedMode::Random,
             1,
             self.clock,
+            comfy_core::models::Quality::Final,
+            project,
         );
     }
 
@@ -1486,12 +1510,36 @@ impl StudioApp {
         count: u32,
         now: f64,
     ) {
+        let quality = self.quality;
+        self.submit_job(wf, action, parent, seed_mode, count, now, quality, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn submit_job(
+        &mut self,
+        wf: Workflow,
+        action: ActionKind,
+        parent: Option<String>,
+        seed_mode: SeedMode,
+        count: u32,
+        now: f64,
+        quality: comfy_core::models::Quality,
+        project: Option<String>,
+    ) {
         let family = self.capabilities(&wf).family;
+        let project = project.unwrap_or_else(|| self.active_project.clone());
+        // A locked seed with a batch of four would make four copies of one picture, so
+        // the batch counts up from the locked seed instead.
+        let seed_mode = if seed_mode == SeedMode::Fixed && count > 1 {
+            SeedMode::Increment
+        } else {
+            seed_mode
+        };
         for i in 0..count {
             let seeded = comfy_core::models::apply_quality(
                 &run_prompt(&wf.prompt, seed_mode, i as u64),
                 family,
-                self.quality,
+                quality,
             );
             let unbypassed = match if wf.bypassed.is_empty() {
                 Ok(seeded)
@@ -1526,7 +1574,7 @@ impl StudioApp {
                     },
                     action,
                     parent: parent.clone(),
-                    project: self.active_project.clone(),
+                    project: project.clone(),
                     prompt: final_prompt,
                 });
                 if start_now {
@@ -1559,7 +1607,7 @@ impl StudioApp {
                     "prompt_id": prompt_id,
                     "extra_data": {
                         "studio_workflow": wf.name,
-                        "studio_action": action, "studio_parent":parent, "studio_project":self.active_project,
+                        "studio_action": action, "studio_parent":parent, "studio_project":project,
                         "create_time": SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64,
                         "preview_method": preview,
                     }
@@ -1573,7 +1621,7 @@ impl StudioApp {
                     state: JobState::Queued,
                     action,
                     parent: parent.clone(),
-                    project: self.active_project.clone(),
+                    project: project.clone(),
                     prompt: final_prompt,
                 });
                 let pid_err = prompt_id.clone();
@@ -1681,7 +1729,12 @@ impl StudioApp {
             }
             if let Some(pid) = running {
                 let _ = client
-                    .request_json(&server, "/interrupt", "POST", Some(&json!({ "prompt_id": pid })))
+                    .request_json(
+                        &server,
+                        "/interrupt",
+                        "POST",
+                        Some(&json!({ "prompt_id": pid })),
+                    )
                     .await;
             }
             if let Some(note) = note {
@@ -2274,19 +2327,16 @@ impl StudioApp {
         let text = prompt_text(&res.prompt);
         self.prompt_edit.replace_text(&text);
         self.sync_prompt_edits_to_workflow();
-        self.push_toast(NoticeTone::Success, "Prompt copied to the composer.", None);
+        self.push_toast(NoticeTone::Success, "Prompt copied", None);
     }
 
+    /// Lock the seed a take was made with. The seed chip in the prompt bar shows it is
+    /// locked, so the same picture coming back is never a mystery.
     pub fn reuse_result_seed(&mut self, result_id: &str) {
         let Some(res) = self.results.iter().find(|r| r.id == result_id) else {
             return;
         };
-        let seed = res.prompt.values().find_map(|n| {
-            n.inputs
-                .get("seed")
-                .or_else(|| n.inputs.get("noise_seed"))
-                .cloned()
-        });
+        let seed = take_seed(&res.prompt);
         if let (Some(seed), Some(wf)) = (seed, self.active_workflow_mut()) {
             let target = wf
                 .prompt
@@ -2301,7 +2351,7 @@ impl StudioApp {
                 };
                 wf.prompt = with_input(&wf.prompt, &nid, key, seed);
                 self.seed_mode = SeedMode::Fixed;
-                self.push_toast(NoticeTone::Success, "Reused the seed.", None);
+                self.push_toast(NoticeTone::Success, "Seed locked", None);
             }
         }
     }
@@ -2317,12 +2367,118 @@ impl StudioApp {
         self.prompt_edit.replace_text(&pos);
         self.negative_edit.replace_text(&neg);
         self.sync_prompt_edits_to_workflow();
-        self.push_toast(NoticeTone::Success, "Reused the prompt.", None);
+        self.push_toast(NoticeTone::Success, "Prompt reused", None);
     }
 
+    /// Put everything a take was made with back in the prompt bar: its workflow, model,
+    /// size, steps, LoRAs, prompt and seed. When the workflow it came from is still here
+    /// and has the same nodes, the take's values go into it; otherwise the take's own
+    /// recipe opens as a new workflow, so nothing the take used is lost or guessed.
     pub fn reuse_result_all(&mut self, result_id: &str) {
-        self.reuse_result_prompt(result_id);
-        self.reuse_result_seed(result_id);
+        let Some(res) = self.results.iter().find(|r| r.id == result_id).cloned() else {
+            return;
+        };
+        if res.prompt.is_empty() {
+            self.reuse_result_prompt(result_id);
+            return;
+        }
+        // Back to the action the take was made with, on the same source when it is here.
+        match res.parent.as_deref() {
+            Some(parent) if res.action.needs_source() && self.take(parent).is_some() => {
+                let parent = parent.to_string();
+                self.arm_action(res.action, &parent, false);
+            }
+            _ => {
+                if self.source.is_some() || self.action != ActionKind::Create {
+                    self.detach_source();
+                }
+            }
+        }
+        let fits = |w: &Workflow| {
+            w.name == res.workflow
+                && !w.prompt.is_empty()
+                && w.prompt.iter().all(|(id, n)| {
+                    res.prompt
+                        .get(id)
+                        .is_some_and(|m| m.class_type == n.class_type)
+                })
+        };
+        let target = self
+            .active_workflow()
+            .filter(|w| fits(w))
+            .or_else(|| self.workflows.iter().find(|w| fits(w)))
+            .map(|w| w.id.clone());
+        let id = match target {
+            Some(id) => {
+                if let Some(wf) = self.workflows.iter_mut().find(|w| w.id == id) {
+                    for (nid, node) in wf.prompt.iter_mut() {
+                        let Some(from) = res.prompt.get(nid) else {
+                            continue;
+                        };
+                        for (key, value) in &from.inputs {
+                            // Links stay as the workflow wires them; only values move.
+                            if value.is_array() || !node.inputs.contains_key(key) {
+                                continue;
+                            }
+                            node.inputs.insert(key.clone(), value.clone());
+                        }
+                    }
+                }
+                self.graph_revision += 1;
+                self.route_cache.get_mut().remove(&id);
+                id
+            }
+            None => {
+                let key = format!("take-{}", res.prompt_id);
+                if !self.workflows.iter().any(|w| w.id == key) {
+                    self.workflows.push(Workflow {
+                        id: key.clone(),
+                        source: WorkflowSource::Result,
+                        name: res.workflow.clone(),
+                        prompt: res.prompt.clone(),
+                        pinned: vec![],
+                        ..starter_workflow()
+                    });
+                }
+                key
+            }
+        };
+        let source = self.source.clone();
+        self.select_workflow(&id);
+        self.source = source;
+        if take_seed(&res.prompt).is_some() {
+            self.seed_mode = SeedMode::Fixed;
+        }
+        self.push_toast(NoticeTone::Success, "Settings restored", None);
+    }
+
+    /// Switch the prompt bar to another workflow or model and keep what you typed. Tabs
+    /// keep their own prompts; this is the model picker, where the prompt is yours.
+    pub fn switch_workflow_keeping_prompt(&mut self, workflow_id: &str) {
+        if workflow_id == self.active_workflow_id {
+            return;
+        }
+        self.sync_prompt_edits_to_workflow();
+        let pos = self.prompt_edit.text.clone();
+        let neg = self.negative_edit.text.clone();
+        self.pick_workflow(workflow_id);
+        if self.active_workflow_id != workflow_id || pos.trim().is_empty() {
+            return;
+        }
+        let has_neg = self
+            .active_workflow()
+            .is_some_and(|w| negative_prompt_text(&w.prompt).is_some());
+        self.prompt_edit.replace_text(&pos);
+        if has_neg && !neg.trim().is_empty() {
+            self.negative_edit.replace_text(&neg);
+        }
+        self.sync_prompt_edits_to_workflow();
+    }
+
+    /// Back to a new seed every run.
+    pub fn unlock_seed(&mut self) {
+        self.seed_mode = SeedMode::Random;
+        self.preferences_dirty = true;
     }
 
     #[allow(dead_code)]
@@ -2506,7 +2662,12 @@ impl StudioApp {
     }
 
     pub fn stop_current_job(&mut self) {
-        if let Some(pid) = self.queue.iter().find(|j| j.running()).map(|j| j.prompt_id.clone()) {
+        if let Some(pid) = self
+            .queue
+            .iter()
+            .find(|j| j.running())
+            .map(|j| j.prompt_id.clone())
+        {
             self.cancel_queue_job(&pid);
         }
     }
@@ -2542,7 +2703,16 @@ impl StudioApp {
             prompt: job.prompt.clone(),
             ..starter_workflow()
         };
-        self.submit_run(wf, job.action, job.parent.clone(), SeedMode::Fixed, 1, self.clock);
+        self.submit_job(
+            wf,
+            job.action,
+            job.parent.clone(),
+            SeedMode::Fixed,
+            1,
+            self.clock,
+            comfy_core::models::Quality::Final,
+            Some(job.project.clone()),
+        );
     }
 
     pub fn dismiss_settled(&mut self, prompt_id: &str) {
@@ -3206,9 +3376,7 @@ impl StudioApp {
         };
         let defs = &self.definitions;
         let routed = book.apply(&ev, |node| {
-            job_prompt
-                .as_ref()
-                .and_then(|p| node_label(p, defs, node))
+            job_prompt.as_ref().and_then(|p| node_label(p, defs, node))
         });
         if routed == Routed::Ignore {
             return;
@@ -4089,7 +4257,11 @@ mod tests {
                 prompt_id: "p1".into(),
                 workflow_name: "WF".into(),
                 summary: "one".into(),
-                state: JobState::Running { step: 0, max: 0, node: None },
+                state: JobState::Running {
+                    step: 0,
+                    max: 0,
+                    node: None,
+                },
                 ..Default::default()
             },
             QueuedJob {
@@ -4138,21 +4310,43 @@ mod tests {
     #[test]
     fn a_finished_run_never_flips_back_to_running() {
         let mut app = live_app_with(&["a"]);
-        app.route_job_event(SocketEvent::ExecutionStart { prompt_id: "a".into() }, 1.0);
-        assert!(matches!(app.run_phase, ActiveRunPhase::Running { .. }));
-        app.route_job_event(SocketEvent::ExecutionSuccess { prompt_id: Some("a".into()) }, 2.0);
         app.route_job_event(
-            SocketEvent::Executing { prompt_id: Some("a".into()), node_id: None },
+            SocketEvent::ExecutionStart {
+                prompt_id: "a".into(),
+            },
+            1.0,
+        );
+        assert!(matches!(app.run_phase, ActiveRunPhase::Running { .. }));
+        app.route_job_event(
+            SocketEvent::ExecutionSuccess {
+                prompt_id: Some("a".into()),
+            },
+            2.0,
+        );
+        app.route_job_event(
+            SocketEvent::Executing {
+                prompt_id: Some("a".into()),
+                node_id: None,
+            },
             2.1,
         );
         assert!(app.queue.is_empty());
-        assert!(matches!(app.run_phase, ActiveRunPhase::Done { .. }), "{:?}", app.run_phase);
+        assert!(
+            matches!(app.run_phase, ActiveRunPhase::Done { .. }),
+            "{:?}",
+            app.run_phase
+        );
     }
 
     #[test]
     fn another_clients_prompt_changes_nothing() {
         let mut app = live_app_with(&["ours"]);
-        app.route_job_event(SocketEvent::ExecutionStart { prompt_id: "theirs".into() }, 1.0);
+        app.route_job_event(
+            SocketEvent::ExecutionStart {
+                prompt_id: "theirs".into(),
+            },
+            1.0,
+        );
         app.route_job_event(
             SocketEvent::ExecutionError {
                 prompt_id: Some("theirs".into()),
@@ -4171,7 +4365,12 @@ mod tests {
     #[test]
     fn a_failed_run_stays_on_the_feed_until_dismissed() {
         let mut app = live_app_with(&["a", "b"]);
-        app.route_job_event(SocketEvent::ExecutionStart { prompt_id: "a".into() }, 1.0);
+        app.route_job_event(
+            SocketEvent::ExecutionStart {
+                prompt_id: "a".into(),
+            },
+            1.0,
+        );
         app.route_job_event(
             SocketEvent::ExecutionError {
                 prompt_id: Some("a".into()),
@@ -4184,7 +4383,10 @@ mod tests {
         );
         assert_eq!(app.queue.len(), 1);
         assert_eq!(app.settled.len(), 1);
-        assert_eq!(app.settled[0].failure().unwrap().title, "Ran out of GPU memory");
+        assert_eq!(
+            app.settled[0].failure().unwrap().title,
+            "Ran out of GPU memory"
+        );
         assert!(app.status_banner.is_none(), "no raw banner");
         app.dismiss_settled("a");
         assert!(app.settled.is_empty());
@@ -4193,15 +4395,28 @@ mod tests {
     #[test]
     fn stopping_one_job_leaves_the_others_queued() {
         let mut app = live_app_with(&["a", "b", "c"]);
-        app.route_job_event(SocketEvent::ExecutionStart { prompt_id: "a".into() }, 1.0);
+        app.route_job_event(
+            SocketEvent::ExecutionStart {
+                prompt_id: "a".into(),
+            },
+            1.0,
+        );
         app.cancel_queue_job("b");
-        assert_eq!(app.queue.iter().map(|j| j.prompt_id.as_str()).collect::<Vec<_>>(), ["a", "c"]);
+        assert_eq!(
+            app.queue
+                .iter()
+                .map(|j| j.prompt_id.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "c"]
+        );
         app.cancel_queue_job("a");
         assert_eq!(app.queue.len(), 1);
         assert_eq!(app.settled[0].state, JobState::Cancelled);
         // The server's own interrupted message for it is then a no-op.
         app.route_job_event(
-            SocketEvent::ExecutionInterrupted { prompt_id: Some("a".into()) },
+            SocketEvent::ExecutionInterrupted {
+                prompt_id: Some("a".into()),
+            },
             2.0,
         );
         assert_eq!(app.settled.len(), 1);
@@ -4559,6 +4774,116 @@ mod tests {
         })
     }
 
+    fn seeds_of(prompt: &Prompt) -> Vec<u64> {
+        prompt
+            .values()
+            .filter_map(|n| n.inputs.get("seed").or_else(|| n.inputs.get("noise_seed")))
+            .filter_map(|v| v.as_u64())
+            .collect()
+    }
+
+    fn steps_of(prompt: &Prompt) -> Vec<u64> {
+        prompt
+            .values()
+            .filter_map(|n| n.inputs.get("steps"))
+            .filter_map(|v| v.as_u64())
+            .collect()
+    }
+
+    #[test]
+    fn switching_model_keeps_what_you_typed() {
+        let mut app = StudioApp::init();
+        app.select_workflow("starter-sdxl");
+        app.prompt_edit.replace_text("a lighthouse in fog");
+        app.sync_prompt_edits_to_workflow();
+        app.switch_workflow_keeping_prompt("starter-anima");
+        assert_eq!(app.active_workflow_id, "starter-anima");
+        assert_eq!(app.prompt_edit.text, "a lighthouse in fog");
+        let wf = app.active_workflow().unwrap();
+        assert_eq!(prompt_text(&wf.prompt), "a lighthouse in fog");
+        // And back again, still yours.
+        app.switch_workflow_keeping_prompt("starter-sdxl");
+        assert_eq!(app.prompt_edit.text, "a lighthouse in fog");
+    }
+
+    #[test]
+    fn rerun_keeps_the_takes_settings_quality_and_project() {
+        let mut app = StudioApp::init();
+        app.queue.clear();
+        app.run_phase = ActiveRunPhase::Idle;
+        let take = app
+            .results
+            .iter()
+            .find(|r| !r.prompt.is_empty() && r.action == ActionKind::Create)
+            .cloned()
+            .unwrap();
+        app.quality = comfy_core::models::Quality::Draft;
+        app.active_project = "elsewhere".into();
+        app.rerun(&take.id);
+        let job = app.queue.last().unwrap();
+        assert_eq!(
+            steps_of(&job.prompt),
+            steps_of(&take.prompt),
+            "Draft never shrinks a rerun"
+        );
+        assert_eq!(
+            job.project,
+            take.project.clone().unwrap_or_else(|| "default".into())
+        );
+        assert_eq!(prompt_text(&job.prompt), prompt_text(&take.prompt));
+    }
+
+    #[test]
+    fn reuse_all_puts_the_takes_settings_back() {
+        let mut app = StudioApp::init();
+        let take = app
+            .results
+            .iter()
+            .find(|r| !r.prompt.is_empty() && r.action == ActionKind::Create)
+            .cloned()
+            .unwrap();
+        // Change the workflow the take came from so there is something to restore.
+        let wf_id = app
+            .workflows
+            .iter()
+            .find(|w| w.name == take.workflow)
+            .map(|w| w.id.clone())
+            .unwrap();
+        app.select_workflow(&wf_id);
+        if let Some(wf) = app.active_workflow_mut() {
+            for n in wf.prompt.values_mut() {
+                if n.inputs.contains_key("steps") {
+                    n.inputs.insert("steps".into(), 3.into());
+                }
+            }
+        }
+        app.prompt_edit.replace_text("something else");
+        app.sync_prompt_edits_to_workflow();
+        app.seed_mode = SeedMode::Random;
+
+        app.reuse_result_all(&take.id);
+        let wf = app.active_workflow().unwrap();
+        assert_eq!(wf.id, wf_id);
+        assert_eq!(steps_of(&wf.prompt), steps_of(&take.prompt));
+        assert_eq!(seeds_of(&wf.prompt), seeds_of(&take.prompt));
+        assert_eq!(app.prompt_edit.text, prompt_text(&take.prompt));
+        assert_eq!(app.seed_mode, SeedMode::Fixed);
+    }
+
+    #[test]
+    fn a_locked_seed_batch_makes_different_pictures() {
+        let mut app = StudioApp::init();
+        app.queue.clear();
+        app.run_phase = ActiveRunPhase::Idle;
+        app.select_workflow("starter-sdxl");
+        app.seed_mode = SeedMode::Fixed;
+        app.batch_runs = 2;
+        app.generate(0.0);
+        let seeds: Vec<u64> = app.queue.iter().flat_map(|j| seeds_of(&j.prompt)).collect();
+        assert_eq!(seeds.len(), 2);
+        assert_eq!(seeds[1], seeds[0] + 1);
+    }
+
     #[test]
     fn generate_records_prompt_history() {
         let mut app = StudioApp::init();
@@ -4702,7 +5027,11 @@ mod tests {
             prompt_id: "p1".into(),
             workflow_name: "SDXL Studio".into(),
             summary: "test".into(),
-            state: JobState::Running { step: 0, max: 0, node: None },
+            state: JobState::Running {
+                step: 0,
+                max: 0,
+                node: None,
+            },
             ..Default::default()
         });
         app.service_state = ServiceState::Active;
@@ -4756,7 +5085,11 @@ mod tests {
                 prompt_id: "running-1".into(),
                 workflow_name: "SDXL Studio".into(),
                 summary: "live".into(),
-                state: JobState::Running { step: 0, max: 0, node: None },
+                state: JobState::Running {
+                    step: 0,
+                    max: 0,
+                    node: None,
+                },
                 ..Default::default()
             },
             QueuedJob {

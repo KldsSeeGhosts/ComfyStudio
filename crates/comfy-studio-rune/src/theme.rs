@@ -31,7 +31,6 @@ impl Type {
     pub const LABEL: TextStyle = TextStyle::new(13.0, 500.0).lh(18.0).tracking(-0.08);
     pub const SMALL: TextStyle = TextStyle::new(12.0, 450.0).lh(16.0).tracking(0.0);
     pub const SECTION: TextStyle = TextStyle::new(12.0, 500.0).lh(16.0).tracking(0.10);
-    pub const WORDMARK: TextStyle = TextStyle::new(13.0, 600.0).lh(18.0).tracking(-0.10);
     pub const NUM: TextStyle = TextStyle::new(12.0, 500.0)
         .lh(16.0)
         .tracking(0.0)
@@ -262,9 +261,15 @@ impl StudioTheme {
     /// A floating surface: `card` fill, a 1 px hairline and the soft shadow. The caller sets
     /// the radius (`R_MD` for popovers, `R_LG` for the composer).
     pub fn floating(&self, el: El) -> El {
+        // Popovers grow out of what opened them and fade, rather than blink in.
         el.fill(self.p.floating)
             .border(1.0, self.p.line)
             .box_shadow(self.soft_shadow())
+            .transition(
+                rune::Transition::scale(0.96)
+                    .combined(rune::Transition::offset(0.0, 4.0))
+                    .combined(rune::Transition::opacity()),
+            )
     }
 
     /// A quiet hairline outline for things that only inform (a keycap, a count, a status

@@ -25,12 +25,13 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
     let mut deck = col()
         .key("prompt-composer")
         .w_full()
-        .max_w(760.0)
+        .max_w(780.0)
         .min_w(0.0)
-        .px(12.0)
+        .pl(12.0)
+        .pr(10.0)
         .py(10.0)
         .gap(8.0)
-        .radius(20.0)
+        .radius(22.0)
         // Frosted glass: the feed scrolls under the bar blurred, so images stay readable
         // as colour while the prompt stays legible. One blur per frame from here.
         .backdrop_blur(22.0)
@@ -46,72 +47,67 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
         .box_shadow(t.large_shadow())
         .on_layout(|s: &mut StudioApp, r: [f32; 4]| s.composer_width = r[2]);
     let src = s.source.as_ref().and_then(|id| s.take(id));
-    let candidate = s.source.as_deref().or(s.selected_result_id.as_deref());
-    let mut tabs = row()
-        .key("composer-actions")
-        .h(if src.is_some() { 48. } else { 28. })
-        .center_y()
-        .gap(2.);
+    // With an image attached, one slim strip says what it's for: the picture, the four
+    // things it can become, and a way back to plain Create. Without one there is no strip.
     if let Some(r) = src {
         let id = r.id.clone();
-        tabs = tabs.child(
-            crate::compare::media(s, r, t, rune::SurfaceFit::Fill)
-                .size(40., 40.)
-                .clip_rounded(8.)
-                .on_press_tx(move |s: &mut StudioApp, tx| {
-                    s.select_result(&id);
-                    crate::viewer::open_fullscreen_viewer(s, tx)
-                }),
-        )
-    }
-    let available = s.available_actions();
-    let eligible = src
-        .or_else(|| candidate.and_then(|id| s.take(id)))
-        .is_some_and(|r| s.eligible_source(r));
-    for a in ActionKind::ALL {
-        let disabled = a.needs_source() && (!eligible || !available[a as usize]);
-        let (fg, bg) = t.tint(a);
-        let active = a == s.action;
-        let id = candidate.map(str::to_string);
-        let mut tab = row()
-            .role("button")
-            .label(a.label())
-            .h(28.)
-            .px(8.)
-            .center()
+        let mut tabs = row()
+            .key("composer-actions")
+            .w_full()
+            .h(44.)
+            .center_y()
             .gap(4.)
-            .radius(8.)
-            .fill(if active { bg } else { Color::TRANSPARENT })
-            .hover(t.p.hover)
-            .focus_ring(2., 2., t.p.accent_text)
-            .child(icon(icons::action(a), 14.).color(if active { fg } else { t.p.muted }));
-        if s.composer_width == 0. || s.composer_width >= 560. {
-            tab = tab.child(text(a.label()).font(Type::LABEL).color(if active {
-                fg
-            } else {
-                t.p.muted
-            }))
-        }
-        tabs = tabs.child(if disabled {
-            tab.disabled(true)
-                .opacity(0.45)
-                .help(if s.feed_results().next().is_none() {
-                    "Make an image first"
+            .child(
+                crate::compare::media(s, r, t, rune::SurfaceFit::Fill)
+                    .key("composer-source-thumb")
+                    .role("button")
+                    .label("Open the source")
+                    .size(40., 40.)
+                    .radius(10.)
+                    .clip_rounded(10.)
+                    .cursor(Cursor::Pointer)
+                    .press_scale(0.94)
+                    .transition(rune::Transition::scale(0.8).combined(rune::Transition::opacity()))
+                    .on_press_tx(move |s: &mut StudioApp, tx| {
+                        s.select_result(&id);
+                        crate::viewer::open_fullscreen_viewer(s, tx)
+                    }),
+            )
+            .child(el().w(4.));
+        let available = s.available_actions();
+        let eligible = s.eligible_source(r);
+        for a in ActionKind::ALL.into_iter().filter(|a| a.needs_source()) {
+            let disabled = !eligible || !available[a as usize];
+            let (fg, bg) = t.tint(a);
+            let active = a == s.action;
+            let id = r.id.clone();
+            let mut tab = row()
+                .role("button")
+                .label(a.label())
+                .h(28.)
+                .px(10.)
+                .center()
+                .gap(5.)
+                .radius(14.)
+                .fill(if active { bg } else { Color::TRANSPARENT })
+                .hover(if active { bg } else { t.p.hover })
+                .focus_ring(2., 2., t.p.accent_text)
+                .child(icon(icons::action(a), 14.).color(if active { fg } else { t.p.muted }));
+            if s.composer_width == 0. || s.composer_width >= 520. {
+                tab = tab.child(text(a.label()).font(Type::LABEL).color(if active {
+                    fg
                 } else {
-                    "Select an image in the feed first"
-                })
-        } else {
-            tab.cursor(Cursor::Pointer)
-                .on_press(move |s: &mut StudioApp| {
-                    if a == ActionKind::Create {
-                        s.detach_source()
-                    } else if let Some(id) = &id {
-                        s.arm_action(a, id, false)
-                    }
-                })
-        });
-    }
-    if let Some(r) = src {
+                    t.p.muted
+                }))
+            }
+            tabs = tabs.child(if disabled {
+                tab.disabled(true).opacity(0.4)
+            } else {
+                tab.cursor(Cursor::Pointer)
+                    .press_scale(0.96)
+                    .on_press(move |s: &mut StudioApp| s.arm_action(a, &id, false))
+            });
+        }
         tabs = tabs.child(spacer());
         let mut source_problem = None;
         if let Some((status, retry)) = s.source_status() {
@@ -138,15 +134,6 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
             } else {
                 tabs = tabs.child(label);
             }
-        } else {
-            tabs = tabs.child(
-                text(r.dimensions.map_or_else(
-                    || "From take".into(),
-                    |d| format!("From take · {} × {}", d.width, d.height),
-                ))
-                .font(Type::SMALL)
-                .color(t.p.muted),
-            );
         }
         tabs = tabs.child(
             ui::icon_button(
@@ -162,13 +149,13 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
         let source_bar = if let Some(problem) = source_problem {
             col().w_full().child(tabs).child(problem)
         } else {
-            el().child(tabs)
+            el().w_full().child(tabs)
         };
-        deck = deck
-            .child(source_bar.key("composer-source"))
-            .child(el().w_full().h(1.).fill(t.p.line))
-    } else {
-        deck = deck.child(tabs)
+        deck = deck.child(
+            source_bar
+                .key("composer-source")
+                .transition(rune::Transition::offset(0., 6.).combined(rune::Transition::opacity())),
+        )
     }
 
     // 1. Tag suggestions stay a quiet row of soft pills above the text.
@@ -260,19 +247,60 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
         })
         .key("positive-prompt-field");
 
-    if s.active_workflow()
-        .is_some_and(|w| comfy_core::workflows::primary_prompt_target(&w.prompt).is_some())
-    {
-        deck = deck.child(
+    let has_prompt = s
+        .active_workflow()
+        .is_some_and(|w| comfy_core::workflows::primary_prompt_target(&w.prompt).is_some());
+    let mut prompt_row = row().key("prompt-row").w_full().items_start().gap(10.);
+    if src.is_none() {
+        // Bring in an image of your own: it becomes a take you can edit, vary or animate.
+        let adding = s.imports_pending > 0;
+        prompt_row = prompt_row.child(
+            row()
+                .key("chip-add-image")
+                .role("button")
+                .label("Add an image")
+                .help("Add an image, or drop or paste one".to_string())
+                .size(40., 40.)
+                .center()
+                .radius(12.)
+                .border(1., t.p.line_strong)
+                .hover(t.p.hover)
+                .cursor(Cursor::Pointer)
+                .press_scale(0.94)
+                .focus_ring(2., 2., t.p.accent_text)
+                .on_press_tx(|_: &mut StudioApp, tx| StudioApp::pick_images(tx))
+                .child(if adding {
+                    rune_kit::Spinner::new().size(14.).color(t.p.muted).build(k)
+                } else {
+                    icon(&icons::PLUS, 16.).color(t.p.muted)
+                }),
+        );
+    }
+    if has_prompt {
+        prompt_row = prompt_row.child(
             el().key("prompt-field")
-                .w_full()
+                .grow(1.)
+                .min_w(0.)
+                .pt(8.)
                 .child(rune::auto_grow(pos_input, 1, 6).px(2.0)),
         )
+    } else {
+        prompt_row = prompt_row.child(
+            text("This workflow has no prompt")
+                .font(Type::BODY)
+                .color(t.p.faint)
+                .grow(1.)
+                .pt(10.),
+        )
     }
+    deck = deck.child(prompt_row.child(go_button(s, t)));
 
     // 3. The negative prompt lives inside the same pill, under a hairline, once it has
     // content or the user asked for it.
-    if (s.show_negative || !s.negative_edit.text.trim().is_empty())
+    let has_negative = s
+        .active_workflow()
+        .is_some_and(|w| comfy_core::workflows::negative_prompt_text(&w.prompt).is_some());
+    if s.show_negative
         && s.active_workflow()
             .is_some_and(|w| comfy_core::workflows::negative_prompt_text(&w.prompt).is_some())
     {
@@ -303,13 +331,19 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
             .key("negative-prompt-field");
 
         deck = deck.child(
-            col()
+            row()
+                .key("negative-row")
                 .w_full()
-                .border_sides([1.0, 0.0, 0.0, 0.0], t.p.line)
-                .pt(8.0)
-                .gap(2.0)
-                .child(text("Avoid").font(Type::SMALL).color(t.p.faint))
-                .child(rune::auto_grow(neg_input, 1, 4).px(2.0)),
+                .items_start()
+                .gap(10.0)
+                .pl(50.0)
+                .transition(rune::Transition::offset(0., -4.).combined(rune::Transition::opacity()))
+                .child(text("Avoid").font(Type::SMALL).color(t.p.faint).pt(3.))
+                .child(
+                    el().grow(1.)
+                        .min_w(0.)
+                        .child(rune::auto_grow(neg_input, 1, 4).px(2.0)),
+                ),
         );
     }
 
@@ -343,34 +377,33 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
 
     // At narrow widths the model name truncates first, then the aspect label hides.
     let narrow = s.composer_width > 0.0 && s.composer_width < 620.0;
-    let mut leading = row().min_w(0.0).gap(2.0).center_y();
-    let mut wf_chip = ghost_button(
-        t,
-        "chip-workflow",
-        "Workflow",
-        s.open_chip.as_deref() == Some("workflow"),
-        |s: &mut StudioApp| toggle_chip(s, "workflow"),
-    )
-    .child(icon(&icons::WORKFLOWS, 16.).color(t.p.muted));
-    if s.composer_width == 0. || s.composer_width >= 680. {
-        wf_chip = wf_chip.child(
+    let mut leading = row().min_w(0.0).gap(4.0).center_y();
+    let wf_open = s.open_chip.as_deref() == Some("workflow");
+    leading = leading.child(
+        ghost_button(
+            t,
+            "chip-workflow",
+            "Workflow",
+            wf_open,
+            |s: &mut StudioApp| toggle_chip(s, "workflow"),
+        )
+        .help(wf.as_ref().map_or("Workflow", |w| &w.name).to_string())
+        .min_w(0.0)
+        .child(icon(&icons::WORKFLOWS, 14.).color(if wf_open {
+            t.p.accent_text
+        } else {
+            t.p.muted
+        }))
+        .child(if model_ctrl.is_none() && !narrow {
             text(wf.as_ref().map_or("Workflow", |w| &w.name).to_string())
                 .font(Type::LABEL)
-                .color(t.p.muted),
-        )
-    }
-    leading = leading.child(wf_chip);
-
-    // Bring in an image of your own: it becomes a take you can edit, vary or animate.
-    let adding = s.imports_pending > 0;
-    let mut add_image = ghost_button(t, "chip-add-image", "Add an image", false, |_: &mut StudioApp| {})
-        .help("Add an image (or drop or paste one)".to_string())
-        .on_press_tx(|_: &mut StudioApp, tx| StudioApp::pick_images(tx))
-        .child(icon(&icons::IMAGE, 16.).color(t.p.muted));
-    if adding {
-        add_image = add_image.child(text("Adding").font(Type::LABEL).color(t.p.muted));
-    }
-    leading = leading.child(add_image);
+                .color(if wf_open { t.p.accent_text } else { t.p.ink })
+                .max_w(180.)
+                .truncate()
+        } else {
+            el()
+        }),
+    );
 
     if let Some(ref mc) = model_ctrl {
         let model_name = if s.run_disabled() == Some("Pick a model") {
@@ -387,17 +420,14 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
                 toggle_chip(s, "model");
             })
             .min_w(0.0)
-            .child(icon(&icons::CHIP, 14.0).color(if is_open {
-                t.p.accent_text
-            } else {
-                t.p.muted
-            }))
             .child(
                 text(model_name)
                     .font(Type::LABEL)
-                    .color(if is_open { t.p.accent_text } else { t.p.muted })
+                    .color(if is_open { t.p.accent_text } else { t.p.ink })
+                    .max_w(if narrow { 110. } else { 200. })
                     .truncate(),
-            ),
+            )
+            .child(icon(&icons::CHEVRON_DOWN, 11.).color(t.p.faint)),
         );
     }
 
@@ -414,23 +444,18 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
         // A tiny outlined rectangle drawn at the current ratio, with the ratio text when it
         // fits.
         let (rw, rh) = aspect_box(w, h);
-        let mut aspect_btn = ghost_button(t, "chip-size", "Size", is_open, |s: &mut StudioApp| {
-            toggle_chip(s, "size")
-        });
-        aspect_btn = aspect_btn
-            .child(
-                el().size(rw, rh)
-                    .radius(1.5)
-                    .border(1.0, if is_open { t.p.accent_text } else { t.p.muted }),
-            )
+        let fg = if is_open { t.p.accent_text } else { t.p.ink };
+        leading = leading.child(
+            ghost_button(t, "chip-size", "Size", is_open, |s: &mut StudioApp| {
+                toggle_chip(s, "size")
+            })
+            .child(el().size(rw * 0.8, rh * 0.8).radius(1.5).border(1.25, fg))
             .child(if narrow {
                 el()
             } else {
-                text(aspect_label(w, h))
-                    .font(Type::LABEL)
-                    .color(if is_open { t.p.accent_text } else { t.p.muted })
-            });
-        leading = leading.child(aspect_btn);
+                text(aspect_label(w, h)).font(Type::LABEL).color(fg)
+            }),
+        );
     }
 
     if let Some(w) = wf.as_ref() {
@@ -468,15 +493,20 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
             _ => None,
         };
         if let Some((id, value)) = chip {
+            let open = s.open_chip.as_deref() == Some(id);
             leading = leading.child(
                 ghost_button(
                     t,
                     &format!("chip-{id}"),
                     &value,
-                    s.open_chip.as_deref() == Some(id),
+                    open,
                     move |s: &mut StudioApp| toggle_chip(s, id),
                 )
-                .child(text(value).font(Type::NUM).color(t.p.muted)),
+                .child(text(value).font(Type::NUM).color(if open {
+                    t.p.accent_text
+                } else {
+                    t.p.ink
+                })),
             )
         }
     }
@@ -489,7 +519,7 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
                 t,
                 "batch-runs-cycle",
                 &format!("Batch size {}", s.batch_runs),
-                false,
+                s.batch_runs > 1,
                 |s: &mut StudioApp| {
                     s.batch_runs = match s.batch_runs {
                         1 => 2,
@@ -501,10 +531,15 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
                     }
                 },
             )
+            .help("Images per run".to_string())
             .child(
-                text(format!("\u{00d7} {}", s.batch_runs))
-                    .font(Type::LABEL)
-                    .color(t.p.muted),
+                text(format!("\u{00d7}{}", s.batch_runs))
+                    .font(Type::NUM)
+                    .color(if s.batch_runs > 1 {
+                        t.p.accent_text
+                    } else {
+                        t.p.ink
+                    }),
             ),
         );
     }
@@ -527,16 +562,77 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
                 },
             )
             .help(if draft {
-                "Draft: fewer steps, for quick looks. Press for Final.".to_string()
+                "Draft: fast and rough".to_string()
             } else {
-                "Final: the workflow's own steps. Press for Draft.".to_string()
+                "Final: full quality".to_string()
             })
+            .child(text(s.quality.label()).font(Type::LABEL).color(if draft {
+                t.p.accent_text
+            } else {
+                t.p.ink
+            })),
+        );
+    }
+    // A locked seed makes the same picture every run, so it always shows, with a way out.
+    if s.seed_mode != SeedMode::Random && seed_ctrl.is_some() {
+        let seed = seed_ctrl
+            .and_then(|c| c.value.as_u64())
+            .map(|v| v.to_string())
+            .unwrap_or_default();
+        let label = match s.seed_mode {
+            SeedMode::Increment => format!("Seed {seed} +1"),
+            _ => format!("Seed {seed}"),
+        };
+        leading = leading.child(
+            ghost_button(t, "chip-seed", "Seed locked", true, |s: &mut StudioApp| {
+                toggle_chip(s, "settings")
+            })
+            .help("Locked seed. Press × for a new seed each run".to_string())
+            .child(icon(&icons::SEED, 13.).color(t.p.accent_text))
             .child(
-                text(s.quality.label())
-                    .font(Type::LABEL)
-                    .color(if draft { t.p.accent_text } else { t.p.muted }),
+                text(label)
+                    .font(Type::NUM)
+                    .color(t.p.accent_text)
+                    .max_w(130.)
+                    .truncate(),
+            )
+            .child(
+                row()
+                    .key("chip-seed-unlock")
+                    .role("button")
+                    .label("New seed each run")
+                    .size(18., 18.)
+                    .center()
+                    .radius(9.)
+                    .hover(t.p.accent_text.alpha(0.16))
+                    .cursor(Cursor::Pointer)
+                    .on_press(StudioApp::unlock_seed)
+                    .child(icon(&icons::CLOSE, 10.).color(t.p.accent_text)),
             ),
         );
+    }
+    if has_negative {
+        let filled = !s.negative_edit.text.trim().is_empty();
+        let mut avoid = ghost_button(
+            t,
+            "chip-avoid",
+            "Avoid",
+            s.show_negative,
+            |s: &mut StudioApp| {
+                s.show_negative = !s.show_negative;
+                s.preferences_dirty = true;
+            },
+        )
+        .help("Things to leave out".to_string())
+        .child(text("Avoid").font(Type::LABEL).color(if s.show_negative {
+            t.p.accent_text
+        } else {
+            t.p.ink
+        }));
+        if filled && !s.show_negative {
+            avoid = avoid.child(el().size(5., 5.).radius(2.5).fill(t.p.muted));
+        }
+        leading = leading.child(avoid);
     }
     // Mark settings when a LoRA is active.
     let settings_open = s.open_chip.as_deref() == Some("settings");
@@ -564,6 +660,7 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
         settings_open,
         |s: &mut StudioApp| toggle_chip(s, "settings"),
     )
+    .help("More settings".to_string())
     .child(settings_icon);
     leading = leading.child(settings_btn);
 
@@ -573,76 +670,45 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
 
     let mut control_row = row()
         .w_full()
-        .h(36.0)
+        .h(30.0)
         .gap(4.0)
         .center_y()
-        .child(leading)
-        .child(spacer());
+        .child(leading.scroll_x().grow(1.).min_w(0.));
 
     if busy {
         control_row = control_row.child(
-            ghost_button(t, "stop-button", "Stop", false, |s: &mut StudioApp| {
-                s.stop_runs();
-            })
-            .child(icon(&icons::STOP, 13.0).color(t.p.danger))
-            .child(
-                text(if queued > 1 {
-                    format!("Stop ({queued})")
+            row()
+                .key("stop-button")
+                .role("button")
+                .label("Stop")
+                .help(if queued > 1 {
+                    format!("Stop all {queued}")
                 } else {
                     "Stop".into()
                 })
-                .font(Type::LABEL)
-                .color(t.p.danger),
-            ),
+                .h(28.)
+                .px(10.)
+                .gap(6.)
+                .center_y()
+                .radius(14.)
+                .fill(t.p.danger.alpha(0.1))
+                .hover(t.p.danger.alpha(0.18))
+                .cursor(Cursor::Pointer)
+                .press_scale(0.95)
+                .transition(rune::Transition::scale(0.9).combined(rune::Transition::opacity()))
+                .on_press(|s: &mut StudioApp| s.stop_runs())
+                .child(el().size(8., 8.).radius(2.).fill(t.p.danger))
+                .child(
+                    text(if queued > 1 {
+                        format!("Stop {queued}")
+                    } else {
+                        "Stop".into()
+                    })
+                    .font(Type::LABEL)
+                    .color(t.p.danger),
+                ),
         );
     }
-
-    let offline = !s.demo_mode
-        && matches!(
-            s.connection,
-            comfy_core::types::ConnectionState::Disconnected
-                | comfy_core::types::ConnectionState::Denied
-        );
-    let reason = s.run_disabled();
-    let gen_enabled = !offline && reason.is_none();
-    let cta = s.action.cta();
-    let generate_btn =
-        row()
-            .key("generate-button")
-            .role("button")
-            .label(cta)
-            .help(reason.map(str::to_owned).unwrap_or_else(|| {
-                format!("{cta} ({})", crate::shortcuts::format_chord("mod+enter"))
-            }))
-            .h(36.)
-            .px(14.)
-            .gap(6.)
-            .center()
-            .radius(18.0)
-            .fill(if gen_enabled { t.p.accent } else { t.p.muted })
-            .hover(if gen_enabled {
-                t.p.accent_hover
-            } else {
-                t.p.muted
-            })
-            .focus_ring(2.0, 2.0, t.p.accent_text)
-            .child(if s.composer_width == 0. || s.composer_width >= 560. {
-                text(cta).font(Type::LABEL).color(t.p.on_accent)
-            } else {
-                el()
-            })
-            .child(icon(&icons::SEND, 16.0).color(t.p.on_accent));
-    let generate_btn = if gen_enabled {
-        generate_btn
-            .cursor(Cursor::Pointer)
-            .on_press(|s: &mut StudioApp| s.generate(scene_clock().now))
-    } else {
-        generate_btn
-            .cursor(Cursor::NotAllowed)
-            .disabled(true)
-            .opacity(0.45)
-    };
-    control_row = control_row.child(generate_btn);
     deck = deck.child(control_row);
 
     // The open popover. Model and size keep their own surfaces; everything else moved into
@@ -707,6 +773,8 @@ fn aspect_label(w: i64, h: i64) -> String {
 
 /// A quiet control-row button: transparent at rest, a `line`-toned hover fill, rounded
 /// 10 px corners, Inter 13 `muted` text. The caller adds the icon and text children.
+/// A soft pill in the prompt bar: tinted when it is open or on, a shade darker under the
+/// pointer, and a small give when pressed.
 fn ghost_button(
     t: &StudioTheme,
     key: &str,
@@ -719,19 +787,86 @@ fn ghost_button(
         .role("button")
         .label(label)
         .cursor(Cursor::Pointer)
-        .h(30.0)
-        .px(9.0)
+        .h(28.0)
+        .px(10.0)
         .gap(6.0)
         .center_y()
-        .radius(10.0)
+        .radius(14.0)
         .fill(if active {
             t.p.accent_bg
         } else {
-            Color::TRANSPARENT
+            t.p.ink.alpha(0.05)
         })
-        .hover(t.p.ink.alpha(0.06))
+        .hover(if active {
+            t.p.accent_bg.mix(t.p.accent_text, 0.08)
+        } else {
+            t.p.ink.alpha(0.1)
+        })
+        .press_scale(0.96)
         .focus_ring(2.0, 2.0, t.p.accent_text)
         .on_press(on_click)
+}
+
+/// The round Generate button at the end of the prompt. It says the action's name when an
+/// image is attached, so "Vary" or "Animate" is never a guess.
+fn go_button(s: &StudioApp, t: &StudioTheme) -> El {
+    let offline = !s.demo_mode
+        && matches!(
+            s.connection,
+            comfy_core::types::ConnectionState::Disconnected
+                | comfy_core::types::ConnectionState::Denied
+        );
+    let reason = if offline {
+        Some("Not connected")
+    } else {
+        s.run_disabled()
+    };
+    let enabled = reason.is_none();
+    let cta = s.action.cta();
+    let labelled =
+        s.action != ActionKind::Create && (s.composer_width == 0. || s.composer_width >= 520.);
+    let mut btn =
+        row()
+            .key("generate-button")
+            .role("button")
+            .label(cta)
+            .help(reason.map(str::to_owned).unwrap_or_else(|| {
+                format!("{cta}  {}", crate::shortcuts::format_chord("mod+enter"))
+            }))
+            .h(40.)
+            .min_w(40.)
+            .px(if labelled { 14. } else { 0. })
+            .gap(6.)
+            .center()
+            .radius(20.0)
+            .fill(if enabled {
+                t.p.accent
+            } else {
+                t.p.ink.alpha(0.12)
+            })
+            .hover(if enabled {
+                t.p.accent_hover
+            } else {
+                t.p.ink.alpha(0.12)
+            })
+            .focus_ring(2.0, 2.0, t.p.accent_text)
+            .width_leads();
+    if labelled {
+        btn = btn.child(text(cta).font(Type::LABEL).color(if enabled {
+            t.p.on_accent
+        } else {
+            t.p.faint
+        }))
+    }
+    btn =
+        btn.child(icon(&icons::SEND, 17.0).color(if enabled { t.p.on_accent } else { t.p.faint }));
+    if enabled {
+        btn.cursor(Cursor::Pointer)
+            .press_scale(0.92)
+            .on_press(|s: &mut StudioApp| s.generate(scene_clock().now))
+    } else {
+        btn.cursor(Cursor::NotAllowed).disabled(true)
+    }
 }
 
 fn toggle_chip(s: &mut StudioApp, id: &str) {
@@ -1149,9 +1284,7 @@ fn mount_chip_popover(
                     id == s.active_workflow_id,
                     t,
                     move |s: &mut StudioApp| {
-                        s.select_workflow(&id);
-                        s.action_workflows.insert(s.action, id.clone());
-                        s.preferences_dirty = true;
+                        s.switch_workflow_keeping_prompt(&id);
                         s.open_chip = None
                     },
                 ))
@@ -1324,7 +1457,9 @@ fn mount_chip_popover(
                         .workflows
                         .iter()
                         .filter(|w| Some(&w.id) != wf.map(|c| &c.id))
-                        .filter(|w| comfy_core::models::profile(s.capabilities(w).family).section == section)
+                        .filter(|w| {
+                            comfy_core::models::profile(s.capabilities(w).family).section == section
+                        })
                         .take(4)
                         .collect();
                     if in_section.is_empty() {
@@ -1354,10 +1489,15 @@ fn mount_chip_popover(
                                 .radius(8.0)
                                 .hover(t.p.hover)
                                 .on_press(move |s: &mut StudioApp| {
-                                    s.select_workflow(&id);
+                                    s.switch_workflow_keeping_prompt(&id);
                                     s.open_chip = None;
                                 })
-                                .child(text(w.name.clone()).font(Type::SMALL).color(t.p.ink).truncate())
+                                .child(
+                                    text(w.name.clone())
+                                        .font(Type::SMALL)
+                                        .color(t.p.ink)
+                                        .truncate(),
+                                )
                                 .child(spacer())
                                 .child(text(kind).font(Type::SMALL).color(t.p.faint)),
                         );
@@ -1398,7 +1538,9 @@ fn mount_chip_popover(
                                     col()
                                         .w_full()
                                         .max_h(150.0)
-                                        .scroll(ScrollSpec { stick_bottom: false })
+                                        .scroll(ScrollSpec {
+                                            stick_bottom: false,
+                                        })
                                         .child(others),
                                 )
                         } else {

@@ -125,11 +125,7 @@ impl StudioApp {
             self.arm_action(action, &source, false)
         } else {
             self.select_workflow(id);
-            self.push_toast(
-                NoticeTone::Info,
-                "Pick a take, then choose Vary, Edit, Upscale or Animate.",
-                None,
-            );
+            self.push_toast(NoticeTone::Info, "Pick a take to use this on", None);
         }
     }
     fn ensure_route(&self, w: &Workflow) {

@@ -495,7 +495,10 @@ fn scene_studio_live(s: &mut StudioApp) {
 fn scene_studio_states(s: &mut StudioApp) {
     use comfy_core::jobs::{JobFailure, JobState};
     scene_studio_live(s);
-    let prompt = s.active_workflow().map(|w| w.prompt.clone()).unwrap_or_default();
+    let prompt = s
+        .active_workflow()
+        .map(|w| w.prompt.clone())
+        .unwrap_or_default();
     for id in ["queued-01", "queued-02"] {
         s.queue.push(state::QueuedJob {
             prompt_id: id.into(),
@@ -908,21 +911,12 @@ mod tests {
         assert_eq!(clip.action, Animate);
         assert!(clip.animated);
         assert_eq!(clip.parent.as_ref(), Some(&variation.id));
-        press(
-            &mut rt,
-            &format!("filmstrip-{}", variation.prompt_id),
-            &mut now,
-        );
+        // A press on a tile opens the viewer; select directly to reach the tile tools.
+        let id = variation.id.clone();
+        rt.update(move |s, _| s.select_result(&id));
         press(&mut rt, "tile-compare", &mut now);
-        let base_pid = rt
-            .state
-            .results
-            .iter()
-            .find(|r| r.id == base)
-            .unwrap()
-            .prompt_id
-            .clone();
-        press(&mut rt, &format!("filmstrip-{base_pid}"), &mut now);
+        let id = base.clone();
+        rt.update(move |s, _| s.select_result(&id));
         press(&mut rt, "tile-compare", &mut now);
         assert!(rt.find("compare-tray").is_some());
         press(&mut rt, "compare-open", &mut now);

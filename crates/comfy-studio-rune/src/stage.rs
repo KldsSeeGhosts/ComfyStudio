@@ -11,12 +11,20 @@ use rune::{
 
 /// Narrowest feed tile. The column count follows the pane width, so a 920 px pane
 /// gets three columns, 1440 gets five and 2560 tops out at eight.
-const MIN_TILE: f32 = 252.0;
-const GAP: f32 = 12.0;
-const SIDE_PAD: f32 = 24.0;
+const MIN_TILE: f32 = 236.0;
+const GAP: f32 = 8.0;
+const SIDE_PAD: f32 = 12.0;
 const MAX_COLUMNS: usize = 8;
 /// Most result tiles the feed mounts at once.
 const FEED_LIMIT: usize = 96;
+const TILE_RADIUS: f32 = 10.0;
+
+/// New tiles rise a few points and fade in, the way a print settles on a table.
+pub fn tile_entrance() -> rune::Transition {
+    rune::Transition::offset(0., 10.)
+        .combined(rune::Transition::scale(0.97))
+        .combined(rune::Transition::opacity())
+}
 /// The width the first frame assumes before any element has been laid out.
 const DEFAULT_PANE: f32 = 1440.0;
 /// Room for the tallest composer (six prompt rows plus the negative field) and its offset.
@@ -42,9 +50,9 @@ pub fn build_feed(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) -> El {
 
     // Runs in flight and runs that need a decision (failed, stopped) sit at the top,
     // left to right. They come and go, so they never move a finished image.
-    let mut pending: Vec<El> = Vec::new();
+    let mut pending: Vec<(El, f32)> = Vec::new();
     for job in s.settled.iter().filter(|j| s.job_in_project(j)) {
-        pending.push(build_settled_tile(s, t, job));
+        pending.push((build_settled_tile(s, t, job), job_aspect(s, job).max(1.0)));
     }
     for (index, job) in s
         .queue
@@ -55,18 +63,12 @@ pub fn build_feed(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) -> El {
         if let Some((live_id, step, max_steps, started_at)) = live
             && job.prompt_id == live_id
         {
-            pending.push(build_live_tile(
-                s,
-                t,
-                job,
-                step,
-                max_steps,
-                started_at,
-                now,
-                reduced_motion,
+            pending.push((
+                build_live_tile(s, t, job, step, max_steps, started_at, now, reduced_motion),
+                job_aspect(s, job),
             ));
         } else {
-            pending.push(build_queued_tile(s, t, job, index + 1));
+            pending.push((build_queued_tile(s, t, job, index + 1), job_aspect(s, job)));
         }
     }
 
@@ -76,7 +78,6 @@ pub fn build_feed(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) -> El {
         .or_else(|| s.feed_results().next().map(|r| r.id.as_str()));
     // The feed mounts the newest results only; the Gallery holds the whole library.
     let available = s.available_actions();
-    let total = s.feed_results().len();
     let indices = s.project_indices(&s.active_project, s.feed_favorites);
     let visible = indices.len();
     // Place every take oldest first into the shortest column, then show each column
@@ -101,8 +102,21 @@ pub fn build_feed(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) -> El {
             &available,
         ));
     }
-    for (k, tile) in pending.into_iter().enumerate() {
-        buckets[k % columns].insert(k / columns, tile);
+    // Runs in flight go on top of the shortest columns: when one lands, the take
+    // is placed by the same rule, so it appears where its placeholder was.
+    let mut heights = vec![0.0f32; columns];
+    for k in 0..visible.min(FEED_LIMIT) {
+        let at = visible - 1 - k;
+        heights[placement[at]] += 1.0 / sane_aspect(aspects[at]) + 0.05;
+    }
+    let mut on_top = vec![0usize; columns];
+    for (tile, aspect) in pending {
+        let column = (0..columns)
+            .min_by(|x, y| heights[*x].total_cmp(&heights[*y]))
+            .unwrap_or(0);
+        heights[column] += 1.0 / sane_aspect(aspect) + 0.05;
+        buckets[column].insert(on_top[column], tile);
+        on_top[column] += 1;
     }
     if visible > FEED_LIMIT {
         let extra = visible - FEED_LIMIT;
@@ -135,35 +149,6 @@ pub fn build_feed(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) -> El {
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
-        .child(
-            row()
-                .key("feed-filter")
-                .w_full()
-                .px(24.)
-                .h(32.)
-                .center_y()
-                .gap(4.)
-                .children([("All", false), ("Favorites", true)].map(|(name, on)| {
-                    ui::button(
-                        name,
-                        if on == s.feed_favorites {
-                            ui::ButtonVariant::Secondary
-                        } else {
-                            ui::ButtonVariant::Ghost
-                        },
-                        ui::ButtonSize::Sm,
-                        false,
-                        t,
-                        move |s: &mut StudioApp| s.feed_favorites = on,
-                    )
-                }))
-                .child(spacer())
-                .child(
-                    text(format!("{total} takes"))
-                        .font(Type::SMALL)
-                        .color(t.p.faint),
-                ),
-        )
         .child(masonry_columns("filmstrip", FEED_BOTTOM_PAD, buckets))
 }
 
@@ -392,35 +377,25 @@ fn result_tile(
         selected,
         "tile-detail",
     ));
+    // Nothing sits on a picture until the pointer does. Then a soft scrim rises from the
+    // bottom with what you can make from it, and three small tools sit top right.
     let overlay = col()
         .absolute(0., 0.)
         .w_full()
         .h_full()
-        .padding(10.)
-        .group_opacity(if selected { 1. } else { 0. }, 1.)
+        .padding(8.)
+        .group_opacity(0., 1.)
         .linear_gradient(
             std::f32::consts::PI,
             [
                 (0., Color::TRANSPARENT),
-                (0.45, Color::TRANSPARENT),
+                (0.55, Color::TRANSPARENT),
                 (1., t.p.scrim_bottom),
             ],
         )
         .child(row().w_full().justify_end().child(top))
         .child(spacer())
-        .child(
-            text(r.title.clone())
-                .font(Type::LABEL)
-                .color(t.p.glass_ink)
-                .truncate(),
-        )
-        .child(
-            text(meta_text(r))
-                .font(Type::NUM_SM)
-                .color(t.p.glass_muted)
-                .truncate(),
-        )
-        .child(with_key(buttons.mt(8.), selected, "image-actions"));
+        .child(with_key(buttons, selected, "image-actions"));
     let mut badges = row().absolute(8., 8.).gap(4.);
     let mut progress = None;
     if r.animated {
@@ -445,23 +420,18 @@ fn result_tile(
             t,
         ))
     }
-    if r.action.needs_source() {
-        badges = badges.child(ui::media_badge(
-            r.action.lineage_label(),
-            Some(t.tint(r.action).0),
-            t,
-        ))
-    }
     let mut frame = el()
         .role("button")
         .label(r.title.clone())
         .w_full()
         .aspect_ratio(sane_aspect(aspect))
-        .radius(12.)
-        .clip_rounded(12.)
+        .radius(TILE_RADIUS)
+        .clip_rounded(TILE_RADIUS)
         .fill(t.p.well)
         .hover_group()
         .cursor(Cursor::Pointer)
+        .press_scale(0.985)
+        .transition(tile_entrance())
         .child(with_key(
             crate::compare::media(s, r, t, SurfaceFit::Fill)
                 .absolute(0., 0.)
@@ -472,7 +442,8 @@ fn result_tile(
         ))
         .child(overlay)
         .child(badges);
-    if selected {
+    // The ring marks the picture the prompt bar is working from, not the last one clicked.
+    if s.source.as_deref() == Some(r.id.as_str()) {
         frame = frame.outline(2., 2., t.p.accent_text)
     }
     if let Some(f) = progress {
@@ -530,12 +501,10 @@ fn result_tile(
         });
     }
     frame
+        // One press opens the picture; there is no select-then-open.
         .on_press_tx(move |s: &mut StudioApp, tx: &mut Tx| {
-            if s.selected_result_id.as_ref() == Some(&id) {
-                open_fullscreen_viewer(s, tx)
-            } else {
-                s.select_result(&id)
-            }
+            s.select_result(&id);
+            open_fullscreen_viewer(s, tx)
         })
         .on_double_press_tx(move |s: &mut StudioApp, tx| {
             s.select_result(&twice);
@@ -648,7 +617,7 @@ fn build_live_tile(
         pill = pill.child(
             text(format!("{elapsed:.0}s"))
                 .font(Type::NUM)
-                .color(t.p.muted),
+                .color(t.p.glass_muted),
         );
     }
 
@@ -737,7 +706,11 @@ fn build_settled_tile(s: &StudioApp, t: &StudioTheme, job: &QueuedJob) -> El {
             "Nothing was saved from this run.".to_string(),
         ),
     };
-    let tone = if failure.is_some() { t.p.danger } else { t.p.faint };
+    let tone = if failure.is_some() {
+        t.p.danger
+    } else {
+        t.p.faint
+    };
     let retry_id = job.prompt_id.clone();
     let dismiss_id = job.prompt_id.clone();
     let mut body = col()
@@ -795,8 +768,20 @@ fn build_settled_tile(s: &StudioApp, t: &StudioTheme, job: &QueuedJob) -> El {
         .aspect_ratio(aspect.max(1.0))
         .radius(StudioTheme::R_MD)
         .clip_rounded(StudioTheme::R_MD)
-        .fill(if failure.is_some() { t.p.danger_bg } else { t.p.raised })
-        .outline(1., 0., if failure.is_some() { t.p.danger.alpha(0.35) } else { t.p.line })
+        .fill(if failure.is_some() {
+            t.p.danger_bg
+        } else {
+            t.p.raised
+        })
+        .outline(
+            1.,
+            0.,
+            if failure.is_some() {
+                t.p.danger.alpha(0.35)
+            } else {
+                t.p.line
+            },
+        )
         .child(body)
 }
 
@@ -826,22 +811,6 @@ fn sane_aspect(aspect: f32) -> f32 {
     } else {
         1.0
     }
-}
-
-fn meta_text(res: &GenerationResult) -> String {
-    let dims = res
-        .dimensions
-        .map(|d| format!("{} \u{00d7} {}", d.width, d.height))
-        .unwrap_or_default();
-    let dur = res
-        .duration_secs
-        .map(|d| format!("{d:.1} s"))
-        .unwrap_or_default();
-    [res.workflow.clone(), dims, dur]
-        .into_iter()
-        .filter(|x| !x.is_empty())
-        .collect::<Vec<_>>()
-        .join("  \u{00b7}  ")
 }
 
 /// The run's own frame: the live preview ratio when there is one, otherwise the size

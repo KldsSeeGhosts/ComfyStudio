@@ -4,7 +4,10 @@ use crate::theme::{StudioTheme, Type};
 use crate::ui;
 use comfy_core::types::{ActionKind, GenerationResult};
 use comfy_core::workflows::{negative_prompt_text, prompt_text, take_params};
-use rune::{El, Icon, ScrollSpec, SurfaceFit, TextStyle, Tx, col, el, icon, memo, row, text};
+use rune::{
+    El, Icon, ScrollSpec, SurfaceFit, TextStyle, Transition, Tx, col, el, icon, memo, row, spacer,
+    text,
+};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[allow(dead_code)]
@@ -27,10 +30,10 @@ pub fn open_fullscreen_viewer(s: &mut StudioApp, tx: &mut Tx) {
             s.clip_hover(&id, true, s.reduced_motion.get())
         }
         // Drop focus from the prompt field so Esc and the arrow keys reach the viewer.
+        // The viewer opens over the window as it is: no native full screen, which on a Mac
+        // is a slow switch to another space for what should be one tap.
         tx.blur();
-        if !VIEWER_ENTERED_NATIVE_FS.swap(true, Ordering::Relaxed) {
-            tx.toggle_full_screen();
-        }
+        tx.animated();
     }
 }
 
@@ -152,6 +155,8 @@ pub fn mount_fullscreen_viewer(
                 .radius(StudioTheme::R_MD)
                 .clip_rounded(StudioTheme::R_MD)
                 .fill(t.p.well)
+                .box_shadow(t.large_shadow())
+                .transition(Transition::scale(0.94).combined(Transition::opacity()))
                 .pixels_fit(img.pixels(), SurfaceFit::Fit),
         );
     } else if let Some(res) = selected_res {
@@ -227,7 +232,7 @@ pub fn mount_fullscreen_viewer(
     if !s.follow_latest && !s.results.is_empty() {
         bottom_capsule = bottom_capsule.child(
             ui::button(
-                "New take",
+                "Latest",
                 ui::ButtonVariant::Ghost,
                 ui::ButtonSize::Sm,
                 false,
@@ -357,7 +362,10 @@ pub fn mount_fullscreen_viewer(
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
-        .fill(t.backdrop())
+        // The feed stays there, blurred to colour, so the picture opens over where it was.
+        .backdrop_blur(36.0)
+        .fill(t.p.canvas.alpha(0.82))
+        .transition(Transition::opacity())
         .child(overlay);
 
     if !reduced_motion {
@@ -369,13 +377,9 @@ pub fn mount_fullscreen_viewer(
 
 fn build_info_column(s: &StudioApp, t: &StudioTheme, r: &GenerationResult, width: f32) -> El {
     use ui::{ButtonSize::*, ButtonVariant::*};
-    let mut body = col().grow(1.).min_h(0.).gap(16.).scroll(ScrollSpec {
+    let mut body = col().grow(1.).min_h(0.).gap(18.).scroll(ScrollSpec {
         stick_bottom: false,
     });
-    let mut header = row().gap(8.).center_y();
-    if r.action.needs_source() {
-        header = header.child(ui::action_badge(r.action, t))
-    }
     let now = if s.demo_mode {
         1_763_201_000_000 + s.clock.max(0.) as u64 * 1000
     } else {
@@ -391,18 +395,152 @@ fn build_info_column(s: &StudioApp, t: &StudioTheme, r: &GenerationResult, width
         60..1440 => format!("{} h ago", minutes / 60),
         _ => format!("{} d ago", minutes / 1440),
     };
+
+    // The prompt leads; one quiet line says what made it and when.
+    let prompt = prompt_text(&r.prompt);
+    let mut meta = vec![];
+    if r.action.needs_source() {
+        meta.push(r.action.lineage_label().to_string());
+    }
+    meta.push(r.workflow.clone());
+    meta.push(age);
     body = body.child(
-        header
-            .child(text(r.workflow.clone()).font(Type::LABEL).color(t.p.ink))
-            .child(text(age).font(Type::SMALL).color(t.p.faint)),
+        col()
+            .gap(6.)
+            // Clear of the close button pinned in the panel's corner.
+            .pr(28.)
+            .child(
+                text(if prompt.is_empty() {
+                    r.title.clone()
+                } else {
+                    prompt.clone()
+                })
+                .font(TextStyle::new(15., 450.).lh(23.))
+                .color(t.p.ink)
+                .wrap(),
+            )
+            .child(
+                text(meta.join("  ·  "))
+                    .font(Type::SMALL)
+                    .color(t.p.faint)
+                    .wrap(),
+            ),
     );
+
+    // One row of quiet tools, then the four things you can make from it.
+    let id = r.id.clone();
+    let reuse = id.clone();
+    let rerun = id.clone();
+    let toggle = id.clone();
+    let fav = id.clone();
+    let graph = id.clone();
+    let no_recipe = r.prompt.is_empty();
+    let mut tools = row()
+        .gap(2.)
+        .center_y()
+        .child(
+            ui::icon_button(
+                &icons::COPY,
+                "Use this prompt",
+                false,
+                no_recipe,
+                t,
+                move |s: &mut StudioApp| s.reuse_result_prompt(&id),
+            )
+            .key("fullscreen-copy-prompt"),
+        )
+        .child(
+            ui::icon_button(
+                &icons::SLIDERS,
+                "Use all its settings",
+                false,
+                no_recipe,
+                t,
+                move |s: &mut StudioApp| s.reuse_result_all(&reuse),
+            )
+            .key("fullscreen-reuse-all"),
+        )
+        .child(
+            ui::icon_button(
+                &icons::RERUN,
+                "Make it again",
+                false,
+                no_recipe,
+                t,
+                move |s: &mut StudioApp| s.rerun(&rerun),
+            )
+            .key("fullscreen-rerun"),
+        )
+        .child(
+            ui::icon_button(
+                &icons::COMPARE,
+                "Compare",
+                s.tray().contains(&toggle),
+                false,
+                t,
+                move |s: &mut StudioApp| s.toggle_compare(&toggle),
+            )
+            .key("fullscreen-compare"),
+        )
+        .child(
+            ui::icon_button(
+                if s.favorites.contains(&fav) {
+                    &icons::STAR
+                } else {
+                    &icons::STAR_OFF
+                },
+                "Favorite",
+                false,
+                false,
+                t,
+                move |s: &mut StudioApp| s.toggle_favorite(&fav),
+            )
+            .key("fullscreen-fav"),
+        )
+        .child(
+            ui::icon_button(
+                &icons::GRAPH,
+                "Open in graph",
+                false,
+                no_recipe,
+                t,
+                |_: &mut StudioApp| {},
+            )
+            .key("fullscreen-graph")
+            .on_press_tx(move |s: &mut StudioApp, tx| {
+                close_fullscreen_viewer(s, tx);
+                s.open_result_in_graph(&graph)
+            }),
+        )
+        .child(spacer());
+    if s.can_delete_result(r) {
+        let id = r.id.clone();
+        tools = tools.child(
+            row()
+                .key("fullscreen-delete")
+                .role("button")
+                .label("Delete")
+                .help("Delete".to_string())
+                .size(32., 32.)
+                .center()
+                .radius(8.)
+                .cursor(rune::Cursor::Pointer)
+                .hover(t.p.danger.alpha(0.12))
+                .press_scale(0.94)
+                .on_press(move |s: &mut StudioApp| s.delete_confirm_id = Some(id.clone()))
+                .child(icon(&icons::TRASH, 16.).color(t.p.danger)),
+        )
+    }
+    body = body.child(tools);
+
     if !r.animated {
         let available = s.available_actions();
+        let mut grid = col().w_full().gap(6.);
         for pair in [
             [ActionKind::Vary, ActionKind::Edit],
             [ActionKind::Animate, ActionKind::Upscale],
         ] {
-            let mut line = row().w_full().gap(8.);
+            let mut line = row().w_full().gap(6.);
             for a in pair {
                 let id = r.id.clone();
                 let disabled = !available[a as usize] || !s.eligible_source(r);
@@ -418,86 +556,20 @@ fn build_info_column(s: &StudioApp, t: &StudioTheme, r: &GenerationResult, width
                 .grow(1.)
                 .key(format!("fullscreen-{}", a.label().to_lowercase()));
                 if !disabled {
-                    btn = btn.on_press_tx(move |s: &mut StudioApp, tx| {
-                        close_fullscreen_viewer(s, tx);
-                        s.arm_action(a, &id, true)
-                    })
+                    btn = btn
+                        .press_scale(0.97)
+                        .on_press_tx(move |s: &mut StudioApp, tx| {
+                            close_fullscreen_viewer(s, tx);
+                            s.arm_action(a, &id, true)
+                        })
                 }
                 line = line.child(btn)
             }
-            body = body.child(line)
+            grid = grid.child(line)
         }
+        body = body.child(grid);
     }
-    let id = r.id.clone();
-    let toggle = id.clone();
-    let fav = id.clone();
-    body = body.child(
-        row()
-            .gap(6.)
-            .child(
-                ui::button(
-                    "Rerun",
-                    Secondary,
-                    Md,
-                    r.prompt.is_empty(),
-                    t,
-                    move |s: &mut StudioApp| s.rerun(&id),
-                )
-                .key("fullscreen-rerun"),
-            )
-            .child(
-                ui::button(
-                    if s.tray().contains(&toggle) {
-                        "In compare"
-                    } else {
-                        "Compare"
-                    },
-                    Secondary,
-                    Md,
-                    false,
-                    t,
-                    move |s: &mut StudioApp| s.toggle_compare(&toggle),
-                )
-                .key("fullscreen-compare"),
-            )
-            .child(
-                ui::icon_button(
-                    if s.favorites.contains(&fav) {
-                        &icons::STAR
-                    } else {
-                        &icons::STAR_OFF
-                    },
-                    "Favorite",
-                    false,
-                    false,
-                    t,
-                    move |s: &mut StudioApp| s.toggle_favorite(&fav),
-                )
-                .key("fullscreen-fav"),
-            ),
-    );
-    let prompt = prompt_text(&r.prompt);
-    if !prompt.is_empty() {
-        let id = r.id.clone();
-        body = body
-            .child(
-                text(prompt)
-                    .font(TextStyle::new(15., 400.).lh(23.))
-                    .color(t.p.ink)
-                    .wrap(),
-            )
-            .child(
-                ui::button(
-                    "Copy to the prompt bar",
-                    Ghost,
-                    Sm,
-                    false,
-                    t,
-                    move |s: &mut StudioApp| s.reuse_result_prompt(&id),
-                )
-                .key("fullscreen-copy-prompt"),
-            )
-    }
+
     if let Some((_, _, neg)) = negative_prompt_text(&r.prompt).filter(|(_, _, v)| !v.is_empty()) {
         body = body.child(
             col()
@@ -507,83 +579,65 @@ fn build_info_column(s: &StudioApp, t: &StudioTheme, r: &GenerationResult, width
         )
     }
     let children: Vec<_> = s.children_of(&r.id).collect();
-    if r.parent.is_some() || !children.is_empty() {
-        let mut family = col().key("fullscreen-lineage").gap(6.);
-        if let Some(id) = &r.parent {
-            family = family.child(ui::section_label("Made from", t));
-            if let Some(p) = s.feed_results().find(|x| &x.id == id) {
-                let id = id.clone();
-                family = family.child(
-                    row()
-                        .gap(8.)
-                        .center_y()
-                        .on_press(move |s: &mut StudioApp| s.select_result(&id))
-                        .child(
-                            crate::compare::media(s, p, t, SurfaceFit::Fill)
-                                .size(56., 56.)
-                                .clip_rounded(8.),
-                        )
-                        .child(
-                            text(p.title.clone())
-                                .font(Type::SMALL)
-                                .color(t.p.ink)
-                                .truncate()
-                                .grow(1.),
-                        )
-                        .child(icon(&icons::CHEVRON_RIGHT, 14.).color(t.p.muted)),
-                )
-            } else {
-                family = family.child(
-                    text("The source is no longer in this project")
-                        .font(Type::SMALL)
-                        .color(t.p.faint),
-                )
+    let parent = r
+        .parent
+        .as_ref()
+        .and_then(|id| s.feed_results().find(|x| &x.id == id));
+    if parent.is_some() || !children.is_empty() {
+        let mut thumbs = row().key("fullscreen-lineage").flex_wrap().gap(6.);
+        for (take, from) in parent
+            .into_iter()
+            .map(|p| (p, true))
+            .chain(children.into_iter().map(|c| (c, false)))
+        {
+            let id = take.id.clone();
+            let mut thumb = crate::compare::media(s, take, t, SurfaceFit::Fill)
+                .role("button")
+                .label(if from { "Made from" } else { "Made into" })
+                .help(if from {
+                    "Made from".to_string()
+                } else {
+                    take.action.lineage_label().to_string()
+                })
+                .size(52., 52.)
+                .radius(8.)
+                .clip_rounded(8.)
+                .cursor(rune::Cursor::Pointer)
+                .press_scale(0.95)
+                .on_press(move |s: &mut StudioApp| s.select_result(&id));
+            if from {
+                thumb = thumb.outline(1.5, 1.5, t.p.line_strong);
             }
+            thumbs = thumbs.child(thumb);
         }
-        if !children.is_empty() {
-            let mut thumbs = row().flex_wrap().gap(6.);
-            for child in children {
-                let id = child.id.clone();
-                thumbs = thumbs.child(
-                    crate::compare::media(s, child, t, SurfaceFit::Fill)
-                        .size(56., 56.)
-                        .clip_rounded(8.)
-                        .on_press(move |s: &mut StudioApp| s.select_result(&id))
-                        .child(
-                            el().absolute(4., 4.)
-                                .size(6., 6.)
-                                .radius(3.)
-                                .fill(t.tint(child.action).0),
-                        ),
-                )
-            }
-            family = family
-                .child(ui::section_label("Made into", t))
-                .child(thumbs)
-        }
-        body = body.child(family)
+        body = body.child(
+            col()
+                .gap(6.)
+                .child(ui::section_label("Family", t))
+                .child(thumbs),
+        )
     }
     let params = rune::memo(
         "viewer-take-params",
         (&r.id, s.takes_revision, t.dark),
         || {
-            let mut params = col().gap(5.);
+            let mut params = col().gap(6.);
             for (k, v) in take_params(r) {
-                if matches!(k.as_str(), "Prompt" | "Avoid") {
+                if matches!(k.as_str(), "Prompt" | "Avoid" | "Action" | "Workflow") {
                     continue;
                 }
                 let is_seed = k == "Seed";
                 let mut line = row()
                     .center_y()
                     .gap(6.)
-                    .child(text(k).w(84.).color(t.p.faint).font(Type::SMALL))
-                    .child(text(v).font(Type::NUM_LG).color(t.p.ink).grow(1.).wrap());
+                    .child(text(k).w(76.).color(t.p.faint).font(Type::SMALL))
+                    .child(text(v).font(Type::NUM).color(t.p.ink).grow(1.).truncate());
                 if is_seed {
                     let id = r.id.clone();
                     line = line.child(
                         ui::icon_button(
                             &icons::SEED,
-                            "Use this seed",
+                            "Lock this seed",
                             false,
                             false,
                             t,
@@ -598,60 +652,21 @@ fn build_info_column(s: &StudioApp, t: &StudioTheme, r: &GenerationResult, width
             params
         },
     );
-    let id = r.id.clone();
-    let reuse = id.clone();
-    body = body
-        .child(params)
-        .child(
-            ui::button(
-                "Open in graph",
-                Secondary,
-                Md,
-                r.prompt.is_empty(),
-                t,
-                |_: &mut StudioApp| {},
-            )
-            .key("fullscreen-graph")
-            .on_press_tx(move |s: &mut StudioApp, tx| {
-                close_fullscreen_viewer(s, tx);
-                s.open_result_in_graph(&id)
-            }),
-        )
-        .child(
-            ui::button(
-                "Reuse all settings",
-                Ghost,
-                Sm,
-                false,
-                t,
-                move |s: &mut StudioApp| s.reuse_result_all(&reuse),
-            )
-            .key("fullscreen-reuse-all"),
-        )
-        .child(
-            text("This take keeps the exact graph that made it.")
-                .font(Type::SMALL)
-                .color(t.p.faint),
-        );
-    let mut panel = col()
+    body = body.child(
+        col()
+            .gap(8.)
+            .child(ui::section_label("Settings", t))
+            .child(params),
+    );
+    col()
         .key("fullscreen-info")
         .w(width)
         .h_full()
         .min_h(0.)
         .padding(20.)
-        .pt(64.)
+        .pt(68.)
         .gap(16.)
+        .fill(t.p.raised.alpha(0.55))
         .border_sides([1., 0., 0., 0.], t.p.line)
-        .child(body);
-    if s.can_delete_result(r) {
-        let id = r.id.clone();
-        panel = panel.child(
-            ui::button("Delete", Danger, Md, false, t, move |s: &mut StudioApp| {
-                s.delete_confirm_id = Some(id.clone())
-            })
-            .key("fullscreen-delete")
-            .w_full(),
-        )
-    }
-    panel
+        .child(body)
 }

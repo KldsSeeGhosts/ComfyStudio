@@ -1,9 +1,9 @@
 use crate::composer;
 use crate::controls;
+use crate::imports::IMAGE_EXTENSIONS;
 use crate::stage;
 use crate::state::StudioApp;
 use crate::theme::{StudioTheme, Type};
-use crate::imports::IMAGE_EXTENSIONS;
 use comfy_core::types::ActionKind;
 use rune::{Color, El, col, el, row, text};
 
@@ -32,43 +32,42 @@ pub fn build_studio_app_mode(
         || s.settled.iter().any(|j| s.job_in_project(j));
 
     if !has_feed {
-        let greeting = s
-            .project()
-            .map_or_else(|| "Main".into(), |p| p.name.clone());
-
-        return with_image_drop(s, t, el()
-            .key("studio-app-mode")
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .fill(t.p.canvas)
-            .child(
-                col()
-                    .key("image-well")
-                    .w_full()
-                    .h_full()
-                    .center()
-                    .px(24.0)
-                    .gap(10.0)
-                    .child(text(greeting).font(Type::TITLE).color(t.p.ink))
-                    .child(
-                        text("Describe an image to start. Every take keeps its workflow and settings, and stays in this project.")
-                            .font(Type::BODY)
-                            .color(t.p.muted),
-                    )
-                    .child(
-                        el()
-                            .w_full()
-                            .max_w(760.0)
-                            .pt(14.0)
-                            .child(composer_card),
-                    )
-                    .child(rune::row().gap(6.).center_y()
-                        .child(crate::ui::keycap("mod+enter",t)).child(text("to generate").font(Type::SMALL).color(t.p.faint))
-                        .child(crate::ui::keycap("mod+g",t)).child(text("for the graph").font(Type::SMALL).color(t.p.faint)))
-                    // The feed is absent here; keep the key stable for tests and tours.
-                    .child(el().key("filmstrip").size(0.0, 0.0)),
-            ));
+        return with_image_drop(
+            s,
+            t,
+            el().key("studio-app-mode")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .fill(t.p.canvas)
+                .child(
+                    col()
+                        .key("image-well")
+                        .w_full()
+                        .h_full()
+                        .center()
+                        .px(24.0)
+                        .gap(10.0)
+                        .child(
+                            text("What should we make?")
+                                .font(Type::TITLE)
+                                .color(t.p.ink)
+                                .transition(crate::stage::tile_entrance()),
+                        )
+                        .child(el().w_full().max_w(780.0).pt(18.0).child(composer_card))
+                        .child(
+                            rune::row()
+                                .pt(4.)
+                                .gap(6.)
+                                .center_y()
+                                .opacity(0.8)
+                                .child(crate::ui::keycap("mod+enter", t))
+                                .child(text("to make it").font(Type::SMALL).color(t.p.faint)),
+                        )
+                        // The feed is absent here; keep the key stable for tests and tours.
+                        .child(el().key("filmstrip").size(0.0, 0.0)),
+                ),
+        );
     }
 
     let scrim = el()
@@ -122,7 +121,10 @@ fn with_image_drop(s: &StudioApp, t: &StudioTheme, root: El) -> El {
         return root;
     }
     let available = s.available_actions();
-    let zone = |action: ActionKind, glyph: &'static rune::Icon, title: &'static str, line: &'static str| {
+    let zone = |action: ActionKind,
+                glyph: &'static rune::Icon,
+                title: &'static str,
+                line: &'static str| {
         let on = s.drop_zone == Some(action);
         let ready = available[action as usize];
         col()
@@ -134,7 +136,10 @@ fn with_image_drop(s: &StudioApp, t: &StudioTheme, root: El) -> El {
             .justify_end()
             .radius(StudioTheme::R_LG)
             .fill(if on { t.p.accent_bg } else { t.p.floating })
-            .border(if on { 2.0 } else { 1.0 }, if on { t.p.accent } else { t.p.line_strong })
+            .border(
+                if on { 2.0 } else { 1.0 },
+                if on { t.p.accent } else { t.p.line_strong },
+            )
             .child(rune::icon(glyph, 22.0).color(if on { t.p.accent_text } else { t.p.muted }))
             .child(rune::spacer())
             .child(
@@ -143,10 +148,14 @@ fn with_image_drop(s: &StudioApp, t: &StudioTheme, root: El) -> El {
                     .color(if on { t.p.accent_text } else { t.p.ink }),
             )
             .child(
-                text(if ready { line } else { "No workflow for this yet. It will just be added." })
-                    .font(Type::SMALL)
-                    .color(t.p.muted)
-                    .wrap(),
+                text(if ready {
+                    line
+                } else {
+                    "No workflow yet, so it goes in the feed"
+                })
+                .font(Type::SMALL)
+                .color(t.p.muted)
+                .wrap(),
             )
             .on_drop_files(move |s: &mut StudioApp, files, _| {
                 s.drop_hover = false;
@@ -170,21 +179,38 @@ fn with_image_drop(s: &StudioApp, t: &StudioTheme, root: El) -> El {
             .h_full()
             .center()
             .gap(18.0)
-            .fill(t.p.canvas.alpha(0.86))
+            .backdrop_blur(28.0)
+            .fill(t.p.canvas.alpha(0.72))
+            .transition(rune::Transition::opacity())
             .child(
-                text("Drop to add this image")
+                text("Drop it where it should go")
                     .font(Type::TITLE)
                     .color(t.p.ink),
             )
             .child(
                 row()
                     .gap(12.0)
-                    .child(zone(ActionKind::Edit, &crate::icons::EDIT, "Edit it", "Change parts of it with a prompt."))
-                    .child(zone(ActionKind::Vary, &crate::icons::VARY, "Make variations", "Keep the idea, try new takes."))
-                    .child(zone(ActionKind::Animate, &crate::icons::ANIMATE, "Animate it", "Turn it into a short clip.")),
+                    .child(zone(
+                        ActionKind::Edit,
+                        &crate::icons::EDIT,
+                        "Edit",
+                        "Change parts of it",
+                    ))
+                    .child(zone(
+                        ActionKind::Vary,
+                        &crate::icons::VARY,
+                        "Vary",
+                        "New takes on it",
+                    ))
+                    .child(zone(
+                        ActionKind::Animate,
+                        &crate::icons::ANIMATE,
+                        "Animate",
+                        "Make a short clip",
+                    )),
             )
             .child(
-                text("Or drop anywhere else to just add it to the feed.")
+                text("Anywhere else adds it to the feed")
                     .font(Type::SMALL)
                     .color(t.p.muted),
             ),

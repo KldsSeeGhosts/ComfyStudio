@@ -42,41 +42,34 @@ pub fn build_topbar(
         )
         .color(p.ink),
     );
-    if !compact {
-        leading_content = leading_content
-            .child(text("Comfy Studio").font(Type::WORDMARK).color(p.ink))
-            .child(text("/").color(p.faint))
-    }
     let project_name = s.project().map_or("Main", |p| p.name.as_str());
-    leading_content = leading_content
-        .child(
-            row()
-                .key("project-pill")
-                .h(28.)
-                .px(8.)
-                .gap(5.)
-                .center_y()
-                .radius(8.)
-                .hover(p.hover)
-                .cursor(Cursor::Pointer)
-                .role("button")
-                .label("Switch project")
-                .help("Switch project")
-                .focus_ring(2., 2., p.accent_text)
-                .on_press(|s: &mut StudioApp| {
-                    s.project_open = !s.project_open;
-                    s.sidebar.set_open(false)
-                })
-                .child(
-                    text(project_name.to_string())
-                        .font(Type::LABEL)
-                        .color(p.ink)
-                        .max_w(if compact { 120. } else { 200. })
-                        .truncate(),
-                )
-                .child(icon(&icons::CHEVRON_DOWN, 12.).color(p.faint)),
-        )
-        .child(text("/").font(Type::LABEL).color(p.faint));
+    leading_content = leading_content.child(
+        row()
+            .key("project-pill")
+            .h(28.)
+            .px(8.)
+            .gap(5.)
+            .center_y()
+            .radius(8.)
+            .hover(p.hover)
+            .cursor(Cursor::Pointer)
+            .role("button")
+            .label("Switch project")
+            .help("Switch project")
+            .focus_ring(2., 2., p.accent_text)
+            .on_press(|s: &mut StudioApp| {
+                s.project_open = !s.project_open;
+                s.sidebar.set_open(false)
+            })
+            .child(
+                text(project_name.to_string())
+                    .font(Type::LABEL)
+                    .color(p.ink)
+                    .max_w(if compact { 120. } else { 200. })
+                    .truncate(),
+            )
+            .child(icon(&icons::CHEVRON_DOWN, 12.).color(p.faint)),
+    );
     if s.project_open {
         let mut menu = col()
             .key("project-popover")
@@ -231,15 +224,41 @@ pub fn build_topbar(
         .justify_end()
         .gap(8.0)
         .pr(trail_pad);
+    // In Create the composer's workflow chip already names and switches the workflow,
+    // so the bar only carries it on the other pages and in the graph.
+    let creating = s.page == Page::Studio && s.workspace_mode == WorkspaceMode::App;
+    if creating {
+        trailing_content = trailing_content.child(
+            ui::icon_button(
+                if s.feed_favorites {
+                    &icons::STAR
+                } else {
+                    &icons::STAR_OFF
+                },
+                if s.feed_favorites {
+                    "Show every take"
+                } else {
+                    "Show favorites only"
+                },
+                s.feed_favorites,
+                false,
+                t,
+                |s: &mut StudioApp| s.feed_favorites = !s.feed_favorites,
+            )
+            .key("feed-favorites"),
+        );
+    }
     trailing_content = trailing_content.child(build_activity_capsule(s, t, layer));
 
-    let leading = row()
+    let mut leading = row()
         .grow(1.0)
         .min_w(0.0)
         .h_full()
         .center_y()
-        .child(leading_content)
-        .child(wf_button);
+        .child(leading_content);
+    if !creating {
+        leading = leading.child(wf_button);
+    }
     let trailing = row()
         .grow(1.0)
         .min_w(0.0)
@@ -395,9 +414,17 @@ pub fn build_sidebar_overlay(s: &StudioApp, t: &StudioTheme) -> Option<El> {
                 .clip_rounded(StudioTheme::R_MD),
         )
         .anchored(
-            "sidebar-toggle",
+            if s.page == Page::Studio && s.workspace_mode == WorkspaceMode::App {
+                "project-pill"
+            } else {
+                "sidebar-toggle"
+            },
             rune::Side::Bottom,
-            rune::Align::Center,
+            if s.page == Page::Studio && s.workspace_mode == WorkspaceMode::App {
+                rune::Align::Start
+            } else {
+                rune::Align::Center
+            },
             6.0,
         );
 

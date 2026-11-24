@@ -328,6 +328,7 @@ pub fn media_pill<S: 'static>(
         .label(label)
         .help(label.to_owned())
         .fill(t.p.glass)
+        .backdrop_blur(12.)
         .hover_group()
         .hover(t.p.glass_hover)
         .focus_ring(2., 2., t.p.glass_ink)
@@ -345,7 +346,7 @@ pub fn media_pill<S: 'static>(
     if disabled {
         e.disabled(true).opacity(0.45).cursor(Cursor::NotAllowed)
     } else {
-        e.cursor(Cursor::Pointer).on_press(press)
+        e.cursor(Cursor::Pointer).press_scale(0.92).on_press(press)
     }
 }
 pub fn media_badge(label: &str, dot: Option<Color>, t: &StudioTheme) -> El {
@@ -392,18 +393,6 @@ pub fn menu_row<S: 'static>(
         r = r.child(icon(&icons::CHECK, 14.).color(t.p.ink))
     }
     r
-}
-pub fn action_badge(a: comfy_core::types::ActionKind, t: &StudioTheme) -> El {
-    let (fg, bg) = t.tint(a);
-    row()
-        .h(20.)
-        .px(8.)
-        .gap(4.)
-        .radius(6.)
-        .center_y()
-        .fill(bg)
-        .child(icon(icons::action(a), 14.).color(fg))
-        .child(text(a.lineage_label()).font(Type::SMALL).color(fg))
 }
 
 pub fn progress(frac: f32, width: f32, t: &StudioTheme) -> El {
