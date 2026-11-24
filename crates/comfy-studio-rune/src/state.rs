@@ -383,6 +383,9 @@ pub struct StudioApp {
     pub result_images: HashMap<String, Image>,
     pub image_recency: std::collections::VecDeque<String>,
     pub visible_images: HashSet<String>,
+    /// Images whose download failed for a reason other than "not found": how many
+    /// tries so far and when the next one may start. A visible tile retries on its own.
+    pub asset_retry: HashMap<String, (u8, f64)>,
     asset_permits: Arc<tokio::sync::Semaphore>,
     pub live_preview_image: Option<Image>,
 
@@ -832,6 +835,7 @@ impl StudioApp {
             result_images: HashMap::new(),
             image_recency: Default::default(),
             visible_images: Default::default(),
+            asset_retry: HashMap::new(),
             asset_permits: Arc::new(tokio::sync::Semaphore::new(4)),
             live_preview_image: None,
 
@@ -1141,6 +1145,7 @@ impl StudioApp {
         self.visible_images.clear();
         self.asset_fetch_limit = 24;
         self.fetching_assets.clear();
+        self.asset_retry.clear();
         self.live_preview_image = None;
         self.queue.clear();
         self.run_phase = ActiveRunPhase::Idle;
@@ -2394,13 +2399,33 @@ impl StudioApp {
                 }
             }
         }
+        // A take made as a draft carries the draft step count; bring back Draft rather
+        // than writing those few steps into the workflow for good.
+        let family = self
+            .capabilities(&Workflow {
+                name: res.workflow.clone(),
+                prompt: res.prompt.clone(),
+                ..starter_workflow()
+            })
+            .family;
+        let draft = comfy_core::models::profile(family).draft_steps;
+        let was_draft = draft > 0
+            && res.prompt.values().any(|n| {
+                n.class_type.to_ascii_lowercase().contains("sampler")
+                    && n.inputs.get("steps").and_then(|v| v.as_u64()) == Some(u64::from(draft))
+            });
+        // Save and preview outputs swap with the output mode, so they count as one kind.
+        let same_kind = |a: &str, b: &str| {
+            let output = |c: &str| matches!(c, "SaveImage" | "PreviewImage");
+            a == b || output(a) && output(b)
+        };
         let fits = |w: &Workflow| {
             w.name == res.workflow
                 && !w.prompt.is_empty()
                 && w.prompt.iter().all(|(id, n)| {
                     res.prompt
                         .get(id)
-                        .is_some_and(|m| m.class_type == n.class_type)
+                        .is_some_and(|m| same_kind(&m.class_type, &n.class_type))
                 })
         };
         let target = self
@@ -2415,9 +2440,13 @@ impl StudioApp {
                         let Some(from) = res.prompt.get(nid) else {
                             continue;
                         };
+                        let sampler = node.class_type.to_ascii_lowercase().contains("sampler");
                         for (key, value) in &from.inputs {
                             // Links stay as the workflow wires them; only values move.
                             if value.is_array() || !node.inputs.contains_key(key) {
+                                continue;
+                            }
+                            if was_draft && sampler && key == "steps" {
                                 continue;
                             }
                             node.inputs.insert(key.clone(), value.clone());
@@ -2449,6 +2478,20 @@ impl StudioApp {
         if take_seed(&res.prompt).is_some() {
             self.seed_mode = SeedMode::Fixed;
         }
+        self.quality = if was_draft {
+            comfy_core::models::Quality::Draft
+        } else {
+            comfy_core::models::Quality::Final
+        };
+        // The text fields mirror the workflow; refresh them from the restored values.
+        let pos = prompt_text(&res.prompt);
+        let neg = negative_prompt_text(&res.prompt)
+            .map(|(_, _, t)| t)
+            .unwrap_or_default();
+        self.prompt_edit.replace_text(&pos);
+        self.negative_edit.replace_text(&neg);
+        self.sync_prompt_edits_to_workflow();
+        self.preferences_dirty = true;
         self.push_toast(NoticeTone::Success, "Settings restored", None);
     }
 
@@ -2771,6 +2814,81 @@ impl StudioApp {
         self.fetch_assets_for(&[res], 1);
     }
 
+    /// Every tile on screen should end up with its picture. Visibility only fires when
+    /// a tile scrolls in, so a tile that was already showing when its picture was
+    /// dropped (reconnect, a refreshed history, a failed download) asks again here.
+    fn refill_visible_assets(&mut self, now: f64, tx: &mut rune::Tx) -> bool {
+        let (wanted, next_retry) = self.visible_assets_wanted(now);
+        if let Some(at) = next_retry {
+            tx.wake_after(Duration::from_secs_f64((at - now).max(0.05)));
+        }
+        if wanted.is_empty() {
+            return false;
+        }
+        let n = wanted.len();
+        self.fetch_assets_for(&wanted, n);
+        true
+    }
+
+    /// The visible takes whose picture is neither here nor on its way, and the
+    /// earliest time a failed one may be tried again.
+    pub(crate) fn visible_assets_wanted(
+        &self,
+        now: f64,
+    ) -> (Vec<Arc<GenerationResult>>, Option<f64>) {
+        let mut wanted = Vec::new();
+        let mut next_retry: Option<f64> = None;
+        if self.demo_mode {
+            return (wanted, None);
+        }
+        for id in &self.visible_images {
+            if self.result_images.contains_key(id)
+                || self.clip_paths.contains_key(id)
+                || self.missing_files.contains(id)
+                || self.fetching_assets.contains(id)
+            {
+                continue;
+            }
+            if let Some((tries, at)) = self.asset_retry.get(id) {
+                if *tries >= 5 {
+                    continue;
+                }
+                if now < *at {
+                    next_retry = Some(next_retry.map_or(*at, |n: f64| n.min(*at)));
+                    continue;
+                }
+            }
+            if let Some(i) = self.results.iter().position(|r| &r.id == id) {
+                wanted.push(self.results[i].clone());
+            }
+        }
+        (wanted, next_retry)
+    }
+
+    /// A take whose size was never recorded learns it from its decoded picture, so its
+    /// tile gets the right shape instead of a square.
+    fn learn_dimensions(&mut self, id: &str, image: &Image) {
+        let Some([w, h]) = image.size() else {
+            return;
+        };
+        if w == 0 || h == 0 {
+            return;
+        }
+        let Some(i) = self.results.iter().position(|r| r.id == id) else {
+            return;
+        };
+        if self.results[i].dimensions.is_some() {
+            return;
+        }
+        let mut res = (*self.results[i]).clone();
+        res.dimensions = Some(comfy_core::types::Dimensions {
+            width: w,
+            height: h,
+        });
+        self.results[i] = Arc::new(res);
+        self.invalidate_takes();
+    }
+
     pub fn cache_image(&mut self, id: String, image: Image) {
         const LIMIT: usize = 48;
         // Approximate a still image's RGBA mip chain. Selected, source and tray
@@ -2793,8 +2911,9 @@ impl StudioApp {
             let i = self
                 .image_recency
                 .iter()
-                .position(|id| !pinned(id) && !self.visible_images.contains(id))
-                .or_else(|| self.image_recency.iter().position(|id| !pinned(id)));
+                .position(|id| !pinned(id) && !self.visible_images.contains(id));
+            // Never drop a picture that is on screen: its tile would stay blank, and
+            // fetching it back would only push out the next one.
             let Some(id) = i.and_then(|i| self.image_recency.remove(i)) else {
                 break;
             };
@@ -3524,6 +3643,12 @@ impl StudioApp {
                 WorkerMessage::StatsRefreshed(stats) => self.stats = Some(stats),
                 WorkerMessage::AssetFailed(id, error) => {
                     self.fetching_assets.remove(&id);
+                    if !error.contains("404") {
+                        // Back off 1, 2, 4 seconds, then stop asking until it is shown again.
+                        let tries = self.asset_retry.get(&id).map_or(0, |r| r.0) + 1;
+                        let wait = f64::from(1u32 << (tries - 1).min(4));
+                        self.asset_retry.insert(id.clone(), (tries, self.clock + wait));
+                    }
                     if error.contains("404") {
                         if self.source.as_ref() == Some(&id) {
                             self.push_toast(
@@ -3602,6 +3727,7 @@ impl StudioApp {
                     self.result_images.clear();
                     self.image_recency.clear();
                     self.fetching_assets.clear();
+                    self.asset_retry.clear();
                     self.apply_history_results(results);
                     let first = self.feed_results().next().map(|r| r.id.clone());
                     self.selected_result_id = first;
@@ -3730,7 +3856,9 @@ impl StudioApp {
                     result_id, image, ..
                 } => {
                     self.fetching_assets.remove(&result_id);
+                    self.asset_retry.remove(&result_id);
                     if self.take(&result_id).is_some() {
+                        self.learn_dimensions(&result_id, &image);
                         self.cache_image(result_id, image);
                     }
                 }
@@ -3834,6 +3962,8 @@ impl StudioApp {
                 }
             }
         }
+
+        changed |= self.refill_visible_assets(now, tx);
 
         // Step simulated demo runs deterministically on Rune's virtual/real clock
         if let Some(due) = self.demo_next_tick {
@@ -4868,6 +4998,128 @@ mod tests {
         assert_eq!(seeds_of(&wf.prompt), seeds_of(&take.prompt));
         assert_eq!(app.prompt_edit.text, prompt_text(&take.prompt));
         assert_eq!(app.seed_mode, SeedMode::Fixed);
+    }
+
+    fn inputs_of(prompt: &Prompt, key: &str) -> Vec<Value> {
+        let mut ids: Vec<&String> = prompt.keys().collect();
+        ids.sort();
+        ids.into_iter()
+            .filter_map(|id| prompt[id].inputs.get(key).cloned())
+            .filter(|v| !v.is_array())
+            .collect()
+    }
+
+    #[test]
+    fn reuse_brings_back_model_size_and_sampler_from_another_workflow() {
+        let mut app = StudioApp::init();
+        let take = app
+            .results
+            .iter()
+            .find(|r| !r.prompt.is_empty() && r.action == ActionKind::Create)
+            .cloned()
+            .unwrap();
+        let wf_id = app
+            .workflows
+            .iter()
+            .find(|w| w.name == take.workflow)
+            .map(|w| w.id.clone())
+            .unwrap();
+        // Scramble everything the take used, then move to a different workflow.
+        app.select_workflow(&wf_id);
+        if let Some(wf) = app.active_workflow_mut() {
+            for n in wf.prompt.values_mut() {
+                for (k, v) in [
+                    ("ckpt_name", Value::from("other.safetensors")),
+                    ("width", 640.into()),
+                    ("height", 1536.into()),
+                    ("cfg", 1.5.into()),
+                    ("sampler_name", "euler".into()),
+                ] {
+                    if n.inputs.contains_key(k) {
+                        n.inputs.insert(k.into(), v);
+                    }
+                }
+            }
+        }
+        let other = app
+            .workflows
+            .iter()
+            .find(|w| w.id != wf_id && !w.prompt.is_empty())
+            .map(|w| w.id.clone())
+            .unwrap();
+        app.select_workflow(&other);
+        app.quality = comfy_core::models::Quality::Draft;
+
+        app.reuse_result_all(&take.id);
+        let wf = app.active_workflow().unwrap();
+        assert_eq!(wf.id, wf_id);
+        for key in ["ckpt_name", "width", "height", "cfg", "sampler_name", "steps"] {
+            assert_eq!(inputs_of(&wf.prompt, key), inputs_of(&take.prompt, key), "{key}");
+        }
+        assert_eq!(app.quality, comfy_core::models::Quality::Final);
+        let neg = negative_prompt_text(&take.prompt).map(|(_, _, t)| t).unwrap_or_default();
+        assert_eq!(app.negative_edit.text, neg);
+    }
+
+    #[test]
+    fn reusing_a_draft_take_brings_back_draft_not_its_steps() {
+        let mut app = StudioApp::init();
+        let mut take = app
+            .results
+            .iter()
+            .find(|r| !r.prompt.is_empty() && r.action == ActionKind::Create)
+            .map(|r| (**r).clone())
+            .unwrap();
+        let wf = Workflow {
+            name: take.workflow.clone(),
+            prompt: take.prompt.clone(),
+            ..starter_workflow()
+        };
+        let family = app.capabilities(&wf).family;
+        let draft = comfy_core::models::profile(family).draft_steps;
+        if draft == 0 {
+            return;
+        }
+        take.prompt = comfy_core::models::apply_quality(
+            &take.prompt,
+            family,
+            comfy_core::models::Quality::Draft,
+        );
+        take.id = "draft-take".into();
+        take.prompt_id = "draft-take".into();
+        app.results.insert(0, Arc::new(take.clone()));
+        app.invalidate_takes();
+        let wf_id = app
+            .workflows
+            .iter()
+            .find(|w| w.name == take.workflow)
+            .map(|w| w.id.clone())
+            .unwrap();
+        let before = steps_of(&app.workflows.iter().find(|w| w.id == wf_id).unwrap().prompt);
+
+        app.reuse_result_all("draft-take");
+        assert_eq!(app.quality, comfy_core::models::Quality::Draft);
+        assert_eq!(steps_of(&app.active_workflow().unwrap().prompt), before);
+    }
+
+    #[test]
+    fn a_tile_already_on_screen_asks_again_for_a_dropped_picture() {
+        let mut app = StudioApp::init();
+        app.demo_mode = false;
+        let id = app.results[0].id.clone();
+        app.visible_images.insert(id.clone());
+        app.result_images.clear();
+        app.fetching_assets.clear();
+        let (wanted, _) = app.visible_assets_wanted(0.0);
+        assert!(wanted.iter().any(|r| r.id == id));
+        // A failed download waits before it is tried again, then gives up after five.
+        app.asset_retry.insert(id.clone(), (1, 1.0));
+        let (wanted, retry) = app.visible_assets_wanted(0.0);
+        assert!(!wanted.iter().any(|r| r.id == id));
+        assert_eq!(retry, Some(1.0));
+        assert!(app.visible_assets_wanted(1.5).0.iter().any(|r| r.id == id));
+        app.asset_retry.insert(id.clone(), (5, 0.0));
+        assert!(!app.visible_assets_wanted(9.0).0.iter().any(|r| r.id == id));
     }
 
     #[test]

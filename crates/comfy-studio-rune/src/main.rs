@@ -147,9 +147,8 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
         let mut menu = col().w(210.).padding(8.).gap(2.).radius(12.);
         for name in [
             "Upscale",
-            "Reuse prompt",
-            "Reuse seed",
-            "Reuse all settings",
+            "Reuse",
+            "Prompt only",
             "Open in graph",
             "Delete",
         ] {
@@ -172,9 +171,8 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
                         "Upscale" => {
                             s.arm_action(comfy_core::types::ActionKind::Upscale, &id, true)
                         }
-                        "Reuse prompt" => s.reuse_result_prompt(&id),
-                        "Reuse seed" => s.reuse_result_seed(&id),
-                        "Reuse all settings" => s.reuse_result_all(&id),
+                        "Reuse" => s.reuse_result_all(&id),
+                        "Prompt only" => s.reuse_result_prompt(&id),
                         "Open in graph" => s.open_result_in_graph(&id),
                         _ => s.delete_confirm_id = Some(id.clone()),
                     }

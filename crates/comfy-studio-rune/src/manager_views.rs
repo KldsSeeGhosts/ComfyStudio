@@ -239,7 +239,10 @@ pub fn build_server_page(s: &StudioApp, t: &StudioTheme) -> El {
     // SYSTEM card (GPU, VRAM as pixel blocks, versions)
     let system_section = if let Some(stats) = &s.stats {
         let dev = stats.devices.first();
-        let gpu_name = dev.map(|d| d.name.as_str()).unwrap_or("Unknown GPU");
+        let gpu_name = dev.map_or_else(
+            || "Unknown GPU".to_string(),
+            |d| crate::shell_ui::device_name(&d.name),
+        );
         let (used_gb, tot_gb, ratio) = if let Some(d) = dev {
             let u = d.vram_total.saturating_sub(d.vram_free) as f64 / (1u64 << 30) as f64;
             let tot = d.vram_total.max(1) as f64 / (1u64 << 30) as f64;

@@ -427,7 +427,8 @@ fn build_info_column(s: &StudioApp, t: &StudioTheme, r: &GenerationResult, width
             ),
     );
 
-    // One row of quiet tools, then the four things you can make from it.
+    // The two things people do most get real buttons: put this take's settings back
+    // in the prompt bar, or make it again. Both close the viewer so you see it happen.
     let id = r.id.clone();
     let reuse = id.clone();
     let rerun = id.clone();
@@ -435,41 +436,65 @@ fn build_info_column(s: &StudioApp, t: &StudioTheme, r: &GenerationResult, width
     let fav = id.clone();
     let graph = id.clone();
     let no_recipe = r.prompt.is_empty();
+    let back_to_prompt = |s: &mut StudioApp| {
+        s.viewer_fullscreen = false;
+        s.stop_playback();
+        s.focus_composer = true;
+    };
+    body = body.child(
+        row()
+            .w_full()
+            .gap(6.)
+            .child(
+                ui::button_icon(
+                    &icons::SLIDERS,
+                    "Reuse",
+                    Primary,
+                    Md,
+                    no_recipe,
+                    t,
+                    move |s: &mut StudioApp| {
+                        s.reuse_result_all(&reuse);
+                        back_to_prompt(s)
+                    },
+                )
+                .help("Put its prompt, model, size and settings back".to_string())
+                .press_scale(0.96)
+                .grow(1.)
+                .key("fullscreen-reuse-all"),
+            )
+            .child(
+                ui::button_icon(
+                    &icons::RERUN,
+                    "Rerun",
+                    Secondary,
+                    Md,
+                    no_recipe,
+                    t,
+                    move |s: &mut StudioApp| {
+                        s.rerun(&rerun);
+                        back_to_prompt(s)
+                    },
+                )
+                .help("Make it again with a new seed".to_string())
+                .press_scale(0.96)
+                .grow(1.)
+                .key("fullscreen-rerun"),
+            ),
+    );
     let mut tools = row()
         .gap(2.)
         .center_y()
         .child(
             ui::icon_button(
                 &icons::COPY,
-                "Use this prompt",
+                "Copy prompt",
                 false,
                 no_recipe,
                 t,
-                move |s: &mut StudioApp| s.reuse_result_prompt(&id),
+                move |s: &mut StudioApp| s.copy_result_prompt(&id),
             )
             .key("fullscreen-copy-prompt"),
-        )
-        .child(
-            ui::icon_button(
-                &icons::SLIDERS,
-                "Use all its settings",
-                false,
-                no_recipe,
-                t,
-                move |s: &mut StudioApp| s.reuse_result_all(&reuse),
-            )
-            .key("fullscreen-reuse-all"),
-        )
-        .child(
-            ui::icon_button(
-                &icons::RERUN,
-                "Make it again",
-                false,
-                no_recipe,
-                t,
-                move |s: &mut StudioApp| s.rerun(&rerun),
-            )
-            .key("fullscreen-rerun"),
         )
         .child(
             ui::icon_button(

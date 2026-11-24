@@ -162,7 +162,10 @@ impl StudioApp {
         }
         .filter("Images", IMAGE_EXTENSIONS);
         tx.open_file(options, |s: &mut StudioApp, result, _| match result {
-            Ok(Some(path)) => s.import_images(vec![ImportSource::File(path)], None),
+            Ok(Some(path)) => {
+                let role = s.default_image_role();
+                s.import_images(vec![ImportSource::File(path)], role)
+            }
             Ok(None) => {}
             Err(e) => s.push_toast(
                 NoticeTone::Error,
@@ -175,9 +178,12 @@ impl StudioApp {
     /// A paste that carries an image, or image files: import them and take the paste.
     /// Text alone is left to whatever field has focus.
     pub fn paste_images(&mut self, content: &rune::ClipboardContent) -> bool {
+        // An image given to the prompt bar is meant to be worked on, not just filed:
+        // it becomes the source of the first thing a workflow here can do with it.
+        let role = self.default_image_role();
         if let Some(image) = content.image() {
             let label = "Pasted image".to_string();
-            self.import_images(vec![ImportSource::Bytes(image.png().to_vec(), label)], None);
+            self.import_images(vec![ImportSource::Bytes(image.png().to_vec(), label)], role);
             return true;
         }
         let files: Vec<PathBuf> = content
@@ -193,8 +199,17 @@ impl StudioApp {
         if files.is_empty() {
             return false;
         }
-        self.import_paths(&files, None);
+        self.import_paths(&files, role);
         true
+    }
+
+    /// What an image added from the prompt bar is for: Edit when a workflow here can
+    /// edit, else Vary, else Animate. None leaves it in the feed as a plain take.
+    pub fn default_image_role(&self) -> Option<ActionKind> {
+        let available = self.available_actions();
+        [ActionKind::Edit, ActionKind::Vary, ActionKind::Animate]
+            .into_iter()
+            .find(|a| available[*a as usize])
     }
 
     /// Files dropped or pasted: keep the images, say what was left out.
@@ -346,13 +361,10 @@ impl StudioApp {
                     }
                     Some(action) => self.push_toast(
                         NoticeTone::Info,
-                        format!(
-                            "Added {title}. No workflow here can {} yet.",
-                            action.label().to_lowercase()
-                        ),
+                        format!("No workflow here can {} yet", action.label().to_lowercase()),
                         None,
                     ),
-                    None => self.push_toast(NoticeTone::Success, format!("Added {title}."), None),
+                    None => self.push_toast(NoticeTone::Success, format!("Added {title}"), None),
                 }
             }
             Err(e) => self.push_toast(NoticeTone::Error, e, None),

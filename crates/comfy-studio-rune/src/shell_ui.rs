@@ -770,14 +770,33 @@ fn build_activity_capsule(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) -
     if live && !s.reduced_motion.get() {
         dot = dot.looping(rune::LoopSpec::opacity(1.6, 0., 0.45, 1.))
     }
+    let gpu = s
+        .stats
+        .as_ref()
+        .and_then(|stats| stats.devices.first())
+        .map(|d| {
+            let name = device_name(&d.name);
+            let gib = (1u64 << 30) as f64;
+            let used = d.vram_total.saturating_sub(d.vram_free);
+            (
+                name.to_string(),
+                format!(
+                    "{:.1} / {:.0} GB",
+                    used as f64 / gib,
+                    d.vram_total as f64 / gib
+                ),
+                used as f32 / d.vram_total.max(1) as f32,
+            )
+        });
     let mut trigger_inner = row()
         .key("activity-capsule")
         .role("button")
         .label("Execution activity and queue")
-        .help(if status_label.is_empty() {
-            "Execution activity and queue".into()
-        } else {
-            status_label.clone()
+        // Idle, the bar shows only a dot; the card and its memory live in the tooltip.
+        .help(match (&gpu, status_label.is_empty()) {
+            (_, false) => status_label.clone(),
+            (Some((name, vram, _)), true) => format!("{name} · {vram}"),
+            (None, true) => "Server and queue".into(),
         })
         .h(28.0)
         .px(8.0)
@@ -798,43 +817,6 @@ fn build_activity_capsule(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) -
         trigger_inner = trigger_inner.child(text(status_label).font(Type::NUM).color(label_color));
     }
 
-    let gpu = s
-        .stats
-        .as_ref()
-        .and_then(|stats| stats.devices.first())
-        .map(|d| {
-            let name = d
-                .name
-                .strip_prefix("NVIDIA GeForce ")
-                .unwrap_or(&d.name)
-                .split('(')
-                .next()
-                .unwrap_or(&d.name)
-                .trim();
-            let gib = (1u64 << 30) as f64;
-            let used = d.vram_total.saturating_sub(d.vram_free);
-            (
-                name.to_string(),
-                format!(
-                    "{:.1} / {:.0} GB",
-                    used as f64 / gib,
-                    d.vram_total as f64 / gib
-                ),
-                used as f32 / d.vram_total.max(1) as f32,
-            )
-        });
-    if !show_text
-        && memo::layout_with("topbar", |r| r[2] >= 1320.).unwrap_or(true)
-        && let Some((name, vram, _)) = &gpu
-    {
-        trigger_inner = trigger_inner
-            .child(icon(&icons::CHIP, 14.).color(p.faint))
-            .child(
-                text(format!("{name} · {vram}"))
-                    .font(Type::NUM)
-                    .color(p.muted),
-            );
-    }
     if !live && s.demo_mode {
         trigger_inner = trigger_inner.child(ui::badge("Demo", ui::BadgeTone::Warn, t))
     }
@@ -1041,4 +1023,36 @@ fn progress_bar(frac: f32, t: &StudioTheme) -> El {
                 .fill(p.accent_text),
         )
         .child(spacer())
+}
+
+/// "cuda:0 NVIDIA GeForce RTX 5090 : cudaMallocAsync" reads as "RTX 5090".
+pub(crate) fn device_name(raw: &str) -> String {
+    let mut name = raw.trim();
+    if let Some((head, rest)) = name.split_once(' ')
+        && head.contains(':')
+        && !head.contains(' ')
+    {
+        name = rest;
+    }
+    let name = name.split(" : ").next().unwrap_or(name);
+    let name = name.split('(').next().unwrap_or(name);
+    let name = name
+        .strip_prefix("NVIDIA GeForce ")
+        .or_else(|| name.strip_prefix("NVIDIA "))
+        .or_else(|| name.strip_prefix("AMD Radeon "))
+        .unwrap_or(name);
+    name.trim().to_string()
+}
+
+#[cfg(test)]
+mod device_tests {
+    #[test]
+    fn device_names_read_like_the_card() {
+        assert_eq!(
+            super::device_name("cuda:0 NVIDIA GeForce RTX 5090 : cudaMallocAsync"),
+            "RTX 5090"
+        );
+        assert_eq!(super::device_name("NVIDIA GeForce RTX 4090"), "RTX 4090");
+        assert_eq!(super::device_name("mps"), "mps");
+    }
 }

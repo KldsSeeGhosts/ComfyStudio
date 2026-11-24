@@ -488,6 +488,10 @@ fn result_tile(
         frame = frame.on_visible(move |s: &mut StudioApp, on, _| {
             if on {
                 s.visible_images.insert(visible_id.clone());
+                // Scrolling back to a tile that gave up gives it a fresh set of tries.
+                if s.asset_retry.get(&visible_id).is_some_and(|r| r.0 >= 5) {
+                    s.asset_retry.remove(&visible_id);
+                }
                 s.ensure_result_asset_loaded(&visible_id);
                 if video && s.players.len() < 4 && s.clip_paths.contains_key(&visible_id) {
                     s.activate_player(&visible_id, false);
@@ -798,10 +802,13 @@ fn with_key(el: El, keyed: bool, key: &'static str) -> El {
     if keyed { el.key(key) } else { el }
 }
 
+/// The take's shape: its recorded size, else the size its prompt asked for. Without
+/// either a tile starts square and takes its real shape once the picture decodes.
 fn recorded_aspect(res: &GenerationResult) -> Option<f32> {
     res.dimensions
         .filter(|d| d.width > 0 && d.height > 0)
         .map(|d| d.width as f32 / d.height as f32)
+        .or_else(|| prompt_aspect(&res.prompt))
 }
 
 fn sane_aspect(aspect: f32) -> f32 {
