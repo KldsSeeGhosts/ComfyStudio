@@ -226,6 +226,7 @@ pub fn demo_definitions() -> NodeDefinitions {
                     ]]),
                     "model_name" => json!([[
                         "RealESRGAN_x4plus.pth",
+                        "RealESRGAN_x4plus_anime_6B.pth",
                         "4x-UltraSharp.pth",
                         "anima_xl_v4.safetensors"
                     ]]),

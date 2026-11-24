@@ -5109,6 +5109,58 @@ mod tests {
     }
 
     #[test]
+    fn upscale_follows_the_style_of_the_picture() {
+        let mut app = StudioApp::init();
+        app.action_workflows.clear();
+        // The refine pass runs on Anima, so the server needs its model.
+        app.definitions
+            .get_mut("UNETLoader")
+            .and_then(|d| d.input.required.get_mut("unet_name"))
+            .and_then(|v| v.get_mut(0))
+            .and_then(Value::as_array_mut)
+            .unwrap()
+            .push(json!("anima-base-v1.0.safetensors"));
+        app.route_cache.get_mut().clear();
+        app.graph_revision += 1;
+        let take = |app: &StudioApp, file: &str| {
+            app.results
+                .iter()
+                .find(|r| r.asset.filename == file)
+                .map(|r| r.id.clone())
+                .unwrap()
+        };
+        let anime = take(&app, "observatory_starlight_0003.png");
+        let photo = take(&app, "courtyard_dusk_0004.png");
+        let ids = |app: &StudioApp, id: &str| -> Vec<String> {
+            app.choices(ActionKind::Upscale, Some(id))
+                .iter()
+                .map(|w| w.id.clone())
+                .collect()
+        };
+        assert_eq!(
+            ids(&app, &anime),
+            ["starter-upscale", "starter-upscale-refine", "starter-seedvr2-upscale"]
+        );
+        assert_eq!(ids(&app, &photo)[0], "starter-seedvr2-upscale");
+        // Upscaling a photo doesn't make SeedVR2 the anime pictures' choice too.
+        app.arm_action(ActionKind::Upscale, &photo, false);
+        assert_eq!(app.active_workflow_id, "starter-seedvr2-upscale");
+        assert_eq!(ids(&app, &anime)[0], "starter-upscale");
+        // A route picked by hand leads for every picture.
+        app.pick_workflow("starter-upscale-refine");
+        assert_eq!(ids(&app, &photo)[0], "starter-upscale-refine");
+        app.action_workflows.clear();
+
+        // Without the SeedVR2 node, photos fall back to the plain upscale model.
+        for class in ["SeedVR2LoadDiTModel", "SeedVR2LoadVAEModel", "SeedVR2VideoUpscaler"] {
+            app.definitions.remove(class);
+        }
+        app.route_cache.get_mut().clear();
+        app.graph_revision += 1;
+        assert_eq!(ids(&app, &photo), ["starter-upscale", "starter-upscale-refine"]);
+    }
+
+    #[test]
     fn minimax_h3_leads_each_mode_when_the_server_has_it() {
         let mut app = StudioApp::init();
         app.action_workflows.clear();

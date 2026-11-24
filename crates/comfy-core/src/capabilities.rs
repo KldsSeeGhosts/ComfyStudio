@@ -28,7 +28,7 @@ pub enum ModelFamily {
     Unknown,
 }
 
-fn contains(s: &str, words: &[&str]) -> bool {
+pub(crate) fn contains(s: &str, words: &[&str]) -> bool {
     words.iter().any(|w| s.contains(w))
 }
 pub fn model_family(name: &str) -> ModelFamily {
@@ -65,7 +65,10 @@ pub fn model_family(name: &str) -> ModelFamily {
         }
         x if x.contains("flux") => Flux,
         x if x.contains("sd3") => Sd3,
-        x if contains(x, &["esrgan", "ultrasharp", "swinir"])
+        x if contains(
+            x,
+            &["esrgan", "realesr", "ultrasharp", "animesharp", "swinir", "superscale", "remacri"],
+        )
             || matches!(x.as_bytes(), [b'0'..=b'9', b'x', ..]) =>
         {
             Upscaler
@@ -699,9 +702,19 @@ mod tests {
             assert!(missing_nodes(&w.prompt, &defs).is_empty(), "{id}");
             assert!(crate::workflows::primary_prompt_target(&w.prompt).is_some(), "{id}");
         }
+        for id in ["starter-upscale-refine", "starter-seedvr2-upscale"] {
+            let w = starter_workflows().into_iter().find(|w| w.id == id).unwrap();
+            assert_eq!(classify(&w.prompt).actions, [ActionKind::Upscale], "{id}");
+            assert!(w.pinned.iter().all(|p| {
+                let (n, k) = p.split_once(':').unwrap();
+                w.prompt.get(n).is_some_and(|n| n.inputs.contains_key(k))
+            }), "{id} pins");
+        }
         let family = |id: &str| {
             classify(&starter_workflows().into_iter().find(|w| w.id == id).unwrap().prompt).family
         };
+        assert_eq!(family("starter-upscale-refine"), ModelFamily::Anima);
+        assert_eq!(family("starter-upscale"), ModelFamily::Upscaler);
         assert_eq!(family("starter-anima-dit"), ModelFamily::Anima);
         assert_eq!(family("starter-h3-gguf-create"), ModelFamily::MiniMaxH3Image);
         assert_eq!(family("starter-zimage-create"), ModelFamily::ZImage);
@@ -784,6 +797,8 @@ mod tests {
             ("minimax_h3_image_vae_fp16.safetensors", MiniMaxH3Image),
             ("sd35", Sd3),
             ("4x-test", Upscaler),
+            ("realesr-animevideov3.pth", Upscaler),
+            ("RealESRGAN_x4plus_anime_6B.pth", Upscaler),
             ("pony", Sdxl),
             ("anima-base-v1.0.safetensors", Anima),
             ("anima_aesthetic_v1.1.safetensors", Anima),

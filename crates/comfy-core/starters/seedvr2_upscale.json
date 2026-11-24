@@ -1,0 +1,8 @@
+{
+  "10": {"class_type": "LoadImage", "inputs": {"image": ""}, "_meta": {"title": "Source image"}},
+  "11": {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": ["10", 0], "upscale_method": "lanczos", "megapixels": 0.35, "resolution_steps": 1}, "_meta": {"title": "Shrink input"}},
+  "1": {"class_type": "SeedVR2LoadDiTModel", "inputs": {"model": "seedvr2_ema_7b_fp16.safetensors", "device": "cuda:0"}, "_meta": {"title": "Load SeedVR2 model"}},
+  "2": {"class_type": "SeedVR2LoadVAEModel", "inputs": {"model": "ema_vae_fp16.safetensors", "device": "cuda:0"}, "_meta": {"title": "Load SeedVR2 VAE"}},
+  "3": {"class_type": "SeedVR2VideoUpscaler", "inputs": {"image": ["11", 0], "dit": ["1", 0], "vae": ["2", 0], "seed": 42, "resolution": 2048, "max_resolution": 4096, "batch_size": 1, "uniform_batch_size": false, "color_correction": "lab"}, "_meta": {"title": "Upscale"}},
+  "7": {"class_type": "SaveImage", "inputs": {"images": ["3", 0], "filename_prefix": "ComfyStudio/Upscale"}, "_meta": {"title": "Save image"}}
+}

@@ -218,18 +218,29 @@ impl StudioApp {
         c.allowed(self.workflow_actions.get(&route.key))
     }
     pub fn choices(&self, a: ActionKind, id: Option<&str>) -> Vec<&Workflow> {
-        if a.needs_source()
-            && !id
-                .and_then(|id| self.take(id))
-                .is_some_and(|r| self.eligible_source(r))
-        {
+        let take = id.and_then(|id| self.take(id));
+        if a.needs_source() && !take.is_some_and(|r| self.eligible_source(r)) {
             return vec![];
         }
         self.ensure_choices();
-        self.choice_cache.borrow().ordered[a as usize]
+        let mut out: Vec<_> = self.choice_cache.borrow().ordered[a as usize]
             .iter()
             .map(|i| &self.workflows[*i])
-            .collect()
+            .collect();
+        if a == ActionKind::Upscale
+            && let Some(r) = take
+        {
+            // Anime pictures go to the ESRGAN anime model, photos to SeedVR2.
+            let anime = comfy_core::workflows::looks_anime(&r.prompt);
+            out.sort_by_cached_key(|w| {
+                (
+                    self.action_workflows.get(&a) != Some(&w.id),
+                    w.source == WorkflowSource::Starter,
+                    comfy_core::workflows::upscale_preference(&w.id, anime),
+                )
+            });
+        }
+        out
     }
     fn ensure_choices(&self) {
         let revision = (
@@ -531,8 +542,8 @@ impl StudioApp {
         crate::compare::close(self);
         self.select_workflow(&w);
         self.source = Some(id.into());
-        self.action_workflows.insert(a, w);
-        self.preferences_dirty = true;
+        // The first choice was picked for them, so it isn't recorded as their pick:
+        // a better route installed later, or a picture of another style, still leads.
         self.select_result(id);
         self.page = Page::Studio;
         self.workspace_mode = WorkspaceMode::App;

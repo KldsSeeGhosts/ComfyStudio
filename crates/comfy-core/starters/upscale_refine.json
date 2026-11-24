@@ -1,0 +1,15 @@
+{
+  "10": {"class_type": "LoadImage", "inputs": {"image": ""}, "_meta": {"title": "Source image"}},
+  "1": {"class_type": "UpscaleModelLoader", "inputs": {"model_name": "RealESRGAN_x4plus_anime_6B.pth"}, "_meta": {"title": "Load upscale model"}},
+  "2": {"class_type": "ImageUpscaleWithModel", "inputs": {"upscale_model": ["1", 0], "image": ["10", 0]}, "_meta": {"title": "Upscale"}},
+  "3": {"class_type": "ImageScaleBy", "inputs": {"image": ["2", 0], "upscale_method": "lanczos", "scale_by": 0.5}, "_meta": {"title": "Final scale"}},
+  "11": {"class_type": "UNETLoader", "inputs": {"unet_name": "anima-base-v1.0.safetensors", "weight_dtype": "default"}, "_meta": {"title": "Load Anima model"}},
+  "12": {"class_type": "CLIPLoader", "inputs": {"clip_name": "qwen_3_06b_base.safetensors", "type": "stable_diffusion", "device": "default"}, "_meta": {"title": "Load text encoder"}},
+  "13": {"class_type": "VAELoader", "inputs": {"vae_name": "qwen_image_vae.safetensors"}, "_meta": {"title": "Load VAE"}},
+  "14": {"class_type": "VAEEncodeTiled", "inputs": {"pixels": ["3", 0], "vae": ["13", 0], "tile_size": 1024, "overlap": 64, "temporal_size": 64, "temporal_overlap": 8}, "_meta": {"title": "Encode upscaled picture"}},
+  "15": {"class_type": "CLIPTextEncode", "inputs": {"text": "", "clip": ["12", 0]}, "_meta": {"title": "Positive prompt"}},
+  "16": {"class_type": "CLIPTextEncode", "inputs": {"text": "worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts, sepia", "clip": ["12", 0]}, "_meta": {"title": "Negative prompt"}},
+  "17": {"class_type": "KSampler", "inputs": {"model": ["11", 0], "positive": ["15", 0], "negative": ["16", 0], "latent_image": ["14", 0], "seed": 431207, "steps": 30, "cfg": 4.0, "sampler_name": "euler", "scheduler": "simple", "denoise": 0.3}, "_meta": {"title": "Refine"}},
+  "18": {"class_type": "VAEDecodeTiled", "inputs": {"samples": ["17", 0], "vae": ["13", 0], "tile_size": 1024, "overlap": 64, "temporal_size": 64, "temporal_overlap": 8}, "_meta": {"title": "Decode"}},
+  "7": {"class_type": "SaveImage", "inputs": {"images": ["18", 0], "filename_prefix": "ComfyStudio/Upscale"}, "_meta": {"title": "Save image"}}
+}

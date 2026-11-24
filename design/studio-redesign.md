@@ -1081,13 +1081,18 @@ differs.
 }
 ```
 
-4. `starter-upscale`, "4x upscale". Classifies as Upscale. No sampler, no prompt, so the
-   prompt field is hidden. Pinned: `3:scale_by`.
+4. `starter-upscale`, "Upscale". Classifies as Upscale. No sampler, no prompt, so the
+   prompt field is hidden. Pinned: `3:scale_by`. Its model is `RealESRGAN_x4plus_anime_6B.pth`,
+   and any file in `upscale_models` stands in for it. Two more routes sit beside it:
+   `starter-upscale-refine` ("Upscale and refine", a light Anima pass at 0.3 denoise after
+   the model) and `starter-seedvr2-upscale` ("SeedVR2 upscale", which needs the SeedVR2
+   custom node). Anime pictures get the plain model first and the refine next; photos get
+   SeedVR2 first when it can run.
 
 ```json
 {
   "10": { "class_type": "LoadImage", "inputs": { "image": "" }, "_meta": { "title": "Source image" } },
-  "1": { "class_type": "UpscaleModelLoader", "inputs": { "model_name": "RealESRGAN_x4plus.pth" }, "_meta": { "title": "Load upscale model" } },
+  "1": { "class_type": "UpscaleModelLoader", "inputs": { "model_name": "RealESRGAN_x4plus_anime_6B.pth" }, "_meta": { "title": "Load upscale model" } },
   "2": { "class_type": "ImageUpscaleWithModel", "inputs": { "upscale_model": ["1", 0], "image": ["10", 0] }, "_meta": { "title": "Upscale" } },
   "3": { "class_type": "ImageScaleBy", "inputs": { "image": ["2", 0], "upscale_method": "lanczos", "scale_by": 1.0 }, "_meta": { "title": "Final scale" } },
   "7": { "class_type": "SaveImage", "inputs": { "images": ["3", 0], "filename_prefix": "ComfyStudio/Upscale" }, "_meta": { "title": "Save image" } }

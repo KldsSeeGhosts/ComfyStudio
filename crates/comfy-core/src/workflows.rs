@@ -2325,7 +2325,7 @@ pub fn starter_workflows() -> Vec<Workflow> {
         ),
         (
             "starter-upscale",
-            "4x upscale",
+            "Upscale",
             include_str!("../starters/upscale.json"),
             &["3:scale_by"],
         ),
@@ -2412,6 +2412,21 @@ pub fn starter_workflows() -> Vec<Workflow> {
             include_str!("../starters/wan22_animate.json"),
             &["12:length"],
         ),
+        // Upscale routes: the plain ESRGAN anime model above, then this one with a
+        // light Anima pass for detail, and SeedVR2 for photoreal pictures once its
+        // custom node is installed.
+        (
+            "starter-upscale-refine",
+            "Upscale and refine",
+            include_str!("../starters/upscale_refine.json"),
+            &["17:denoise", "3:scale_by"],
+        ),
+        (
+            "starter-seedvr2-upscale",
+            "SeedVR2 upscale",
+            include_str!("../starters/seedvr2_upscale.json"),
+            &["3:resolution"],
+        ),
     ] {
         workflows.push(Workflow {
             id: id.into(),
@@ -2436,6 +2451,64 @@ pub fn starter_preference(id: &str) -> u8 {
         "starter-zimage-create" | "starter-qwen-edit" | "starter-wan22-animate" => 4,
         _ => 5,
     }
+}
+
+/// Whether a picture looks like anime or like a photo, from the model that made it
+/// and its prompt. `None` when neither says.
+pub fn looks_anime(prompt: &Prompt) -> Option<bool> {
+    use crate::capabilities::{model_family, ModelFamily::*};
+    let name = ["ckpt_name", "unet_name"]
+        .into_iter()
+        .find_map(|key| prompt.values().find_map(|n| n.inputs.get(key)?.as_str()))
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let anime_words = |s: &str| {
+        crate::capabilities::contains(
+            s,
+            &["anime", "manga", "1girl", "1boy", "chibi", "cel shad", "cel-shad"],
+        )
+    };
+    let family = model_family(&name);
+    if family == Anima
+        || crate::capabilities::contains(&name, &["pony", "illustrious", "noob", "animagine"])
+        || anime_words(&name)
+        || anime_words(&prompt_text(prompt).to_ascii_lowercase())
+    {
+        return Some(true);
+    }
+    matches!(
+        family,
+        MiniMaxH3Image | Flux | Flux3 | FluxKontext | QwenImage | QwenEdit | ZImage | Sd3 | Sdxl
+    )
+    .then_some(false)
+}
+
+/// Where a built-in Upscale route sits for a picture. Anime pictures take the ESRGAN
+/// anime model first and the Anima refine next; photoreal ones take SeedVR2 first,
+/// which only runs once its custom node is installed, then the plain model. Pictures
+/// that say neither start on the plain model.
+pub fn upscale_preference(id: &str, anime: Option<bool>) -> u8 {
+    let order: [&str; 3] = match anime {
+        Some(true) => [
+            "starter-upscale",
+            "starter-upscale-refine",
+            "starter-seedvr2-upscale",
+        ],
+        Some(false) => [
+            "starter-seedvr2-upscale",
+            "starter-upscale",
+            "starter-upscale-refine",
+        ],
+        None => [
+            "starter-upscale",
+            "starter-seedvr2-upscale",
+            "starter-upscale-refine",
+        ],
+    };
+    order
+        .iter()
+        .position(|o| *o == id)
+        .map_or(order.len() as u8, |i| i as u8)
 }
 
 pub fn anime_lora_workflow() -> Workflow {
@@ -2538,6 +2611,21 @@ pub fn adopt_server_models(
     let mut left = Vec::new();
     for m in missing_models(prompt, defs) {
         let family = crate::capabilities::model_family(&m.value);
+        if m.class_type == "UpscaleModelLoader" && !m.options.is_empty() {
+            // Every file in upscale_models is an upscaler, whatever it's called, so
+            // any of them will do. An anime model stays anime when the server has one.
+            let anime = |s: &str| s.to_ascii_lowercase().contains("anime");
+            let pick = prefer
+                .iter()
+                .find(|p| m.options.contains(p))
+                .or_else(|| m.options.iter().find(|o| anime(o) == anime(&m.value)))
+                .unwrap_or(&m.options[0])
+                .clone();
+            if let Some(node) = prompt.get_mut(&m.node_id) {
+                node.inputs.insert(m.key.clone(), Value::String(pick));
+            }
+            continue;
+        }
         let pick = prefer
             .iter()
             .find(|p| {
@@ -2751,6 +2839,75 @@ mod tests {
         let left = adopt_server_models(&mut p, &defs, &[]);
         assert_eq!(left.len(), 1);
         assert!(left[0].options.is_empty());
+    }
+
+    #[test]
+    fn any_upscale_model_on_the_server_will_do() {
+        let upscalers = |opts: Value| {
+            let mut defs = NodeDefinitions::new();
+            defs.insert(
+                "UpscaleModelLoader".into(),
+                NodeDefinition {
+                    input: crate::types::NodeInputsSpec {
+                        required: BTreeMap::from([("model_name".into(), json!([opts]))]),
+                        optional: BTreeMap::new(),
+                    },
+                    ..Default::default()
+                },
+            );
+            defs
+        };
+        let anime = || -> Prompt {
+            serde_json::from_value(json!({
+                "1": {"class_type": "UpscaleModelLoader", "inputs": {"model_name": "RealESRGAN_x4plus_anime_6B.pth"}}
+            }))
+            .unwrap()
+        };
+        // An anime model stays anime, even under a name no rule knows.
+        let mut p = anime();
+        let defs = upscalers(json!(["RealESRGAN_x4plus.pth", "my_anime_upscaler.pth"]));
+        assert!(adopt_server_models(&mut p, &defs, &[]).is_empty());
+        assert_eq!(p["1"].inputs["model_name"], json!("my_anime_upscaler.pth"));
+        // Otherwise the first file in upscale_models is used.
+        let mut p = anime();
+        let defs = upscalers(json!(["nmkd-superscale.pth", "BSRGAN.pth"]));
+        assert!(adopt_server_models(&mut p, &defs, &[]).is_empty());
+        assert_eq!(p["1"].inputs["model_name"], json!("nmkd-superscale.pth"));
+    }
+
+    #[test]
+    fn anime_pictures_upscale_with_esrgan_and_photos_with_seedvr2() {
+        let starter = |id: &str| {
+            starter_workflows()
+                .into_iter()
+                .find(|w| w.id == id)
+                .unwrap()
+                .prompt
+        };
+        assert_eq!(looks_anime(&starter("starter-anima-dit")), Some(true));
+        assert_eq!(looks_anime(&starter("starter-h3-create")), Some(false));
+        let mut h3 = starter("starter-h3-create");
+        let (id, key, _) = primary_prompt_target(&h3).unwrap();
+        h3.get_mut(&id)
+            .unwrap()
+            .inputs
+            .insert(key, json!("1girl, cel shading, rooftop at night"));
+        assert_eq!(looks_anime(&h3), Some(true), "an anime prompt on H3");
+        let order = |anime| {
+            let mut ids = [
+                "starter-seedvr2-upscale",
+                "starter-upscale-refine",
+                "starter-upscale",
+            ];
+            ids.sort_by_key(|id| upscale_preference(id, anime));
+            ids
+        };
+        assert_eq!(
+            order(Some(true)),
+            ["starter-upscale", "starter-upscale-refine", "starter-seedvr2-upscale"]
+        );
+        assert_eq!(order(Some(false))[0], "starter-seedvr2-upscale");
+        assert_eq!(order(None)[0], "starter-upscale");
     }
 
     use super::*;
