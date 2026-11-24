@@ -154,6 +154,111 @@ pub struct NoticeToast {
     pub tone: NoticeTone,
     pub message: String,
     pub action: Option<(String, NoticeAction)>,
+    pub expires_at: Option<f64>,
+}
+
+const MAX_VISIBLE_TOASTS: usize = 4;
+
+fn toast_ttl_secs(tone: NoticeTone, has_action: bool) -> f64 {
+    match tone {
+        NoticeTone::Error => {
+            if has_action {
+                10.0
+            } else {
+                8.0
+            }
+        }
+        NoticeTone::Info | NoticeTone::Success => {
+            if has_action {
+                6.0
+            } else {
+                4.0
+            }
+        }
+    }
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{}...", head.trim_end())
+    } else {
+        head
+    }
+}
+
+/// Turn raw ComfyUI JSON error payloads into a short, readable message for toasts and banners.
+pub(crate) fn format_error_message(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('{')
+        && let Ok(val) = serde_json::from_str::<Value>(trimmed)
+    {
+        let err_msg = val
+            .get("error")
+            .and_then(|e| e.get("message"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let err_details = val
+            .get("error")
+            .and_then(|e| e.get("details"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let node_err = val
+            .get("node_errors")
+            .and_then(Value::as_object)
+            .and_then(|map| {
+                map.values().find_map(|entry| {
+                    let class = entry
+                        .get("class_type")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let first = entry.get("errors").and_then(Value::as_array)?.first()?;
+                    let msg = first
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let details = first
+                        .get("details")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let body = match (msg, details) {
+                        (Some(m), Some(d)) if d != m => format!("{m}: {d}"),
+                        (Some(m), _) => m.to_string(),
+                        (None, Some(d)) => d.to_string(),
+                        (None, None) => return None,
+                    };
+                    Some(match class {
+                        Some(c) => format!("{c}: {body}"),
+                        None => body,
+                    })
+                })
+            });
+
+        let summary = if let Some(node_detail) = node_err {
+            node_detail
+        } else {
+            match (err_msg, err_details) {
+                (Some(m), Some(d)) if d != m => format!("{m}: {d}"),
+                (Some(m), _) => m.to_string(),
+                (None, Some(d)) => d.to_string(),
+                (None, None) => val
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| trimmed.to_string()),
+            }
+        };
+        return truncate_chars(&summary, 220);
+    }
+    truncate_chars(trimmed, 240)
 }
 
 pub enum WorkerMessage {
@@ -1460,6 +1565,9 @@ impl StudioApp {
         if self.viewer_fullscreen {
             self.follow_latest = true;
         }
+        if self.demo_mode || self.connection == ConnectionState::Connected {
+            self.status_banner = None;
+        }
         for i in 0..count {
             let seeded = run_prompt(&wf.prompt, seed_mode, i as u64);
             let unbypassed = match if wf.bypassed.is_empty() {
@@ -1610,6 +1718,9 @@ impl StudioApp {
         self.run_phase = ActiveRunPhase::Idle;
         if self.viewer_fullscreen {
             self.follow_latest = true;
+        }
+        if self.demo_mode || self.connection == ConnectionState::Connected {
+            self.status_banner = None;
         }
 
         if let (Some(rt), Some(client), Some(tx), Some(waker)) = (
@@ -2106,13 +2217,34 @@ impl StudioApp {
         msg: impl Into<String>,
         action: Option<(String, NoticeAction)>,
     ) {
+        let raw = msg.into();
+        let message = if tone == NoticeTone::Error {
+            format_error_message(&raw)
+        } else {
+            raw
+        };
+        let ttl = toast_ttl_secs(tone, action.is_some());
+        let expires_at = (self.clock > 0.0).then_some(self.clock + ttl);
+        if let Some(existing) = self
+            .toasts
+            .iter_mut()
+            .find(|t| t.tone == tone && t.message == message)
+        {
+            existing.action = action;
+            existing.expires_at = expires_at;
+            return;
+        }
+        while self.toasts.len() >= MAX_VISIBLE_TOASTS {
+            self.toasts.remove(0);
+        }
         let id = self.next_toast_id;
         self.next_toast_id = self.next_toast_id.wrapping_add(1).max(1);
         self.toasts.push(NoticeToast {
             id,
             tone,
-            message: msg.into(),
+            message,
             action,
+            expires_at,
         });
     }
 
@@ -3392,8 +3524,9 @@ impl StudioApp {
                 }
                 WorkerMessage::PromptSubmitFailed { prompt_id, message } => {
                     self.finish_queue_job(Some(&prompt_id));
-                    self.status_banner = Some(message.clone());
-                    self.push_toast(NoticeTone::Error, message, None);
+                    let formatted = format_error_message(&message);
+                    self.status_banner = Some(formatted.clone());
+                    self.push_toast(NoticeTone::Error, formatted, None);
                 }
                 WorkerMessage::AssetReady {
                     result_id, image, ..
@@ -3730,6 +3863,31 @@ impl StudioApp {
         if self.number_target.is_some() && !self.number_edit.focused {
             self.commit_number_edit();
             changed = true;
+        }
+
+        // Auto-dismiss expired toasts and schedule the next wakeup while any remain.
+        if !self.toasts.is_empty() {
+            for toast in &mut self.toasts {
+                if toast.expires_at.is_none() {
+                    let ttl = toast_ttl_secs(toast.tone, toast.action.is_some());
+                    toast.expires_at = Some(now + ttl);
+                }
+            }
+            let before = self.toasts.len();
+            self.toasts
+                .retain(|t| t.expires_at.is_none_or(|due| now < due));
+            if self.toasts.len() != before {
+                changed = true;
+            }
+            if let Some(earliest) = self
+                .toasts
+                .iter()
+                .filter_map(|t| t.expires_at)
+                .min_by(f64::total_cmp)
+            {
+                let wait_ms = ((earliest - now).max(0.05) * 1000.0) as u64;
+                tx.wake_after(Duration::from_millis(wait_ms));
+            }
         }
 
         // The start window ran out without a connection: say so once and stop trying.
@@ -4592,5 +4750,50 @@ mod tests {
         app.clear_queued_jobs();
         assert_eq!(app.queue.len(), 1);
         assert_eq!(app.queue[0].prompt_id, "running-1");
+    }
+
+    #[test]
+    fn toasts_auto_dismiss_dedupe_and_cap() {
+        let mut app = StudioApp::init();
+        let mut tx = rune::Tx::default();
+        app.poll(10.0, &mut tx);
+
+        app.push_toast(NoticeTone::Success, "Copied prompt.", None);
+        app.push_toast(NoticeTone::Error, "Server failed.", None);
+        // Duplicate refreshes expiry without stacking a second card.
+        app.push_toast(NoticeTone::Error, "Server failed.", None);
+        assert_eq!(app.toasts.len(), 2);
+
+        // Info/Success expires at 4 s, Error stays until 8 s.
+        assert!(app.poll(14.1, &mut tx));
+        assert_eq!(app.toasts.len(), 1);
+        assert_eq!(app.toasts[0].tone, NoticeTone::Error);
+
+        assert!(app.poll(18.1, &mut tx));
+        assert!(app.toasts.is_empty());
+
+        // Capped at MAX_VISIBLE_TOASTS.
+        for i in 0..6 {
+            app.push_toast(NoticeTone::Info, format!("Notice {i}"), None);
+        }
+        assert_eq!(app.toasts.len(), MAX_VISIBLE_TOASTS);
+        assert_eq!(app.toasts[0].message, "Notice 2");
+    }
+
+    #[test]
+    fn format_error_message_reads_comfyui_json() {
+        let node_json = r#"{"error":{"details":"","extra_info":{},"message":"Prompt outputs failed validation"},"node_errors":{"4":{"class_type":"CheckpointLoaderSimple","errors":[{"details":"ckpt_name: 'missing.safetensors' not in list","message":"Value not in list"}]}},"status":400}"#;
+        assert_eq!(
+            format_error_message(node_json),
+            "CheckpointLoaderSimple: Value not in list: ckpt_name: 'missing.safetensors' not in list"
+        );
+
+        let detail_json = r#"{"error":{"details":"Exception when validating node: 'foo'","extra_info":{},"message":"Prompt outputs failed validation"},"status":400}"#;
+        assert_eq!(
+            format_error_message(detail_json),
+            "Prompt outputs failed validation: Exception when validating node: 'foo'"
+        );
+
+        assert_eq!(format_error_message("Plain error."), "Plain error.");
     }
 }
