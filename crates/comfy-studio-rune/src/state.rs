@@ -379,6 +379,9 @@ pub struct StudioApp {
     // viewer is open during a run.
     pub viewer_fullscreen: bool,
     pub follow_latest: bool,
+    /// The prompt bar floats over the full screen viewer, so a new picture can be
+    /// queued without leaving it. It stays where it was left between openings.
+    pub viewer_prompt_open: bool,
 
     // Bounded decoded image cache + live preview handle
     pub image_cache: Option<Arc<ImageCache>>,
@@ -842,6 +845,7 @@ impl StudioApp {
             favorites,
             viewer_fullscreen: false,
             follow_latest: true,
+            viewer_prompt_open: false,
 
             image_cache: None,
             result_images: HashMap::new(),
@@ -2223,6 +2227,13 @@ impl StudioApp {
         }
         if self.palette_open {
             self.palette_open = false;
+            return true;
+        }
+        // The prompt bar over the viewer, and a menu opened from it, go before the viewer.
+        if self.viewer_fullscreen && self.viewer_prompt_open {
+            if self.open_chip.take().is_none() {
+                self.viewer_prompt_open = false;
+            }
             return true;
         }
         if self.viewer_fullscreen {
@@ -3734,6 +3745,7 @@ impl StudioApp {
                         self.definitions = definitions;
                         self.graph_revision += 1;
                         self.route_cache.get_mut().clear();
+                        self.adopt_starter_models();
                     }
                     self.helper_installed = helper_installed;
                     self.result_images.clear();
@@ -4588,7 +4600,7 @@ mod tests {
         assert!(app.queue.is_empty());
         assert_eq!(
             app.settled[0].failure().unwrap().title,
-            "Load Checkpoint names a file the server doesn't have"
+            "No models in checkpoints on the server"
         );
     }
 
@@ -5024,6 +5036,73 @@ mod tests {
             .filter_map(|id| prompt[id].inputs.get(key).cloned())
             .filter(|v| !v.is_array())
             .collect()
+    }
+
+    #[test]
+    fn vary_uses_the_models_that_made_the_picture_when_the_server_has_no_checkpoints() {
+        use comfy_core::types::NodeDefinition;
+        let mut app = StudioApp::init();
+        let mut defs = app.definitions.clone();
+        let mut add = |class: &str, key: &str, value: &str| {
+            let def = defs.entry(class.into()).or_insert_with(NodeDefinition::default);
+            let spec = def
+                .input
+                .required
+                .entry(key.into())
+                .or_insert_with(|| json!([[]]));
+            if let Some(list) = spec.get_mut(0).and_then(Value::as_array_mut) {
+                list.push(value.into());
+            }
+        };
+        add("UNETLoader", "unet_name", "anima-preview.safetensors");
+        add("CLIPLoader", "clip_name", "qwen_3_4b.safetensors");
+        add("VAELoader", "vae_name", "qwen_image_vae.safetensors");
+        defs.entry("EmptySD3LatentImage".into()).or_default();
+        // The server's checkpoints folder is empty.
+        defs.get_mut("CheckpointLoaderSimple")
+            .unwrap()
+            .input
+            .required
+            .insert("ckpt_name".into(), json!([[]]));
+        app.definitions = defs;
+        app.route_cache.get_mut().clear();
+        app.graph_revision += 1;
+        app.adopt_starter_models();
+
+        let mut take = app.results[0].as_ref().clone();
+        take.id = "unet-take".into();
+        take.animated = false;
+        take.media = MediaKind::Image;
+        take.action = ActionKind::Create;
+        take.server = app.project_server().to_owned();
+        take.prompt = serde_json::from_value(json!({
+            "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "anima-preview.safetensors", "weight_dtype": "default"}},
+            "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": "qwen_3_4b.safetensors", "type": "stable_diffusion"}},
+            "3": {"class_type": "VAELoader", "inputs": {"vae_name": "qwen_image_vae.safetensors"}},
+            "4": {"class_type": "CLIPTextEncode", "inputs": {"text": "a lighthouse", "clip": ["2", 0]}},
+            "5": {"class_type": "CLIPTextEncode", "inputs": {"text": "", "clip": ["2", 0]}},
+            "6": {"class_type": "EmptySD3LatentImage", "inputs": {"width": 1024, "height": 1024, "batch_size": 1}},
+            "7": {"class_type": "KSampler", "inputs": {"model": ["1", 0], "positive": ["4", 0], "negative": ["5", 0], "latent_image": ["6", 0], "seed": 1, "steps": 30, "cfg": 4.0, "sampler_name": "euler", "scheduler": "simple", "denoise": 1.0}},
+            "8": {"class_type": "VAEDecode", "inputs": {"samples": ["7", 0], "vae": ["3", 0]}},
+            "9": {"class_type": "SaveImage", "inputs": {"images": ["8", 0], "filename_prefix": "x"}}
+        }))
+        .unwrap();
+        app.results.insert(0, Arc::new(take));
+        app.invalidate_takes();
+
+        // The built-in variation names a checkpoint, so on its own Vary would fail.
+        let starter = app.workflows.iter().find(|w| w.id == "starter-vary").unwrap();
+        assert!(app.allowed_actions(starter).is_empty());
+        let take = app.take("unet-take").unwrap().clone();
+        assert_eq!(app.action_blocker(ActionKind::Vary, &take), None);
+
+        app.arm_action(ActionKind::Vary, "unet-take", false);
+        let w = app.active_workflow().unwrap();
+        assert!(w.id.starts_with("vary-from-"), "picked {}", w.id);
+        assert_eq!(w.name, "Vary with anima-preview");
+        assert_eq!(w.prompt["1"].inputs["unet_name"], json!("anima-preview.safetensors"));
+        assert!(w.prompt.values().any(|n| n.class_type == "LoadImage"));
+        assert_eq!(app.action, ActionKind::Vary);
     }
 
     #[test]

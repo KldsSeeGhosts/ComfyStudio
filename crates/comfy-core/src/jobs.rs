@@ -398,6 +398,48 @@ pub fn friendly_execution_error(
     }
 }
 
+/// The ComfyUI models folder an input like `ckpt_name` reads from.
+pub fn model_folder(key: &str) -> &'static str {
+    match key {
+        "ckpt_name" => "checkpoints",
+        "unet_name" => "diffusion_models",
+        "vae_name" => "vae",
+        "lora_name" => "loras",
+        "control_net_name" => "controlnet",
+        "model_name" => "upscale_models",
+        k if k.starts_with("clip_name") => "text_encoders",
+        _ => "models",
+    }
+}
+
+/// "ckpt_name: 'x.safetensors' not in [...]" as a plain title and what to do.
+fn missing_file_failure(details: &str, node: Option<String>, raw: &str) -> Option<JobFailure> {
+    let (key, rest) = details.split_once(':')?;
+    let key = key.trim();
+    let rest = rest.trim();
+    let file = rest.strip_prefix('\'')?.split('\'').next()?;
+    let empty = rest.trim_end().ends_with("[]");
+    let folder = model_folder(key);
+    let short = file.rsplit(['/', '\\']).next().unwrap_or(file);
+    let (title, hint) = if empty {
+        (
+            format!("No models in {folder} on the server"),
+            format!("This workflow loads {short} from {folder}, which is empty. Pick a model you have, or use a workflow built on it."),
+        )
+    } else {
+        (
+            format!("{short} isn't on the server"),
+            format!("Pick a model that is in {folder}, or add this one there."),
+        )
+    };
+    Some(JobFailure {
+        title,
+        hint,
+        node,
+        raw: raw.to_string(),
+    })
+}
+
 /// A failure when ComfyUI refuses the prompt (`POST /prompt` with a 400), or the
 /// request never reaches it. `raw` is the body text the client returns.
 pub fn friendly_submit_error(raw: &str, node_title: impl Fn(&str) -> Option<String>) -> JobFailure {
@@ -447,6 +489,11 @@ pub fn friendly_submit_error(raw: &str, node_title: impl Fn(&str) -> Option<Stri
             .and_then(Value::as_str)
             .unwrap_or("");
         let lower = message.to_ascii_lowercase();
+        if lower.contains("value not in list")
+            && let Some(f) = missing_file_failure(details, node.clone(), raw)
+        {
+            return f;
+        }
         let title = if lower.contains("value not in list") {
             match &node {
                 Some(n) => format!("{n} names a file the server doesn't have"),
@@ -668,8 +715,9 @@ mod tests {
         })
         .to_string();
         let f = friendly_submit_error(&raw, |id| (id == "4").then(|| "Load Checkpoint".into()));
-        assert_eq!(f.title, "Load Checkpoint names a file the server doesn't have");
-        assert!(f.hint.starts_with("ckpt_name"));
+        assert_eq!(f.title, "flux1-dev.safetensors isn't on the server");
+        assert!(f.hint.contains("checkpoints"));
+        assert_eq!(f.node.as_deref(), Some("Load Checkpoint"));
         let f = friendly_submit_error("error sending request: connection refused", none);
         assert_eq!(f.title, "Couldn't reach the server");
         let f = friendly_submit_error(

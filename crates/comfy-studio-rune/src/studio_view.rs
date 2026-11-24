@@ -16,10 +16,17 @@ pub fn build_studio_app_mode(
     reduced_motion: bool,
     layer: &mut Vec<El>,
 ) -> El {
-    let (composer_card, composer_overlay) = composer::build_composer(s, t);
-    if let Some(overlay) = composer_overlay {
-        layer.push(overlay);
-    }
+    // While the prompt bar floats over the full screen viewer, the page keeps an empty
+    // slot, so the bar flies up into the viewer and back down when it closes.
+    let composer_card = if crate::viewer::prompt_in_viewer(s) {
+        el().key("prompt-composer-lent").w_full().h(0.0)
+    } else {
+        let (card, overlay) = composer::build_composer(s, t);
+        if let Some(overlay) = overlay {
+            layer.push(overlay);
+        }
+        card.matched("prompt-bar")
+    };
     // The drawer goes in before its own dropdowns, so they paint and anchor above it.
     let mut drawer_popups = Vec::new();
     if let Some(drawer) = controls::build_tune_drawer(s, t, &mut drawer_popups) {

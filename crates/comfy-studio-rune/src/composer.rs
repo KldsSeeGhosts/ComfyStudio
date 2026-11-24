@@ -74,10 +74,8 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
                     }),
             )
             .child(el().w(4.));
-        let available = s.available_actions();
-        let eligible = s.eligible_source(r);
         for a in ActionKind::ALL.into_iter().filter(|a| a.needs_source()) {
-            let disabled = !eligible || !available[a as usize];
+            let blocker = s.action_blocker(a, r);
             let (fg, bg) = t.tint(a);
             let active = a == s.action;
             let id = r.id.clone();
@@ -100,8 +98,8 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
                     t.p.muted
                 }))
             }
-            tabs = tabs.child(if disabled {
-                tab.disabled(true).opacity(0.4)
+            tabs = tabs.child(if let Some(why) = blocker {
+                tab.disabled(true).opacity(0.4).help(why)
             } else {
                 tab.cursor(Cursor::Pointer)
                     .press_scale(0.96)

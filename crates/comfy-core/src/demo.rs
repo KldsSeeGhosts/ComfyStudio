@@ -229,20 +229,24 @@ pub fn demo_definitions() -> NodeDefinitions {
                         "4x-UltraSharp.pth",
                         "anima_xl_v4.safetensors"
                     ]]),
-                    "clip_name" | "clip_name1" | "clip_name2" | "vae_name" => json!([[value]]),
-                    "sampler_name" => {
+                    "sampler_name" | "clip_name" | "clip_name1" | "clip_name2" | "vae_name"
+                        if def.input.required.contains_key(key) =>
+                    {
                         let opts = def
                             .input
                             .required
                             .get_mut(key)
                             .and_then(|v| v.get_mut(0))
                             .and_then(|v| v.as_array_mut());
-                        if let Some(opts) = opts {
-                            if !opts.contains(value) {
-                                opts.push(value.clone())
-                            }
+                        if let Some(opts) = opts
+                            && !opts.contains(value)
+                        {
+                            opts.push(value.clone())
                         }
                         continue;
+                    }
+                    "sampler_name" | "clip_name" | "clip_name1" | "clip_name2" | "vae_name" => {
+                        json!([[value]])
                     }
                     _ if value.is_number() => json!(["INT"]),
                     _ if value.is_array() => json!([key.to_uppercase()]),

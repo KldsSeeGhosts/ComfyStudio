@@ -264,7 +264,26 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
     }
-    if s.viewer_fullscreen {
+    if s.viewer_fullscreen && (s.prompt_edit.focused || s.negative_edit.focused) {
+        // Typing in the viewer's prompt bar: Esc puts the bar away, every other key
+        // belongs to the field.
+        if ev.key == Key::Escape {
+            viewer::toggle_viewer_prompt(s, tx);
+            return true;
+        }
+    } else if s.viewer_fullscreen {
+        if matches!(&ev.key, Key::Text(k) if k == "/") && !ev.mods.cmd && !ev.mods.ctrl {
+            viewer::toggle_viewer_prompt(s, tx);
+            return true;
+        }
+        if matches!(&ev.key, Key::Text(k) if k.eq_ignore_ascii_case("p"))
+            && !ev.mods.cmd
+            && !ev.mods.ctrl
+            && !ev.mods.alt
+        {
+            s.live_preview = !s.live_preview;
+            return true;
+        }
         if matches!(&ev.key,Key::Text(k) if k==" ")
             && let Some(id) = s.selected_result_id.clone()
             && s.results.iter().any(|r| r.id == id && r.animated)
@@ -273,7 +292,12 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         if ev.key == Key::Escape {
-            viewer::close_fullscreen_viewer(s, tx);
+            // The prompt bar goes away first, then the viewer.
+            if s.viewer_prompt_open {
+                viewer::toggle_viewer_prompt(s, tx);
+            } else {
+                viewer::close_fullscreen_viewer(s, tx);
+            }
             return true;
         }
         if ev.key == Key::Left {
@@ -671,6 +695,10 @@ const SCENES: &[(&str, fn(&mut StudioApp))] = &[
     }),
     ("studio-sidebar", scene_studio_sidebar),
     ("studio-fullscreen", scene_studio_fullscreen),
+    ("studio-fullscreen-prompt", |s| {
+        scene_studio_fullscreen(s);
+        s.viewer_prompt_open = true
+    }),
     ("studio-empty", scene_studio_empty),
     ("studio-tune", scene_studio_tune),
     ("studio-chip", scene_studio_chip),
@@ -1174,6 +1202,84 @@ mod tests {
         rt.frame(0.05);
         assert!(!rt.state.viewer_fullscreen);
         assert!(rt.find("fullscreen-viewer").is_none());
+    }
+
+    #[test]
+    fn fullscreen_keeps_the_last_picture_up_and_takes_a_prompt() {
+        let mut rt = test_runtime();
+        let id = rt
+            .state
+            .feed_results()
+            .find(|r| !r.animated)
+            .unwrap()
+            .id
+            .clone();
+        let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+        rt.state.cache_image(id.clone(), cache.rgba(4, 4, vec![128; 64]));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let pick = id.clone();
+        rt.update(move |s, _| {
+            s.select_result(&pick);
+            s.follow_latest = true;
+        });
+        let press = |rt: &mut Runtime<StudioApp>, k: Key| {
+            rt.key(KeyEvent {
+                key: k,
+                mods: Mods::default(),
+            });
+            for _ in 0..30 {
+                rt.frame(1.0 / 60.0);
+            }
+        };
+        press(&mut rt, Key::Text("f".into()));
+        assert!(rt.find(&format!("viewer-pic-{id}")).is_some());
+
+        // A new take lands before its picture has loaded: the last one stays up.
+        let mut fresh = rt.state.results.first().unwrap().as_ref().clone();
+        fresh.id = "fresh-take".into();
+        fresh.prompt_id = "fresh-run".into();
+        fresh.animated = false;
+        rt.update(move |s, _| s.push_new_result(fresh));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.selected_result_id.as_deref(), Some("fresh-take"));
+        assert!(rt.find("fullscreen-artwork").is_some());
+        assert!(rt.find("viewer-pic-fresh-take").is_none());
+
+        // Once it loads, it takes the old one's place.
+        let img = cache.rgba(4, 4, vec![200; 64]);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        rt.update(move |s, _| s.cache_image("fresh-take".into(), img));
+        for _ in 0..90 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(rt.find("viewer-pic-fresh-take").is_some());
+
+        // P turns step previews off and on.
+        let was = rt.state.live_preview;
+        press(&mut rt, Key::Text("p".into()));
+        assert_eq!(rt.state.live_preview, !was);
+        press(&mut rt, Key::Text("p".into()));
+        assert_eq!(rt.state.live_preview, was);
+
+        // Slash brings the prompt bar up over the picture; the page keeps an empty slot.
+        press(&mut rt, Key::Text("/".into()));
+        assert!(rt.state.viewer_prompt_open);
+        assert!(rt.find("prompt-composer").is_some());
+        assert!(rt.find("prompt-composer-lent").is_some());
+        assert!(rt.find("fullscreen-viewer").is_some());
+
+        // Esc puts the bar away first, then closes the viewer.
+        assert!(rt.state.prompt_edit.focused, "the caret goes into the prompt");
+        // Typing an F in the prompt doesn't close the viewer.
+        press(&mut rt, Key::Text("f".into()));
+        assert!(rt.state.viewer_fullscreen);
+        press(&mut rt, Key::Escape);
+        assert!(!rt.state.viewer_prompt_open);
+        assert!(rt.state.viewer_fullscreen);
+        press(&mut rt, Key::Escape);
+        assert!(!rt.state.viewer_fullscreen);
+        assert!(rt.find("prompt-composer").is_some());
+        assert!(rt.find("prompt-composer-lent").is_none());
     }
 
     #[test]

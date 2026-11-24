@@ -2377,8 +2377,226 @@ pub fn anime_lora_workflow() -> Workflow {
     }
 }
 
+
+/// A model a node names that the server's list for that input doesn't have.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MissingModel {
+    pub node_id: String,
+    pub key: String,
+    pub value: String,
+    /// What the server offers for this input; empty when the folder is empty.
+    pub options: Vec<String>,
+}
+
+fn is_model_input(key: &str) -> bool {
+    (key.ends_with("_name") && !key.starts_with("sampler")) || key.starts_with("clip_name")
+}
+
+fn combo_options(decl: &DeclaredInput<'_>) -> Option<Vec<String>> {
+    let list = decl.kind.as_array()?;
+    Some(
+        list.iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect(),
+    )
+}
+
+/// Every model file the graph names that the server can't load. Nothing is reported
+/// before the server's node definitions are known.
+pub fn missing_models(prompt: &Prompt, defs: &NodeDefinitions) -> Vec<MissingModel> {
+    let mut out = Vec::new();
+    for (id, node) in prompt {
+        let Some(def) = defs.get(&node.class_type) else {
+            continue;
+        };
+        for (key, decl) in declared_inputs(Some(def)) {
+            if !is_model_input(&key) {
+                continue;
+            }
+            let Some(value) = node.inputs.get(&key).and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(options) = combo_options(&decl) else {
+                continue;
+            };
+            if !options.iter().any(|o| o == value) {
+                out.push(MissingModel {
+                    node_id: id.clone(),
+                    key,
+                    value: value.to_owned(),
+                    options,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Points each missing model at one the server has: one of `prefer` when the server
+/// lists it, else the first of the same family. A model with no same-family stand-in
+/// is left alone and returned, since loading some other model would make nonsense.
+pub fn adopt_server_models(
+    prompt: &mut Prompt,
+    defs: &NodeDefinitions,
+    prefer: &[String],
+) -> Vec<MissingModel> {
+    let mut left = Vec::new();
+    for m in missing_models(prompt, defs) {
+        let family = crate::capabilities::model_family(&m.value);
+        let pick = prefer
+            .iter()
+            .find(|p| {
+                m.options.contains(p)
+                    && (family == crate::capabilities::ModelFamily::Unknown
+                        || crate::capabilities::model_family(p) == family)
+            })
+            .or_else(|| {
+                m.options.iter().find(|o| {
+                    family != crate::capabilities::ModelFamily::Unknown
+                        && crate::capabilities::model_family(o) == family
+                })
+            })
+            .or_else(|| {
+                // Text encoders and VAEs rarely carry a family in their names; a lone
+                // file in that folder is the one to use.
+                (family == crate::capabilities::ModelFamily::Unknown && m.options.len() == 1)
+                    .then(|| &m.options[0])
+            })
+            .cloned();
+        match pick {
+            Some(p) => {
+                if let Some(node) = prompt.get_mut(&m.node_id) {
+                    node.inputs.insert(m.key.clone(), Value::String(p));
+                }
+            }
+            None => left.push(m),
+        }
+    }
+    left
+}
+
+/// A variation graph built from the graph that made a picture: its own loaders,
+/// prompt and sampler, with the empty latent swapped for the picture, encoded by the
+/// same VAE that decodes it. `None` when the graph has no empty latent to swap.
+pub fn variation_from(prompt: &Prompt, denoise: f64) -> Option<Prompt> {
+    let is_empty_latent = |class: &str| {
+        let lc = class.to_ascii_lowercase();
+        lc.starts_with("empty") && lc.contains("latent")
+    };
+    let (sampler_id, latent_id) = prompt.iter().find_map(|(id, n)| {
+        let (src, _) = as_link(n.inputs.get("latent_image")?, prompt)?;
+        is_empty_latent(&prompt[&src].class_type).then(|| (id.clone(), src))
+    })?;
+    let vae = prompt
+        .values()
+        .find(|n| n.class_type == "VAEDecode" || n.class_type == "VAEDecodeTiled")
+        .and_then(|n| n.inputs.get("vae"))
+        .filter(|v| as_link(v, prompt).is_some())?
+        .clone();
+    let mut next = prompt.clone();
+    let top = prompt
+        .keys()
+        .filter_map(|k| k.parse::<u64>().ok())
+        .max()
+        .unwrap_or(0);
+    let (load, encode) = ((top + 1).to_string(), (top + 2).to_string());
+    next.insert(
+        load.clone(),
+        PromptNode {
+            class_type: "LoadImage".into(),
+            inputs: BTreeMap::from([("image".into(), json!("source.png"))]),
+            _meta: Some(PromptMeta {
+                title: Some("Source image".into()),
+            }),
+        },
+    );
+    next.insert(
+        encode.clone(),
+        PromptNode {
+            class_type: "VAEEncode".into(),
+            inputs: BTreeMap::from([("pixels".into(), json!([load, 0])), ("vae".into(), vae)]),
+            _meta: Some(PromptMeta {
+                title: Some("Encode source".into()),
+            }),
+        },
+    );
+    if let Some(sampler) = next.get_mut(&sampler_id) {
+        sampler
+            .inputs
+            .insert("latent_image".into(), json!([encode, 0]));
+        if sampler.inputs.contains_key("denoise") {
+            sampler.inputs.insert("denoise".into(), json!(denoise));
+        }
+    }
+    // Custom samplers take their strength from the scheduler node.
+    for node in next.values_mut() {
+        if node.class_type == "BasicScheduler" && node.inputs.contains_key("denoise") {
+            node.inputs.insert("denoise".into(), json!(denoise));
+        }
+    }
+    let still_used = next.iter().any(|(id, n)| {
+        id != &latent_id
+            && n.inputs
+                .values()
+                .any(|v| as_link(v, prompt).is_some_and(|(src, _)| src == latent_id))
+    });
+    if !still_used {
+        next.remove(&latent_id);
+    }
+    Some(next)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_variation_reuses_the_graph_that_made_the_picture() {
+        let w = anime_lora_workflow();
+        let v = variation_from(&w.prompt, 0.55).expect("swappable");
+        assert!(!v.contains_key("4"), "the empty latent goes");
+        let (load, enc) = ("9", "10");
+        assert_eq!(v[load].class_type, "LoadImage");
+        assert_eq!(v[enc].inputs["vae"], json!(["1", 2]));
+        assert_eq!(v["5"].inputs["latent_image"], json!([enc, 0]));
+        assert_eq!(v["5"].inputs["denoise"], json!(0.55));
+        assert_eq!(v["5"].inputs["model"], json!(["8", 0]), "keeps its own model");
+        let caps = crate::capabilities::classify(&v);
+        assert_eq!(caps.actions, vec![ActionKind::Vary]);
+        assert!(variation_from(&v, 0.5).is_none(), "already a variation");
+    }
+
+    #[test]
+    fn missing_models_are_swapped_only_for_the_same_family() {
+        let mut defs = NodeDefinitions::new();
+        let def = |opts: Value| NodeDefinition {
+            input: crate::types::NodeInputsSpec {
+                required: BTreeMap::from([("ckpt_name".into(), json!([opts]))]),
+                optional: BTreeMap::new(),
+            },
+            ..Default::default()
+        };
+        defs.insert(
+            "CheckpointLoaderSimple".into(),
+            def(json!(["juggernautXL_v9.safetensors", "flux1-dev.safetensors"])),
+        );
+        let mut p: Prompt = serde_json::from_value(json!({
+            "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "sd_xl_base_1.0.safetensors"}}
+        }))
+        .unwrap();
+        assert_eq!(missing_models(&p, &defs).len(), 1);
+        assert!(adopt_server_models(&mut p, &defs, &[]).is_empty());
+        assert_eq!(p["1"].inputs["ckpt_name"], json!("juggernautXL_v9.safetensors"));
+
+        defs.insert("CheckpointLoaderSimple".into(), def(json!([])));
+        let mut p: Prompt = serde_json::from_value(json!({
+            "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "sd_xl_base_1.0.safetensors"}}
+        }))
+        .unwrap();
+        let left = adopt_server_models(&mut p, &defs, &[]);
+        assert_eq!(left.len(), 1);
+        assert!(left[0].options.is_empty());
+    }
+
     use super::*;
 
     #[test]

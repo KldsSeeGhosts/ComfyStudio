@@ -263,7 +263,7 @@ fn result_tile(
     r: &GenerationResult,
     selected: bool,
     reduced_motion: bool,
-    available: &[bool; 5],
+    _available: &[bool; 5],
 ) -> El {
     let aspect = recorded_aspect(r).unwrap_or(1.);
     if s.missing_files.contains(&r.id) {
@@ -298,19 +298,19 @@ fn result_tile(
             continue;
         }
         let id = r.id.clone();
-        let disabled = !available[a as usize] || !s.eligible_source(r);
-        buttons = buttons.child(with_key(
-            ui::media_pill(
-                g,
-                a.label(),
-                narrow,
-                disabled,
-                t,
-                move |s: &mut StudioApp| s.arm_action(a, &id, true),
-            ),
-            selected,
-            key,
-        ));
+        let blocker = s.action_blocker(a, r);
+        let mut pill = ui::media_pill(
+            g,
+            a.label(),
+            narrow,
+            blocker.is_some(),
+            t,
+            move |s: &mut StudioApp| s.arm_action(a, &id, true),
+        );
+        if let Some(why) = blocker {
+            pill = pill.help(why);
+        }
+        buttons = buttons.child(with_key(pill, selected, key));
     }
     let id = r.id.clone();
     if !r.prompt.is_empty() {
@@ -779,8 +779,7 @@ fn build_queued_tile(s: &StudioApp, t: &StudioTheme, job: &QueuedJob, position: 
 
 /// A run that ended without an image: it failed, or someone stopped it. It stays
 /// in the feed with what happened and what to do until it is retried or dismissed.
-fn build_settled_tile(s: &StudioApp, t: &StudioTheme, job: &QueuedJob) -> El {
-    let aspect = job_aspect(s, job);
+fn build_settled_tile(_s: &StudioApp, t: &StudioTheme, job: &QueuedJob) -> El {
     let failure = job.failure();
     let (title, hint) = match failure {
         Some(f) => (f.title.clone(), f.hint.clone()),
@@ -804,10 +803,18 @@ fn build_settled_tile(s: &StudioApp, t: &StudioTheme, job: &QueuedJob) -> El {
         .justify_center()
         .child(
             row()
+                .w_full()
                 .gap(8.)
-                .center_y()
-                .child(el().size(8., 8.).radius(4.).fill(tone))
-                .child(text(title).font(Type::LABEL).color(t.p.ink).wrap()),
+                .items_start()
+                .child(el().mt(5.).size(8., 8.).radius(4.).fill(tone))
+                .child(
+                    text(title)
+                        .font(Type::LABEL)
+                        .color(t.p.ink)
+                        .wrap()
+                        .grow(1.)
+                        .min_w(0.),
+                ),
         )
         .child(text(hint).font(Type::SMALL).color(t.p.muted).wrap());
     if let Some(node) = failure.and_then(|f| f.node.clone()) {
@@ -848,7 +855,10 @@ fn build_settled_tile(s: &StudioApp, t: &StudioTheme, job: &QueuedJob) -> El {
     el().key(format!("settled-{}", job.prompt_id))
         .label(format!("{}: {}", job.workflow_name, job.state.label(None)))
         .w_full()
-        .aspect_ratio(aspect.max(1.0))
+        // As tall as what it says, not as tall as the picture it would have been.
+        .min_h(120.)
+        .max_h(400.)
+        .transition(tile_entrance())
         .radius(StudioTheme::R_MD)
         .clip_rounded(StudioTheme::R_MD)
         .fill(if failure.is_some() {

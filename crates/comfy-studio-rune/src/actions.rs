@@ -12,6 +12,7 @@ use std::{cell::OnceCell, rc::Rc};
 pub struct CachedRoute {
     capabilities: WorkflowCapabilities,
     missing: Vec<String>,
+    missing_models: Vec<comfy_core::workflows::MissingModel>,
     key: String,
     controls: OnceCell<Rc<[Control]>>,
     layout: OnceCell<Rc<GraphLayout>>,
@@ -145,6 +146,7 @@ impl StudioApp {
             CachedRoute {
                 capabilities: classify(prompt),
                 missing: missing_nodes(prompt, &self.definitions),
+                missing_models: comfy_core::workflows::missing_models(prompt, &self.definitions),
                 key: workflow_key(w),
                 controls: Default::default(),
                 layout: Default::default(),
@@ -210,7 +212,7 @@ impl StudioApp {
         let cache = self.route_cache.borrow();
         let route = &cache[&w.id];
         let c = &route.capabilities;
-        if !route.missing.is_empty() {
+        if !route.missing.is_empty() || !route.missing_models.is_empty() {
             return vec![];
         }
         c.allowed(self.workflow_actions.get(&route.key))
@@ -272,10 +274,146 @@ impl StudioApp {
             &self.profile.url
         }
     }
+    /// Why `a` can't run on `r` right now, in a few words; `None` when it can.
+    pub fn action_blocker(&self, a: ActionKind, r: &GenerationResult) -> Option<String> {
+        if !self.eligible_source(r) {
+            return Some(if r.animated || r.media != MediaKind::Image {
+                "Works on still pictures".into()
+            } else {
+                "Made on another server".into()
+            });
+        }
+        if a == ActionKind::Vary && self.variation_prompt(r).is_some() {
+            return None;
+        }
+        if !self.choices(a, Some(&r.id)).is_empty() {
+            return None;
+        }
+        // Say what the closest workflow is missing, so the fix is obvious.
+        let verb = a.label().to_lowercase();
+        let cache = self.route_cache.borrow();
+        for w in &self.workflows {
+            let Some(route) = cache.get(&w.id) else {
+                continue;
+            };
+            if !route.capabilities.actions.contains(&a) {
+                continue;
+            }
+            if let Some(node) = route.missing.first() {
+                return Some(format!("Needs the {node} node on the server"));
+            }
+            if let Some(m) = route.missing_models.first() {
+                let folder = comfy_core::jobs::model_folder(&m.key);
+                let like = m.value.rsplit(['/', '\\']).next().unwrap_or(&m.value);
+                let like = like.rsplit_once('.').map_or(like, |(stem, _)| stem);
+                return Some(format!("Needs a model like {like} in {folder}"));
+            }
+        }
+        Some(format!("No workflow can {verb} yet"))
+    }
+
+    /// The graph that made `r`, turned into a variation of it, when it can be.
+    pub fn variation_prompt(&self, r: &GenerationResult) -> Option<Prompt> {
+        if r.prompt.is_empty() || r.server != self.project_server() {
+            return None;
+        }
+        let caps = classify(&r.prompt);
+        let p = if caps.actions.contains(&ActionKind::Vary) {
+            r.prompt.clone()
+        } else if caps.actions.contains(&ActionKind::Create) {
+            comfy_core::workflows::variation_from(&r.prompt, 0.55)?
+        } else {
+            return None;
+        };
+        (missing_nodes(&p, &self.definitions).is_empty()
+            && comfy_core::workflows::missing_models(&p, &self.definitions).is_empty())
+        .then_some(p)
+    }
+
+    /// Adds (or refreshes) the variation workflow built from the take's own graph and
+    /// makes it the one Vary uses, so a variation loads the same models that made it.
+    fn adopt_variation_of(&mut self, id: &str) -> Option<String> {
+        let r = self.take(id)?.clone();
+        let prompt = self.variation_prompt(&r)?;
+        // One workflow per set of models: the files the graph loads name it.
+        let mut models: Vec<&str> = prompt
+            .values()
+            .flat_map(|n| n.inputs.iter())
+            .filter(|(k, _)| k.ends_with("_name") && !k.starts_with("sampler"))
+            .filter_map(|(_, v)| v.as_str())
+            .collect();
+        models.sort_unstable();
+        let key = models.join("|");
+        let hash = key
+            .bytes()
+            .fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+        let wid = format!("vary-from-{hash:016x}");
+        let model = models
+            .iter()
+            .find(|m| !m.contains("vae") && !m.contains("clip") && !m.contains("t5"))
+            .or(models.first())
+            .map(|m| m.rsplit(['/', '\\']).next().unwrap_or(m))
+            .map(|m| m.rsplit_once('.').map_or(m, |(stem, _)| stem).to_owned())
+            .unwrap_or_else(|| "this picture".into());
+        let pinned = prompt
+            .iter()
+            .filter(|(_, n)| n.inputs.contains_key("denoise"))
+            .map(|(nid, _)| format!("{nid}:denoise"))
+            .collect();
+        if let Some(w) = self.workflows.iter_mut().find(|w| w.id == wid) {
+            w.prompt = prompt;
+        } else {
+            let mut w = starter_workflow();
+            w.id = wid.clone();
+            w.name = format!("Vary with {model}");
+            w.source = WorkflowSource::Result;
+            w.prompt = prompt;
+            w.pinned = pinned;
+            w.opens_in_app_mode = true;
+            self.workflows.push(w);
+        }
+        self.route_cache.get_mut().remove(&wid);
+        self.graph_revision += 1;
+        self.action_workflows.insert(ActionKind::Vary, wid.clone());
+        Some(wid)
+    }
+
+    /// Points the built-in workflows at models this server has, when it has one of the
+    /// same kind. Ones it can't fix stay as they are and show as unavailable.
+    pub fn adopt_starter_models(&mut self) {
+        if self.definitions.is_empty() {
+            return;
+        }
+        let prefer: Vec<String> = self
+            .workflows
+            .iter()
+            .filter(|w| w.source != WorkflowSource::Starter)
+            .chain(self.active_workflow())
+            .flat_map(|w| w.prompt.values())
+            .flat_map(|n| n.inputs.iter())
+            .filter(|(k, _)| k.ends_with("_name") && !k.starts_with("sampler"))
+            .filter_map(|(_, v)| v.as_str().map(str::to_owned))
+            .collect();
+        let defs = std::mem::take(&mut self.definitions);
+        for w in self
+            .workflows
+            .iter_mut()
+            .filter(|w| w.source == WorkflowSource::Starter)
+        {
+            comfy_core::workflows::adopt_server_models(&mut w.prompt, &defs, &prefer);
+        }
+        self.definitions = defs;
+        self.route_cache.get_mut().clear();
+        self.graph_revision += 1;
+    }
+
     pub fn arm_action(&mut self, a: ActionKind, id: &str, allow_run: bool) {
         if a == ActionKind::Create {
             self.detach_source();
             return;
+        }
+        if a == ActionKind::Vary {
+            self.adopt_variation_of(id);
         }
         let Some(w) = self.choices(a, Some(id)).first().map(|w| w.id.clone()) else {
             self.push_toast(

@@ -47,6 +47,23 @@ pub fn close_fullscreen_viewer(s: &mut StudioApp, tx: &mut Tx) {
     }
 }
 
+/// Shows or hides the prompt bar over the full screen viewer. Opening it puts the
+/// caret in the prompt; closing it hands the keys back to the viewer.
+pub fn toggle_viewer_prompt(s: &mut StudioApp, tx: &mut Tx) {
+    s.viewer_prompt_open = !s.viewer_prompt_open;
+    if s.viewer_prompt_open {
+        s.focus_composer = true;
+    } else {
+        tx.blur();
+    }
+    tx.animated();
+}
+
+/// Whether the prompt bar is showing inside the full screen viewer rather than on the page.
+pub fn prompt_in_viewer(s: &StudioApp) -> bool {
+    s.viewer_fullscreen && s.viewer_prompt_open
+}
+
 pub fn step_fullscreen_result(s: &mut StudioApp, delta: isize) {
     let visible = visible_results(s);
     if visible.is_empty() {
@@ -103,26 +120,36 @@ pub fn mount_fullscreen_viewer(
         .or_else(|| (!visible.is_empty()).then_some(0));
     let selected_res = selected_idx.and_then(|i| visible.get(i).copied());
 
-    let active_img = if is_running && s.follow_latest {
-        s.live_preview_image
-            .as_ref()
-            .or_else(|| selected_res.and_then(|r| s.result_images.get(&r.id)))
-    } else {
-        selected_res.and_then(|r| s.result_images.get(&r.id))
-    };
+    // With preview on, a followed run shows its step frames. With it off, or until the
+    // first frame lands, the last finished picture stays up until the next one has loaded.
+    let live = (is_running && s.follow_latest && s.live_preview)
+        .then_some(s.live_preview_image.as_ref())
+        .flatten();
+    let showing_preview = live.is_some();
+    let loaded = |r: &GenerationResult| r.animated || s.result_images.get(&r.id).is_some();
+    let shown_res = selected_res
+        .filter(|r| !s.follow_latest || loaded(r))
+        .or_else(|| {
+            s.follow_latest
+                .then(|| visible.iter().copied().find(|r| loaded(r)))
+                .flatten()
+        })
+        .or(selected_res);
+    let shown_idx = shown_res.and_then(|r| visible.iter().position(|v| v.id == r.id));
+    let active_img = live.or_else(|| shown_res.and_then(|r| s.result_images.get(&r.id)));
 
     let aspect = active_img
         .and_then(|img| img.size())
         .filter(|[w, h]| *w > 0 && *h > 0)
         .map(|[w, h]| w as f32 / h as f32)
         .or_else(|| {
-            selected_res
+            shown_res
                 .and_then(|r| r.dimensions)
                 .filter(|d| d.width > 0 && d.height > 0)
                 .map(|d| d.width as f32 / d.height as f32)
         });
 
-    let pos_label = if let Some(idx) = selected_idx {
+    let pos_label = if let Some(idx) = shown_idx.or(selected_idx) {
         format!("{} / {}", idx + 1, total)
     } else {
         "0 / 0".to_string()
@@ -130,6 +157,7 @@ pub fn mount_fullscreen_viewer(
     let prev_disabled = selected_idx.is_none_or(|i| i == 0);
     let next_disabled = selected_idx.is_none_or(|i| i + 1 >= total);
 
+    let mut composer_popups = None;
     let mut image_col = col()
         .grow(1.0)
         .min_w(0.0)
@@ -140,7 +168,7 @@ pub fn mount_fullscreen_viewer(
         .pt(64.0)
         .pb(72.0);
 
-    if let Some(r) = selected_res.filter(|r| r.animated && (!is_running || !s.follow_latest)) {
+    if let Some(r) = shown_res.filter(|r| r.animated && !showing_preview) {
         image_col = image_col.child(
             crate::compare::media(s, r, t, SurfaceFit::Fit)
                 .matched(format!("art-{}", r.id))
@@ -151,13 +179,21 @@ pub fn mount_fullscreen_viewer(
         );
     } else if let Some(img) = active_img {
         // The picture flies out of its tile into the viewer, and back on close.
-        let hero = (!(is_running && s.follow_latest && s.live_preview_image.is_some()))
-            .then(|| selected_res.map(|r| format!("art-{}", r.id)))
+        let hero = (!showing_preview)
+            .then(|| shown_res.map(|r| format!("art-{}", r.id)))
             .flatten();
         let mut artwork = el();
         if let Some(id) = hero {
             artwork = artwork.matched(id);
         }
+        // The frame stays put while the picture inside it changes: each new picture
+        // fades in over the last, so following a run never flashes to empty.
+        let pic = if showing_preview {
+            "viewer-pic-live".to_string()
+        } else {
+            format!("viewer-pic-{}", shown_res.map_or("none", |r| r.id.as_str()))
+        };
+        let fade = rune::SpringPair::new(rune::tok::motion::DRIFT, rune::tok::motion::DRIFT);
         image_col = image_col.child(
             artwork
                 .key("fullscreen-artwork")
@@ -167,9 +203,16 @@ pub fn mount_fullscreen_viewer(
                 .fill(t.p.well)
                 .box_shadow(t.large_shadow())
                 .transition(Transition::scale(0.94).combined(Transition::opacity()))
-                .pixels_fit(img.pixels(), SurfaceFit::Fit),
+                .child(
+                    el().key(pic)
+                        .absolute(0.0, 0.0)
+                        .w_full()
+                        .h_full()
+                        .pixels_fit(img.pixels(), SurfaceFit::Fit)
+                        .transition(Transition::opacity().springs(fade)),
+                ),
         );
-    } else if let Some(res) = selected_res {
+    } else if let Some(res) = shown_res {
         image_col = image_col.child(
             col()
                 .center()
@@ -261,12 +304,55 @@ pub fn mount_fullscreen_viewer(
         bottom_capsule = bottom_capsule.child(s.transport(vec![r.id.clone()], t))
     }
 
-    image_col = image_col.child(
-        el().pin(Some(0.0), None, Some(0.0), Some(18.0))
-            .w_full()
-            .center()
-            .child(bottom_capsule),
+    let preview_tip = if s.live_preview {
+        "Hide step previews (P)"
+    } else {
+        "Show step previews (P)"
+    };
+    bottom_capsule = bottom_capsule.child(
+        ui::icon_button(&icons::EYE, preview_tip, s.live_preview, false, t, |s: &mut StudioApp| {
+            s.live_preview = !s.live_preview;
+        })
+        .key("fullscreen-preview-toggle"),
     );
+    let prompt_open = s.viewer_prompt_open;
+    bottom_capsule = bottom_capsule.child(
+        ui::icon_button(
+            &icons::COMPOSE,
+            if prompt_open {
+                "Hide the prompt (/)"
+            } else {
+                "Write a prompt (/)"
+            },
+            prompt_open,
+            false,
+            t,
+            |_: &mut StudioApp| {},
+        )
+        .key("fullscreen-prompt-toggle")
+        .on_press_tx(toggle_viewer_prompt),
+    );
+
+    let mut bottom = col()
+        .pin(Some(0.0), None, Some(0.0), Some(18.0))
+        .w_full()
+        .px(24.0)
+        .gap(12.0)
+        .center()
+        .child(bottom_capsule);
+    if prompt_open {
+        let (card, popups) = crate::composer::build_composer(s, t);
+        composer_popups = popups;
+        bottom = bottom.child(
+            el().w_full()
+                .max_w(760.0)
+                // Presses on the bar's padding stay off the picture behind it.
+                .on_press(|_: &mut StudioApp| {})
+                .child(card.matched("prompt-bar")),
+        );
+        image_col = image_col.pb(228.0);
+    }
+    image_col = image_col.child(bottom);
 
     let window_width =
         memo::window_layout_with("fullscreen-viewer", |[_, _, w, _]| w).unwrap_or(1440.0);
@@ -274,8 +360,7 @@ pub fn mount_fullscreen_viewer(
     let info_width = if window_width >= 1100.0 { 360.0 } else { 300.0 };
     // During a followed live run the image is the preview, so no result's details or
     // Delete are shown beside it.
-    let showing_preview = is_running && s.follow_latest && s.live_preview_image.is_some();
-    let info = selected_res
+    let info = shown_res
         .filter(|_| !showing_preview)
         .map(|res| build_info_column(s, t, res, info_width));
 
@@ -352,6 +437,7 @@ pub fn mount_fullscreen_viewer(
         // Esc goes through the app's overlay order first, so a confirmation opened from
         // here closes before the viewer does.
         .on_key(|s: &mut StudioApp, ev, _| match ev.key {
+            _ if s.prompt_edit.focused || s.negative_edit.focused => false,
             rune::Key::Left => {
                 step_fullscreen_result(s, -1);
                 true
@@ -383,6 +469,7 @@ pub fn mount_fullscreen_viewer(
     }
 
     layer.push(viewer);
+    layer.extend(composer_popups);
 }
 
 fn build_info_column(s: &StudioApp, t: &StudioTheme, r: &GenerationResult, width: f32) -> El {
@@ -569,7 +656,6 @@ fn build_info_column(s: &StudioApp, t: &StudioTheme, r: &GenerationResult, width
     body = body.child(tools);
 
     if !r.animated {
-        let available = s.available_actions();
         let mut grid = col().w_full().gap(6.);
         for pair in [
             [ActionKind::Vary, ActionKind::Edit],
@@ -578,7 +664,8 @@ fn build_info_column(s: &StudioApp, t: &StudioTheme, r: &GenerationResult, width
             let mut line = row().w_full().gap(6.);
             for a in pair {
                 let id = r.id.clone();
-                let disabled = !available[a as usize] || !s.eligible_source(r);
+                let blocker = s.action_blocker(a, r);
+                let disabled = blocker.is_some();
                 let mut btn = ui::button_icon(
                     icons::action(a),
                     a.label(),
@@ -590,6 +677,9 @@ fn build_info_column(s: &StudioApp, t: &StudioTheme, r: &GenerationResult, width
                 )
                 .grow(1.)
                 .key(format!("fullscreen-{}", a.label().to_lowercase()));
+                if let Some(why) = blocker {
+                    btn = btn.help(why);
+                }
                 if !disabled {
                     btn = btn
                         .press_scale(0.97)
