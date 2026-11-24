@@ -2231,7 +2231,7 @@ impl StudioApp {
         }
         // The prompt bar over the viewer, and a menu opened from it, go before the viewer.
         if self.viewer_fullscreen && self.viewer_prompt_open {
-            if self.open_chip.take().is_none() {
+            if self.open_chip.take().is_none() && !std::mem::take(&mut self.tune_drawer_open) {
                 self.viewer_prompt_open = false;
             }
             return true;

@@ -699,6 +699,11 @@ const SCENES: &[(&str, fn(&mut StudioApp))] = &[
         scene_studio_fullscreen(s);
         s.viewer_prompt_open = true
     }),
+    ("studio-fullscreen-tune", |s| {
+        scene_studio_fullscreen(s);
+        s.viewer_prompt_open = true;
+        s.tune_drawer_open = true
+    }),
     ("studio-empty", scene_studio_empty),
     ("studio-tune", scene_studio_tune),
     ("studio-chip", scene_studio_chip),

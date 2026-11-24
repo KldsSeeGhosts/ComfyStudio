@@ -28,11 +28,14 @@ pub fn build_studio_app_mode(
         card.matched("prompt-bar")
     };
     // The drawer goes in before its own dropdowns, so they paint and anchor above it.
-    let mut drawer_popups = Vec::new();
-    if let Some(drawer) = controls::build_tune_drawer(s, t, &mut drawer_popups) {
-        layer.push(drawer);
+    // With the prompt bar in the viewer, the drawer it opens goes above the viewer too.
+    if !crate::viewer::prompt_in_viewer(s) {
+        let mut drawer_popups = Vec::new();
+        if let Some(drawer) = controls::build_tune_drawer(s, t, &mut drawer_popups) {
+            layer.push(drawer);
+        }
+        layer.extend(drawer_popups);
     }
-    layer.extend(drawer_popups);
 
     let has_feed = s.feed_results().next().is_some()
         || s.queue.iter().any(|j| s.job_in_project(j))

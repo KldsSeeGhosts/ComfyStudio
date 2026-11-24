@@ -18,7 +18,7 @@ Run from the repo root.
 - Headless scenes render deterministic PNGs:
   `cargo run --bin comfy-studio -- --scene studio-live --snap out.png --tree tree.json`.
   Scenes: `studio-live`, `studio-light`, `studio-sidebar`, `studio-empty`, `studio-tune`,
-  `studio-chip`, `studio-settings`, `studio-fullscreen`, `studio-fullscreen-prompt`, `studio-vary`, `studio-animate`,
+  `studio-chip`, `studio-settings`, `studio-fullscreen`, `studio-fullscreen-prompt`, `studio-fullscreen-tune`, `studio-vary`, `studio-animate`,
   `studio-compare`, `studio-tray`, `studio-detail`, `studio-actions-light`, `icon-sheet`,
   `studio-rail`, `studio-rail-light`, `node-graph`, `gallery`, `manager`, `server`.
 - Windows installer: build the release exe, copy it to

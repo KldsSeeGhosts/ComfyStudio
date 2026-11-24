@@ -470,6 +470,13 @@ pub fn mount_fullscreen_viewer(
 
     layer.push(viewer);
     layer.extend(composer_popups);
+    if prompt_open {
+        let mut drawer_popups = Vec::new();
+        if let Some(drawer) = crate::controls::build_tune_drawer(s, t, &mut drawer_popups) {
+            layer.push(drawer);
+        }
+        layer.extend(drawer_popups);
+    }
 }
 
 fn build_info_column(s: &StudioApp, t: &StudioTheme, r: &GenerationResult, width: f32) -> El {
