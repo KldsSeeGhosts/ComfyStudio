@@ -294,7 +294,13 @@ pub fn build_workflows_page(s: &StudioApp, t: &StudioTheme) -> El {
         .filter(|wf| query.is_empty() || wf.name.to_ascii_lowercase().contains(&query))
         .collect();
 
-    let header = row()
+    let server_wf_count = s
+        .workflows
+        .iter()
+        .filter(|w| w.source == comfy_core::types::WorkflowSource::Server)
+        .count();
+
+    let mut header = row()
         .w_full()
         .px(24.0)
         .pt(20.0)
@@ -307,7 +313,15 @@ pub fn build_workflows_page(s: &StudioApp, t: &StudioTheme) -> El {
             &format!("{} WORKFLOWS", matched.len()),
             ui::BadgeTone::Neutral,
             t,
-        ))
+        ));
+    if !s.demo_mode && s.connection == comfy_core::types::ConnectionState::Connected {
+        header = header.child(ui::badge(
+            &format!("{server_wf_count} FROM SERVER"),
+            ui::BadgeTone::Ok,
+            t,
+        ));
+    }
+    header = header
         .child(spacer())
         .child(
             TextInput::new(&s.workflow_search)
@@ -317,18 +331,31 @@ pub fn build_workflows_page(s: &StudioApp, t: &StudioTheme) -> El {
                 .on_edit(|s: &mut StudioApp| &mut s.workflow_search)
                 .build(k)
                 .key("workflows-search"),
-        )
-        .child(
+        );
+    if !s.demo_mode && s.connection == comfy_core::types::ConnectionState::Connected {
+        header = header.child(
             ui::button(
-                "New workflow",
-                ui::ButtonVariant::Primary,
+                "Sync",
+                ui::ButtonVariant::Secondary,
                 ui::ButtonSize::Md,
                 false,
                 t,
-                |s: &mut StudioApp| s.new_workflow_tab(),
+                |s: &mut StudioApp| s.refresh_server_workflows(),
             )
-            .key("wf-page-new"),
+            .key("wf-page-sync"),
         );
+    }
+    let header = header.child(
+        ui::button(
+            "New workflow",
+            ui::ButtonVariant::Primary,
+            ui::ButtonSize::Md,
+            false,
+            t,
+            |s: &mut StudioApp| s.new_workflow_tab(),
+        )
+        .key("wf-page-new"),
+    );
 
     let body = if s.workflows.is_empty() {
         col()
@@ -492,7 +519,7 @@ pub fn build_workflows_page(s: &StudioApp, t: &StudioTheme) -> El {
                         false,
                         t,
                         move |s: &mut StudioApp| {
-                            s.select_workflow(&id_app);
+                            s.pick_workflow(&id_app);
                             s.workspace_mode = WorkspaceMode::App;
                             s.page = Page::Studio;
                         },

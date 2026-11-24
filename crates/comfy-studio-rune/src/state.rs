@@ -22,9 +22,10 @@ use comfy_core::types::{
 };
 use comfy_core::types::{MediaKind, Project, Prompt};
 use comfy_core::workflows::{
-    add_lora, anime_lora_workflow, apply_output_mode_owned, bypass_nodes, import_workflow,
-    negative_prompt_text, patch_editor_graph, primary_prompt_target, prompt_text, remove_lora,
-    results_from_history, run_prompt, starter_workflow, with_input,
+    add_lora, anime_lora_workflow, apply_output_mode_owned, bypass_nodes, has_unsaved_edits,
+    hash_workflow_state, import_workflow, negative_prompt_text, patch_editor_graph,
+    primary_prompt_target, prompt_text, remove_lora, results_from_history, run_prompt,
+    starter_workflow, with_input,
 };
 use rune::{Image, ImageCache, Live, TextEdit, Waker};
 use rune_kit::PaneState;
@@ -278,7 +279,11 @@ pub enum WorkerMessage {
     ConnectFailed(String),
     PortStatus(bool),
     TagsLoaded(Vec<Tag>),
-    WorkflowsLoaded(Vec<Workflow>),
+    WorkflowsLoaded {
+        server: String,
+        workflows: Vec<Workflow>,
+        announce: bool,
+    },
     ModelsLoaded {
         folders: Vec<String>,
         folder: String,
@@ -1974,7 +1979,7 @@ impl StudioApp {
                 epoch,
                 Box::new(WorkerMessage::Connected {
                     stats,
-                    definitions: defs,
+                    definitions: defs.clone(),
                     results,
                     helper_installed,
                 }),
@@ -1993,49 +1998,18 @@ impl StudioApp {
                 }
             }
 
-            // Load server workflows & recipes
-            let mut loaded = Vec::new();
-            for dir in [WORKFLOW_DIR, RECIPE_DIR] {
-                let route = format!(
-                    "/userdata?dir={}&recurse=true",
-                    comfy_core::server_files::percent_encode_component(dir)
-                );
-                if let Ok(Value::Array(files)) =
-                    client.request_json(&server, &route, "GET", None).await
-                {
-                    for f in files.iter().filter_map(Value::as_str) {
-                        if !f.ends_with(".json") {
-                            continue;
-                        }
-                        let full = format!("{dir}/{f}");
-                        let get_route = userdata_route(&full, None);
-                        if let Ok(raw) = client.request_json(&server, &get_route, "GET", None).await
-                        {
-                            if dir == RECIPE_DIR {
-                                if let Some(wf) = workflow_from_recipe(&raw, &full, &server) {
-                                    loaded.push(wf);
-                                }
-                            } else if let Ok(mut wf) = import_workflow(
-                                &raw,
-                                f,
-                                &NodeDefinitions::new(),
-                                WorkflowSource::Server,
-                                Some(server.clone()),
-                            ) {
-                                wf.server_file = Some(full);
-                                loaded.push(wf);
-                            }
-                        }
-                    }
-                }
-            }
-            if !loaded.is_empty() {
-                let _ = tx.send(WorkerMessage::Scoped(
-                    epoch,
-                    Box::new(WorkerMessage::WorkflowsLoaded(loaded)),
-                ));
-                waker();
-            }
+            // Load server workflows & recipes using the live node definitions so editor
+            // graphs map their widget values instead of landing with empty inputs.
+            let loaded = fetch_server_workflows(&client, &server, &defs).await;
+            let _ = tx.send(WorkerMessage::Scoped(
+                epoch,
+                Box::new(WorkerMessage::WorkflowsLoaded {
+                    server: server.clone(),
+                    workflows: loaded,
+                    announce: false,
+                }),
+            ));
+            waker();
 
             if let Ok(Value::Array(folders_val)) =
                 client.request_json(&server, "/models", "GET", None).await
@@ -2490,10 +2464,138 @@ impl StudioApp {
         let neg = negative_prompt_text(&res.prompt)
             .map(|(_, _, t)| t)
             .unwrap_or_default();
-        self.prompt_edit.replace_text(&pos);
+        if pos.is_empty() && neg.is_empty() {
+            self.push_toast(
+                NoticeTone::Info,
+                "This take has no prompt to reuse.",
+                None,
+            );
+            return;
+        }
+        if !pos.is_empty() {
+            self.prompt_edit.replace_text(&pos);
+        }
         self.negative_edit.replace_text(&neg);
         self.sync_prompt_edits_to_workflow();
+        if self.compare_view.is_some() {
+            crate::compare::close(self);
+        }
+        if self.page != Page::Studio {
+            self.page = Page::Studio;
+        }
+        if !self.viewer_fullscreen {
+            self.focus_composer = true;
+        }
         self.push_toast(NoticeTone::Success, "Reused the prompt.", None);
+    }
+
+    pub fn refresh_server_workflows(&mut self) {
+        if self.demo_mode || self.connection != ConnectionState::Connected {
+            return;
+        }
+        let (Some(rt), Some(client), Some(tx), Some(waker)) = (
+            self.tokio_rt.clone(),
+            self.client.clone(),
+            self.tx.clone(),
+            self.waker.clone(),
+        ) else {
+            return;
+        };
+        let server = self.profile.url.clone();
+        let defs = self.definitions.clone();
+        let epoch = self.connection_gen;
+        rt.spawn(async move {
+            let loaded = fetch_server_workflows(&client, &server, &defs).await;
+            let _ = tx.send(WorkerMessage::Scoped(
+                epoch,
+                Box::new(WorkerMessage::WorkflowsLoaded {
+                    server,
+                    workflows: loaded,
+                    announce: true,
+                }),
+            ));
+            waker();
+        });
+    }
+
+    pub(crate) fn reconcile_server_workflows(&mut self, server: &str, loaded: Vec<Workflow>) {
+        self.route_cache.get_mut().clear();
+        self.graph_revision += 1;
+
+        let mut incoming_by_file: HashMap<String, Workflow> = HashMap::new();
+        let mut incoming_order: Vec<String> = Vec::new();
+        for wf in loaded {
+            if let Some(file) = wf.server_file.clone() {
+                if !incoming_by_file.contains_key(&file) {
+                    incoming_order.push(file.clone());
+                }
+                incoming_by_file.insert(file, wf);
+            }
+        }
+
+        let mut existing_server: HashMap<String, Workflow> = HashMap::new();
+        let mut non_server: Vec<Workflow> = Vec::new();
+        for wf in self.workflows.drain(..) {
+            if wf.source == WorkflowSource::Server
+                && wf.server.as_deref().is_none_or(|s| s == server)
+                && let Some(file) = wf.server_file.clone()
+            {
+                existing_server.insert(file, wf);
+            } else {
+                non_server.push(wf);
+            }
+        }
+
+        let mut synced_server: Vec<Workflow> = Vec::new();
+        let mut active_updated = false;
+        for file in incoming_order {
+            let Some(mut fresh) = incoming_by_file.remove(&file) else {
+                continue;
+            };
+            if let Some(old) = existing_server.remove(&file) {
+                if has_unsaved_edits(&old) {
+                    synced_server.push(old);
+                    continue;
+                }
+                fresh.id = old.id;
+                if fresh.id == self.active_workflow_id {
+                    active_updated = true;
+                }
+            }
+            synced_server.push(fresh);
+        }
+        // Keep any dirty server workflows even if removed remotely so local edits aren't lost.
+        for (_, old) in existing_server {
+            if has_unsaved_edits(&old) {
+                synced_server.push(old);
+            }
+        }
+
+        let first_server_id = synced_server.first().map(|w| w.id.clone());
+        // Put the server's own workflows first so they lead the switcher and Workflows page.
+        self.workflows = synced_server;
+        self.workflows.extend(non_server);
+        self.open_tabs
+            .retain(|id| self.workflows.iter().any(|w| &w.id == id));
+
+        let active_missing = !self
+            .workflows
+            .iter()
+            .any(|w| w.id == self.active_workflow_id);
+        let on_starter = self
+            .active_workflow()
+            .is_some_and(|w| w.source == WorkflowSource::Starter);
+
+        if active_updated {
+            let id = self.active_workflow_id.clone();
+            self.select_workflow(&id);
+        } else if active_missing {
+            if let Some(id) = self.workflows.first().map(|w| w.id.clone()) {
+                self.select_workflow(&id);
+            }
+        } else if on_starter && let Some(id) = first_server_id {
+            self.select_workflow(&id);
+        }
     }
 
     pub fn reuse_result_all(&mut self, result_id: &str) {
@@ -3497,16 +3599,23 @@ impl StudioApp {
                     self.tags = tags;
                     self.tag_suggestions.get_mut().take();
                 }
-                WorkerMessage::WorkflowsLoaded(mut loaded) => {
-                    self.route_cache.get_mut().clear();
-                    for wf in loaded.drain(..) {
-                        if !self
-                            .workflows
-                            .iter()
-                            .any(|w| w.server_file == wf.server_file)
-                        {
-                            self.workflows.push(wf);
-                        }
+                WorkerMessage::WorkflowsLoaded {
+                    server,
+                    workflows: loaded,
+                    announce,
+                } => {
+                    if self.demo_mode || server != self.profile.url {
+                        continue;
+                    }
+                    let count = loaded.len();
+                    self.reconcile_server_workflows(&server, loaded);
+                    if announce {
+                        let msg = if count == 1 {
+                            "Synced 1 workflow from the server.".to_string()
+                        } else {
+                            format!("Synced {count} workflows from the server.")
+                        };
+                        self.push_toast(NoticeTone::Success, msg, None);
                     }
                 }
                 WorkerMessage::ModelsLoaded {
@@ -3971,6 +4080,67 @@ impl StudioApp {
 
         changed
     }
+}
+
+async fn fetch_server_workflows(
+    client: &ComfyClient,
+    server: &str,
+    defs: &NodeDefinitions,
+) -> Vec<Workflow> {
+    let mut loaded = Vec::new();
+    for dir in [WORKFLOW_DIR, RECIPE_DIR] {
+        let route = format!(
+            "/userdata?dir={}&recurse=true",
+            comfy_core::server_files::percent_encode_component(dir)
+        );
+        let Ok(Value::Array(files)) = client.request_json(server, &route, "GET", None).await else {
+            continue;
+        };
+        let prefix = format!("{dir}/");
+        for entry in &files {
+            let Some(raw_name) = entry
+                .as_str()
+                .or_else(|| entry.get("path").and_then(Value::as_str))
+            else {
+                continue;
+            };
+            let normalized = raw_name.replace('\\', "/");
+            let rel = normalized.trim_start_matches('/');
+            let rel = rel.strip_prefix(&prefix).unwrap_or(rel);
+            if rel.is_empty() || !rel.to_ascii_lowercase().ends_with(".json") {
+                continue;
+            }
+            let full = format!("{dir}/{rel}");
+            let get_route = userdata_route(&full, None);
+            let Ok(raw) = client.request_json(server, &get_route, "GET", None).await else {
+                continue;
+            };
+            if dir == RECIPE_DIR {
+                if let Some(mut wf) = workflow_from_recipe(&raw, &full, server) {
+                    if wf.synced_hash.is_none() {
+                        wf.synced_hash = hash_workflow_state(&wf).ok();
+                    }
+                    loaded.push(wf);
+                }
+            } else if let Ok(mut wf) = import_workflow(
+                &raw,
+                rel,
+                defs,
+                WorkflowSource::Server,
+                Some(server.to_string()),
+            ) {
+                wf.server_file = Some(full);
+                wf.synced_hash = hash_workflow_state(&wf).ok();
+                loaded.push(wf);
+            }
+        }
+    }
+    loaded.sort_by(|a, b| {
+        a.name
+            .to_ascii_lowercase()
+            .cmp(&b.name.to_ascii_lowercase())
+    });
+    loaded
 }
 
 #[cfg(test)]
@@ -4795,5 +4965,74 @@ mod tests {
         );
 
         assert_eq!(format_error_message("Plain error."), "Plain error.");
+    }
+
+    #[test]
+    fn reconcile_server_workflows_updates_prunes_and_leads_list() {
+        let mut app = StudioApp::init();
+        app.demo_mode = false;
+        let server = "http://127.0.0.1:8188";
+        app.profile.url = server.into();
+        // Start with a starter workflow active.
+        assert_eq!(
+            app.active_workflow().unwrap().source,
+            WorkflowSource::Starter
+        );
+
+        let mut wf_a = starter_workflow();
+        wf_a.id = "srv-a".into();
+        wf_a.name = "Alpha".into();
+        wf_a.source = WorkflowSource::Server;
+        wf_a.server = Some(server.into());
+        wf_a.server_file = Some("workflows/Alpha.json".into());
+        wf_a.synced_hash = hash_workflow_state(&wf_a).ok();
+
+        let mut wf_b = starter_workflow();
+        wf_b.id = "srv-b".into();
+        wf_b.name = "Beta".into();
+        wf_b.source = WorkflowSource::Server;
+        wf_b.server = Some(server.into());
+        wf_b.server_file = Some("workflows/Beta.json".into());
+        wf_b.synced_hash = hash_workflow_state(&wf_b).ok();
+
+        app.reconcile_server_workflows(server, vec![wf_a.clone(), wf_b]);
+        // Server workflows lead the list and auto-select over the clean starter.
+        assert_eq!(app.workflows[0].name, "Alpha");
+        assert_eq!(app.active_workflow_id, "srv-a");
+        assert!(!app.unsaved(&app.workflows[0]));
+
+        // Re-sync with Beta removed and Alpha updated: keeps Alpha's id, prunes Beta.
+        let mut wf_a2 = wf_a;
+        wf_a2.id = "new-uuid".into();
+        wf_a2.prompt = with_input(&wf_a2.prompt, "2", "text", json!("updated prompt"));
+        wf_a2.synced_hash = hash_workflow_state(&wf_a2).ok();
+        app.reconcile_server_workflows(server, vec![wf_a2]);
+        assert_eq!(app.active_workflow_id, "srv-a");
+        assert_eq!(app.prompt_edit.text, "updated prompt");
+        assert!(!app.workflows.iter().any(|w| w.name == "Beta"));
+    }
+
+    #[test]
+    fn reuse_result_prompt_switches_to_studio_and_preserves_prompt_when_empty() {
+        let mut app = StudioApp::init();
+        app.page = Page::Gallery;
+        app.prompt_edit.replace_text("existing prompt");
+
+        // Reusing a take with a real prompt updates prompt_edit and returns to Studio.
+        let take_id = app.results[0].id.clone();
+        let expected = prompt_text(&app.results[0].prompt);
+        assert!(!expected.is_empty());
+        app.reuse_result_prompt(&take_id);
+        assert_eq!(app.prompt_edit.text, expected);
+        assert_eq!(app.page, Page::Studio);
+        assert!(app.focus_composer);
+
+        // Reusing a take with an empty prompt leaves prompt_edit intact.
+        let mut empty_take = (*app.results[0]).clone();
+        empty_take.id = "empty-take".into();
+        empty_take.prompt.clear();
+        app.results.push(Arc::new(empty_take));
+        app.reuse_result_prompt("empty-take");
+        assert_eq!(app.prompt_edit.text, expected);
     }
 }

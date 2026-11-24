@@ -120,7 +120,15 @@ impl StudioApp {
             .source
             .clone()
             .or_else(|| self.selected_result_id.clone())
-            .filter(|id| self.results.iter().any(|r| &r.id == id && !r.animated))
+            .filter(|sid| {
+                self.results
+                    .iter()
+                    .any(|r| &r.id == sid && self.eligible_source(r))
+            })
+            && self
+                .choices(action, Some(&source))
+                .first()
+                .is_some_and(|w| w.id == id)
         {
             self.arm_action(action, &source, false)
         } else {
