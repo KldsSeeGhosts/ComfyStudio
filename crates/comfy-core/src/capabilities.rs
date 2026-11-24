@@ -8,6 +8,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModelFamily {
     FluxKontext,
+    Flux3,
+    MiniMaxH3Image,
+    MiniMaxH3,
     QwenEdit,
     QwenImage,
     WanImageToVideo,
@@ -34,6 +37,9 @@ pub fn model_family(name: &str) -> ModelFamily {
         .unwrap_or(name)
         .to_ascii_lowercase();
     match s.as_str() {
+        // Before Qwen: H3's text encoder is a Qwen3-VL build named for H3.
+        x if x.contains("minimax") && x.contains("h3") && x.contains("image") => MiniMaxH3Image,
+        x if x.contains("minimax") && x.contains("h3") => MiniMaxH3,
         x if x.contains("kontext") => FluxKontext,
         x if x.contains("qwen") && x.contains("edit") => QwenEdit,
         x if x.contains("qwen") => QwenImage,
@@ -42,6 +48,7 @@ pub fn model_family(name: &str) -> ModelFamily {
         x if x.contains("ltx") => Ltxv,
         x if x.contains("hunyuan") && x.contains("video") => HunyuanVideo,
         x if contains(x, &["svd", "stable_video"]) => Svd,
+        x if contains(x, &["flux3", "flux-3", "flux_3", "flux.3", "flux 3"]) => Flux3,
         x if x.contains("flux") => Flux,
         x if x.contains("sd3") => Sd3,
         x if contains(x, &["esrgan", "ultrasharp", "swinir"])
@@ -715,6 +722,16 @@ mod tests {
             ("hunyuan_video", HunyuanVideo),
             ("stable_video", Svd),
             ("flux", Flux),
+            ("flux-3-klein-4b.safetensors", Flux3),
+            ("FLUX.3-Klein", Flux3),
+            ("flux1-dev.safetensors", Flux),
+            ("minimax_h3_fl2va_pruned_int8_convrot.safetensors", MiniMaxH3),
+            ("minimax_h3_ref2va_pruned_int8_convrot.safetensors", MiniMaxH3),
+            ("qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors", MiniMaxH3),
+            ("minimax_h3_video_vae_int8_convrot.safetensors", MiniMaxH3),
+            ("minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors", MiniMaxH3),
+            ("minimax_h3_image_pruned_int8_convrot.safetensors", MiniMaxH3Image),
+            ("minimax_h3_image_vae_fp16.safetensors", MiniMaxH3Image),
             ("sd35", Sd3),
             ("4x-test", Upscaler),
             ("pony", Sdxl),

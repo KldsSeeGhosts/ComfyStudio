@@ -398,9 +398,12 @@ pub fn friendly_execution_error(
     }
 }
 
-/// The ComfyUI models folder an input like `ckpt_name` reads from.
-pub fn model_folder(key: &str) -> &'static str {
+/// The ComfyUI models folder an input like `ckpt_name` reads from. The loader's class
+/// settles inputs that share a name: a CLIP vision loader's `clip_name` is an image
+/// encoder in `clip_vision`, not a text encoder.
+pub fn model_folder(class_type: &str, key: &str) -> &'static str {
     match key {
+        "clip_name" if class_type.starts_with("CLIPVision") => "clip_vision",
         "ckpt_name" => "checkpoints",
         "unet_name" => "diffusion_models",
         "vae_name" => "vae",
@@ -413,13 +416,18 @@ pub fn model_folder(key: &str) -> &'static str {
 }
 
 /// "ckpt_name: 'x.safetensors' not in [...]" as a plain title and what to do.
-fn missing_file_failure(details: &str, node: Option<String>, raw: &str) -> Option<JobFailure> {
+fn missing_file_failure(
+    details: &str,
+    class_type: &str,
+    node: Option<String>,
+    raw: &str,
+) -> Option<JobFailure> {
     let (key, rest) = details.split_once(':')?;
     let key = key.trim();
     let rest = rest.trim();
     let file = rest.strip_prefix('\'')?.split('\'').next()?;
     let empty = rest.trim_end().ends_with("[]");
-    let folder = model_folder(key);
+    let folder = model_folder(class_type, key);
     let short = file.rsplit(['/', '\\']).next().unwrap_or(file);
     let (title, hint) = if empty {
         (
@@ -490,7 +498,12 @@ pub fn friendly_submit_error(raw: &str, node_title: impl Fn(&str) -> Option<Stri
             .unwrap_or("");
         let lower = message.to_ascii_lowercase();
         if lower.contains("value not in list")
-            && let Some(f) = missing_file_failure(details, node.clone(), raw)
+            && let Some(f) = missing_file_failure(
+                details,
+                entry.get("class_type").and_then(Value::as_str).unwrap_or(""),
+                node.clone(),
+                raw,
+            )
         {
             return f;
         }
@@ -701,6 +714,14 @@ mod tests {
         assert!(book.get("b").unwrap().state.is_running());
         assert_eq!(book.get("c").unwrap().state, JobState::Queued);
         assert_eq!(book.get("d").unwrap().state, JobState::Done);
+    }
+
+    #[test]
+    fn model_folders_follow_the_loader() {
+        assert_eq!(model_folder("CLIPVisionLoader", "clip_name"), "clip_vision");
+        assert_eq!(model_folder("CLIPLoader", "clip_name"), "text_encoders");
+        assert_eq!(model_folder("DualCLIPLoader", "clip_name2"), "text_encoders");
+        assert_eq!(model_folder("UNETLoader", "unet_name"), "diffusion_models");
     }
 
     #[test]

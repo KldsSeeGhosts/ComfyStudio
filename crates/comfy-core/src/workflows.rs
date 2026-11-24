@@ -2382,6 +2382,8 @@ pub fn anime_lora_workflow() -> Workflow {
 #[derive(Clone, Debug, PartialEq)]
 pub struct MissingModel {
     pub node_id: String,
+    /// The loader's class, which with `key` says which models folder it reads.
+    pub class_type: String,
     pub key: String,
     pub value: String,
     /// What the server offers for this input; empty when the folder is empty.
@@ -2423,6 +2425,7 @@ pub fn missing_models(prompt: &Prompt, defs: &NodeDefinitions) -> Vec<MissingMod
             if !options.iter().any(|o| o == value) {
                 out.push(MissingModel {
                     node_id: id.clone(),
+                    class_type: node.class_type.clone(),
                     key,
                     value: value.to_owned(),
                     options,

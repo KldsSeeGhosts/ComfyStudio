@@ -303,7 +303,7 @@ impl StudioApp {
                 return Some(format!("Needs the {node} node on the server"));
             }
             if let Some(m) = route.missing_models.first() {
-                let folder = comfy_core::jobs::model_folder(&m.key);
+                let folder = comfy_core::jobs::model_folder(&m.class_type, &m.key);
                 let like = m.value.rsplit(['/', '\\']).next().unwrap_or(&m.value);
                 let like = like.rsplit_once('.').map_or(like, |(stem, _)| stem);
                 return Some(format!("Needs a model like {like} in {folder}"));
