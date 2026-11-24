@@ -289,6 +289,11 @@ pub struct StudioApp {
 
     pub prompt_edit: TextEdit,
     pub negative_edit: TextEdit,
+    /// The Avoid text the active workflow opened with. The composer's Avoid chip shows a dot
+    /// while the field differs from it.
+    /// Per-workflow starting Avoid text captured on first load, so the Avoid chip dot
+    /// stays accurate across workflow switches.
+    pub negative_baselines: HashMap<String, String>,
     pub show_negative: bool,
     pub tag_style: TagStyle,
     pub tags: Vec<Tag>,
@@ -318,6 +323,8 @@ pub struct StudioApp {
     // viewer is open during a run.
     pub viewer_fullscreen: bool,
     pub follow_latest: bool,
+    /// The detail view's info panel, persisted in settings.
+    pub viewer_info_open: bool,
 
     // Bounded decoded image cache + live preview handle
     pub image_cache: Option<Arc<ImageCache>>,
@@ -423,6 +430,8 @@ pub struct StudioApp {
     pub last_saved_settings: Option<AppSettings>,
     pub preferences_dirty: bool,
     tag_suggestions: std::cell::RefCell<Option<(String, usize, std::rc::Rc<[Suggestion]>)>>,
+    /// The prompt text Esc closed the tag suggestions for. Typing brings them back.
+    pub tags_hidden_for: Option<String>,
     pub last_demo_mode: bool,
     pub reconnect_at: Option<f64>,
     /// While set, failed connects retry every few seconds until this time. Only Start and
@@ -730,11 +739,13 @@ impl StudioApp {
             project_writer: None,
             projects_loaded: false,
             open_tabs,
-            active_workflow_id: active_id,
+            active_workflow_id: active_id.clone(),
 
             prompt_edit: TextEdit::new(initial_prompt),
+            negative_baselines: HashMap::from([(active_id, initial_neg.clone())]),
             negative_edit: TextEdit::new(initial_neg),
             show_negative: settings.show_negative,
+            viewer_info_open: settings.viewer_info_open,
             tag_style,
             tags: if demo { demo_tags() } else { Vec::new() },
             tag_index: 0,
@@ -860,6 +871,7 @@ impl StudioApp {
             last_saved_settings: Some(settings),
             preferences_dirty: false,
             tag_suggestions: Default::default(),
+            tags_hidden_for: None,
             last_demo_mode: demo,
             reconnect_at: None,
             retry_until: None,
@@ -948,6 +960,7 @@ impl StudioApp {
             }
             .to_string(),
             show_negative: self.show_negative,
+            viewer_info_open: self.viewer_info_open,
             server_profiles: self.server_profiles.clone(),
             active_profile: self.active_profile,
             prompt_history: self.prompt_history.clone(),
@@ -1165,6 +1178,9 @@ impl StudioApp {
             .map(|(_, _, t)| t)
             .unwrap_or_default();
         self.negative_edit.replace_text(&neg);
+        self.negative_baselines
+            .entry(workflow_id.to_string())
+            .or_insert(neg);
         self.save_name_edit
             .replace_text(&format!("{} recipe", wf.name));
         self.editing_control_id = None;
@@ -1198,6 +1214,16 @@ impl StudioApp {
         self.page = Page::Studio;
     }
 
+    /// Whether the Avoid field differs from the text the workflow first opened with.
+    pub fn negative_changed(&self) -> bool {
+        let baseline = self
+            .negative_baselines
+            .get(&self.active_workflow_id)
+            .map(String::as_str)
+            .unwrap_or("");
+        self.negative_edit.text.trim() != baseline.trim()
+    }
+
     pub fn sync_prompt_edits_to_workflow(&mut self) {
         let pos_text = self.prompt_edit.text.clone();
         let neg_text = self.negative_edit.text.clone();
@@ -1216,7 +1242,9 @@ impl StudioApp {
     }
 
     pub fn current_tag_suggestions(&self) -> std::rc::Rc<[Suggestion]> {
-        if !self.prompt_edit.focused {
+        if !self.prompt_edit.focused
+            || self.tags_hidden_for.as_deref() == Some(self.prompt_edit.text.as_str())
+        {
             return Default::default();
         }
         let caret = self.prompt_edit.focus.min(self.prompt_edit.text.len());
@@ -1427,6 +1455,11 @@ impl StudioApp {
         count: u32,
         now: f64,
     ) {
+        // Generating from the detail view shows the new take when it lands, even when an
+        // older one was open.
+        if self.viewer_fullscreen {
+            self.follow_latest = true;
+        }
         for i in 0..count {
             let seeded = run_prompt(&wf.prompt, seed_mode, i as u64);
             let unbypassed = match if wf.bypassed.is_empty() {
@@ -1575,6 +1608,9 @@ impl StudioApp {
             prompt: final_prompt.clone(),
         });
         self.run_phase = ActiveRunPhase::Idle;
+        if self.viewer_fullscreen {
+            self.follow_latest = true;
+        }
 
         if let (Some(rt), Some(client), Some(tx), Some(waker)) = (
             self.tokio_rt.clone(),
@@ -2107,6 +2143,28 @@ impl StudioApp {
 
     /// Close whichever overlay sits on top. Returns true when one closed.
     pub fn dismiss_top_overlay(&mut self) -> bool {
+        // Dialogs first, then the surfaces they may sit on, then popovers, drawers and the
+        // detail view, so one Esc always closes the thing on top.
+        if self.service_confirm_action.take().is_some()
+            || self.delete_confirm_id.take().is_some()
+            || self.rename_tab_id.take().is_some()
+        {
+            return true;
+        }
+        for open in [
+            &mut self.shortcut_sheet_open,
+            &mut self.save_dialog_open,
+            &mut self.settings_open,
+            &mut self.palette_open,
+        ] {
+            if std::mem::take(open) {
+                return true;
+            }
+        }
+        if self.compare_view.is_some() {
+            crate::compare::close(self);
+            return true;
+        }
         if self.tile_menu.take().is_some() {
             return true;
         }
@@ -2115,68 +2173,76 @@ impl StudioApp {
             self.project_rename = None;
             return true;
         }
-        if self.service_confirm_action.is_some() {
-            self.service_confirm_action = None;
+        if std::mem::take(&mut self.generate_menu_open) || self.open_chip.take().is_some() {
             return true;
         }
-        if self.delete_confirm_id.is_some() {
-            self.delete_confirm_id = None;
+        if std::mem::take(&mut self.queue_popover_open) {
             return true;
         }
-        if self.rename_tab_id.is_some() {
-            self.rename_tab_id = None;
-            return true;
-        }
-        if self.shortcut_sheet_open {
-            self.shortcut_sheet_open = false;
-            return true;
-        }
-        if self.save_dialog_open {
-            self.save_dialog_open = false;
-            return true;
-        }
-        if self.settings_open {
-            self.settings_open = false;
-            return true;
-        }
-        if self.palette_open {
-            self.palette_open = false;
-            return true;
-        }
-        if self.viewer_fullscreen {
-            self.viewer_fullscreen = false;
-            return true;
-        }
-        if self.compare_view.is_some() {
-            crate::compare::close(self);
-            return true;
-        }
-        if self.gallery_detail_id.is_some() {
-            self.gallery_detail_id = None;
-            return true;
-        }
-        if self.generate_menu_open {
-            self.generate_menu_open = false;
-            return true;
-        }
-        if self.open_chip.is_some() {
-            self.open_chip = None;
-            return true;
-        }
-        if self.queue_popover_open {
-            self.queue_popover_open = false;
-            return true;
-        }
-        // The sidebar shows on every page and sits above the tune drawer, so it goes first.
         if self.sidebar.is_open() {
             self.sidebar.set_open(false);
             return true;
         }
         if self.tune_drawer_open {
             self.tune_drawer_open = false;
+            if self.can_open_tune_drawer() {
+                return true;
+            }
+        }
+        if self.viewer_fullscreen {
+            self.close_viewer();
             return true;
         }
-        false
+        self.gallery_detail_id.take().is_some()
+    }
+
+    /// Whether the Tune drawer is mounted on the current page.
+    pub fn can_open_tune_drawer(&self) -> bool {
+        self.page == Page::Studio && self.workspace_mode == WorkspaceMode::App
+    }
+
+    /// Close the detail view and stop any clip it was playing.
+    pub fn close_viewer(&mut self) {
+        self.viewer_fullscreen = false;
+        self.stop_playback();
+    }
+
+    /// A text field has focus, so single-letter shortcuts and arrows belong to it.
+    pub fn typing(&self) -> bool {
+        [
+            &self.prompt_edit,
+            &self.negative_edit,
+            &self.chip_search,
+            &self.chip_number_edit,
+            &self.controls_filter,
+            &self.number_edit,
+            &self.gallery_search,
+            &self.graph_search,
+            &self.workflow_search,
+            &self.model_search,
+            &self.palette_search,
+            &self.save_name_edit,
+            &self.rename_tab_input,
+            &self.project_edit,
+            &self.profile_name_edit,
+            &self.profile_url_edit,
+            &self.profile_ssh_edit,
+            &self.profile_service_edit,
+        ]
+        .iter()
+        .any(|e| e.focused)
+    }
+
+    /// A popover, menu or drawer is open, so single-letter shortcuts stay quiet.
+    pub fn transient_open(&self) -> bool {
+        self.tile_menu.is_some()
+            || self.project_open
+            || self.generate_menu_open
+            || self.open_chip.is_some()
+            || self.queue_popover_open
+            || self.sidebar.is_open()
+            || self.tune_drawer_open
+            || self.compare_view.is_some()
     }
 
     /// Whether Delete is offered for a result: the helper only removes `output` and `temp`
@@ -2253,16 +2319,6 @@ impl StudioApp {
             ));
             waker();
         });
-    }
-
-    pub fn copy_result_prompt(&mut self, result_id: &str) {
-        let Some(res) = self.results.iter().find(|r| r.id == result_id) else {
-            return;
-        };
-        let text = prompt_text(&res.prompt);
-        self.prompt_edit.replace_text(&text);
-        self.sync_prompt_edits_to_workflow();
-        self.push_toast(NoticeTone::Success, "Prompt copied to the composer.", None);
     }
 
     pub fn reuse_result_seed(&mut self, result_id: &str) {
@@ -2482,9 +2538,23 @@ impl StudioApp {
         self.auto_queue = false;
         if self.demo_mode {
             self.queue.retain(|j| !j.running);
-            self.run_phase = ActiveRunPhase::Stopped;
-            self.demo_next_tick = None;
             self.live_preview_image = None;
+            if let Some(next) = self.queue.first_mut() {
+                next.running = true;
+                let prompt_id = next.prompt_id.clone();
+                let max_steps = demo_steps(next.action);
+                self.run_phase = ActiveRunPhase::Running {
+                    prompt_id,
+                    step: 0,
+                    max_steps,
+                    node_id: Some("1".into()),
+                    started_at: self.clock,
+                };
+                self.demo_next_tick = Some(self.clock + 0.08);
+            } else {
+                self.run_phase = ActiveRunPhase::Stopped;
+                self.demo_next_tick = None;
+            }
             return;
         }
         if let (Some(rt), Some(client), Some(tx), Some(waker)) = (
@@ -2494,15 +2564,18 @@ impl StudioApp {
             self.waker.clone(),
         ) {
             let server = self.profile.url.clone();
-            self.queue.retain(|j| !j.running);
-            self.run_phase = ActiveRunPhase::Stopped;
+            let epoch = self.connection_gen;
             rt.spawn(async move {
-                let _ = client
+                let msg = match client
                     .request_json(&server, "/interrupt", "POST", Some(&json!({})))
-                    .await;
-                let _ = tx.send(WorkerMessage::SavedMessage(
-                    "Stopped the current run.".into(),
-                ));
+                    .await
+                {
+                    Ok(_) => WorkerMessage::SavedMessage("Stopped the current run.".into()),
+                    Err(err) => {
+                        WorkerMessage::ErrorMessage(format!("Could not stop the run: {err}"))
+                    }
+                };
+                let _ = tx.send(WorkerMessage::Scoped(epoch, Box::new(msg)));
                 waker();
             });
         }
@@ -3712,6 +3785,7 @@ impl StudioApp {
                     || old.live_preview != self.live_preview
                     || old.output_mode != self.output_mode
                     || old.show_negative != self.show_negative
+                    || old.viewer_info_open != self.viewer_info_open
                     || old.sidebar_open != self.sidebar.is_open()
                     || old.inspector_open != self.inspector.is_open()
                     || old.image_count != self.batch_runs
@@ -4004,6 +4078,9 @@ mod tests {
         app.delete_confirm_id = Some("r2".into());
         app.service_confirm_action = Some("stop");
         app.sidebar.set_open(true);
+        app.tile_menu = Some("r1".into());
+        app.project_open = true;
+        app.open_chip = Some("size".into());
 
         assert!(app.dismiss_top_overlay());
         assert!(app.service_confirm_action.is_none() && app.delete_confirm_id.is_some());
@@ -4018,21 +4095,27 @@ mod tests {
         assert!(app.dismiss_top_overlay());
         assert!(!app.settings_open && app.palette_open);
         assert!(app.dismiss_top_overlay());
-        assert!(!app.palette_open && app.viewer_fullscreen);
+        assert!(!app.palette_open && app.compare_view.is_some());
         assert!(app.dismiss_top_overlay());
-        assert!(!app.viewer_fullscreen && app.compare_view.is_some());
+        assert!(app.compare_view.is_none() && app.tile_menu.is_some());
         assert!(app.dismiss_top_overlay());
-        assert!(app.compare_view.is_none() && app.gallery_detail_id.is_some());
+        assert!(app.tile_menu.is_none() && app.project_open);
         assert!(app.dismiss_top_overlay());
-        assert!(app.gallery_detail_id.is_none() && app.generate_menu_open);
+        assert!(!app.project_open && app.generate_menu_open);
         assert!(app.dismiss_top_overlay());
-        assert!(!app.generate_menu_open && app.queue_popover_open);
+        assert!(!app.generate_menu_open && app.open_chip.is_some());
+        assert!(app.dismiss_top_overlay());
+        assert!(app.open_chip.is_none() && app.queue_popover_open);
         assert!(app.dismiss_top_overlay());
         assert!(!app.queue_popover_open && app.sidebar.is_open());
         assert!(app.dismiss_top_overlay());
         assert!(!app.sidebar.is_open() && app.tune_drawer_open);
         assert!(app.dismiss_top_overlay());
-        assert!(!app.tune_drawer_open);
+        assert!(!app.tune_drawer_open && app.viewer_fullscreen);
+        assert!(app.dismiss_top_overlay());
+        assert!(!app.viewer_fullscreen && app.gallery_detail_id.is_some());
+        assert!(app.dismiss_top_overlay());
+        assert!(app.gallery_detail_id.is_none());
         assert!(!app.dismiss_top_overlay());
     }
 

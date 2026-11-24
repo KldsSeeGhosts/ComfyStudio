@@ -21,6 +21,42 @@ pub fn gallery_results(s: &StudioApp) -> Vec<&GenerationResult> {
         .collect()
 }
 
+/// The Gallery count: "7 takes" when nothing filters the list, else "3 of 7 takes".
+pub fn take_count(shown: usize, total: usize, filtered: bool) -> String {
+    let noun = if total == 1 { "take" } else { "takes" };
+    if !filtered {
+        format!("{total} {noun}")
+    } else {
+        format!("{shown} of {total} {noun}")
+    }
+}
+
+/// One Gallery filter tab, in the Studio's neutral Secondary and Ghost button styles.
+fn gallery_tab(
+    t: &StudioTheme,
+    label: &str,
+    key: &str,
+    active: GalleryFilter,
+    filter: GalleryFilter,
+) -> El {
+    ui::button(
+        label,
+        if active == filter {
+            ui::ButtonVariant::Secondary
+        } else {
+            ui::ButtonVariant::Ghost
+        },
+        ui::ButtonSize::Sm,
+        false,
+        t,
+        move |s: &mut StudioApp| {
+            s.gallery_filter = filter;
+            s.gallery_favorites_only = filter == GalleryFilter::Favorites;
+        },
+    )
+    .key(key.to_string())
+}
+
 pub fn build_gallery_page(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) -> El {
     let k = &t.kit;
     let active_filter = gallery_filter(s);
@@ -35,7 +71,6 @@ pub fn build_gallery_page(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) 
         .pt(20.0)
         .pb(14.0)
         .gap(14.0)
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.p.line)
         .child(
             row()
                 .w_full()
@@ -43,7 +78,12 @@ pub fn build_gallery_page(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) 
                 .gap(12.0)
                 .child(text("Gallery").font(Type::TITLE).color(t.p.ink))
                 .child(ui::badge(
-                    &format!("{} / {} outputs", filtered.len(), s.results.len()),
+                    &take_count(
+                        filtered.len(),
+                        s.results.len(),
+                        active_filter != GalleryFilter::All
+                            || !s.gallery_search.text.trim().is_empty(),
+                    ),
                     ui::BadgeTone::Neutral,
                     t,
                 ))
@@ -77,67 +117,11 @@ pub fn build_gallery_page(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) 
             row()
                 .w_full()
                 .center_y()
-                .gap(8.0)
-                .child(
-                    ui::chip(
-                        "All",
-                        "",
-                        active_filter == GalleryFilter::All,
-                        false,
-                        false,
-                        t,
-                        |s: &mut StudioApp| {
-                            s.gallery_filter = GalleryFilter::All;
-                            s.gallery_favorites_only = false;
-                        },
-                    )
-                    .key("gallery-filter-all"),
-                )
-                .child(
-                    ui::chip(
-                        "Favourites",
-                        "",
-                        active_filter == GalleryFilter::Favorites,
-                        false,
-                        false,
-                        t,
-                        |s: &mut StudioApp| {
-                            s.gallery_filter = GalleryFilter::Favorites;
-                            s.gallery_favorites_only = true;
-                        },
-                    )
-                    .key("gallery-filter-fav"),
-                )
-                .child(
-                    ui::chip(
-                        "Saved",
-                        "",
-                        active_filter == GalleryFilter::Saved,
-                        false,
-                        false,
-                        t,
-                        |s: &mut StudioApp| {
-                            s.gallery_filter = GalleryFilter::Saved;
-                            s.gallery_favorites_only = false;
-                        },
-                    )
-                    .key("gallery-filter-saved"),
-                )
-                .child(
-                    ui::chip(
-                        "Temp",
-                        "",
-                        active_filter == GalleryFilter::Temp,
-                        false,
-                        false,
-                        t,
-                        |s: &mut StudioApp| {
-                            s.gallery_filter = GalleryFilter::Temp;
-                            s.gallery_favorites_only = false;
-                        },
-                    )
-                    .key("gallery-filter-temp"),
-                ),
+                .gap(4.0)
+                .child(gallery_tab(t, "All", "gallery-filter-all", active_filter, GalleryFilter::All))
+                .child(gallery_tab(t, "Favorites", "gallery-filter-fav", active_filter, GalleryFilter::Favorites))
+                .child(gallery_tab(t, "Saved", "gallery-filter-saved", active_filter, GalleryFilter::Saved))
+                .child(gallery_tab(t, "Temp", "gallery-filter-temp", active_filter, GalleryFilter::Temp)),
         );
 
     let body = if s.results.is_empty() {

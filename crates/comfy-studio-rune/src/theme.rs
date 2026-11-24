@@ -175,9 +175,6 @@ pub struct StudioTheme {
     pub p: Palette,
 }
 impl StudioTheme {
-    pub fn backdrop(&self) -> Color {
-        self.p.canvas.alpha(0.97)
-    }
     pub fn tint(&self, a: comfy_core::types::ActionKind) -> (Color, Color) {
         use comfy_core::types::ActionKind::*;
         let fg = match a {

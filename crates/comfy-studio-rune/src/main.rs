@@ -55,12 +55,39 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
         return icons::sheet(&t, s);
     }
 
+    let viewer_open = s.viewer_fullscreen;
+    // One composer: the detail view hosts it while open, else the feed floats it.
+    let mut composer_card = None;
+    let mut composer_layers: Vec<El> = Vec::new();
+    if s.page == Page::Studio && s.workspace_mode == WorkspaceMode::App {
+        let (card, overlay) = composer::build_composer(s, &t);
+        composer_card = Some(card);
+        composer_layers.extend(overlay);
+        // The drawer goes in before its own dropdowns, so they paint and anchor above it.
+        let mut drawer_popups = Vec::new();
+        if let Some(drawer) = controls::build_tune_drawer(s, &t, &mut drawer_popups) {
+            composer_layers.push(drawer);
+        }
+        composer_layers.extend(drawer_popups);
+    }
+    let viewer_composer = if viewer_open {
+        composer_card.take()
+    } else {
+        None
+    };
+    if !viewer_open {
+        layer.append(&mut composer_layers);
+    }
+
     let main_body = match s.page {
         Page::Studio => {
             let inner = match s.workspace_mode {
-                WorkspaceMode::App => {
-                    build_studio_app_mode(s, &t, cx.is_reduced_motion(), &mut layer)
-                }
+                WorkspaceMode::App => build_studio_app_mode(
+                    s,
+                    &t,
+                    cx.is_reduced_motion(),
+                    composer_card.take(),
+                ),
                 WorkspaceMode::Graph => build_node_graph_mode(s, &t),
             };
             row()
@@ -108,7 +135,12 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
             .child(main_body)
     };
 
-    let topbar = build_topbar(s, &t, cx.chrome_insets(), &mut layer);
+    // The detail view covers the top bar, so its popovers stay out of the layer.
+    let mut topbar_layers = Vec::new();
+    let topbar = build_topbar(s, &t, cx.chrome_insets(), &mut topbar_layers);
+    if !viewer_open {
+        layer.append(&mut topbar_layers);
+    }
     let rail = build_rail(s, &t);
 
     let workspace = row()
@@ -126,10 +158,11 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
         .child(workspace);
 
     // After the page's own overlays, so the switcher is never behind the Tune drawer.
-    if let Some(switcher) = build_sidebar_overlay(s, &t) {
+    if !viewer_open && let Some(switcher) = build_sidebar_overlay(s, &t) {
         layer.push(switcher);
     }
-    if let Some(id) = s.tile_menu.as_ref()
+    if !viewer_open
+        && let Some(id) = s.tile_menu.as_ref()
         && let Some(r) = s.results.iter().find(|r| &r.id == id)
     {
         layer.push(rune_kit::scrim("tile-more-scrim", |s: &mut StudioApp| {
@@ -177,8 +210,19 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
                 .anchored("tile-more", rune::Side::Bottom, rune::Align::End, 6.),
         )
     }
-    viewer::mount_fullscreen_viewer(s, &t, cx.is_reduced_motion(), &mut layer);
-    if !s.viewer_fullscreen
+    viewer::mount_fullscreen_viewer(
+        s,
+        &t,
+        cx.is_reduced_motion(),
+        cx.chrome_insets(),
+        viewer_composer,
+        &mut layer,
+    );
+    // Composer popovers and the Tune drawer sit above the detail view that hosts them.
+    if viewer_open {
+        layer.append(&mut composer_layers);
+    }
+    if !viewer_open
         && matches!(s.page, Page::Gallery | Page::Studio)
         && let Some(tray) = compare::tray(s, &t)
     {
@@ -247,39 +291,11 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
         || s.save_dialog_open
         || s.settings_open
         || s.palette_open;
-    if ev.key == Key::Escape && modal_open {
-        if s.dismiss_top_overlay() {
-            return true;
-        }
-    }
-    if s.viewer_fullscreen {
-        if matches!(&ev.key,Key::Text(k) if k==" ")
-            && let Some(id) = s.selected_result_id.clone()
-            && s.results.iter().any(|r| r.id == id && r.animated)
-        {
-            s.toggle_transport(&[id]);
-            return true;
-        }
-        if ev.key == Key::Escape {
-            viewer::close_fullscreen_viewer(s, tx);
-            return true;
-        }
-        if ev.key == Key::Left {
-            viewer::step_fullscreen_result(s, -1);
-            return true;
-        }
-        if ev.key == Key::Right {
-            viewer::step_fullscreen_result(s, 1);
-            return true;
-        }
-        if (ev.is_command('f') && ev.mods.shift)
-            || matches!(&ev.key, Key::Text(t) if t.eq_ignore_ascii_case("f") && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt)
-        {
-            viewer::close_fullscreen_viewer(s, tx);
-            return true;
-        }
-    }
+    // One Esc ladder for the whole app; a held Esc closes one thing, not the stack.
     if ev.key == Key::Escape {
+        if tx.key_repeat() {
+            return true;
+        }
         if s.dismiss_top_overlay() {
             return true;
         }
@@ -287,31 +303,59 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.detach_source();
             return true;
         }
+        return false;
+    }
+    // Framed dialogs own keyboard input until dismissed with Esc.
+    if modal_open {
+        return false;
     }
     let tray_size = s.tray().len();
-    if !modal_open && let Some(v) = &mut s.compare_view {
-        return v.press(&ev.key, tray_size);
+    if let Some(v) = &mut s.compare_view {
+        let _ = v.press(&ev.key, tray_size);
+        return true;
     }
-    if !modal_open
-        && !s.viewer_fullscreen
-        && !s.project_open
-        && !s.sidebar.is_open()
-        && !s.tune_drawer_open
-        && s.open_chip.is_none()
-        && !s.queue_popover_open
-        && !s.prompt_edit.focused
-        && !s.negative_edit.focused
-        && !s.gallery_search.focused
-        && !s.controls_filter.focused
+    let plain = !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt;
+    let letter = |k: &str| plain && matches!(&ev.key, Key::Text(t) if t.eq_ignore_ascii_case(k));
+    let free = !s.typing() && !s.transient_open();
+    if s.viewer_fullscreen {
+        if free
+            && matches!(&ev.key, Key::Text(k) if k == " ")
+            && let Some(id) = viewer::displayed_result(s).map(|r| r.id.clone())
+            && s.results.iter().any(|r| r.id == id && r.animated)
+        {
+            s.toggle_transport(&[id]);
+            return true;
+        }
+        if free && (ev.key == Key::Left || ev.key == Key::Right) {
+            viewer::step_fullscreen_result(s, if ev.key == Key::Left { -1 } else { 1 });
+            return true;
+        }
+        if (ev.is_command('f') && ev.mods.shift) || (free && letter("f")) {
+            s.close_viewer();
+            return true;
+        }
+        if free && letter("i") {
+            s.viewer_info_open = !s.viewer_info_open;
+            s.save_settings();
+            return true;
+        }
+    }
+    if free
         && !ev.mods.cmd
         && !ev.mods.ctrl
-        && matches!(s.page, Page::Studio | Page::Gallery)
-        && s.workspace_mode == WorkspaceMode::App
+        && (s.viewer_fullscreen
+            || matches!(s.page, Page::Studio | Page::Gallery)
+                && s.workspace_mode == WorkspaceMode::App)
         && let Key::Text(ch) = &ev.key
-        && let Some(id) = s.selected_result_id.clone()
+        && let Some(id) = if s.viewer_fullscreen {
+            viewer::displayed_result(s).map(|r| r.id.clone())
+        } else {
+            s.selected_result_id.clone()
+        }
     {
         use comfy_core::types::ActionKind::*;
-        match ch.to_ascii_lowercase().as_str() {
+        let ch = ch.to_ascii_lowercase();
+        match ch.as_str() {
             "v" => s.arm_action(Vary, &id, !ev.mods.alt),
             "e" => s.arm_action(Edit, &id, false),
             "a" => s.arm_action(Animate, &id, false),
@@ -320,19 +364,18 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
             "s" => s.toggle_favorite(&id),
             "c" if ev.mods.shift => compare::open(s),
             "c" => s.toggle_compare(&id),
-            "g" => s.open_result_in_graph(&id),
+            "g" => {
+                s.close_viewer();
+                s.open_result_in_graph(&id)
+            }
             _ => {}
         }
-        if matches!(
-            ch.to_ascii_lowercase().as_str(),
-            "v" | "e" | "a" | "u" | "r" | "s" | "c" | "g"
-        ) {
+        if matches!(ch.as_str(), "v" | "e" | "a" | "u" | "r" | "s" | "c" | "g") {
             return true;
         }
     }
     if matches!(&ev.key, Key::Text(t) if t == "?" && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt)
-        && !s.prompt_edit.focused
-        && !s.negative_edit.focused
+        && !s.typing()
         && !s.palette_open
         && !s.save_dialog_open
         && !s.settings_open
@@ -343,12 +386,17 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if ev.is_command('e') {
-        s.tune_drawer_open = !s.tune_drawer_open;
-        s.inspector.set_open(false);
+        if s.can_open_tune_drawer() {
+            s.tune_drawer_open = !s.tune_drawer_open;
+            s.inspector.set_open(false);
+        }
         return true;
     }
     if ev.is_command('b') && !ev.mods.shift && !ev.mods.alt {
-        s.sidebar.toggle();
+        // The detail view covers the sidebar, so the toggle waits until it closes.
+        if !s.viewer_fullscreen {
+            s.sidebar.toggle();
+        }
         return true;
     }
     if (ev.key == Key::Left || ev.key == Key::Right)
@@ -364,9 +412,7 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
         && s.open_chip.is_none()
         && !s.queue_popover_open
         && !s.tune_drawer_open
-        && !s.prompt_edit.focused
-        && !s.negative_edit.focused
-        && !s.controls_filter.focused
+        && !s.typing()
         && s.number_target.is_none()
     {
         let delta = if ev.key == Key::Left { -1 } else { 1 };
@@ -386,20 +432,23 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
         || (matches!(&ev.key, Key::Text(t) if t.eq_ignore_ascii_case("f") && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt)
             && s.page == Page::Studio
             && s.workspace_mode == WorkspaceMode::App
-            && !s.palette_open
-            && !s.settings_open
-            && !s.save_dialog_open)
+            && !modal_open
+            && !s.typing())
     {
         viewer::open_fullscreen_viewer(s, tx);
         return true;
     }
     if shell::is_sidebar_toggle(ev) || (ev.is_command('s') && ev.mods.alt) {
-        s.sidebar.toggle();
+        if !s.viewer_fullscreen {
+            s.sidebar.toggle();
+        }
         return true;
     }
     if ev.is_command('i') && ev.mods.alt {
-        s.tune_drawer_open = !s.tune_drawer_open;
-        s.inspector.set_open(false);
+        if s.can_open_tune_drawer() {
+            s.tune_drawer_open = !s.tune_drawer_open;
+            s.inspector.set_open(false);
+        }
         return true;
     }
     if ev.is_command('k') {
@@ -800,10 +849,12 @@ mod tests {
             panic!("Demo queue did not finish")
         }
         press(&mut rt, "positive-prompt-field", &mut now);
+        // Select all with the platform's command key: Ctrl+A on macOS moves to line start.
         rt.key(KeyEvent {
             key: Key::Command('a'),
             mods: Mods {
-                ctrl: true,
+                cmd: cfg!(target_os = "macos"),
+                ctrl: !cfg!(target_os = "macos"),
                 ..Default::default()
             },
         });
@@ -1153,5 +1204,408 @@ mod tests {
             rt.frame(0.05);
         }
         assert_eq!(rt.state.results.len(), before - 1);
+    }
+
+    fn esc() -> KeyEvent {
+        KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        }
+    }
+
+    fn click(rt: &mut Runtime<StudioApp>, key: &str, now: &mut f64) {
+        rt.frame(*now);
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("Missing {key}"));
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        *now += 0.05;
+        rt.frame(*now);
+    }
+
+    fn open_viewer(rt: &mut Runtime<StudioApp>) {
+        rt.key(KeyEvent {
+            key: Key::Text("f".into()),
+            mods: Mods::default(),
+        });
+        rt.frame(0.05);
+        assert!(rt.state.viewer_fullscreen);
+    }
+
+    #[test]
+    fn typing_in_the_viewer_prompt_keeps_the_viewer_and_esc_blurs_first() {
+        let mut rt = test_runtime();
+        let mut now = 0.1;
+        open_viewer(&mut rt);
+        let selected = rt.state.selected_result_id.clone();
+        click(&mut rt, "positive-prompt-field", &mut now);
+        assert!(rt.state.prompt_edit.focused);
+        let before = rt.state.prompt_edit.text.clone();
+        rt.key(KeyEvent {
+            key: Key::Text("f".into()),
+            mods: Mods::default(),
+        });
+        for key in [Key::Left, Key::Right] {
+            rt.key(KeyEvent {
+                key,
+                mods: Mods::default(),
+            });
+        }
+        rt.frame(now);
+        assert!(rt.state.viewer_fullscreen);
+        assert_eq!(rt.state.selected_result_id, selected);
+        assert_ne!(rt.state.prompt_edit.text, before);
+        assert!(rt.state.prompt_edit.text.contains('f'));
+
+        // Close any tag suggestions, then blur, then close the viewer.
+        for _ in 0..3 {
+            if !rt.state.prompt_edit.focused {
+                break;
+            }
+            rt.key(esc());
+            now += 0.05;
+            rt.frame(now);
+            assert!(rt.state.viewer_fullscreen, "Esc closed the viewer while typing");
+        }
+        assert!(!rt.state.prompt_edit.focused);
+        rt.key(esc());
+        now += 0.05;
+        rt.frame(now);
+        assert!(!rt.state.viewer_fullscreen);
+    }
+
+    #[test]
+    fn composer_popover_opens_above_the_viewer_and_esc_closes_it_first() {
+        let mut rt = test_runtime();
+        let mut now = 0.1;
+        open_viewer(&mut rt);
+        assert!(rt.find("prompt-composer").is_some());
+        let chip = ["chip-size", "chip-settings"]
+            .into_iter()
+            .find(|k| rt.find(k).is_some())
+            .expect("a composer chip");
+        click(&mut rt, chip, &mut now);
+        assert!(rt.state.open_chip.is_some(), "the chip press reached the composer");
+        assert!(rt.state.viewer_fullscreen);
+        rt.key(esc());
+        now += 0.05;
+        rt.frame(now);
+        assert!(rt.state.open_chip.is_none());
+        assert!(rt.state.viewer_fullscreen);
+        rt.key(esc());
+        now += 0.05;
+        rt.frame(now);
+        assert!(!rt.state.viewer_fullscreen);
+    }
+
+    #[test]
+    fn generating_from_an_older_take_in_the_viewer_follows_the_new_take() {
+        let mut rt = test_runtime();
+        let mut now = 0.1;
+        open_viewer(&mut rt);
+        rt.key(KeyEvent {
+            key: Key::Right,
+            mods: Mods::default(),
+        });
+        rt.frame(now);
+        assert!(!rt.state.follow_latest);
+        assert!(rt.find("fullscreen-new-image").is_some());
+        let before = rt.state.results.len();
+        click(&mut rt, "generate-button", &mut now);
+        assert!(rt.state.follow_latest);
+        assert!(rt.state.viewer_fullscreen);
+        for _ in 0..200 {
+            if rt.state.queue.is_empty() {
+                break;
+            }
+            now += 0.15;
+            rt.frame(now);
+        }
+        assert!(rt.state.queue.is_empty(), "demo run did not finish");
+        assert_eq!(rt.state.results.len(), before + 1);
+        assert_eq!(
+            rt.state.selected_result_id.as_deref(),
+            Some(rt.state.results[0].id.as_str())
+        );
+        assert!(rt.state.viewer_fullscreen);
+    }
+
+    #[test]
+    fn live_step_pill_and_latest_button_resume_following() {
+        let mut rt = test_runtime();
+        let mut now = 0.1;
+        open_viewer(&mut rt);
+        rt.key(KeyEvent {
+            key: Key::Right,
+            mods: Mods::default(),
+        });
+        rt.frame(now);
+        assert!(!rt.state.follow_latest);
+        click(&mut rt, "fullscreen-new-image", &mut now);
+        assert!(rt.state.follow_latest);
+        let first = rt.state.feed_results().next().map(|r| r.id.clone());
+        assert_eq!(rt.state.selected_result_id, first);
+    }
+
+    #[test]
+    fn viewer_shortcuts_toggle_info_and_ignore_the_sidebar() {
+        let mut rt = test_runtime();
+        open_viewer(&mut rt);
+        assert!(rt.state.viewer_info_open);
+        assert!(rt.find("fullscreen-info").is_some());
+        rt.key(KeyEvent {
+            key: Key::Text("i".into()),
+            mods: Mods::default(),
+        });
+        rt.frame(0.1);
+        assert!(!rt.state.viewer_info_open);
+        assert!(rt.find("fullscreen-info").is_none());
+        rt.key(KeyEvent {
+            key: Key::Command('b'),
+            mods: Mods {
+                cmd: true,
+                ..Default::default()
+            },
+        });
+        rt.frame(0.15);
+        assert!(!rt.state.sidebar.is_open());
+        // Edit arms in place without closing the viewer.
+        let still = rt
+            .state
+            .results
+            .iter()
+            .find(|r| !r.animated)
+            .unwrap()
+            .id
+            .clone();
+        rt.state.select_result(&still);
+        rt.frame(0.18);
+        assert!(!rt.state.typing(), "focus fell into the prompt field");
+        rt.key(KeyEvent {
+            key: Key::Text("e".into()),
+            mods: Mods::default(),
+        });
+        rt.frame(0.2);
+        assert!(rt.state.viewer_fullscreen);
+        assert_eq!(rt.state.action, comfy_core::types::ActionKind::Edit);
+        assert_eq!(rt.state.source.as_deref(), Some(still.as_str()));
+    }
+
+    #[test]
+    fn live_card_shows_without_preview_and_live_pill_resumes_following() {
+        let mut rt = test_runtime();
+        let mut now = 0.1;
+        open_viewer(&mut rt);
+        rt.state.live_preview = false;
+        click(&mut rt, "generate-button", &mut now);
+        rt.state.live_preview_image = None;
+        rt.frame(now);
+        assert!(rt.state.follow_latest);
+        assert!(rt.find("fullscreen-live-card").is_some());
+        // Step right to inspect an older take while running: live card switches to take info.
+        rt.key(KeyEvent {
+            key: Key::Right,
+            mods: Mods::default(),
+        });
+        now += 0.05;
+        rt.frame(now);
+        assert!(!rt.state.follow_latest);
+        assert!(rt.find("fullscreen-live-card").is_none());
+        // Clicking the live-step pill resumes following and brings back the live card.
+        click(&mut rt, "fullscreen-live-step", &mut now);
+        assert!(rt.state.follow_latest);
+        assert!(rt.find("fullscreen-live-card").is_some());
+    }
+
+    #[test]
+    fn stopping_one_demo_job_advances_the_remaining_queue() {
+        let mut rt = test_runtime();
+        let mut now = 0.1;
+        let before = rt.state.results.len();
+        rt.state.batch_runs = 2;
+        rt.state.generate(now);
+        rt.frame(now);
+        assert_eq!(rt.state.queue.len(), 2);
+        rt.state.stop_current_job();
+        assert_eq!(rt.state.queue.len(), 1);
+        assert!(rt.state.queue[0].running);
+        assert!(rt.state.demo_next_tick.is_some());
+        for _ in 0..200 {
+            if rt.state.queue.is_empty() {
+                break;
+            }
+            now += 0.15;
+            rt.frame(now);
+        }
+        assert!(rt.state.queue.is_empty(), "remaining queued job stalled");
+        assert_eq!(rt.state.results.len(), before + 1);
+    }
+
+    #[test]
+    fn filtered_gallery_viewer_uses_displayed_take_and_ignores_tune_drawer() {
+        let mut rt = test_runtime();
+        let mut now = 0.1;
+        let non_fav = rt
+            .state
+            .results
+            .iter()
+            .find(|r| !rt.state.favorites.contains(&r.id))
+            .unwrap()
+            .id
+            .clone();
+        let fav = rt.state.favorites.iter().next().unwrap().clone();
+        rt.state.select_result(&non_fav);
+        rt.state.page = Page::Gallery;
+        rt.state.gallery_favorites_only = true;
+        rt.state.viewer_fullscreen = true;
+        rt.frame(now);
+        assert_eq!(
+            viewer::displayed_result(&rt.state).map(|r| r.id.as_str()),
+            Some(fav.as_str())
+        );
+        // Mod+E on Gallery must not open an invisible Tune drawer that consumes Esc.
+        rt.key(KeyEvent {
+            key: Key::Command('e'),
+            mods: Mods {
+                cmd: true,
+                ..Default::default()
+            },
+        });
+        now += 0.05;
+        rt.frame(now);
+        assert!(!rt.state.tune_drawer_open);
+        // Pressing S toggles favorite on the displayed favorite take, not the hidden selection.
+        rt.key(KeyEvent {
+            key: Key::Text("s".into()),
+            mods: Mods::default(),
+        });
+        now += 0.05;
+        rt.frame(now);
+        assert!(!rt.state.favorites.contains(&fav));
+        // A single Esc closes the viewer cleanly.
+        rt.key(esc());
+        now += 0.05;
+        rt.frame(now);
+        assert!(!rt.state.viewer_fullscreen);
+    }
+
+    #[test]
+    fn avoid_chip_toggles_the_field_and_esc_folds_it_when_empty() {
+        let mut rt = test_runtime();
+        let mut now = 0.1;
+        rt.state.select_workflow("starter-anima");
+        rt.state.show_negative = false;
+        rt.frame(now);
+        assert!(rt.find("chip-avoid").is_some());
+        // Avoid text alone no longer forces the field open.
+        assert!(!rt.state.negative_edit.text.trim().is_empty());
+        assert!(rt.find("negative-prompt-field").is_none());
+        assert!(rt.find("chip-avoid-dot").is_none());
+
+        click(&mut rt, "chip-avoid", &mut now);
+        assert!(rt.state.show_negative);
+        assert!(rt.find("negative-prompt-field").is_some());
+        assert!(rt.state.negative_edit.focused);
+
+        // Esc in a field with text blurs and keeps it open.
+        rt.key(esc());
+        now += 0.05;
+        rt.frame(now);
+        assert!(rt.state.show_negative);
+        assert!(!rt.state.negative_edit.focused);
+
+        // An edited Avoid marks the chip; Esc in the emptied field folds it away.
+        click(&mut rt, "negative-prompt-field", &mut now);
+        assert!(rt.state.negative_edit.focused);
+        // Clear the field the way a user would: select all, then delete.
+        rt.key(KeyEvent {
+            key: Key::Command('a'),
+            mods: Mods {
+                cmd: cfg!(target_os = "macos"),
+                ctrl: !cfg!(target_os = "macos"),
+                ..Default::default()
+            },
+        });
+        now += 0.05;
+        rt.frame(now);
+        rt.key(KeyEvent {
+            key: Key::Backspace,
+            mods: Mods::default(),
+        });
+        now += 0.05;
+        rt.frame(now);
+        assert!(rt.state.negative_edit.text.is_empty());
+        now += 0.05;
+        rt.frame(now);
+        assert!(rt.find("chip-avoid-dot").is_some());
+        rt.key(esc());
+        now += 0.05;
+        rt.frame(now);
+        assert!(!rt.state.show_negative);
+        assert!(rt.find("negative-prompt-field").is_none());
+        assert!(rt.find("chip-avoid-dot").is_some());
+    }
+
+    #[test]
+    fn compare_action_names_the_parent_take_never_its_id() {
+        let mut rt = test_runtime();
+        let parent = rt.state.results[1].clone();
+        let mut child = (*rt.state.results[0]).clone();
+        child.action = comfy_core::types::ActionKind::Vary;
+        child.parent = Some(parent.id.clone());
+        let label = compare::action_label(&rt.state, &child);
+        assert_eq!(label, format!("Vary of {}", parent.title));
+        assert!(!label.contains(&parent.id));
+        child.parent = Some("demo|run-missing".into());
+        assert_eq!(compare::action_label(&rt.state, &child), "Vary");
+        rt.frame(0.1);
+    }
+
+    #[test]
+    fn tune_drawer_leaves_the_generate_button_clear() {
+        let mut rt = test_runtime();
+        let mut now = 0.1;
+        rt.state.select_workflow("starter-anima");
+        rt.state.tune_drawer_open = true;
+        rt.frame(now);
+        assert!(rt.find("tune-drawer").is_some());
+        assert!(rt.find("tune-drawer-scrim").is_none());
+        let (x, _) = rt.find("generate-button").unwrap();
+        assert!(x < 1440.0 - controls::TUNE_DRAWER_WIDTH);
+        let queued = rt.state.queue.len();
+        click(&mut rt, "generate-button", &mut now);
+        assert!(rt.state.queue.len() > queued);
+        assert!(rt.state.tune_drawer_open);
+        rt.key(esc());
+        now += 0.05;
+        rt.frame(now);
+        assert!(!rt.state.tune_drawer_open);
+    }
+
+    #[test]
+    fn empty_studio_keycaps_use_portable_chords() {
+        assert_eq!(
+            shortcuts::format_chord("mod+enter"),
+            if cfg!(target_os = "macos") { "\u{2318}\u{21b5}" } else { "Ctrl+\u{21b5}" }
+        );
+        assert_eq!(
+            shortcuts::format_chord("mod+g"),
+            if cfg!(target_os = "macos") { "\u{2318}G" } else { "Ctrl+G" }
+        );
+    }
+
+    #[test]
+    fn live_card_says_starting_only_before_the_first_step() {
+        assert_eq!(viewer::live_elapsed_label(0.0, 0.0, 0), "Starting");
+        assert_eq!(viewer::live_elapsed_label(0.0, 0.0, 3), "");
+        assert_eq!(viewer::live_elapsed_label(10.02, 10.0, 3), "");
+        assert_eq!(viewer::live_elapsed_label(14.0, 10.0, 3), "4 s");
+    }
+
+    #[test]
+    fn gallery_count_reads_as_takes() {
+        assert_eq!(library_views::take_count(7, 7, false), "7 takes");
+        assert_eq!(library_views::take_count(3, 7, true), "3 of 7 takes");
+        assert_eq!(library_views::take_count(1, 1, false), "1 take");
     }
 }

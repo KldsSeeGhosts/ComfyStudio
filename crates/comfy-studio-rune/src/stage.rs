@@ -351,7 +351,8 @@ fn result_tile(
         .w_full()
         .h_full()
         .padding(10.)
-        .group_opacity(if selected { 1. } else { 0. }, 1.)
+        // The accent outline marks the selection, so the actions show only on hover.
+        .group_opacity(0., 1.)
         .linear_gradient(
             std::f32::consts::PI,
             [
@@ -427,7 +428,15 @@ fn result_tile(
         .child(overlay)
         .child(badges);
     if selected {
-        frame = frame.outline(2., 2., t.p.accent_text)
+        // Inset, because the tile's rounded clip hides an outline drawn outside it.
+        frame = frame.child(
+            el().absolute(0., 0.)
+                .w_full()
+                .h_full()
+                .radius(12.)
+                .border(2., t.p.accent_text)
+                .a11y_hidden(),
+        )
     }
     if let Some(f) = progress {
         frame = frame.child(
@@ -451,7 +460,7 @@ fn result_tile(
                 .radius(12.)
                 .center()
                 .fill(t.p.glass)
-                .group_opacity(if selected { 0. } else { 1. }, 0.)
+                .group_opacity(1., 0.)
                 .child(icon(&icons::STAR, 14.).color(t.p.media_favorite)),
         )
     }
@@ -605,6 +614,19 @@ fn build_live_tile(
         );
     }
 
+    // Stops only this run; anything queued behind it still goes.
+    let cancel = ui::media_pill(
+        &icons::CLOSE,
+        "Cancel run",
+        true,
+        false,
+        t,
+        StudioApp::stop_current_job,
+    )
+    .key(format!("live-cancel-{}", job.prompt_id))
+    .pin(None, Some(8.), Some(8.), None)
+    .group_opacity(0., 1.);
+
     el().key(format!("filmstrip-{}", job.prompt_id))
         .label(job.workflow_name.clone())
         .w_full()
@@ -612,10 +634,12 @@ fn build_live_tile(
         .radius(radius)
         .clip_rounded(radius)
         .fill(t.p.raised)
+        .hover_group()
         .on_double_press_tx(|s: &mut StudioApp, tx: &mut Tx| open_fullscreen_viewer(s, tx))
         .child(art)
         .child(scan)
         .child(pill)
+        .child(cancel)
 }
 
 fn build_queued_tile(s: &StudioApp, t: &StudioTheme, job: &QueuedJob, position: usize) -> El {

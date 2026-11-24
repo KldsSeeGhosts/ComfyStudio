@@ -5,10 +5,10 @@ use crate::ui;
 use comfy_core::types::{Control, ControlGroup, ControlKind, OutputMode, SeedMode};
 use comfy_core::workflows::{is_lora_class, lora_choices};
 use rune::{Cursor, El, Key, ScrollSpec, col, el, icon, row, spacer, text};
-use rune_kit::{Select, SelectAppearance, scrim};
+use rune_kit::{Select, SelectAppearance};
 use serde_json::{Value, json};
 
-const TUNE_DRAWER_WIDTH: f32 = 360.0;
+pub const TUNE_DRAWER_WIDTH: f32 = 360.0;
 
 /// The controls drawer: the workflow's generation settings in a few short groups, sliding
 /// over the Studio's trailing edge. Returns `None` while it is closed, so the layer only
@@ -115,6 +115,7 @@ pub fn build_tune_drawer(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) ->
         .placeholder("Filter parameters", t.p.faint)
         .caret(t.p.accent_text, k.selection())
         .on_edit(|s: &mut StudioApp| &mut s.controls_filter)
+        .on_input_key(crate::composer::field_escape)
         .key("controls-filter");
     let mut filter_row = row()
         .w_full()
@@ -373,7 +374,7 @@ pub fn build_tune_drawer(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) ->
                 .child(text("Seed mode").font(Type::SMALL).color(t.p.ink))
                 .child(
                     ui::segmented(
-                        &["Random", "Fixed", "+1"],
+                        &["Random", "Fixed", "Increment"],
                         seed_idx,
                         t,
                         |s: &mut StudioApp, idx| {
@@ -504,7 +505,7 @@ pub fn build_tune_drawer(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) ->
     Some(drawer_frame(t, &wf.name, body))
 }
 
-/// A scrim that closes the drawer, with the panel pinned to the window's trailing edge.
+/// The drawer panel, pinned to the window's trailing edge below the title strip.
 fn drawer_frame(t: &StudioTheme, title: &str, body: El) -> El {
     let header = row()
         .w_full()
@@ -557,17 +558,16 @@ fn drawer_frame(t: &StudioTheme, title: &str, body: El) -> El {
                 .child(body),
         );
 
+    // No scrim: the Studio page insets itself by the drawer's width, so the feed and the
+    // composer stay usable beside it. Esc and the hide button close it.
     el().key("tune-drawer")
         .pin(
-            Some(0.0),
+            None,
             Some(crate::theme::TITLEBAR_HEIGHT),
             Some(0.0),
             Some(0.0),
         )
-        .child(scrim("tune-drawer-scrim", |s: &mut StudioApp| {
-            s.tune_drawer_open = false;
-            s.inspector.set_open(false);
-        }))
+        .w(TUNE_DRAWER_WIDTH)
         .child(panel.pin(None, Some(0.0), Some(0.0), Some(0.0)))
 }
 
@@ -633,14 +633,39 @@ fn render_tune_row(
                         .unwrap_or_else(|| v.to_string())
                 })
                 .collect();
-            let cur = ctrl.value.as_str();
+            // Model files show their short names. The menu maps a chosen label back to the
+            // full file name; when two short names collide, the full names show instead.
+            let is_model = matches!(ctrl.key.as_str(), "ckpt_name" | "unet_name" | "model_name");
+            let labels: Vec<String> = if is_model {
+                let short: Vec<String> = opts.iter().map(|o| shorten_model_name(o)).collect();
+                let unique = short
+                    .iter()
+                    .enumerate()
+                    .all(|(i, v)| !short[..i].contains(v));
+                if unique { short } else { opts.clone() }
+            } else {
+                opts.clone()
+            };
+            let cur = ctrl
+                .value
+                .as_str()
+                .and_then(|v| opts.iter().position(|o| o == v))
+                .map(|i| labels[i].clone())
+                .or_else(|| ctrl.value.as_str().map(ToOwned::to_owned));
+            let shown = labels.clone();
+            let raw_for = move |label: &str| -> String {
+                labels
+                    .iter()
+                    .position(|l| l == label)
+                    .map_or_else(|| label.to_string(), |i| opts[i].clone())
+            };
             let sk_open = select_key.clone();
             let sk_choose = select_key.clone();
-            Select::new(&select_key, &opts)
+            Select::new(&select_key, &shown)
                 .label(&ctrl.label)
                 .appearance(SelectAppearance::Field)
                 .width(152.0)
-                .current(cur)
+                .current(cur.as_deref())
                 .open(s.open_select.as_deref() == Some(select_key.as_str()))
                 .on_toggle(move |s: &mut StudioApp| {
                     if s.open_select.as_deref() == Some(sk_open.as_str()) {
@@ -651,7 +676,7 @@ fn render_tune_row(
                 })
                 .on_close(|s: &mut StudioApp| s.open_select = None)
                 .on_choose(move |s: &mut StudioApp, chosen: &str, _| {
-                    s.update_control_value(&nid, &key_name, json!(chosen));
+                    s.update_control_value(&nid, &key_name, json!(raw_for(chosen)));
                     if s.open_select.as_deref() == Some(sk_choose.as_str()) {
                         s.open_select = None;
                     }
@@ -913,13 +938,14 @@ pub(crate) fn number_field(
             .color(t.p.ink)
             .caret(t.p.accent_text, t.kit.selection())
             .on_edit(|s: &mut StudioApp| &mut s.number_edit)
-            .on_input_key(|s: &mut StudioApp, ev, _| match ev.key {
+            .on_input_key(|s: &mut StudioApp, ev, tx| match ev.key {
                 Key::Enter | Key::Tab => {
                     s.commit_number_edit();
                     true
                 }
                 Key::Escape => {
                     s.cancel_number_edit();
+                    tx.blur();
                     true
                 }
                 _ => false,

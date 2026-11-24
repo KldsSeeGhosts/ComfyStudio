@@ -115,6 +115,7 @@ pub struct AppSettings {
     #[serde(default = "default_batch_mode")]
     pub batch_mode: String,
     pub show_negative: bool,
+    pub viewer_info_open: bool,
     pub server_profiles: Vec<ServerProfile>,
     pub active_profile: usize,
     pub prompt_history: Vec<String>,
@@ -143,6 +144,7 @@ impl Default for AppSettings {
             image_count: default_image_count(),
             batch_mode: default_batch_mode(),
             show_negative: false,
+            viewer_info_open: true,
             server_profiles: Vec::new(),
             active_profile: 0,
             prompt_history: Vec::new(),

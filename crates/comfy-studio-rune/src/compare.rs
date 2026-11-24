@@ -107,6 +107,26 @@ pub fn close(s: &mut StudioApp) {
     s.compare_view = None;
     s.stop_playback();
 }
+/// The Action row value: "Vary of <parent title>", or the bare action when the parent
+/// take is not loaded. Never shows the parent's raw id.
+pub fn action_label(s: &StudioApp, r: &GenerationResult) -> String {
+    let action = r.action.label();
+    let parent = r.parent.as_deref().and_then(|id| s.take(id)).and_then(|p| {
+        let title = p.title.trim();
+        if !title.is_empty() {
+            return Some(title.to_string());
+        }
+        std::path::Path::new(&p.asset.filename)
+            .file_stem()
+            .and_then(|v| v.to_str())
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned)
+    });
+    match parent {
+        Some(title) => format!("{action} of {title}"),
+        None => action.to_string(),
+    }
+}
 fn takes(s: &StudioApp) -> Vec<&GenerationResult> {
     s.tray().iter().filter_map(|id| s.take(id)).collect()
 }
@@ -162,10 +182,12 @@ pub fn media(s: &StudioApp, r: &GenerationResult, t: &StudioTheme, fit: SurfaceF
         )
     }
 }
-fn actions(s: &StudioApp, t: &StudioTheme, r: &GenerationResult, i: usize) -> El {
-    let mut bar = row()
-        .min_w(0.)
-        .grow(1.)
+fn actions(s: &StudioApp, t: &StudioTheme, r: &GenerationResult, i: usize, fill: bool) -> El {
+    let mut bar = row();
+    if fill {
+        bar = bar.min_w(0.).grow(1.)
+    }
+    let mut bar = bar
         .flex_wrap()
         .center_y()
         .gap(4.)
@@ -359,7 +381,7 @@ pub fn view(s: &StudioApp, t: &StudioTheme, chrome: rune::ChromeInsets) -> Optio
                                 .clip_rounded(16.)
                                 .child(tag(t, i)),
                         )
-                        .child(actions(s, t, r, i)),
+                        .child(actions(s, t, r, i, true)),
                 )
             }
             panes
@@ -475,11 +497,14 @@ pub fn view(s: &StudioApp, t: &StudioTheme, chrome: rune::ChromeInsets) -> Optio
                     )
                 })))
             }
+            // Both bars sit together, centred under the one stage.
             stack.child(
-                row()
-                    .gap(24.)
-                    .child(actions(s, t, a, v.a))
-                    .child(actions(s, t, b, v.b)),
+                row().w_full().center().child(
+                    row()
+                        .gap(24.)
+                        .child(actions(s, t, a, v.a, false))
+                        .child(actions(s, t, b, v.b, false)),
+                ),
             )
         }
     };
@@ -487,7 +512,19 @@ pub fn view(s: &StudioApp, t: &StudioTheme, chrome: rune::ChromeInsets) -> Optio
         "compare-diff",
         (s.takes_revision, s.tray(), v.a, v.b, v.diff_only, t.dark),
         || {
-            let values: Vec<_> = order.iter().map(|i| take_params(takes[*i])).collect();
+            let values: Vec<_> = order
+                .iter()
+                .map(|i| {
+                    let r = takes[*i];
+                    let mut params = take_params(r);
+                    for (k, v) in &mut params {
+                        if k == "Action" {
+                            *v = action_label(s, r)
+                        }
+                    }
+                    params
+                })
+                .collect();
             let mut keys = vec![];
             for list in &values {
                 for (k, _) in list {
@@ -519,11 +556,70 @@ pub fn view(s: &StudioApp, t: &StudioTheme, chrome: rune::ChromeInsets) -> Optio
                             .key("compare-diff-only"),
                         ),
                 );
-            let mut labels = row().child(el().w(84.));
+            // Rows inset their content by `ROW_INSET` so the accent bar on changed rows never
+            // touches the label; the column header uses the same inset and gaps.
+            const ROW_INSET: f32 = 10.;
+            const LABEL_W: f32 = 76.;
+            let mut labels = row().pl(ROW_INSET).gap(12.).child(el().w(LABEL_W));
             for i in &order {
-                labels = labels.child(el().grow(1.).child(tag(t, *i)))
+                labels = labels.child(el().grow(1.).min_w(0.).child(tag(t, *i)))
             }
             diff = diff.child(labels);
+            // Copy and Use for each column's prompt, matching the detail view. The bar sits
+            // directly above the Prompt row, which take_params always lists first.
+            let prompt_cells: Vec<&str> = values
+                .iter()
+                .map(|rows| {
+                    rows.iter()
+                        .find(|(k, _)| k == "Prompt")
+                        .map(|(_, val)| val.as_str())
+                        .unwrap_or("")
+                })
+                .collect();
+            let has_prompt = values.iter().any(|v| v.iter().any(|(k, _)| k == "Prompt"));
+            let prompts_same = prompt_cells.iter().all(|c| *c == prompt_cells[0]);
+            if has_prompt && !(v.diff_only && prompts_same) {
+                let compact = order.len() > 2;
+                let mut bar = row()
+                    .key("compare-prompt-actions")
+                    .pl(ROW_INSET)
+                    .gap(12.)
+                    .center_y()
+                    .child(el().w(LABEL_W));
+                for i in &order {
+                    let r = takes[*i];
+                    let copied = comfy_core::workflows::prompt_text(&r.prompt);
+                    let empty = copied.is_empty();
+                    let id = r.id.clone();
+                    let letter = letter(*i);
+                    let mut copy_btn =
+                        ui::button("Copy", Ghost, Sm, empty, t, |_: &mut StudioApp| {})
+                            .key(format!("compare-copy-{letter}"))
+                            .on_press_tx(move |s: &mut StudioApp, tx| {
+                                tx.copy(copied.clone());
+                                s.push_toast(
+                                    crate::state::NoticeTone::Success,
+                                    "Copied the prompt.",
+                                    None,
+                                );
+                            });
+                    let mut use_btn = ui::button("Use", Ghost, Sm, empty, t, move |s: &mut StudioApp| {
+                        s.reuse_result_prompt(&id)
+                    })
+                    .help("Put this prompt in the prompt bar".to_string())
+                    .key(format!("compare-use-{letter}"));
+                    if compact {
+                        copy_btn = copy_btn.px(6.);
+                        use_btn = use_btn.px(6.);
+                    }
+                    let mut col_bar = row().grow(1.).min_w(0.).gap(2.).center_y();
+                    if compact {
+                        col_bar = col_bar.flex_wrap();
+                    }
+                    bar = bar.child(col_bar.child(copy_btn).child(use_btn))
+                }
+                diff = diff.child(bar);
+            }
             for key in keys {
                 let cells: Vec<_> = values
                     .iter()
@@ -538,15 +634,18 @@ pub fn view(s: &StudioApp, t: &StudioTheme, chrome: rune::ChromeInsets) -> Optio
                 if same && v.diff_only {
                     continue;
                 }
-                let mut r = row().gap(6.).w_full().items_start().child(
-                    text(key.clone()).w(84.).font(Type::SMALL).color(if same {
+                let mut r = row().gap(12.).w_full().pl(ROW_INSET).items_start().child(
+                    text(key.clone()).w(LABEL_W).font(Type::SMALL).color(if same {
                         t.p.faint
                     } else {
                         t.p.ink
                     }),
                 );
                 if !same {
-                    r = r.border_sides([0., 0., 0., 2.], t.p.accent_text)
+                    r = r.key(format!("compare-diff-row-{key}"))
+                        .border_sides([0., 0., 0., 2.], t.p.accent_text)
+                } else {
+                    r = r.key(format!("compare-same-row-{key}"))
                 }
                 for (i, val) in cells.iter().enumerate() {
                     if same && i > 0 {
@@ -558,6 +657,8 @@ pub fn view(s: &StudioApp, t: &StudioTheme, chrome: rune::ChromeInsets) -> Optio
                         let mut words = row().w_full().flex_wrap().gap(2.);
                         for token in tokens {
                             let mut word = text(token.text)
+                                .wrap()
+                                .shrink()
                                 .font(Type::SMALL)
                                 .color(if token.changed { t.p.ink } else { t.p.muted });
                             if token.changed {
@@ -565,22 +666,12 @@ pub fn view(s: &StudioApp, t: &StudioTheme, chrome: rune::ChromeInsets) -> Optio
                             }
                             words = words.child(word)
                         }
-                        let mut cell = col().grow(1.).min_w(0.).gap(4.).child(words);
-                        if key == "Prompt" {
-                            let id = takes[order[i]].id.clone();
-                            cell = cell.child(ui::button(
-                                "Copy prompt to the prompt bar",
-                                Ghost,
-                                Sm,
-                                false,
-                                t,
-                                move |s: &mut StudioApp| s.copy_result_prompt(&id),
-                            ))
-                        }
-                        r = r.child(cell)
+                        r = r.child(col().grow(1.).min_w(0.).gap(4.).child(words))
                     } else {
+                        // A shared value is one cell that spans every column; a differing
+                        // value truncates inside its own column.
                         r = r.child(
-                            el().min_w(0.).grow(1.).clip_rounded(0.).child(
+                            el().min_w(0.).grow(1.).child(
                                 text(val.to_string())
                                     .w_full()
                                     .font(
@@ -590,7 +681,7 @@ pub fn view(s: &StudioApp, t: &StudioTheme, chrome: rune::ChromeInsets) -> Optio
                                             Type::SMALL
                                         },
                                     )
-                                    .wrap()
+                                    .truncate()
                                     .color(if same { t.p.muted } else { t.p.ink }),
                             ),
                         )
@@ -651,7 +742,7 @@ pub fn view(s: &StudioApp, t: &StudioTheme, chrome: rune::ChromeInsets) -> Optio
             })
             .modal_tx(false, |s: &mut StudioApp, _| close(s))
             .pin(Some(0.), Some(0.), Some(0.), Some(0.))
-            .fill(t.backdrop())
+            .fill(t.p.canvas)
             .on_press(|_: &mut StudioApp| {})
             .child(header)
             .child(body.padding(24.)),

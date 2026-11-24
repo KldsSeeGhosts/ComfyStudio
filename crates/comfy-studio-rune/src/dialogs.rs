@@ -690,6 +690,9 @@ fn mount_framed_dialog(
         .fill(scrim)
         .center()
         .on_press(on_close)
+        .modal(false, |s: &mut StudioApp| {
+            s.dismiss_top_overlay();
+        })
         .child(card.border(1.0, p.line).box_shadow(t.large_shadow()));
 
     layer.push(modal);

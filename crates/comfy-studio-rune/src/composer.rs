@@ -7,9 +7,38 @@ use comfy_core::tags::{adjust_prompt_weight, category_name, format_count};
 use comfy_core::types::ActionKind;
 use comfy_core::types::{Control, ControlKind, SeedMode};
 use comfy_core::workflows::{is_lora_class, lora_choices};
-use rune::{Color, Cursor, El, Key, ScrollSpec, col, el, icon, row, scene_clock, spacer, text};
+use rune::{
+    Color, Cursor, El, Key, KeyEvent, ScrollSpec, Tx, col, el, icon, row, scene_clock, spacer, text,
+};
 use rune_kit::{Placement, TextInput, popover, scrim};
 use serde_json::{Value, json};
+
+/// Esc while typing: close the tag suggestions if they show, else drop focus. Runs on the
+/// field before the viewer's modal sees the key, so the first Esc never closes the viewer.
+pub fn field_escape(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.key != Key::Escape {
+        return false;
+    }
+    if tx.key_repeat() {
+        return true;
+    }
+    if s.prompt_edit.focused && !s.current_tag_suggestions().is_empty() {
+        s.tags_hidden_for = Some(s.prompt_edit.text.clone());
+    } else {
+        // An empty Avoid field folds away on Esc; one with text keeps showing.
+        if s.negative_edit.focused && s.negative_edit.text.trim().is_empty() {
+            s.show_negative = false;
+        }
+        tx.blur();
+    }
+    true
+}
+
+/// Whether the active workflow has a negative prompt the Avoid field can edit.
+fn has_negative(s: &StudioApp) -> bool {
+    s.active_workflow()
+        .is_some_and(|w| comfy_core::workflows::negative_prompt_text(&w.prompt).is_some())
+}
 
 /// The floating composer under the stage: one calm pill holding the prompt, a quiet row of
 /// ghost controls and the round Generate button. Returns the pill and, when a popover is
@@ -43,7 +72,13 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
         .box_shadow(t.large_shadow())
         .on_layout(|s: &mut StudioApp, r: [f32; 4]| s.composer_width = r[2]);
     let src = s.source.as_ref().and_then(|id| s.take(id));
-    let candidate = s.source.as_deref().or(s.selected_result_id.as_deref());
+    let candidate = s.source.as_deref().or_else(|| {
+        if s.viewer_fullscreen {
+            crate::viewer::displayed_result(s).map(|r| r.id.as_str())
+        } else {
+            s.selected_result_id.as_deref()
+        }
+    });
     let mut tabs = row()
         .key("composer-actions")
         .h(if src.is_some() { 48. } else { 28. })
@@ -170,7 +205,9 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
 
     // 1. Tag suggestions stay a quiet row of soft pills above the text.
     if !suggestions.is_empty() {
-        let mut tag_row = row().w_full().h(26.0).gap(6.0).center_y().scroll_x();
+        // The pills sit in an inner row sized to its content, so a lone suggestion stays a
+        // compact pill instead of stretching across the scroll view.
+        let mut tag_row = row().h(26.0).gap(6.0).center_y();
         for (idx, sug) in suggestions.iter().enumerate() {
             let active = idx == s.tag_index.min(suggestions.len() - 1);
             let cat = category_name(sug.tag.category);
@@ -204,7 +241,15 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
                     ),
             );
         }
-        deck = deck.child(tag_row);
+        deck = deck.child(
+            row()
+                .key("tag-suggestions")
+                .w_full()
+                .h(26.0)
+                .scroll_x()
+                .child(tag_row)
+                .child(spacer()),
+        );
     }
 
     // 2. The prompt is the only loud thing: Inter 16, one row when empty, growing to six.
@@ -223,9 +268,13 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
         .on_edit(|s: &mut StudioApp| &mut s.prompt_edit)
         .on_input_change(|s: &mut StudioApp, _| {
             s.tag_index = 0;
+            s.tags_hidden_for = None;
             s.sync_prompt_edits_to_workflow();
         })
-        .on_input_key(|s: &mut StudioApp, ev, _| {
+        .on_input_key(|s: &mut StudioApp, ev, tx| {
+            if field_escape(s, ev, tx) {
+                return true;
+            }
             if ev.key == Key::Tab {
                 let sugs = s.current_tag_suggestions();
                 if !sugs.is_empty() {
@@ -265,12 +314,9 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
         )
     }
 
-    // 3. The negative prompt lives inside the same pill, under a hairline, once it has
-    // content or the user asked for it.
-    if (s.show_negative || !s.negative_edit.text.trim().is_empty())
-        && s.active_workflow()
-            .is_some_and(|w| comfy_core::workflows::negative_prompt_text(&w.prompt).is_some())
-    {
+    // 3. The negative prompt lives inside the same pill, under a hairline, while the Avoid
+    // chip or the settings switch has it open.
+    if s.show_negative && has_negative(s) {
         let neg_input = rune::text_input(&s.negative_edit, Type::BODY)
             .w_full()
             .color(t.p.ink)
@@ -278,7 +324,10 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
             .caret(t.p.accent_text, k.selection())
             .on_edit(|s: &mut StudioApp| &mut s.negative_edit)
             .on_input_change(|s: &mut StudioApp, _| s.sync_prompt_edits_to_workflow())
-            .on_input_key(|s: &mut StudioApp, ev, _| {
+            .on_input_key(|s: &mut StudioApp, ev, tx| {
+                if field_escape(s, ev, tx) {
+                    return true;
+                }
                 if ev.is_command('\r') || (ev.key == Key::Enter && (ev.mods.cmd || ev.mods.ctrl)) {
                     s.generate(scene_clock().now);
                     return true;
@@ -492,6 +541,35 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
             ),
         );
     }
+    // Avoid: opens and closes the negative prompt field. A dot marks Avoid text that differs
+    // from what the workflow opened with, so a hidden change is still visible.
+    if has_negative(s) {
+        let open = s.show_negative;
+        let mut avoid = ghost_button(t, "chip-avoid", "Avoid", open, |_: &mut StudioApp| {})
+            .on_press_tx(|s: &mut StudioApp, tx| {
+                s.show_negative = !s.show_negative;
+                if s.show_negative {
+                    tx.focus("negative-prompt-field", false);
+                } else if s.negative_edit.focused {
+                    tx.blur();
+                }
+            })
+            .child(
+                text("Avoid")
+                    .font(Type::LABEL)
+                    .color(if open { t.p.accent_text } else { t.p.muted }),
+            );
+        if s.negative_changed() {
+            avoid = avoid.child(
+                el().key("chip-avoid-dot")
+                    .size(5.0, 5.0)
+                    .radius(3.0)
+                    .fill(t.p.accent_text),
+            );
+        }
+        leading = leading.child(avoid);
+    }
+
     // Mark settings when a LoRA is active.
     let settings_open = s.open_chip.as_deref() == Some("settings");
     let mut settings_icon =
@@ -942,6 +1020,7 @@ fn settings_loras(s: &StudioApp, t: &StudioTheme) -> El {
             .placeholder("Search LoRAs\u{2026}")
             .width(None)
             .on_edit(|s: &mut StudioApp| &mut s.chip_search)
+            .on_key(field_escape)
             .build(k);
         let mut pick_list = col().w_full().gap(3.0);
         for name in available
@@ -1006,7 +1085,12 @@ fn settings_loras(s: &StudioApp, t: &StudioTheme) -> El {
 }
 
 /// One pinned control row inside the settings popover, carrying its old `chip-pin-*` key.
-fn settings_pinned(s: &StudioApp, t: &StudioTheme, ctrl: &Control) -> El {
+fn settings_pinned(
+    s: &StudioApp,
+    t: &StudioTheme,
+    ctrl: &Control,
+    layer: &mut Vec<El>,
+) -> El {
     let key = format!("chip-pin-{}", ctrl.id);
     let nid = ctrl.node_id.clone();
     let kn = ctrl.key.clone();
@@ -1027,50 +1111,56 @@ fn settings_pinned(s: &StudioApp, t: &StudioTheme, ctrl: &Control) -> El {
                 }))
         }
         ControlKind::Number => settings_number(s, t, &key, ctrl),
-        ControlKind::Select => {
-            let cur = ctrl.value.as_str().unwrap_or("").to_string();
-            let mut list = col().w_full().gap(3.0);
-            for opt in &ctrl.options {
-                if let Some(name) = opt.as_str() {
-                    let is_cur = name == cur;
-                    let chosen = name.to_string();
-                    let n = nid.clone();
-                    let kname = kn.clone();
-                    list = list.child(
-                        row()
-                            .role("button")
-                            .cursor(Cursor::Pointer)
-                            .w_full()
-                            .px(8.0)
-                            .py(5.0)
-                            .radius(6.0)
-                            .fill(if is_cur { t.p.accent_bg } else { t.p.canvas })
-                            .on_press(move |s: &mut StudioApp| {
-                                s.update_control_value(&n, &kname, json!(chosen));
-                            })
-                            .child(text(name.to_string()).font(Type::SMALL).color(t.p.ink)),
-                    );
-                }
-            }
-            col()
-                .w_full()
-                .gap(4.0)
-                .child(text(ctrl.label.clone()).font(Type::SMALL).color(t.p.ink))
-                .child(
-                    col()
-                        .max_h(160.0)
-                        .scroll(ScrollSpec {
-                            stick_bottom: false,
-                        })
-                        .child(list),
-                )
-        }
+        ControlKind::Select => col()
+            .w_full()
+            .min_w(0.0)
+            .gap(4.0)
+            .child(text(ctrl.label.clone()).font(Type::SMALL).color(t.p.ink))
+            .child(settings_select(s, t, ctrl, layer)),
         _ => row()
             .w_full()
             .child(text(ctrl.label.clone()).font(Type::SMALL).color(t.p.ink)),
     };
 
     col().key(key).w_full().child(widget)
+}
+
+/// A compact field select inside the settings popover. Its menu goes to `layer`, which the
+/// popover mounts after its card so the menu draws above it.
+fn settings_select(s: &StudioApp, t: &StudioTheme, ctrl: &Control, layer: &mut Vec<El>) -> El {
+    let opts: Vec<String> = ctrl
+        .options
+        .iter()
+        .map(|v| {
+            v.as_str()
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| v.to_string())
+        })
+        .collect();
+    let select_key = format!("chip-sel-{}", ctrl.id);
+    let (nid, key_name) = (ctrl.node_id.clone(), ctrl.key.clone());
+    let (sk_open, sk_choose) = (select_key.clone(), select_key.clone());
+    rune_kit::Select::new(&select_key, &opts)
+        .label(&ctrl.label)
+        .appearance(rune_kit::SelectAppearance::Field)
+        .width(150.0)
+        .current(ctrl.value.as_str())
+        .open(s.open_select.as_deref() == Some(select_key.as_str()))
+        .on_toggle(move |s: &mut StudioApp| {
+            if s.open_select.as_deref() == Some(sk_open.as_str()) {
+                s.open_select = None;
+            } else {
+                s.open_select = Some(sk_open.clone());
+            }
+        })
+        .on_close(|s: &mut StudioApp| s.open_select = None)
+        .on_choose(move |s: &mut StudioApp, chosen: &str, _| {
+            s.update_control_value(&nid, &key_name, json!(chosen));
+            if s.open_select.as_deref() == Some(sk_choose.as_str()) {
+                s.open_select = None;
+            }
+        })
+        .build(&t.kit, layer)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1090,6 +1180,8 @@ fn mount_chip_popover(
 ) {
     let k = &t.kit;
     let mut anchor_key = format!("chip-{open_id}");
+    // Select menus opened from inside the popover; mounted after the card.
+    let mut menus: Vec<El> = Vec::new();
     let mut body: Option<El> = None;
 
     match open_id {
@@ -1254,6 +1346,7 @@ fn mount_chip_popover(
                     .placeholder("Filter models\u{2026}")
                     .width(None)
                     .on_edit(|s: &mut StudioApp| &mut s.chip_search)
+                    .on_key(field_escape)
                     .build(k);
 
                 body = Some(
@@ -1371,8 +1464,20 @@ fn mount_chip_popover(
             }
             if let Some(slots) = slots {
                 if s.action == ActionKind::Create {
+                    // Sampler and Scheduler side by side, as compact selects like the Tune
+                    // drawer's.
+                    let mut pair = row().key("settings-sampler-row").w_full().gap(8.0);
+                    let mut any = false;
                     for c in [slots.sampler_name, slots.scheduler].into_iter().flatten() {
-                        sc = sc.child(settings_pinned(s, t, c))
+                        any = true;
+                        pair = pair.child(
+                            el().grow(1.0)
+                                .min_w(0.0)
+                                .child(settings_pinned(s, t, c, &mut menus)),
+                        )
+                    }
+                    if any {
+                        sc = sc.child(pair)
                     }
                 }
                 if s.action == ActionKind::Animate {
@@ -1415,7 +1520,7 @@ fn mount_chip_popover(
                 }
                 if s.action == ActionKind::Upscale {
                     if let Some(c) = slots.upscale_model {
-                        sc = sc.child(settings_pinned(s, t, c))
+                        sc = sc.child(settings_pinned(s, t, c, &mut menus))
                     }
                     if slots.steps.is_some()
                         && let Some(c) = slots.strength
@@ -1439,7 +1544,7 @@ fn mount_chip_popover(
                 .child(popover_label(t, "Seed"))
                 .child(
                     ui::segmented(
-                        &["Random", "Fixed", "+1"],
+                        &["Random", "Fixed", "Increment"],
                         seed_idx,
                         t,
                         |s: &mut StudioApp, idx| {
@@ -1461,6 +1566,7 @@ fn mount_chip_popover(
                     .placeholder("Seed")
                     .width(None)
                     .on_edit(|s: &mut StudioApp| &mut s.chip_number_edit)
+                    .on_key(field_escape)
                     .on_submit(move |s: &mut StudioApp, _| {
                         if let Ok(n) = s.chip_number_edit.text.trim().parse::<u64>() {
                             s.update_control_value(&nid_apply, &key_apply, json!(n));
@@ -1514,6 +1620,8 @@ fn mount_chip_popover(
                                     | "height"
                                     | "steps"
                                     | "cfg"
+                                    | "sampler_name"
+                                    | "scheduler"
                                     | "seed"
                                     | "noise_seed"
                             )
@@ -1525,7 +1633,7 @@ fn mount_chip_popover(
                         .gap(8.0)
                         .child(popover_label(t, "Pinned controls"));
                     for ctrl in pinned {
-                        pin_col = pin_col.child(settings_pinned(s, t, ctrl));
+                        pin_col = pin_col.child(settings_pinned(s, t, ctrl, &mut menus));
                     }
                     sections = sections.child(pin_col).child(section_divider(t));
                 }
@@ -1627,6 +1735,7 @@ fn mount_chip_popover(
     if let Some(content) = body {
         popups.push(scrim("chip-popover-scrim", |s: &mut StudioApp| {
             s.open_chip = None;
+            s.open_select = None;
         }));
         let card = t.floating(
             col()
@@ -1645,5 +1754,6 @@ fn mount_chip_popover(
             Placement::TopStart,
             6.0,
         ));
+        popups.extend(menus);
     }
 }

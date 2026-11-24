@@ -151,6 +151,12 @@ pub fn all_shortcuts() -> &'static [ShortcutDef] {
             group: "Studio",
         },
         ShortcutDef {
+            id: "viewer-info",
+            label: "Show or hide image details",
+            chord: "i",
+            group: "Studio",
+        },
+        ShortcutDef {
             id: "prompt-weight-up",
             label: "Increase prompt weight",
             chord: "mod+up",

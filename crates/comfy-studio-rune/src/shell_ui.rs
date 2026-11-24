@@ -456,7 +456,6 @@ fn build_sidebar(s: &StudioApp, t: &StudioTheme) -> El {
         let id = wf.id.clone();
         let selected = s.active_workflow_id == wf.id && s.page == Page::Studio;
         let dirty = s.unsaved(wf);
-        let source_label = wf.source.label();
         let name_for_rename = wf.name.clone();
         let id_for_rename = id.clone();
         let id_for_close = id.clone();
@@ -499,7 +498,12 @@ fn build_sidebar(s: &StudioApp, t: &StudioTheme) -> El {
             );
 
         for a in s.allowed_actions(wf) {
-            let (fg, bg) = t.tint(a);
+            // Create gets the accent tint so every action badge here reads as a tinted chip.
+            let (fg, bg) = if a == comfy_core::types::ActionKind::Create {
+                (p.accent_text, p.accent_bg)
+            } else {
+                t.tint(a)
+            };
             wf_row = wf_row.child(
                 row()
                     .h(20.)
@@ -547,16 +551,6 @@ fn build_sidebar(s: &StudioApp, t: &StudioTheme) -> El {
                 } else {
                     el().size(0.0, 0.0)
                 });
-        } else {
-            wf_row = wf_row.child(
-                row()
-                    .px(6.0)
-                    .py(2.0)
-                    .radius(6.0)
-                    .fill(p.raised)
-                    .border(1.0, p.line)
-                    .child(text(source_label).font(Type::SMALL).color(p.faint)),
-            );
         }
 
         wf_list = wf_list.child(wf_row);
@@ -578,129 +572,17 @@ fn build_sidebar(s: &StudioApp, t: &StudioTheme) -> El {
         .fill(p.raised)
         .child(wf_header)
         .child(
-            rune_kit::TextInput::new(&s.workflow_search)
-                .placeholder("Search workflows")
-                .on_edit(|s: &mut StudioApp| &mut s.workflow_search)
-                .build(&t.kit)
-                .key("workflow-switcher-search"),
+            el().w_full().px(8.0).pb(6.0).child(
+                rune_kit::TextInput::new(&s.workflow_search)
+                    .placeholder("Search workflows")
+                    .width(None)
+                    .on_edit(|s: &mut StudioApp| &mut s.workflow_search)
+                    .build(&t.kit)
+                    .w_full()
+                    .key("workflow-switcher-search"),
+            ),
         )
-        .child(scroll_body)
-        .child(server_card(s, t))
-}
-
-/// The server status row at the foot of the switcher: connection dot, profile name and a
-/// Start button when the service can be launched.
-fn server_card(s: &StudioApp, t: &StudioTheme) -> El {
-    let p = &t.p;
-
-    let conn_dot_color = if s.demo_mode {
-        p.warn
-    } else {
-        match s.connection {
-            ConnectionState::Connected => p.ok,
-            ConnectionState::Connecting => p.accent_text,
-            ConnectionState::Denied | ConnectionState::Disconnected => p.danger,
-        }
-    };
-    let server_title = if s.profile.name.trim().is_empty() {
-        "ComfyUI server".to_string()
-    } else {
-        s.profile.name.clone()
-    };
-    let status_line = if s.demo_mode {
-        if let Some(dev) = s.stats.as_ref().and_then(|st| st.devices.first()) {
-            let used_gb = dev.vram_total.saturating_sub(dev.vram_free) as f64 / (1u64 << 30) as f64;
-            let tot_gb = dev.vram_total as f64 / (1u64 << 30) as f64;
-            format!("{used_gb:.1} / {tot_gb:.0} GB VRAM")
-        } else {
-            "Simulated".into()
-        }
-    } else {
-        match s.connection {
-            ConnectionState::Connected => {
-                if let Some(dev) = s.stats.as_ref().and_then(|st| st.devices.first()) {
-                    let used_gb =
-                        dev.vram_total.saturating_sub(dev.vram_free) as f64 / (1u64 << 30) as f64;
-                    let tot_gb = dev.vram_total as f64 / (1u64 << 30) as f64;
-                    format!("Connected, {used_gb:.1} / {tot_gb:.0} GB")
-                } else {
-                    "Connected".into()
-                }
-            }
-            _ if s.is_starting() => "Starting ComfyUI...".into(),
-            ConnectionState::Connecting => "Connecting...".into(),
-            ConnectionState::Denied => "Auth denied".into(),
-            ConnectionState::Disconnected => "Offline".into(),
-        }
-    };
-
-    let can_start_service = !s.demo_mode
-        && !s.is_starting()
-        && s.connection == ConnectionState::Disconnected
-        && !s.profile_ssh_edit.text.trim().is_empty()
-        && !s.profile_service_edit.text.trim().is_empty();
-
-    let mut title_row = row().w_full().center_y().gap(8.0).child(
-        text(server_title)
-            .font(Type::LABEL)
-            .color(p.ink)
-            .truncate()
-            .grow(1.0)
-            .min_w(0.0),
-    );
-    if s.demo_mode {
-        title_row = title_row.child(ui::badge("Demo", ui::BadgeTone::Warn, t));
-    }
-
-    let mut card_inner = col()
-        .key("sidebar-server-card")
-        .w_full()
-        .px(12.0)
-        .py(10.0)
-        .gap(6.0)
-        .radius(StudioTheme::R_SM)
-        .fill(p.raised)
-        .border(1.0, p.line)
-        .child(
-            row()
-                .role("button")
-                .label("Server status")
-                .w_full()
-                .gap(9.0)
-                .radius(6.0)
-                .hover(p.ink.alpha(0.05))
-                .cursor(Cursor::Pointer)
-                .center_y()
-                .on_press(|s: &mut StudioApp| {
-                    s.page = Page::Server;
-                    s.sidebar.set_open(false);
-                })
-                .child(el().size(7.0, 7.0).radius(4.0).fill(conn_dot_color))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(2.0)
-                        .child(title_row)
-                        .child(text(status_line).font(Type::SMALL).color(p.muted)),
-                ),
-        );
-
-    if can_start_service {
-        card_inner = card_inner.child(
-            ui::button(
-                "Start ComfyUI",
-                ButtonVariant::Primary,
-                ButtonSize::Sm,
-                false,
-                t,
-                |s: &mut StudioApp| s.trigger_service_action("start"),
-            )
-            .key("sidebar-start-comfyui-btn"),
-        );
-    }
-
-    col().w_full().padding(8.0).child(card_inner)
+        .child(scroll_body.pb(6.0))
 }
 
 /// The activity chip in the title strip. Idle: a small sea dot only. Live: a coral dot,
