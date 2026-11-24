@@ -862,7 +862,8 @@ fn go_button(s: &StudioApp, t: &StudioTheme) -> El {
         btn.child(icon(&icons::SEND, 17.0).color(if enabled { t.p.on_accent } else { t.p.faint }));
     if enabled {
         btn.cursor(Cursor::Pointer)
-            .press_scale(0.92)
+            .shadow(6.0, 18.0, t.p.accent.alpha(0.38))
+            .press_scale(0.9)
             .on_press(|s: &mut StudioApp| s.generate(scene_clock().now))
     } else {
         btn.cursor(Cursor::NotAllowed).disabled(true)

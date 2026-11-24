@@ -143,14 +143,24 @@ pub fn mount_fullscreen_viewer(
     if let Some(r) = selected_res.filter(|r| r.animated && (!is_running || !s.follow_latest)) {
         image_col = image_col.child(
             crate::compare::media(s, r, t, SurfaceFit::Fit)
+                .matched(format!("art-{}", r.id))
                 .key("fullscreen-artwork")
                 .aspect_fit(aspect.unwrap_or(1.))
                 .radius(16.)
                 .clip_rounded(16.),
         );
     } else if let Some(img) = active_img {
+        // The picture flies out of its tile into the viewer, and back on close.
+        let hero = (!(is_running && s.follow_latest && s.live_preview_image.is_some()))
+            .then(|| selected_res.map(|r| format!("art-{}", r.id)))
+            .flatten();
+        let mut artwork = el();
+        if let Some(id) = hero {
+            artwork = artwork.matched(id);
+        }
         image_col = image_col.child(
-            el().key("fullscreen-artwork")
+            artwork
+                .key("fullscreen-artwork")
                 .aspect_fit(aspect.unwrap_or(1.0))
                 .radius(StudioTheme::R_MD)
                 .clip_rounded(StudioTheme::R_MD)

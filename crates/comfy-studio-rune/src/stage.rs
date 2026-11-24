@@ -25,6 +25,14 @@ pub fn tile_entrance() -> rune::Transition {
         .combined(rune::Transition::scale(0.97))
         .combined(rune::Transition::opacity())
 }
+
+/// A finished picture comes into focus: it starts soft and a touch large, then
+/// settles sharp, so the moment it lands reads as a reveal rather than a swap.
+pub fn art_reveal() -> rune::Transition {
+    rune::Transition::blur(4.)
+        .combined(rune::Transition::scale(1.04))
+        .combined(rune::Transition::opacity())
+}
 /// The width the first frame assumes before any element has been laid out.
 const DEFAULT_PANE: f32 = 1440.0;
 /// Room for the tallest composer (six prompt rows plus the negative field) and its offset.
@@ -241,6 +249,8 @@ pub fn build_result_tile(
         s.favorites.contains(&r.id),
         s.missing_files.contains(&r.id),
         s.result_images.get(&r.id).map(rune::Image::id),
+        // The viewer borrows the picture (see `matched_if` below).
+        s.viewer_fullscreen,
         memo_layout_width("image-well")
             .unwrap_or(DEFAULT_PANE)
             .to_bits(),
@@ -436,9 +446,17 @@ fn result_tile(
             crate::compare::media(s, r, t, SurfaceFit::Fill)
                 .absolute(0., 0.)
                 .w_full()
-                .h_full(),
+                .h_full()
+                .transition(art_reveal())
+                .matched_if(!s.viewer_fullscreen, format!("art-{}", r.id)),
             selected,
-            "stage-artwork",
+            // While the viewer holds the picture the tile's copy is a new element, so
+            // the viewer's picture can fly out of the old one and back into the next.
+            if s.viewer_fullscreen {
+                "stage-artwork-lent"
+            } else {
+                "stage-artwork"
+            },
         ))
         .child(overlay)
         .child(badges);
@@ -599,15 +617,26 @@ fn build_live_tile(
     } else {
         0.0
     };
+    let ring = if max_steps > 0 {
+        progress_ring(frac, 14.0, t.p.glass_ink, t.p.glass_ink)
+    } else {
+        let mut spin = progress_ring(0.25, 14.0, t.p.glass_ink, t.p.glass_ink);
+        if !reduced_motion {
+            spin = spin.looping(LoopSpec::rotation(1.1));
+        }
+        spin
+    };
     let mut pill = row()
         .pin(Some(8.0), Some(8.0), None, None)
-        .h(24.0)
-        .px(8.0)
-        .gap(8.0)
+        .h(26.0)
+        .pl(6.0)
+        .pr(9.0)
+        .gap(7.0)
         .center_y()
-        .radius(StudioTheme::R_SM)
+        .radius(13.0)
         .fill(t.p.glass)
-        .child(el().size(6., 6.).radius(3.).fill(t.p.live))
+        .backdrop_blur(12.0)
+        .child(ring)
         .child(
             text(if max_steps > 0 {
                 format!("{step} / {max_steps}")
@@ -625,8 +654,44 @@ fn build_live_tile(
         );
     }
 
+    // A soft band of light sweeps across while the picture is being made, and the
+    // edge breathes in the accent colour, so a running tile never looks stuck.
+    let sheen = if s.live_preview_image.is_some() {
+        t.p.glass_ink.alpha(0.16)
+    } else {
+        t.p.ink.alpha(0.07)
+    };
+    let shimmer = (!reduced_motion).then(|| {
+        el().absolute(0., 0.)
+            .w_full()
+            .h_full()
+            .a11y_hidden()
+            .linear_gradient(
+                std::f32::consts::FRAC_PI_2 + 0.35,
+                [
+                    (0.0, Color::TRANSPARENT),
+                    (0.38, Color::TRANSPARENT),
+                    (0.5, sheen),
+                    (0.62, Color::TRANSPARENT),
+                    (1.0, Color::TRANSPARENT),
+                ],
+            )
+            .looping(LoopSpec::slide(2.2, [-1.0, 0.0], [1.0, 0.0]).easing(rune::Easing::LINEAR))
+    });
+    let mut edge = el()
+        .absolute(0., 0.)
+        .w_full()
+        .h_full()
+        .radius(radius)
+        .a11y_hidden()
+        .border(1.5, t.p.accent.alpha(0.7));
+    if !reduced_motion {
+        edge = edge.looping(LoopSpec::opacity(2.4, 0.0, 0.25, 1.0));
+    }
+
     let pid = job.prompt_id.clone();
-    el().key(format!("filmstrip-{}", job.prompt_id))
+    let mut tile = el()
+        .key(format!("filmstrip-{}", job.prompt_id))
         .label(job.workflow_name.clone())
         .hover_group()
         .w_full()
@@ -635,7 +700,13 @@ fn build_live_tile(
         .clip_rounded(radius)
         .fill(t.p.raised)
         .on_double_press_tx(|s: &mut StudioApp, tx: &mut Tx| open_fullscreen_viewer(s, tx))
-        .child(art)
+        .shadow(8.0, 28.0, t.p.accent.alpha(0.18))
+        .transition(tile_entrance())
+        .child(art);
+    if let Some(shimmer) = shimmer {
+        tile = tile.child(shimmer);
+    }
+    tile.child(edge)
         .child(scan)
         .child(pill)
         .child(
@@ -677,7 +748,15 @@ fn build_queued_tile(s: &StudioApp, t: &StudioTheme, job: &QueuedJob, position: 
         .fill(t.p.raised)
         .outline(1., 0., t.p.line)
         .center()
-        .child(text(label).font(Type::LABEL).color(t.p.muted))
+        .child({
+            // Waiting runs breathe slowly, so the queue reads as alive, not stalled.
+            let words = text(label).font(Type::LABEL).color(t.p.muted);
+            if s.reduced_motion.get() {
+                words
+            } else {
+                words.looping(LoopSpec::opacity(2.8, position as f64 * 0.35, 0.55, 1.0))
+            }
+        })
         .child(
             text(job.workflow_name.clone())
                 .font(Type::SMALL)
@@ -878,5 +957,72 @@ mod tests {
         assert_eq!(column_count(864.0), 3);
         assert_eq!(column_count(1384.0), 5);
         assert_eq!(column_count(2504.0), 8);
+    }
+}
+
+/// A ring that fills clockwise from twelve o'clock: `value` in 0..=1, drawn in
+/// `ink` over a faint track of `track`.
+fn progress_ring(value: f32, size: f32, ink: Color, track: Color) -> El {
+    el().size(size, size)
+        .role("progressbar")
+        .child(
+            icon(&RING_TRACK, size)
+                .absolute(0.0, 0.0)
+                .color(track)
+                .opacity(0.25),
+        )
+        .child(icon(ring_arc(value), size).absolute(0.0, 0.0).color(ink))
+}
+
+static RING_TRACK: rune::Icon = rune::Icon {
+    name: "studio-ring-track",
+    view: 16.0,
+    body: r#"<circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="2.2" fill="none"/>"#,
+};
+
+/// Arcs quantised to 2%, built once each (icons are static).
+fn ring_arc(v: f32) -> &'static rune::Icon {
+    use std::sync::Mutex;
+    static CACHE: Mutex<Vec<Option<&'static rune::Icon>>> = Mutex::new(Vec::new());
+    let step = (v.clamp(0.0, 1.0) * 50.0).round() as usize;
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() < 51 {
+        cache.resize(51, None);
+    }
+    if let Some(i) = cache[step] {
+        return i;
+    }
+    let a = step as f32 / 50.0 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+    let (x, y) = (8.0 + 6.0 * a.cos(), 8.0 + 6.0 * a.sin());
+    let large = u8::from(step > 25);
+    let body: &'static str = match step {
+        0 => "",
+        50 => {
+            r#"<circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="2.2" fill="none"/>"#
+        }
+        _ => Box::leak(
+            format!(
+                r#"<path d="M8 2A6 6 0 {large} 1 {x:.3} {y:.3}" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" fill="none"/>"#
+            )
+            .into_boxed_str(),
+        ),
+    };
+    let i: &'static rune::Icon = Box::leak(Box::new(rune::Icon {
+        name: "studio-ring-arc",
+        view: 16.0,
+        body,
+    }));
+    cache[step] = Some(i);
+    i
+}
+
+trait MatchedIf {
+    fn matched_if(self, on: bool, id: String) -> Self;
+}
+
+impl MatchedIf for El {
+    /// A shared-element id only while `on`: the tile hands its picture to the viewer.
+    fn matched_if(self, on: bool, id: String) -> Self {
+        if on { self.matched(id) } else { self }
     }
 }

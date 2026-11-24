@@ -660,6 +660,15 @@ const SCENES: &[(&str, fn(&mut StudioApp))] = &[
         s.appearance = AppearanceMode::Light
     }),
     ("studio-light", scene_studio_light),
+    ("studio-rail", |s| {
+        scene_studio_live(s);
+        s.rail_open = true
+    }),
+    ("studio-rail-light", |s| {
+        scene_studio_live(s);
+        s.rail_open = true;
+        s.appearance = AppearanceMode::Light
+    }),
     ("studio-sidebar", scene_studio_sidebar),
     ("studio-fullscreen", scene_studio_fullscreen),
     ("studio-empty", scene_studio_empty),
@@ -1165,6 +1174,51 @@ mod tests {
         rt.frame(0.05);
         assert!(!rt.state.viewer_fullscreen);
         assert!(rt.find("fullscreen-viewer").is_none());
+    }
+
+    #[test]
+    fn the_picture_flies_from_its_tile_into_the_viewer() {
+        let mut rt = test_runtime();
+        let id = rt
+            .state
+            .feed_results()
+            .find(|r| !r.animated)
+            .unwrap()
+            .id
+            .clone();
+        let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+        let img = cache.rgba(4, 4, vec![128; 64]);
+        rt.state.cache_image(id.clone(), img);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        rt.update(move |s, _| s.select_result(&id));
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        let tile = rt.presented("stage-artwork").expect("tile").0;
+        rt.key(KeyEvent {
+            key: Key::Text("f".into()),
+            mods: Mods::default(),
+        });
+        rt.frame(1.0 / 120.0);
+        let first = rt.presented("fullscreen-artwork").expect("viewer art").0;
+        for _ in 0..120 {
+            rt.frame(1.0 / 60.0);
+        }
+        let settled = rt.presented("fullscreen-artwork").unwrap().0;
+        // It starts where the tile was, not at its final size, and lands in the viewer.
+        assert!(
+            first[2] < settled[2] * 0.7 && (first[0] - tile[0]).abs() < 80.0,
+            "no flight: tile {tile:?} first {first:?} settled {settled:?}"
+        );
+
+        // Closing flies it home to its tile.
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(1.0 / 120.0);
+        let leaving = rt.presented("stage-artwork").expect("tile again").0;
+        assert!(leaving[2] > tile[2] * 1.3, "no flight home: {leaving:?} vs {tile:?}");
     }
 
     #[test]

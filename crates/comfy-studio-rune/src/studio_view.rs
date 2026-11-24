@@ -40,6 +40,17 @@ pub fn build_studio_app_mode(
                 .grow(1.0)
                 .min_h(0.0)
                 .fill(t.p.canvas)
+                // A wide, low glow in the accent colour sits behind the prompt, so the
+                // first screen feels lit rather than empty.
+                .radial_gradient(
+                    [0.5, 0.46],
+                    [760.0, 420.0],
+                    [
+                        (0.0, t.p.accent.alpha(0.13)),
+                        (0.55, t.p.accent.alpha(0.04)),
+                        (1.0, Color::TRANSPARENT),
+                    ],
+                )
                 .child(
                     col()
                         .key("image-well")
@@ -80,6 +91,21 @@ pub fn build_studio_app_mode(
             [(0.0, Color::TRANSPARENT), (1.0, t.p.canvas)],
         );
 
+    // The same accent glow pools under the prompt bar when the feed is full.
+    let glow = el()
+        .pin(Some(0.0), None, Some(0.0), Some(0.0))
+        .w_full()
+        .h(260.0)
+        .a11y_hidden()
+        .radial_gradient(
+            [0.5, 1.0],
+            [620.0, 220.0],
+            [
+                (0.0, t.p.accent.alpha(0.10)),
+                (1.0, Color::TRANSPARENT),
+            ],
+        );
+
     let floating_composer = el()
         .pin(Some(0.0), None, Some(0.0), Some(20.0))
         .w_full()
@@ -102,6 +128,7 @@ pub fn build_studio_app_mode(
             .fill(t.p.canvas)
             .child(stage::build_feed(s, t, reduced_motion))
             .child(scrim)
+            .child(glow)
             .child(floating_composer),
     )
 }

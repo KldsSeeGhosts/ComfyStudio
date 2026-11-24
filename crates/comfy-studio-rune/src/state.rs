@@ -302,6 +302,8 @@ pub struct StudioApp {
     pub demo_group: Vec<String>,
     pub autoplay_clip: Option<String>,
     pub focus_composer: bool,
+    /// The pointer is over the left rail, so it shows its labels.
+    pub rail_open: bool,
     pub clock: f64,
     pub reduced_motion: std::cell::Cell<bool>,
     pub demo_frame: usize,
@@ -620,6 +622,15 @@ fn format_utc_timestamps(dur: Duration) -> (String, String) {
     (iso, compact)
 }
 
+/// Whether a take stamped `created_ms` (Unix milliseconds) was made in the last minute.
+fn just_made(created_ms: u64) -> bool {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    created_ms <= now + 5_000 && now.saturating_sub(created_ms) < 60_000
+}
+
 fn utc_timestamp_now() -> (String, String) {
     let dur = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -773,6 +784,7 @@ impl StudioApp {
             demo_group: vec![],
             autoplay_clip: None,
             focus_composer: false,
+            rail_open: false,
             clock: 0.,
             reduced_motion: Default::default(),
             workflow_actions: settings.workflow_actions.clone(),
@@ -3857,7 +3869,12 @@ impl StudioApp {
                 } => {
                     self.fetching_assets.remove(&result_id);
                     self.asset_retry.remove(&result_id);
-                    if self.take(&result_id).is_some() {
+                    if let Some(r) = self.take(&result_id) {
+                        // A picture that just finished comes in with its reveal; ones
+                        // loading from history land quietly.
+                        if just_made(r.created) && !self.reduced_motion.get() {
+                            tx.animated();
+                        }
                         self.learn_dimensions(&result_id, &image);
                         self.cache_image(result_id, image);
                     }

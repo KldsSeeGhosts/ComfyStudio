@@ -13,7 +13,9 @@ use rune::{ChromeInsets, Color, Cursor, El, ScrollSpec, col, el, icon, memo, row
 use rune_kit::{Placement, Popover, scrim};
 
 /// Width of the left icon rail.
-pub const RAIL_WIDTH: f32 = 56.0;
+pub const RAIL_WIDTH: f32 = 64.0;
+/// The rail while the pointer is over it.
+pub const RAIL_OPEN_WIDTH: f32 = 208.0;
 /// Width of the floating workflow switcher.
 const SWITCHER_WIDTH: f32 = 340.0;
 
@@ -299,10 +301,12 @@ fn build_mode_switch(s: &StudioApp, t: &StudioTheme, _compact: bool) -> El {
     .key("workspace-mode-switch")
 }
 
-/// The left icon rail: page buttons up top, palette, theme and settings at the bottom.
-/// Same colour as the canvas, no border; the active page gets a `card` pill, an ink icon
-/// and a 3 px coral bar on its leading edge.
+/// The left rail. At rest it is a slim column of icons; hovering it opens a glass
+/// panel over the page with each page's name. The active page sits on an accent pill
+/// that glides to whichever page you pick, with a lit bar on its leading edge.
 pub fn build_rail(s: &StudioApp, t: &StudioTheme) -> El {
+    let p = &t.p;
+    let open = s.rail_open;
     let pages: [(Page, &str, &rune::Icon); 5] = [
         (Page::Studio, "Create", &icons::CREATE),
         (Page::Gallery, "Gallery", &icons::GALLERY),
@@ -311,25 +315,33 @@ pub fn build_rail(s: &StudioApp, t: &StudioTheme) -> El {
         (Page::Server, "Server", &crate::icons::MONITOR),
     ];
 
-    let mut rail = col().w_full().pt(10.0).items_center().gap(4.0);
+    let mut items = col().w_full().pt(10.0).px(8.0).gap(4.0);
     for (page, label, glyph) in pages {
-        rail = rail.child(rail_button(
+        items = items.child(rail_button(
             glyph,
             label,
             s.page == page,
+            open,
             t,
             move |s: &mut StudioApp| s.page = page,
         ));
     }
 
-    rail = rail.child(spacer());
+    items = items.child(spacer()).child(
+        el().mx(10.0)
+            .mb(6.0)
+            .h(1.0)
+            .self_stretch()
+            .fill(p.line.alpha(if open { 0.45 } else { 0.0 })),
+    );
 
-    rail = rail
+    items = items
         .child(
             rail_button(
                 &icons::SEARCH,
-                "Command palette",
+                "Search",
                 s.palette_open,
+                open,
                 t,
                 |s: &mut StudioApp| s.palette_open = true,
             )
@@ -338,8 +350,9 @@ pub fn build_rail(s: &StudioApp, t: &StudioTheme) -> El {
         .child(
             rail_button(
                 if t.dark { &icons::SUN } else { &icons::MOON },
-                "Toggle appearance",
+                if t.dark { "Light mode" } else { "Dark mode" },
                 false,
+                open,
                 t,
                 |s: &mut StudioApp| {
                     s.appearance = match s.appearance {
@@ -356,6 +369,7 @@ pub fn build_rail(s: &StudioApp, t: &StudioTheme) -> El {
                 &icons::SETTINGS,
                 "Settings",
                 s.settings_open,
+                open,
                 t,
                 |s: &mut StudioApp| s.settings_open = true,
             )
@@ -363,42 +377,114 @@ pub fn build_rail(s: &StudioApp, t: &StudioTheme) -> El {
         )
         .child(el().h(10.0));
 
-    rail.w(RAIL_WIDTH).h_full().min_h(0.0)
+    let panel = items
+        .key("rail-panel")
+        .absolute(0.0, 0.0)
+        .w(if open { RAIL_OPEN_WIDTH } else { RAIL_WIDTH })
+        .h_full()
+        .min_h(0.0)
+        .clip_rounded(0.0)
+        .fill(if open { p.floating.alpha(0.94) } else { p.canvas.alpha(0.0) })
+        .backdrop_blur(if open { 28.0 } else { 0.0 })
+        .border_sides(
+            [0.0, 1.0, 0.0, 0.0],
+            if open { p.line } else { p.line.alpha(0.0) },
+        )
+        .box_shadow(rune::Shadow {
+            x: 12.0,
+            y: 0.0,
+            blur: 40.0,
+            spread: 0.0,
+            color: p.shadow.alpha(if open { if t.dark { 0.45 } else { 0.10 } } else { 0.0 }),
+            inset: false,
+        })
+        .motion(rune::tok::motion::REFLOW)
+        // A short delay on the way in, so passing the pointer to the page doesn't flash it.
+        .hover_delays(
+            std::time::Duration::from_millis(180),
+            std::time::Duration::from_millis(80),
+        )
+        .on_hover_change(|s: &mut StudioApp, inside, _| s.rail_open = inside)
+        .raise();
+
+    el().key("rail")
+        .w(RAIL_WIDTH)
+        .h_full()
+        .min_h(0.0)
+        .child(panel)
 }
 
-/// One 40 px rounded icon button in the rail. `active` draws the `card` pill, ink icon and
-/// coral leading bar.
+/// One rail row: a 48 pt icon slot, and the page's name while the rail is open.
 fn rail_button(
     glyph: &'static rune::Icon,
     label: &'static str,
     active: bool,
+    open: bool,
     t: &StudioTheme,
     on_press: impl Fn(&mut StudioApp) + 'static,
 ) -> El {
     let p = &t.p;
-    let fg = if active { p.ink } else { p.muted };
-    let bg = if active { p.press } else { Color::TRANSPARENT };
-
-    row()
+    let fg = if active { p.accent_text } else { p.muted };
+    let mut item = row()
         .key(format!("top-tab-{label}"))
         .role("button")
         .label(label)
-        .help(label.to_string())
-        .w(40.)
+        .w_full()
         .h(40.0)
+        .gap(12.0)
+        .px(11.0)
         .center_y()
+        .radius(12.0)
         .cursor(Cursor::Pointer)
+        .hover(if active { Color::TRANSPARENT } else { p.ink.alpha(0.06) })
+        .press_scale(0.96)
         .focus_ring(2.0, 2.0, p.accent_text)
-        .on_press(on_press)
-        .child(
-            row()
-                .size(40.0, 40.0)
-                .center()
-                .radius(10.0)
-                .fill(bg)
-                .hover(if active { bg } else { p.ink.alpha(0.07) })
-                .child(icon(glyph, 18.0).color(fg)),
-        )
+        .on_press(on_press);
+    if !open {
+        item = item.help(label.to_string());
+    }
+    if active {
+        // The pill and its bar are matched across pages, so picking another page
+        // slides them there instead of blinking.
+        item = item
+            .child(
+                el().absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .radius(12.0)
+                    .fill(p.accent_bg)
+                    .border(1.0, p.accent.alpha(0.18))
+                    .matched("rail-active-pill"),
+            )
+            .child(
+                el().absolute(-8.0, 12.0)
+                    .size(3.0, 16.0)
+                    .radius(2.0)
+                    .fill(p.accent)
+                    .box_shadow(rune::Shadow {
+                        x: 0.0,
+                        y: 0.0,
+                        blur: 10.0,
+                        spread: 0.0,
+                        color: p.accent.alpha(0.7),
+                        inset: false,
+                    })
+                    .matched("rail-active-bar"),
+            );
+    }
+    item = item.child(icon(glyph, 18.0).color(fg));
+    if open {
+        item = item.child(
+            text(label)
+                .font(Type::LABEL)
+                .color(if active { p.ink } else { p.muted })
+                .truncate()
+                .transition(
+                    rune::Transition::offset(-6.0, 0.0).combined(rune::Transition::opacity()),
+                ),
+        );
+    }
+    item
 }
 
 /// The workflow switcher: the old sidebar content as a floating panel anchored under the
