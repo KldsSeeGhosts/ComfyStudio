@@ -878,7 +878,7 @@ mod tests {
         rt.key(KeyEvent {
             key: Key::Command('a'),
             mods: Mods {
-                ctrl: true,
+                cmd: true,
                 ..Default::default()
             },
         });
