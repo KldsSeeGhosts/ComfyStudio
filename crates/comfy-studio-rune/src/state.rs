@@ -358,6 +358,8 @@ pub struct StudioApp {
     pub tag_style: TagStyle,
     pub tags: Vec<Tag>,
     pub tag_index: usize,
+    /// Esc put the tag suggestions away until the prompt changes.
+    pub tags_dismissed: bool,
 
     pub seed_mode: SeedMode,
     pub output_mode: OutputMode,
@@ -858,6 +860,7 @@ impl StudioApp {
             tag_style,
             tags: if demo { demo_tags() } else { Vec::new() },
             tag_index: 0,
+            tags_dismissed: false,
 
             seed_mode: settings.seed_mode,
             output_mode: settings.output_mode,
@@ -1357,7 +1360,7 @@ impl StudioApp {
     }
 
     pub fn current_tag_suggestions(&self) -> std::rc::Rc<[Suggestion]> {
-        if !self.prompt_edit.focused {
+        if !self.prompt_edit.focused || self.tags_dismissed {
             return Default::default();
         }
         let caret = self.prompt_edit.focus.min(self.prompt_edit.text.len());

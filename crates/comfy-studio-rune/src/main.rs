@@ -1031,6 +1031,75 @@ mod tests {
         );
     }
 
+    #[test]
+    fn tag_suggestions_take_a_click_or_the_keyboard() {
+        let mut rt = test_runtime();
+        let mut now = 0.01;
+        let step = |rt: &mut Runtime<StudioApp>, now: &mut f64| {
+            *now += 0.1;
+            rt.frame(*now);
+        };
+        let click = |rt: &mut Runtime<StudioApp>, key: &str, now: &mut f64| {
+            rt.frame(*now);
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("Missing {key}"));
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            *now += 0.1;
+            rt.frame(*now);
+        };
+        let plain = |key| KeyEvent { key, mods: Mods::default() };
+        let fresh = |rt: &mut Runtime<StudioApp>, text: &str, now: &mut f64| {
+            click(rt, "positive-prompt-field", now);
+            rt.key(KeyEvent { key: Key::Command('a'), mods: Mods { cmd: true, ..Default::default() } });
+            rt.paste(text);
+            *now += 0.1;
+            rt.frame(*now);
+        };
+
+        // A click on a pill puts that tag in place of the word and keeps typing in the prompt.
+        fresh(&mut rt, "rainy night, obser", &mut now);
+        let sugs = rt.state.current_tag_suggestions();
+        assert!(!sugs.is_empty(), "no suggestions for obser");
+        let first = sugs[0].tag.name.replace('_', " ");
+        assert!(rt.find("tag-sug-0").is_some());
+        click(&mut rt, "tag-sug-0", &mut now);
+        let text = rt.state.prompt_edit.text.clone();
+        assert!(text.replace('_', " ").contains(&first), "{text}");
+        assert!(!text.contains("obser,") && !text.ends_with("obser"), "{text}");
+        assert!(rt.state.prompt_edit.focused, "the prompt lost focus");
+
+        // Down moves the highlight, wraps, and Return takes the highlighted pill.
+        fresh(&mut rt, "light", &mut now);
+        let sugs = rt.state.current_tag_suggestions();
+        assert!(sugs.len() >= 2, "need two suggestions for light");
+        let second = sugs[1].tag.name.replace('_', " ");
+        rt.key(plain(Key::Down));
+        step(&mut rt, &mut now);
+        assert_eq!(rt.state.tag_index, 1);
+        rt.key(plain(Key::Up));
+        rt.key(plain(Key::Up));
+        assert_eq!(rt.state.tag_index, sugs.len() - 1, "up from the first wraps to the last");
+        rt.key(plain(Key::Down));
+        rt.key(plain(Key::Down));
+        rt.key(plain(Key::Enter));
+        step(&mut rt, &mut now);
+        let text = rt.state.prompt_edit.text.clone();
+        assert!(text.replace('_', " ").starts_with(&second), "{text}");
+        assert!(!text.contains('\n'), "Return added a line: {text:?}");
+
+        // Esc puts them away until the prompt changes.
+        fresh(&mut rt, "obser", &mut now);
+        assert!(!rt.state.current_tag_suggestions().is_empty());
+        rt.key(plain(Key::Escape));
+        step(&mut rt, &mut now);
+        assert!(rt.state.current_tag_suggestions().is_empty());
+        assert!(rt.find("tag-sug-0").is_none());
+        rt.paste("v");
+        step(&mut rt, &mut now);
+        assert!(!rt.state.current_tag_suggestions().is_empty(), "typing brings them back");
+    }
+
     fn test_runtime() -> Runtime<StudioApp> {
         let mut rt = Runtime::new(
             StudioApp::init(),
