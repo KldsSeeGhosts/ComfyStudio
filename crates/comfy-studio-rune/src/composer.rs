@@ -506,6 +506,35 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
             ),
         );
     }
+    // Upscale: a Create run can end with a 4x upscale, or a 2x refine, so one job makes
+    // the finished picture. Each press steps to the next; the choice is kept per workflow.
+    if let Some(w) = wf.as_ref().filter(|w| !s.finish_options(w).is_empty()) {
+        use comfy_core::finish::Finish;
+        let finish = s.finish_for(w);
+        let on = finish != Finish::Off;
+        let model = s.finish_upscaler(w).unwrap_or_default();
+        let model = model.rsplit_once('.').map_or(model.as_str(), |(m, _)| m).to_string();
+        let help = match finish {
+            Finish::Off => format!("Upscale is off. Press to finish each picture 4× with {model}"),
+            Finish::Upscale => format!("Each picture is finished 4× with {model}. Press for 2× refined"),
+            Finish::Refine => format!(
+                "Each picture goes 4× with {model}, back to 2×, then gets a light pass to redraw fine detail"
+            ),
+        };
+        let mut chip = ghost_button(
+            t,
+            "chip-upscale",
+            &format!("Upscale {}", finish.label()),
+            on,
+            |s: &mut StudioApp| s.cycle_finish(),
+        )
+        .help(help)
+        .child(icon(&icons::UPSCALE, 14.).color(if on { t.p.accent_text } else { t.p.muted }));
+        if on {
+            chip = chip.child(text(finish.label()).font(Type::LABEL).color(t.p.accent_text));
+        }
+        leading = leading.child(chip);
+    }
     // Fast or Full. Fast lowers the sampler steps for this run only, so a quick look
     // and the keeper share one workflow. Both halves show, so it reads as a choice.
     if let Some(sc) = steps_ctrl {

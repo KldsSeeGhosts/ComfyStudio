@@ -339,6 +339,8 @@ pub struct StudioApp {
     pub mac_sidebar_hidden: bool,
     /// The picture on each workflow's card (see `AppSettings::workflow_covers`).
     pub workflow_covers: std::collections::BTreeMap<String, String>,
+    /// How each workflow's Create runs end (see `AppSettings::finishes`).
+    pub finishes: std::collections::BTreeMap<String, comfy_core::finish::Finish>,
     /// The drawn cover pictures, decoded once at start.
     pub preset_art: HashMap<&'static str, Image>,
     /// Whether Workflows lists the built-in workflows that need setup.
@@ -880,6 +882,7 @@ impl StudioApp {
             batch_runs,
             quality: settings.quality,
             workflow_covers: settings.workflow_covers.clone(),
+            finishes: settings.finishes.clone(),
             preset_art: HashMap::new(),
             workflows_setup_open: false,
 
@@ -1093,6 +1096,7 @@ impl StudioApp {
             image_count: self.batch_runs,
             quality: self.quality,
             workflow_covers: self.workflow_covers.clone(),
+            finishes: self.finishes.clone(),
             batch_mode: match self.batch_mode {
                 BatchMode::Queue => "queue",
                 BatchMode::Latent => "latent",
@@ -1641,15 +1645,66 @@ impl StudioApp {
         );
     }
 
+    /// How a workflow's Create runs can end: empty when it saves no picture or the server
+    /// has no upscale model.
+    pub fn finish_options(&self, wf: &Workflow) -> Vec<comfy_core::finish::Finish> {
+        if self.action != ActionKind::Create {
+            return Vec::new();
+        }
+        let has = !comfy_core::finish::upscaler_files(&self.definitions).is_empty();
+        comfy_core::finish::finishes_for(&wf.prompt, has)
+    }
+
+    /// The finish chosen for a workflow, when it can still take it.
+    pub fn finish_for(&self, wf: &Workflow) -> comfy_core::finish::Finish {
+        let chosen = self.finishes.get(&wf.id).copied().unwrap_or_default();
+        if self.finish_options(wf).contains(&chosen) { chosen } else { Default::default() }
+    }
+
+    /// The next finish for the active workflow: off, 4×, then 2× refined where it fits.
+    pub fn cycle_finish(&mut self) {
+        let Some(wf) = self.active_workflow() else { return };
+        let options = self.finish_options(wf);
+        let now = self.finish_for(wf);
+        let id = wf.id.clone();
+        let next = options
+            .iter()
+            .position(|f| *f == now)
+            .map(|i| options[(i + 1) % options.len()])
+            .unwrap_or_default();
+        if next == comfy_core::finish::Finish::Off {
+            self.finishes.remove(&id);
+        } else {
+            self.finishes.insert(id, next);
+        }
+        self.preferences_dirty = true;
+    }
+
+    /// The upscale model a finish would use for a workflow's pictures.
+    pub fn finish_upscaler(&self, wf: &Workflow) -> Option<String> {
+        let anime = comfy_core::workflows::looks_anime(&wf.prompt).unwrap_or(false);
+        comfy_core::finish::pick_upscaler(&comfy_core::finish::upscaler_files(&self.definitions), anime)
+    }
+
     fn submit_run(
         &mut self,
-        wf: Workflow,
+        mut wf: Workflow,
         action: ActionKind,
         parent: Option<String>,
         seed_mode: SeedMode,
         count: u32,
         now: f64,
     ) {
+        // A Create run with an upscale chosen ends with it, so one job makes the finished
+        // picture. Only the run changes; the workflow stays as it is.
+        let finish = self.finish_for(&wf);
+        if action == ActionKind::Create
+            && finish != comfy_core::finish::Finish::Off
+            && let Some(model) = self.finish_upscaler(&wf)
+            && let Some(prompt) = comfy_core::finish::with_finish(&wf.prompt, finish, &model)
+        {
+            wf.prompt = prompt;
+        }
         let quality = self.quality;
         self.submit_job(wf, action, parent, seed_mode, count, now, quality, None)
     }
@@ -2643,6 +2698,11 @@ impl StudioApp {
             comfy_core::models::Quality::Draft
         } else {
             comfy_core::models::Quality::Final
+        };
+        // An upscaled take brings its upscale back too.
+        match comfy_core::finish::finish_of(&res.prompt) {
+            comfy_core::finish::Finish::Off => self.finishes.remove(&id),
+            f => self.finishes.insert(id.clone(), f),
         };
         // The text fields mirror the workflow; refresh them from the restored values.
         let pos = prompt_text(&res.prompt);
@@ -4209,6 +4269,20 @@ impl StudioApp {
                                         height: n.inputs.get("height")?.as_u64()? as u32,
                                     })
                                 }),
+                                // An upscaled Create run comes back at its finished size.
+                                ActionKind::Create => {
+                                    let k = match comfy_core::finish::finish_of(&job.prompt) {
+                                        comfy_core::finish::Finish::Upscale => 4,
+                                        comfy_core::finish::Finish::Refine => 2,
+                                        comfy_core::finish::Finish::Off => 1,
+                                    };
+                                    (k > 1)
+                                        .then_some(comfy_core::types::Dimensions {
+                                            width: 1024 * k,
+                                            height: 1024 * k,
+                                        })
+                                        .or(dims)
+                                }
                                 _ => dims,
                             };
                             let new_res = GenerationResult {
@@ -4350,6 +4424,7 @@ impl StudioApp {
                     || old.output_mode != self.output_mode
                     || old.show_negative != self.show_negative
                     || old.single_view != self.single_view
+                    || old.finishes != self.finishes
                     || old.sidebar_open != self.sidebar.is_open()
                     || old.inspector_open != self.inspector.is_open()
                     || old.image_count != self.batch_runs

@@ -725,6 +725,10 @@ const SCENES: &[(&str, fn(&mut StudioApp))] = &[
         s.single_view = true;
         s.auto_queue = true
     }),
+    ("studio-upscale", |s| {
+        scene_studio_live(s);
+        s.finishes.insert("starter-anima".into(), comfy_core::finish::Finish::Upscale);
+    }),
     ("studio-sidebar", scene_studio_sidebar),
     ("studio-fullscreen", scene_studio_fullscreen),
     ("studio-fullscreen-prompt", |s| {
@@ -1283,6 +1287,65 @@ mod tests {
         assert!(!rt.state.single_view);
         assert_eq!(rt.state.workspace_mode, WorkspaceMode::App, "the graph stays shut");
         assert!(rt.find("single-stage").is_none());
+    }
+
+    #[test]
+    fn create_can_finish_with_an_upscale_in_the_same_run() {
+        use comfy_core::finish::{Finish, finish_of};
+        let mut rt = test_runtime();
+        let mut now = 0.01;
+        let click = |rt: &mut Runtime<StudioApp>, key: &str, now: &mut f64| {
+            rt.frame(*now);
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("Missing {key}"));
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            *now += 0.1;
+            rt.frame(*now);
+        };
+        rt.state.select_workflow("starter-anima");
+        rt.frame(now);
+        let wf = rt.state.active_workflow().unwrap().clone();
+        assert_eq!(rt.state.finish_options(&wf), Finish::ALL, "the demo server has upscalers");
+        assert_eq!(rt.state.finish_for(&wf), Finish::Off, "off until chosen");
+        assert_eq!(rt.state.finish_upscaler(&wf).as_deref(), Some("RealESRGAN_x4plus_anime_6B.pth"));
+
+        // One press: 4x. The workflow itself is untouched; the run carries the upscale.
+        click(&mut rt, "chip-upscale", &mut now);
+        assert_eq!(rt.state.finish_for(&wf), Finish::Upscale);
+        click(&mut rt, "positive-prompt-field", &mut now);
+        rt.key(KeyEvent { key: Key::Command('a'), mods: Mods { cmd: true, ..Default::default() } });
+        rt.paste("1girl, rooftop garden at night");
+        now += 0.1;
+        rt.frame(now);
+        let before = rt.state.active_workflow().unwrap().prompt.clone();
+        click(&mut rt, "generate-button", &mut now);
+        let job = rt.state.queue.last().expect("a run started");
+        assert_eq!(finish_of(&job.prompt), Finish::Upscale);
+        assert_eq!(rt.state.active_workflow().unwrap().prompt, before);
+        for _ in 0..200 {
+            if rt.state.queue.is_empty() {
+                break;
+            }
+            now += 0.05;
+            rt.frame(now);
+        }
+        let take = rt.state.feed_results().next().unwrap();
+        assert_eq!(take.dimensions.map(|d| d.width), Some(4096));
+
+        // It is kept per workflow and remembered; the next press refines, then off.
+        assert_eq!(rt.state.settings_snapshot().finishes.get(&wf.id), Some(&Finish::Upscale));
+        click(&mut rt, "chip-upscale", &mut now);
+        assert_eq!(rt.state.finish_for(&wf), Finish::Refine);
+        click(&mut rt, "chip-upscale", &mut now);
+        assert_eq!(rt.state.finish_for(&wf), Finish::Off);
+        click(&mut rt, "generate-button", &mut now);
+        assert_eq!(finish_of(&rt.state.queue.last().unwrap().prompt), Finish::Off);
+
+        // Other modes don't offer it.
+        rt.state.action = comfy_core::types::ActionKind::Edit;
+        rt.frame(now + 0.1);
+        assert!(rt.find("chip-upscale").is_none());
     }
 
     fn test_runtime() -> Runtime<StudioApp> {
