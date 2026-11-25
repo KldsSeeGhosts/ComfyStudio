@@ -78,7 +78,7 @@ private struct DevelopingAccessory: View {
             HStack(spacing: 10) {
                 thumbnail
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Developing")
+                    Text("Generating")
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(Palette.text1)
                     Text(stepText)
@@ -93,7 +93,7 @@ private struct DevelopingAccessory: View {
         }
         .buttonStyle(.plain)
         .overlay(alignment: .bottom) { progressLine }
-        .accessibilityLabel("Developing, \(stepText)")
+        .accessibilityLabel("Generating, \(stepText)")
         .accessibilityHint("Opens Studio")
     }
 
@@ -155,9 +155,8 @@ struct ConnectView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     if fullScreen {
                         VStack(alignment: .leading, spacing: 8) {
-                            Image(systemName: "sparkle")
-                                .font(.system(size: 40))
-                                .foregroundStyle(Palette.text1)
+                            StudioMark()
+                                .frame(width: 44, height: 44)
                             Text("Connect to your studio")
                                 .font(.displayL)
                                 .foregroundStyle(Palette.text1)
@@ -197,12 +196,12 @@ struct ConnectView: View {
                             Spacer()
                             Text(testing ? "Cancel" : "Connect")
                                 .font(.headline)
-                                .foregroundStyle(testing ? Palette.text1 : (canConnect ? Palette.onStrong : Palette.text3))
+                                .foregroundStyle(testing ? Palette.text1 : (canConnect ? Palette.onAccent : Palette.text3))
                             Spacer()
                         }
                         .frame(height: 52)
                         .background(
-                            testing ? Palette.ground : (canConnect ? (connectPressed ? Palette.strongPressed : Palette.strong) : Palette.fill2),
+                            testing ? Palette.ground : (canConnect ? (connectPressed ? Palette.accentPressed : Palette.accent) : Palette.fill2),
                             in: .capsule
                         )
                     }

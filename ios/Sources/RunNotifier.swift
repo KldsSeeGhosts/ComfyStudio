@@ -14,7 +14,8 @@ import UserNotifications
 final class RunNotifier {
     private static let requestId = "comfy-studio.run-finished"
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
-    private var finishedWhileAway = 0
+    /// Runs, images and other files finished since the app last came to the foreground.
+    private var away = RunTally()
 
     /// Asks for permission the first time; later calls only read the current answer.
     @discardableResult
@@ -54,15 +55,16 @@ final class RunNotifier {
 
     // MARK: Posting
 
-    /// One notification that updates in place: "Your image is ready", then "3 images are ready".
-    func runFinished(workflow: String, prompt: String?, image: UIImage?, remaining: Int) async {
+    /// One notification that updates in place as runs finish: "Your image is ready", then
+    /// "3 images are ready". A run with no image says the run finished instead.
+    func runFinished(workflow: String, prompt: String?, images: Int, otherOutputs: Int, image: UIImage?, remaining: Int) async {
         guard UIApplication.shared.applicationState != .active else { return }
         let status = await authorizationStatus()
         guard status == .authorized || status == .provisional || status == .ephemeral else { return }
-        finishedWhileAway += 1
+        away.add(images: images, otherOutputs: otherOutputs)
 
         let content = UNMutableNotificationContent()
-        content.title = finishedWhileAway == 1 ? "Your image is ready" : "\(finishedWhileAway) images are ready"
+        content.title = away.title
         content.subtitle = workflow
         let promptLine = prompt.map { String($0.prefix(140)) } ?? ""
         let queueLine = remaining > 0 ? "\(remaining) more in the queue." : ""
@@ -80,7 +82,7 @@ final class RunNotifier {
 
     /// Back in the app: the result is on screen, so the waiting notification goes.
     func clearDelivered() {
-        finishedWhileAway = 0
+        away = RunTally()
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Self.requestId])
     }
 
@@ -97,5 +99,25 @@ final class RunNotifier {
             try? FileManager.default.removeItem(at: url)
             return nil
         }
+    }
+}
+
+/// What finished while the app was away, and the notification title that says it accurately.
+struct RunTally: Equatable {
+    var runs = 0
+    var images = 0
+    var otherOutputs = 0
+
+    mutating func add(images: Int, otherOutputs: Int) {
+        runs += 1
+        self.images += max(0, images)
+        self.otherOutputs += max(0, otherOutputs)
+    }
+
+    var title: String {
+        if images == 1 { return "Your image is ready" }
+        if images > 1 { return "\(images) images are ready" }
+        if otherOutputs > 0 { return runs == 1 ? "Your run is ready" : "\(runs) runs are ready" }
+        return runs == 1 ? "Your run finished" : "\(runs) runs finished"
     }
 }

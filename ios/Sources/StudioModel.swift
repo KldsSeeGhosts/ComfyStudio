@@ -433,13 +433,18 @@ final class StudioModel {
     private func notifyFinished(promptId: String) async {
         // In the foreground the result is on screen; skip the extra image fetch.
         guard settings.notifyWhenDone, UIApplication.shared.applicationState != .active else { return }
-        let result = results.first { $0.promptId == promptId && $0.media == "image" }
+        // Count what the run actually produced: a batch makes several images, and a run can
+        // also end with no image at all (a video, a text output, or nothing saved).
+        let outputs = results.filter { $0.promptId == promptId }
+        let images = outputs.filter { $0.media == "image" }
         var image: UIImage?
-        if let result { image = await self.thumbnail(for: result, maxPixel: 480) }
+        if let first = images.first { image = await self.thumbnail(for: first, maxPixel: 480) }
         let remaining = queue.queueRunning.count + queue.queuePending.count
         await notifier.runFinished(
             workflow: workflow?.name ?? workflowName,
-            prompt: result?.title,
+            prompt: outputs.first?.title,
+            images: images.count,
+            otherOutputs: outputs.count - images.count,
             image: image,
             remaining: remaining
         )

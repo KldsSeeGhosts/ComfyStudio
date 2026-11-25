@@ -75,7 +75,7 @@ struct SettingsView: View {
                         get: { model.settings.livePreview },
                         set: { model.settings.livePreview = $0 }
                     ))
-                    .tint(Palette.controlOn)
+                    .tint(Palette.accent)
                 } header: {
                     SectionLabel(text: "Generation")
                 }
@@ -90,7 +90,7 @@ struct SettingsView: View {
                             if $0 { Task { await model.notifier.requestAuthorization() } }
                         }
                     ))
-                    .tint(Palette.controlOn)
+                    .tint(Palette.accent)
                 } header: {
                     SectionLabel(text: "Notifications")
                 } footer: {
@@ -109,7 +109,7 @@ struct SettingsView: View {
                             if $0 { Task { await model.loadTags() } }
                         }
                     ))
-                    .tint(Palette.controlOn)
+                    .tint(Palette.accent)
                     Picker("Insert tags with", selection: Binding(
                         get: { model.settings.tagStyle },
                         set: { model.settings.tagStyle = $0 }

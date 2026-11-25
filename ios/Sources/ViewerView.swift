@@ -208,11 +208,11 @@ private struct ViewerPage: View {
                 ViewerZoomableImage(id: result.id, image: image, zoomed: $zoomed, onToggleChrome: onToggleChrome)
             } else if failed {
                 VStack(spacing: 8) {
-                    Image(systemName: "photo").font(.title).foregroundStyle(Palette.onWellDim)
-                    Text("Couldn't load this image").font(.footnote).foregroundStyle(Palette.onWellDim)
+                    Image(systemName: "photo").font(.title).foregroundStyle(Palette.glassMuted)
+                    Text("Couldn't load this image").font(.footnote).foregroundStyle(Palette.glassMuted)
                 }
             } else {
-                ProgressView().tint(Palette.onWellDim)
+                ProgressView().tint(Palette.glassMuted)
             }
         }
         .task(id: result.id) { await loadThumbnail() }
