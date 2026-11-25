@@ -560,7 +560,7 @@ fn drawer_frame(t: &StudioTheme, title: &str, body: El) -> El {
     el().key("tune-drawer")
         .pin(
             Some(0.0),
-            Some(crate::theme::TITLEBAR_HEIGHT),
+            Some(crate::theme::titlebar_height()),
             Some(0.0),
             Some(0.0),
         )

@@ -335,11 +335,9 @@ fn result_tile(
             true,
             false,
             t,
-            move |s: &mut StudioApp| {
-                s.select_result(&id);
-                s.tile_menu = Some(id.clone())
-            },
-        ),
+            |_: &mut StudioApp| {},
+        )
+        .on_press_tx(move |s: &mut StudioApp, tx: &mut Tx| open_tile_menu(s, &id, "tile-more".into(), tx)),
         selected,
         "tile-more",
     ));
@@ -522,7 +520,13 @@ fn result_tile(
             }
         });
     }
+    let menu_id = id.clone();
     frame
+        // A right-click (or control-click) opens the same menu as the More button, where
+        // the pointer is, as a picture in Finder or Photos does.
+        .on_secondary_press(move |s: &mut StudioApp, at: rune::PointerPress, tx: &mut Tx| {
+            open_tile_menu(s, &menu_id, at.into(), tx)
+        })
         // One press opens the picture; there is no select-then-open.
         .on_press_tx(move |s: &mut StudioApp, tx: &mut Tx| {
             s.select_result(&id);
@@ -939,6 +943,59 @@ fn prompt_aspect(prompt: &Prompt) -> Option<f32> {
         }
     }
     None
+}
+
+/// What a take's More menu offers, in order, each with whether it can run now. Upscale has
+/// no place on a clip, Delete none on a take this app can't remove.
+pub fn tile_menu_entries(s: &StudioApp, r: &GenerationResult) -> Vec<(&'static str, bool)> {
+    let mut out = Vec::new();
+    for name in ["Upscale", "Reuse", "Prompt only", "Open in graph", "Delete"] {
+        if name == "Delete" && !s.can_delete_result(r) || name == "Upscale" && r.animated {
+            continue;
+        }
+        let enabled = name != "Upscale" || !s.choices(ActionKind::Upscale, Some(&r.id)).is_empty();
+        out.push((name, enabled));
+    }
+    out
+}
+
+/// Run a More menu choice on the take `id`.
+pub fn run_tile_menu(s: &mut StudioApp, id: &str, name: &str) {
+    s.tile_menu = None;
+    match name {
+        "Upscale" => s.arm_action(ActionKind::Upscale, id, true),
+        "Reuse" => s.reuse_result_all(id),
+        "Prompt only" => s.reuse_result_prompt(id),
+        "Open in graph" => s.open_result_in_graph(id),
+        "Delete" => s.delete_confirm_id = Some(id.to_string()),
+        _ => {}
+    }
+}
+
+/// Open a take's More menu: the system's own menu where there is one (macOS, Windows), at
+/// `anchor`, else the app's drawn menu under the More button.
+pub fn open_tile_menu(s: &mut StudioApp, id: &str, anchor: rune::PopupAnchor, tx: &mut Tx) {
+    s.select_result(id);
+    let Some(r) = s.results.iter().find(|r| r.id == id) else {
+        return;
+    };
+    if !rune::popup_menu_supported() {
+        s.tile_menu = Some(id.to_string());
+        return;
+    }
+    let mut menu = rune::PopupMenu::new();
+    for (name, enabled) in tile_menu_entries(s, r) {
+        if name == "Delete" {
+            menu = menu.separator();
+        }
+        menu = menu.item(rune::PopupItem::new(name, name).enabled(enabled));
+    }
+    let id = id.to_string();
+    tx.popup_menu(menu, anchor, move |s: &mut StudioApp, picked, _| {
+        if let Some(name) = picked {
+            run_tile_menu(s, &id, name)
+        }
+    });
 }
 
 #[cfg(test)]

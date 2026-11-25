@@ -15,8 +15,10 @@ mod imports;
 mod library_views;
 mod manager_views;
 mod media;
+mod menus;
 #[cfg(test)]
 mod perf_tests;
+mod platform;
 mod projects;
 mod settings;
 mod shell_ui;
@@ -36,7 +38,7 @@ use library_views::{build_gallery_page, build_workflows_page};
 use manager_views::{build_manager_page, build_server_page};
 use rune::{App, AppSpec, Chrome, Cx, El, Key, KeyEvent, Tx, col, row, scene_clock, text};
 use rune_kit::shell;
-use shell_ui::{build_rail, build_sidebar_overlay, build_topbar};
+use shell_ui::{build_mac_sidebar, build_rail, build_sidebar_overlay, build_topbar};
 use state::{ActiveRunPhase, ManagerSection, Page, StudioApp, WorkspaceMode};
 use studio_view::build_studio_app_mode;
 use theme::{AppearanceMode, StudioTheme, Type};
@@ -119,21 +121,40 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
     };
 
     let topbar = build_topbar(s, &t, cx.chrome_insets(), &mut layer);
-    let rail = build_rail(s, &t);
-
-    let workspace = row()
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .child(rail)
-        .child(main_with_banner);
-
-    let base = col()
-        .w_full()
-        .h_full()
-        .fill(p.canvas)
-        .child(topbar)
-        .child(workspace);
+    let base = if platform::mac() {
+        // A Mac window: the sidebar runs the full height with the traffic lights in its top
+        // band, and the toolbar and page sit beside it. In a see-through window the root
+        // stays clear so the sidebar's glass shows the desktop; the content column fills.
+        let content = col()
+            .grow(1.0)
+            .h_full()
+            .min_w(0.0)
+            .fill(p.canvas)
+            .child(topbar)
+            .child(col().w_full().grow(1.0).min_h(0.0).child(main_with_banner));
+        let mut base = row().w_full().h_full();
+        if !platform::translucent() {
+            base = base.fill(p.canvas);
+        }
+        if !s.mac_sidebar_hidden {
+            base = base.child(build_mac_sidebar(s, &t));
+        }
+        base.child(content)
+    } else {
+        let rail = build_rail(s, &t);
+        let workspace = row()
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .child(rail)
+            .child(main_with_banner);
+        col()
+            .w_full()
+            .h_full()
+            .fill(p.canvas)
+            .child(topbar)
+            .child(workspace)
+    };
 
     // After the page's own overlays, so the switcher is never behind the Tune drawer.
     if let Some(switcher) = build_sidebar_overlay(s, &t) {
@@ -146,38 +167,15 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
             s.tile_menu = None
         }));
         let mut menu = col().w(210.).padding(8.).gap(2.).radius(12.);
-        for name in [
-            "Upscale",
-            "Reuse",
-            "Prompt only",
-            "Open in graph",
-            "Delete",
-        ] {
-            if name == "Delete" && !s.can_delete_result(r) || name == "Upscale" && r.animated {
-                continue;
-            }
+        for (name, enabled) in stage::tile_menu_entries(s, r) {
             let id = id.clone();
-            let disabled = name == "Upscale"
-                && s.choices(comfy_core::types::ActionKind::Upscale, Some(&id))
-                    .is_empty();
             menu = menu.child(ui::button(
                 name,
                 ui::ButtonVariant::Ghost,
                 ui::ButtonSize::Md,
-                disabled,
+                !enabled,
                 &t,
-                move |s: &mut StudioApp| {
-                    s.tile_menu = None;
-                    match name {
-                        "Upscale" => {
-                            s.arm_action(comfy_core::types::ActionKind::Upscale, &id, true)
-                        }
-                        "Reuse" => s.reuse_result_all(&id),
-                        "Prompt only" => s.reuse_result_prompt(&id),
-                        "Open in graph" => s.open_result_in_graph(&id),
-                        _ => s.delete_confirm_id = Some(id.clone()),
-                    }
-                },
+                move |s: &mut StudioApp| stage::run_tile_menu(s, &id, name),
             ))
         }
         layer.push(
@@ -428,6 +426,12 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
             && !s.save_dialog_open)
     {
         viewer::open_fullscreen_viewer(s, tx);
+        return true;
+    }
+    // On a Mac, ⌃⌘S folds the window's sidebar away, as in Finder and Mail; ⌘⇧B still
+    // opens the workflow switcher.
+    if platform::mac() && ev.is_command('s') && ev.mods.ctrl && !ev.mods.shift && !ev.mods.alt {
+        s.mac_sidebar_hidden = !s.mac_sidebar_hidden;
         return true;
     }
     if shell::is_sidebar_toggle(ev) || (ev.is_command('s') && ev.mods.alt) {
@@ -857,12 +861,13 @@ fn main() {
     let _ = rune::set_app_icon(icon);
     let chrome = Chrome {
         full_size_content: true,
-        traffic_lights: None,
+        // On a Mac the traffic lights sit inside the sidebar's top band.
+        traffic_lights: platform::mac().then_some(platform::TRAFFIC_LIGHTS),
         drag_regions: true,
     };
     let spec = AppSpec {
         fonts: theme::FONTS,
-        families: (theme::SANS_FAMILY, "Cascadia Mono, Consolas"),
+        families: (theme::SANS_FAMILIES, theme::MONO_FAMILIES),
         min_size: Some((920.0, 640.0)),
         scenes: SCENES,
         setup: Some(setup),
@@ -871,11 +876,23 @@ fn main() {
 
         ..AppSpec::new("Comfy Studio", (1440.0, 900.0), StudioApp::init, view)
     };
-    App::new(spec)
+    let mut titlebar = rune::Titlebar::new(theme::titlebar_height());
+    if platform::mac() {
+        let (x, y) = platform::TRAFFIC_LIGHTS;
+        titlebar = titlebar.traffic_lights(x, y);
+    }
+    let mut app = App::new(spec)
         .on_modifiers(|s, mods, _| s.alt_held = mods.alt)
         .chrome(chrome)
-        .titlebar(rune::Titlebar::new(theme::TITLEBAR_HEIGHT))
-        .run();
+        .titlebar(titlebar)
+        .standard_menus();
+    for item in menus::items() {
+        app = app.menu_item(item);
+    }
+    if platform::translucent() {
+        app = app.window_options(rune::WindowOptions { transparent: true, ..Default::default() });
+    }
+    app.run();
 }
 
 #[cfg(test)]

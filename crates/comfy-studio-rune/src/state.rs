@@ -328,6 +328,8 @@ pub struct StudioApp {
     pub scene_theme_override: bool,
 
     pub sidebar: PaneState,
+    /// On a Mac, whether the window's sidebar is folded away (View > Hide sidebar, ⌃⌘S).
+    pub mac_sidebar_hidden: bool,
     pub inspector: PaneState,
 
     pub demo_mode: bool,
@@ -767,6 +769,7 @@ impl StudioApp {
             scene_theme_override: false,
 
             sidebar,
+            mac_sidebar_hidden: false,
             inspector,
 
             demo_mode: demo,

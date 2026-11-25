@@ -132,7 +132,8 @@ impl Default for AppSettings {
             run_on_press: true,
             vary_count: 2,
             demo_mode: false,
-            appearance: AppearanceMode::Dark,
+            // A Mac app follows the system's light or dark setting until told otherwise.
+            appearance: if cfg!(target_os = "macos") { AppearanceMode::System } else { AppearanceMode::Dark },
             seed_mode: SeedMode::Random,
             output_mode: OutputMode::Workflow,
             preview_method: PreviewMethod::Auto,

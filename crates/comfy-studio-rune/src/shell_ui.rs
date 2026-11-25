@@ -6,7 +6,8 @@
 use crate::brand;
 use crate::icons;
 use crate::state::{ActiveRunPhase, Page, StudioApp, WorkspaceMode};
-use crate::theme::{StudioTheme, TITLEBAR_HEIGHT, Type};
+use crate::platform;
+use crate::theme::{StudioTheme, Type, titlebar_height};
 use crate::ui::{self, ButtonSize, ButtonVariant};
 use comfy_core::types::ConnectionState;
 use rune::{ChromeInsets, Color, Cursor, El, ScrollSpec, col, el, icon, memo, row, spacer, text};
@@ -27,24 +28,43 @@ pub fn build_topbar(
     layer: &mut Vec<El>,
 ) -> El {
     let p = &t.p;
-    let lead_pad = chrome.leading.max(12.0);
+    let mac = platform::mac();
+    let mac_sidebar = mac && !s.mac_sidebar_hidden;
+    // On a Mac the bar sits beside the sidebar, which holds the traffic lights. With the
+    // sidebar hidden it starts after them (a preview run reserves where they would be).
+    let lights_end = if cfg!(target_os = "macos") { chrome.leading } else { platform::TRAFFIC_LIGHTS_END };
+    let lead_pad = if mac_sidebar {
+        14.0
+    } else if mac {
+        lights_end + 10.0
+    } else {
+        chrome.leading.max(12.0)
+    };
     let trail_pad = chrome.trailing.max(8.0);
     let compact = memo::layout_with("topbar", |[_, _, w, _]| w < 1180.0).unwrap_or(false);
 
-    let mut leading_content = row().h_full().center_y().gap(8.0).pl(lead_pad).child(
-        icon(
-            if t.dark {
-                &brand::MARK_DARK
-            } else {
-                &brand::MARK_LIGHT
-            },
-            22.0,
-        )
-        .color(p.ink),
-    );
+    let mut leading_content = row().h_full().center_y().gap(8.0).pl(lead_pad);
+    if mac {
+        // A Mac window names the app in the menu bar, not in its toolbar.
+        if !mac_sidebar {
+            leading_content = leading_content.child(mac_sidebar_toggle(s, t));
+        }
+    } else {
+        leading_content = leading_content.child(
+            icon(
+                if t.dark {
+                    &brand::MARK_DARK
+                } else {
+                    &brand::MARK_LIGHT
+                },
+                22.0,
+            )
+            .color(p.ink),
+        );
+    }
     // The app's name beside its mark, then a hairline, then the project: a folder and
     // its name, so it reads as "which project" rather than a mystery word.
-    if !compact {
+    if !compact && !mac {
         leading_content = leading_content
             .child(text("ComfyStudio").font(Type::HEADING).color(p.ink))
             .child(el().size(1.0, 16.0).fill(p.line_strong));
@@ -200,7 +220,7 @@ pub fn build_topbar(
         .key("sidebar-toggle")
         .role("button")
         .label("Workflows")
-        .help("Open the workflow switcher (Ctrl+B)".to_string())
+        .help(format!("Open the workflow switcher ({})", crate::shortcuts::format_chord("mod+b")))
         .h(28.0)
         .px(10.0)
         .gap(6.0)
@@ -280,7 +300,7 @@ pub fn build_topbar(
         .instant_changes()
         .window_drag()
         .w_full()
-        .h(TITLEBAR_HEIGHT)
+        .h(titlebar_height())
         .center_y()
         .child(leading)
         .child(mode_switch.unwrap_or_else(el))
@@ -1079,6 +1099,143 @@ pub(crate) fn device_name(raw: &str) -> String {
         .or_else(|| name.strip_prefix("AMD Radeon "))
         .unwrap_or(name);
     name.trim().to_string()
+}
+
+/// Width of the Mac sidebar.
+pub const MAC_SIDEBAR_WIDTH: f32 = 216.0;
+
+/// The button that shows or hides the Mac sidebar, as every Mac app with a sidebar has
+/// beside its traffic lights.
+fn mac_sidebar_toggle(s: &StudioApp, t: &StudioTheme) -> El {
+    let hidden = s.mac_sidebar_hidden;
+    ui::icon_button(
+        &rune_kit::shell::SIDEBAR,
+        if hidden { "Show sidebar" } else { "Hide sidebar" },
+        false,
+        false,
+        t,
+        |s: &mut StudioApp| s.mac_sidebar_hidden = !s.mac_sidebar_hidden,
+    )
+    .key("mac-sidebar-toggle")
+    .help(format!(
+        "{} ({})",
+        if hidden { "Show sidebar" } else { "Hide sidebar" },
+        crate::shortcuts::format_chord("ctrl+mod+s")
+    ))
+}
+
+/// The Mac window's sidebar: it runs the full height of the window with the traffic
+/// lights in its top band, on the system's translucent material, and lists the pages
+/// as a Mac source list does: an icon and a name on each row, the current page on a
+/// soft rounded highlight. Search, appearance and Settings sit at its foot.
+pub fn build_mac_sidebar(s: &StudioApp, t: &StudioTheme) -> El {
+    let p = &t.p;
+    let pages: [(Page, &str, &rune::Icon); 5] = [
+        (Page::Studio, "Create", &icons::CREATE),
+        (Page::Gallery, "Gallery", &icons::GALLERY),
+        (Page::Workflows, "Workflows", &icons::WORKFLOWS),
+        (Page::Manager, "Models", &icons::MODELS),
+        (Page::Server, "Server", &crate::icons::MONITOR),
+    ];
+    let row_for = |key: String, glyph: &'static rune::Icon, label: &'static str, active: bool| {
+        row()
+            .key(key)
+            .role("button")
+            .label(label)
+            .w_full()
+            .h(30.0)
+            .px(10.0)
+            .gap(9.0)
+            .center_y()
+            .radius(8.0)
+            .cursor(Cursor::Pointer)
+            .fill(if active { p.ink.alpha(if t.dark { 0.10 } else { 0.08 }) } else { Color::TRANSPARENT })
+            .hover(if active { p.ink.alpha(if t.dark { 0.10 } else { 0.08 }) } else { p.ink.alpha(0.05) })
+            .focus_ring(2.0, 1.0, p.accent_text)
+            .child(icon(glyph, 16.0).color(if active { p.accent_text } else { p.muted }))
+            .child(text(label).font(Type::LABEL).color(p.ink).truncate().grow(1.0))
+    };
+
+    let mut list = col().w_full().px(10.0).gap(2.0);
+    for (page, label, glyph) in pages {
+        list = list.child(
+            row_for(format!("top-tab-{label}"), glyph, label, s.page == page)
+                .on_press(move |s: &mut StudioApp| s.page = page),
+        );
+    }
+
+    // The traffic lights take the band's leading end; the band moves the window.
+    let header = row()
+        .key("mac-sidebar-header")
+        .window_drag()
+        .w_full()
+        .h(titlebar_height())
+        .pr(10.0)
+        .center_y()
+        .justify_end()
+        .child(mac_sidebar_toggle(s, t));
+
+    let footer = row()
+        .w_full()
+        .px(12.0)
+        .pb(12.0)
+        .gap(2.0)
+        .center_y()
+        .child(
+            ui::icon_button(&icons::SEARCH, "Search", s.palette_open, false, t, |s: &mut StudioApp| {
+                s.palette_open = true
+            })
+            .key("toolbar-palette")
+            .help(format!("Search ({})", crate::shortcuts::format_chord("mod+k"))),
+        )
+        .child(spacer())
+        .child(
+            ui::icon_button(
+                if t.dark { &icons::SUN } else { &icons::MOON },
+                if t.dark { "Light mode" } else { "Dark mode" },
+                false,
+                false,
+                t,
+                |s: &mut StudioApp| {
+                    s.appearance = match s.appearance {
+                        crate::theme::AppearanceMode::Dark => crate::theme::AppearanceMode::Light,
+                        _ => crate::theme::AppearanceMode::Dark,
+                    };
+                    s.save_settings();
+                },
+            )
+            .key("toolbar-theme"),
+        )
+        .child(
+            ui::icon_button(&icons::SETTINGS, "Settings", s.settings_open, false, t, |s: &mut StudioApp| {
+                s.settings_open = true
+            })
+            .key("toolbar-settings")
+            .help(format!("Settings ({})", crate::shortcuts::format_chord("mod+,"))),
+        );
+
+    // The material shows only in a see-through window; elsewhere the fill stands in, a
+    // shade off the canvas as a Mac sidebar is.
+    let mut panel = col()
+        .key("mac-sidebar")
+        .w(MAC_SIDEBAR_WIDTH)
+        .h_full()
+        .min_h(0.0)
+        .fill(if t.dark { h_mix(p.canvas, p.ink, 0.045) } else { h_mix(p.canvas, p.ink, 0.035) })
+        .border_sides([0.0, 1.0, 0.0, 0.0], p.line)
+        .child(header)
+        .child(list)
+        .child(spacer())
+        .child(footer);
+    if platform::translucent() {
+        panel = panel.system_material(rune::SystemMaterial::Popover);
+    }
+    panel
+}
+
+/// `a` moved toward `b` by `k`, opaque.
+fn h_mix(a: Color, b: Color, k: f32) -> Color {
+    Color { r: a.r + (b.r - a.r) * k, g: a.g + (b.g - a.g) * k, b: a.b + (b.b - a.b) * k, a: 1.0 }
 }
 
 #[cfg(test)]
