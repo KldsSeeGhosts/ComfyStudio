@@ -273,10 +273,11 @@ final class StudioModel {
         if let promptId, submittedPromptIds.remove(promptId) != nil {
             await notifyFinished(promptId: promptId)
         }
-        if !isRunning { notifier.endBackgroundTime() }
         if auto, queue.queuePending.isEmpty, connection == .connected {
             await generate()
         }
+        // After Auto has queued the next run, so its background time is not cut short.
+        if !isRunning { notifier.endBackgroundTime() }
     }
 
     // MARK: Generate (mirrors generate in src/useStudio.ts)
@@ -430,7 +431,8 @@ final class StudioModel {
     }
 
     private func notifyFinished(promptId: String) async {
-        guard settings.notifyWhenDone else { return }
+        // In the foreground the result is on screen; skip the extra image fetch.
+        guard settings.notifyWhenDone, UIApplication.shared.applicationState != .active else { return }
         let result = results.first { $0.promptId == promptId && $0.media == "image" }
         var image: UIImage?
         if let result { image = await self.thumbnail(for: result, maxPixel: 480) }

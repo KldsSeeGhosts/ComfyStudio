@@ -253,7 +253,7 @@ private struct GalleryZoomSource: ViewModifier {
 
     func body(content: Content) -> some View {
         if enabled {
-            content.matchedGalleryZoomSource(id: id, in: zoom)
+            content.matchedTransitionSource(id: id, in: zoom)
         } else {
             content
         }
