@@ -10,11 +10,17 @@ version = "0.2.0"
 edition = "2024"
 license = "MIT"
 
+# Rune ships patched copies of these crates in its vendor/ folder, and a dependency's [patch]
+# doesn't reach the app's workspace, so every app that builds Rune patches them too.
 [patch.crates-io]
-wgpu-hal = { git = "https://github.com/KldsSeeGhosts/rune.git", rev = "6ba947e580f2d864bb333d913ba843284e57f427" }
-winit = { git = "https://github.com/KldsSeeGhosts/rune.git", rev = "6ba947e580f2d864bb333d913ba843284e57f427" }
-parley_engine = { git = "https://github.com/KldsSeeGhosts/rune.git", rev = "6ba947e580f2d864bb333d913ba843284e57f427" }
-accesskit_windows = { git = "https://github.com/KldsSeeGhosts/rune.git", rev = "6ba947e580f2d864bb333d913ba843284e57f427" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune.git", rev = "4bed5951c5b6c5f6e452f372b554c1dfc9d67cf6" }
+naga = { git = "https://github.com/anomalyco/rune.git", rev = "4bed5951c5b6c5f6e452f372b554c1dfc9d67cf6" }
+winit = { git = "https://github.com/anomalyco/rune.git", rev = "4bed5951c5b6c5f6e452f372b554c1dfc9d67cf6" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune.git", rev = "4bed5951c5b6c5f6e452f372b554c1dfc9d67cf6" }
+parley_engine = { git = "https://github.com/anomalyco/rune.git", rev = "4bed5951c5b6c5f6e452f372b554c1dfc9d67cf6" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune.git", rev = "4bed5951c5b6c5f6e452f372b554c1dfc9d67cf6" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune.git", rev = "4bed5951c5b6c5f6e452f372b554c1dfc9d67cf6" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune.git", rev = "4bed5951c5b6c5f6e452f372b554c1dfc9d67cf6" }
 
 [profile.dev]
 debug = "line-tables-only"

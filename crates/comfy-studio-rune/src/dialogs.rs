@@ -689,6 +689,9 @@ fn mount_framed_dialog(
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .fill(scrim)
         .center()
+        // Modal itself, so it stacks above a modal it opened over (the full screen viewer's
+        // Delete) and takes the presses that modal would otherwise hold back as outside it.
+        .modal(false, on_close)
         .on_press(on_close)
         .child(card.border(1.0, p.line).box_shadow(t.large_shadow()));
 
