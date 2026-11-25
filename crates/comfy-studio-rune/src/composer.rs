@@ -156,54 +156,11 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
         )
     }
 
-    // 1. Tag suggestions stay a quiet row of soft pills above the text.
-    if !suggestions.is_empty() {
-        // A press on a pill keeps the caret in the prompt, so the tag lands where it was.
-        let mut tag_row = row()
-            .key("tag-suggestions")
-            .w_full()
-            .h(26.0)
-            .gap(6.0)
-            .center_y()
-            .scroll_x()
-            .preserve_focus_on_press(true);
-        for (idx, sug) in suggestions.iter().enumerate() {
-            let active = idx == s.tag_index.min(suggestions.len() - 1);
-            let cat = category_name(sug.tag.category);
-            let cnt = format_count(sug.tag.count);
-            let label = format!("{}, {cnt}", sug.tag.name);
-            tag_row = tag_row.child(
-                row()
-                    .key(format!("tag-sug-{idx}"))
-                    .role("button")
-                    .label(label)
-                    .cursor(Cursor::Pointer)
-                    .h(24.0)
-                    .px(10.0)
-                    .gap(5.0)
-                    .center_y()
-                    .radius(12.0)
-                    .focusable(false)
-                    // The highlighted pill is the one Tab or Return takes.
-                    .fill(if active { t.p.accent_bg } else { t.p.ink.alpha(0.05) })
-                    .border(1.0, if active { t.p.accent.alpha(0.55) } else { t.p.line })
-                    .hover(if active { t.p.accent_bg } else { t.p.ink.alpha(0.10) })
-                    .on_press(move |s: &mut StudioApp| {
-                        s.accept_tag_suggestion(idx);
-                    })
-                    .child(
-                        text(sug.tag.name.clone())
-                            .font(Type::SMALL)
-                            .color(if active { t.p.accent_text } else { t.p.ink }),
-                    )
-                    .child(
-                        text(format!("{cat} {cnt}"))
-                            .font(Type::SMALL)
-                            .color(t.p.faint),
-                    ),
-            );
-        }
-        deck = deck.child(tag_row);
+    // 1. Tag suggestions: a quiet row of soft pills just above the field being typed in.
+    let mut tag_strip = (!suggestions.is_empty()).then(|| tag_row(s, t, &suggestions));
+    let avoid_tags = s.tag_field() == Some(crate::state::TagField::Avoid);
+    if !avoid_tags && let Some(strip) = tag_strip.take() {
+        deck = deck.child(strip);
     }
 
     // 2. The prompt is the only loud thing: Inter 16, one row when empty, growing to six.
@@ -222,32 +179,10 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
         .on_edit(|s: &mut StudioApp| &mut s.prompt_edit)
         // A pasted screenshot or copied image file becomes a take, not text.
         .on_input_paste(|s: &mut StudioApp, content, _| s.paste_images(content))
-        .on_input_change(|s: &mut StudioApp, _| {
-            s.tag_index = 0;
-            s.tags_dismissed = false;
-            s.sync_prompt_edits_to_workflow();
-        })
+        .on_input_change(|s: &mut StudioApp, _| tags_follow_typing(s))
         .on_input_key(|s: &mut StudioApp, ev, tx| {
-            // While tag suggestions show: Tab or Return takes the highlighted one, Up and
-            // Down move the highlight, Esc puts them away. Left and Right still move the caret.
-            let plain = !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt;
-            let sugs = s.current_tag_suggestions();
-            if plain && !sugs.is_empty() {
-                let idx = s.tag_index.min(sugs.len() - 1);
-                match ev.key {
-                    Key::Tab | Key::Enter if !ev.mods.shift => return s.accept_tag_suggestion(idx),
-                    Key::Up | Key::Down => {
-                        let n = sugs.len();
-                        s.tag_index = if ev.key == Key::Down { (idx + 1) % n } else { (idx + n - 1) % n };
-                        tx.scroll_into_view(format!("tag-sug-{}", s.tag_index));
-                        return true;
-                    }
-                    Key::Escape => {
-                        s.tags_dismissed = true;
-                        return true;
-                    }
-                    _ => {}
-                }
+            if let Some(handled) = tag_keys(s, ev, tx) {
+                return handled;
             }
             if ev.is_command('\r') || (ev.key == Key::Enter && (ev.mods.cmd || ev.mods.ctrl)) {
                 s.generate(scene_clock().now);
@@ -334,8 +269,11 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
             .placeholder("Things to leave out", t.p.faint)
             .caret(t.p.accent_text, k.selection())
             .on_edit(|s: &mut StudioApp| &mut s.negative_edit)
-            .on_input_change(|s: &mut StudioApp, _| s.sync_prompt_edits_to_workflow())
-            .on_input_key(|s: &mut StudioApp, ev, _| {
+            .on_input_change(|s: &mut StudioApp, _| tags_follow_typing(s))
+            .on_input_key(|s: &mut StudioApp, ev, tx| {
+                if let Some(handled) = tag_keys(s, ev, tx) {
+                    return handled;
+                }
                 if ev.is_command('\r') || (ev.key == Key::Enter && (ev.mods.cmd || ev.mods.ctrl)) {
                     s.generate(scene_clock().now);
                     return true;
@@ -354,6 +292,9 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
             })
             .key("negative-prompt-field");
 
+        if let Some(strip) = tag_strip.take() {
+            deck = deck.child(el().w_full().pl(50.0).child(strip));
+        }
         deck = deck.child(
             row()
                 .key("negative-row")
@@ -1970,6 +1911,90 @@ fn family_of_current(
     }
     wf.map(|w| s.capabilities(w).family)
         .unwrap_or(comfy_core::capabilities::ModelFamily::Unknown)
+}
+
+
+/// The row of tag pills, shared by the prompt and Avoid. A press on a pill keeps the caret
+/// in its field, so the tag lands where the word was.
+fn tag_row(s: &StudioApp, t: &StudioTheme, suggestions: &[comfy_core::tags::Suggestion]) -> El {
+    let mut strip = row()
+        .key("tag-suggestions")
+        .w_full()
+        .h(26.0)
+        .gap(6.0)
+        .center_y()
+        .scroll_x()
+        .preserve_focus_on_press(true);
+    for (idx, sug) in suggestions.iter().enumerate() {
+        let active = idx == s.tag_index.min(suggestions.len() - 1);
+        let cat = category_name(sug.tag.category);
+        let cnt = format_count(sug.tag.count);
+        let label = format!("{}, {cnt}", sug.tag.name);
+        strip = strip.child(
+            row()
+                .key(format!("tag-sug-{idx}"))
+                .role("button")
+                .label(label)
+                .cursor(Cursor::Pointer)
+                .h(24.0)
+                .px(10.0)
+                .gap(5.0)
+                .center_y()
+                .radius(12.0)
+                .focusable(false)
+                // The highlighted pill is the one Tab or Return takes.
+                .fill(if active { t.p.accent_bg } else { t.p.ink.alpha(0.05) })
+                .border(1.0, if active { t.p.accent.alpha(0.55) } else { t.p.line })
+                .hover(if active { t.p.accent_bg } else { t.p.ink.alpha(0.10) })
+                .on_press(move |s: &mut StudioApp| {
+                    s.accept_tag_suggestion(idx);
+                })
+                .child(
+                    text(sug.tag.name.clone())
+                        .font(Type::SMALL)
+                        .color(if active { t.p.accent_text } else { t.p.ink }),
+                )
+                .child(
+                    text(format!("{cat} {cnt}"))
+                        .font(Type::SMALL)
+                        .color(t.p.faint),
+                ),
+        );
+    }
+    strip
+}
+
+/// Typing in either field brings the pills back with the first one highlighted.
+fn tags_follow_typing(s: &mut StudioApp) {
+    s.tag_index = 0;
+    s.tags_dismissed = false;
+    s.sync_prompt_edits_to_workflow();
+}
+
+/// The keys tag pills answer while they show: Tab or Return takes the highlighted one, Up
+/// and Down move the highlight, Esc puts them away. Left and Right still move the caret.
+/// `None` leaves the key to the field.
+fn tag_keys(s: &mut StudioApp, ev: &rune::KeyEvent, tx: &mut rune::Tx) -> Option<bool> {
+    let plain = !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt;
+    let sugs = s.current_tag_suggestions();
+    if !plain || sugs.is_empty() {
+        return None;
+    }
+    let idx = s.tag_index.min(sugs.len() - 1);
+    match ev.key {
+        Key::Tab | Key::Enter if !ev.mods.shift => Some(s.accept_tag_suggestion(idx)),
+        Key::Up | Key::Down => {
+            let n = sugs.len();
+            s.tag_index = if ev.key == Key::Down { (idx + 1) % n } else { (idx + n - 1) % n };
+            tx.scroll_into_view(format!("tag-sug-{}", s.tag_index));
+            Some(true)
+        }
+        Key::Escape => {
+            s.tags_dismissed = true;
+            Some(true)
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]

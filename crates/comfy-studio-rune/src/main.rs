@@ -1098,6 +1098,30 @@ mod tests {
         rt.paste("v");
         step(&mut rt, &mut now);
         assert!(!rt.state.current_tag_suggestions().is_empty(), "typing brings them back");
+
+        // Avoid takes the same pills, clicks and keys, and leaves the prompt alone.
+        let prompt_before = rt.state.prompt_edit.text.clone();
+        rt.state.show_negative = true;
+        step(&mut rt, &mut now);
+        click(&mut rt, "negative-prompt-field", &mut now);
+        rt.key(KeyEvent { key: Key::Command('a'), mods: Mods { cmd: true, ..Default::default() } });
+        rt.paste("light");
+        step(&mut rt, &mut now);
+        let sugs = rt.state.current_tag_suggestions();
+        assert!(sugs.len() >= 2, "no suggestions in Avoid");
+        let second = sugs[1].tag.name.replace('_', " ");
+        assert!(rt.find("tag-sug-0").is_some());
+        rt.key(plain(Key::Down));
+        rt.key(plain(Key::Tab));
+        step(&mut rt, &mut now);
+        let neg = rt.state.negative_edit.text.clone();
+        assert!(neg.replace('_', " ").starts_with(&second), "{neg}");
+        assert_eq!(rt.state.prompt_edit.text, prompt_before);
+        rt.paste("obser");
+        step(&mut rt, &mut now);
+        click(&mut rt, "tag-sug-0", &mut now);
+        assert!(rt.state.negative_edit.focused, "Avoid lost focus");
+        assert!(!rt.state.negative_edit.text.ends_with("obser"), "{}", rt.state.negative_edit.text);
     }
 
     fn test_runtime() -> Runtime<StudioApp> {

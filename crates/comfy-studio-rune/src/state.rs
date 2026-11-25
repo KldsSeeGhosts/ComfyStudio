@@ -281,6 +281,13 @@ pub struct NumberTarget {
     pub integer: bool,
 }
 
+/// The two fields that take Danbooru tag suggestions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TagField {
+    Prompt,
+    Avoid,
+}
+
 pub struct StudioApp {
     pub sources: crate::source::Sources,
     pub action: ActionKind,
@@ -1359,45 +1366,72 @@ impl StudioApp {
         }
     }
 
-    pub fn current_tag_suggestions(&self) -> std::rc::Rc<[Suggestion]> {
-        if !self.prompt_edit.focused || self.tags_dismissed {
-            return Default::default();
+    /// Which prompt field tag suggestions are for: the prompt or Avoid, whichever has the caret.
+    pub fn tag_field(&self) -> Option<TagField> {
+        if self.prompt_edit.focused {
+            Some(TagField::Prompt)
+        } else if self.negative_edit.focused {
+            Some(TagField::Avoid)
+        } else {
+            None
         }
-        let caret = self.prompt_edit.focus.min(self.prompt_edit.text.len());
+    }
+
+    fn tag_edit(&self, field: TagField) -> &TextEdit {
+        match field {
+            TagField::Prompt => &self.prompt_edit,
+            TagField::Avoid => &self.negative_edit,
+        }
+    }
+
+    pub fn current_tag_suggestions(&self) -> std::rc::Rc<[Suggestion]> {
+        let Some(field) = self.tag_field().filter(|_| !self.tags_dismissed) else {
+            return Default::default();
+        };
+        let edit = self.tag_edit(field);
+        let caret = edit.focus.min(edit.text.len());
         let mut cache = self.tag_suggestions.borrow_mut();
         if let Some((text, pos, items)) = cache.as_ref()
-            && *text == self.prompt_edit.text
+            && *text == edit.text
             && *pos == caret
         {
             return items.clone();
         }
-        let items: std::rc::Rc<[Suggestion]> = token_at(&self.prompt_edit.text, caret)
-            .map(|t| search_tags(&self.tags, &t.query, 6, &used_tags(&self.prompt_edit.text)))
+        let items: std::rc::Rc<[Suggestion]> = token_at(&edit.text, caret)
+            .map(|t| search_tags(&self.tags, &t.query, 6, &used_tags(&edit.text)))
             .unwrap_or_default()
             .into();
-        *cache = Some((self.prompt_edit.text.clone(), caret, items.clone()));
+        *cache = Some((edit.text.clone(), caret, items.clone()));
         items
     }
 
     pub fn accept_tag_suggestion(&mut self, index: usize) -> bool {
-        let caret = self.prompt_edit.focus.min(self.prompt_edit.text.len());
-        let Some(tok) = token_at(&self.prompt_edit.text, caret) else {
+        let Some(field) = self.tag_field() else {
             return false;
         };
-        let used = used_tags(&self.prompt_edit.text);
+        let edit = self.tag_edit(field);
+        let caret = edit.focus.min(edit.text.len());
+        let Some(tok) = token_at(&edit.text, caret) else {
+            return false;
+        };
+        let used = used_tags(&edit.text);
         let suggestions = search_tags(&self.tags, &tok.query, 6, &used);
         let Some(chosen) = suggestions.get(index) else {
             return false;
         };
         let (next_text, next_caret) = insert_tag(
-            &self.prompt_edit.text,
+            &self.tag_edit(field).text,
             &tok,
             &chosen.tag.name,
             self.tag_style,
         );
-        self.prompt_edit.replace_text(&next_text);
-        self.prompt_edit.focus = next_caret;
-        self.prompt_edit.anchor = next_caret;
+        let edit = match field {
+            TagField::Prompt => &mut self.prompt_edit,
+            TagField::Avoid => &mut self.negative_edit,
+        };
+        edit.replace_text(&next_text);
+        edit.focus = next_caret;
+        edit.anchor = next_caret;
         self.tag_index = 0;
         self.sync_prompt_edits_to_workflow();
         true
