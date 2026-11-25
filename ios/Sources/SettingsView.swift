@@ -83,6 +83,25 @@ struct SettingsView: View {
                 .listRowBackground(Palette.raised)
                 .listRowSeparatorTint(Palette.separator)
                 Section {
+                    Toggle("Notify when a run finishes", isOn: Binding(
+                        get: { model.settings.notifyWhenDone },
+                        set: {
+                            model.settings.notifyWhenDone = $0
+                            if $0 { Task { await model.notifier.requestAuthorization() } }
+                        }
+                    ))
+                    .tint(Palette.controlOn)
+                } header: {
+                    SectionLabel(text: "Notifications")
+                } footer: {
+                    Text("Works for runs that finish shortly after you leave the app, while iOS still lets it run. Later ones show up when you come back.")
+                        .font(.footnote)
+                        .foregroundStyle(Palette.text3)
+                }
+                .textCase(nil)
+                .listRowBackground(Palette.raised)
+                .listRowSeparatorTint(Palette.separator)
+                Section {
                     Toggle("Tag suggestions", isOn: Binding(
                         get: { model.settings.tagSuggestions },
                         set: {

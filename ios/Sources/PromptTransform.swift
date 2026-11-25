@@ -292,13 +292,14 @@ enum PromptTransform {
                             duration: start != nil && end != nil ? (end! - start!) / 1000 : nil,
                             media: ["mp4", "webm", "mov", "mkv"].contains(extension_) ? "video"
                                 : ["wav", "mp3", "flac", "ogg"].contains(extension_) ? "audio" : "image",
-                            byStudio: workflow != nil
+                            byStudio: workflow != nil,
+                            queueNumber: queueItem.number
                         ))
                     }
                 }
             }
         }
-        return results.sorted { $0.created > $1.created }
+        return results.sorted(by: ResultItem.newestFirst)
     }
 
     static func withInput(_ prompt: Prompt, nodeId: String, key: String, value: JSONValue) -> Prompt {

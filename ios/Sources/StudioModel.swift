@@ -50,7 +50,15 @@ final class StudioModel {
         case idle, queued, running, done, failed, stopped
     }
 
-    var settings: Settings
+    var settings: Settings {
+        didSet {
+            if settings != oldValue { SettingsStore.save(settings) }
+        }
+    }
+    /// Local notifications for runs that finish while the app is in the background.
+    let notifier = RunNotifier()
+    /// Prompt ids this device submitted, so notifications only cover its own runs.
+    private var submittedPromptIds: Set<String> = []
     private var client: ComfyClient?
     private var socket: ComfySocket?
     private var refreshClock = Date.distantPast
@@ -232,7 +240,8 @@ final class StudioModel {
             break // Frames arrive via onPreview.
         case "execution_success":
             runState = .done
-            Task { await handleCompletion() }
+            let finishedId = event.data["prompt_id"]?.stringValue ?? progressPromptId
+            Task { await handleCompletion(promptId: finishedId) }
         case "execution_error":
             runState = .failed
             let nodeType = event.data["node_type"]?.stringValue ?? "Workflow"
@@ -257,10 +266,14 @@ final class StudioModel {
         latestImage = image
     }
 
-    private func handleCompletion() async {
+    private func handleCompletion(promptId: String?) async {
         refreshClock = .distantPast
         await refresh()
         await showNewestResult()
+        if let promptId, submittedPromptIds.remove(promptId) != nil {
+            await notifyFinished(promptId: promptId)
+        }
+        if !isRunning { notifier.endBackgroundTime() }
         if auto, queue.queuePending.isEmpty, connection == .connected {
             await generate()
         }
@@ -271,6 +284,8 @@ final class StudioModel {
     func generate() async {
         guard let client, let workflow, connection == .connected else { return }
         let count = max(1, runCount)
+        // The permission prompt comes with the first Generate, where its purpose is clear.
+        if settings.notifyWhenDone { Task { await notifier.requestAuthorization() } }
         runState = .queued
         batchCancelled = false
         for iteration in 0..<count {
@@ -292,7 +307,11 @@ final class StudioModel {
                     promptId: promptId, extraData: extra
                 ))
                 // Stop and clear queue arrived while this submit was in flight.
-                if batchCancelled { try? await client.deleteQueued(promptId: promptId) }
+                if batchCancelled {
+                    try? await client.deleteQueued(promptId: promptId)
+                } else {
+                    submittedPromptIds.insert(promptId)
+                }
             } catch {
                 runState = .failed
                 errorText = (error as? ComfyError)?.errorDescription ?? error.localizedDescription
@@ -379,6 +398,49 @@ final class StudioModel {
         }
         refreshClock = .distantPast
         await refresh()
+    }
+
+    // MARK: Leaving and returning (notifications)
+
+    /// The app moved to the background. While a run is going, ask iOS for the short extra
+    /// time it allows so the socket can still see the run finish and post a notification.
+    func didEnterBackground() {
+        guard isRunning, settings.notifyWhenDone else { return }
+        notifier.beginBackgroundTime()
+    }
+
+    /// Back in the foreground: clear the waiting notification and catch up on anything the
+    /// suspended socket missed, so a run that finished meanwhile does not still read as running.
+    func didBecomeActive() async {
+        notifier.endBackgroundTime()
+        notifier.clearDelivered()
+        guard client != nil else { return }
+        refreshClock = .distantPast
+        await refresh()
+        if (runState == .running || runState == .queued), queue.queueRunning.isEmpty, queue.queuePending.isEmpty {
+            runState = .done
+            progressValue = 0
+            progressMax = 0
+            frames = []
+            await showNewestResult()
+        }
+        // Runs that finished while the socket was suspended are no longer this session's to report.
+        let live = Set(queue.queueRunning.map(\.promptId) + queue.queuePending.map(\.promptId))
+        submittedPromptIds.formIntersection(live)
+    }
+
+    private func notifyFinished(promptId: String) async {
+        guard settings.notifyWhenDone else { return }
+        let result = results.first { $0.promptId == promptId && $0.media == "image" }
+        var image: UIImage?
+        if let result { image = await self.thumbnail(for: result, maxPixel: 480) }
+        let remaining = queue.queueRunning.count + queue.queuePending.count
+        await notifier.runFinished(
+            workflow: workflow?.name ?? workflowName,
+            prompt: result?.title,
+            image: image,
+            remaining: remaining
+        )
     }
 
     // MARK: Tags

@@ -340,9 +340,9 @@ Two panes in an `HStack`:
 - The tab bar uses the system landscape layout (labels collapse). `tabBarMinimizeBehavior(.onScrollDown)` frees height as the controls scroll.
 - Keyboard up: the well hides entirely, the controls pane takes the full width.
 
-#### 4.3.3 iPad
+#### 4.3.3 iPad and iPhone Duo
 
-Layout is chosen by container width (so Split View, Slide Over, and Stage Manager work), measured with a `GeometryReader` at the Studio root.
+Layout is chosen by container width (so Split View, Slide Over, Stage Manager and the iPhone Duo outer and inner displays work), measured with a `GeometryReader` at the Studio root. iPhone Duo unfolded uses the two-pane rows; folded uses the phone layout. As built: the trailing pane holds the well, the status line and a "Recent" grid of session images, newest first, when the pane is at least 560pt tall; the leading pane adds a Queue section under Prompt while anything is queued. The inspector and sidebar rows below are not built yet.
 
 | Container width | Layout | Detail |
 |---|---|---|
@@ -825,7 +825,7 @@ Focus order in Studio: nav title, connection button, well, status line, tab cont
 | Appearance picker, custom accent | System trait only. |
 | Tab "edited since last run" clay dot | Not possible on the native segmented control. |
 | Multi-window and multiple scenes | iPad multitasking is supported through resizing, not additional scenes. |
-| Live Activities, Dynamic Island, widgets, notifications, Shortcuts / App Intents | The WebSocket does not survive backgrounding, so out-of-app progress needs push infrastructure the server does not have. Candidates for v1.1: a "Generate again" App Intent and a Home Screen widget. |
+| Live Activities, Dynamic Island, widgets, Shortcuts / App Intents | The WebSocket does not survive backgrounding, so out-of-app progress needs push infrastructure the server does not have. Candidates for v1.1: a "Generate again" App Intent and a Home Screen widget. A local "run finished" notification now covers runs that finish during the short background window iOS allows (docs/ios.md). |
 | Per-user cache size setting | Fixed policy plus a "Clear" button. |
 | Resizable columns, drawers, hover affordances | Replaced by system idioms. |
 

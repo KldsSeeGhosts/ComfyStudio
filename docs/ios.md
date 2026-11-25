@@ -9,13 +9,34 @@ A native SwiftUI client for the same remote ComfyUI server as the desktop app. I
 - Generate 1 to 16 runs at once, stop the current run or clear the queue, or let Auto requeue when the queue empties.
 - Live preview frames while a run is going, replaced by the finished image when it completes. Outside Studio the run shows in the tab bar accessory (iOS 26.1 and later).
 - History with thumbnails and a queue where each run can be cancelled. The viewer pages through results with pinch and double-tap zoom, Save to Photos and Share.
+- Results are ordered newest first and keep that order across refreshes (submit time, then the server's queue number, then the file name).
+- The viewer follows new images while the newest one is on screen, so Auto and batch runs play through in full screen. Paging back to an older image stops following until you page forward again.
+- A local notification when a run this device queued finishes while the app is in the background (Settings, Notifications). See the limits below.
+- The server address and settings are kept on the device, and a saved server reconnects on launch.
 - Delete generated files through the server helper node, only when `GET /comfy-studio/status` says it is installed.
 
 Not on iOS: starting, stopping or restarting ComfyUI over SSH (the phone has no `ssh`), saving workflows or recipes back to the server, and the graph view.
 
+## iPhone Duo, iPad and wide windows
+
+Studio picks its layout from the space its window has (`StudioLayout` in `StudioSplit.swift`), never from the device, orientation, idiom or size class, as Apple's iPhone Duo guidance asks:
+
+- Under 600pt wide (iPhone, iPhone Duo folded, Slide Over): one column, as before. The well is 40 percent of the height Studio has, between 220 and 400pt.
+- 600pt and wider (iPhone Duo unfolded, iPad, iPhone landscape): two panes. Leading, 380pt (400pt from 900pt): Prompt, the queue while anything is queued, Model and Sampling as stacked sections, with the dock pinned at the bottom. Trailing: the well, the status line and a grid of the session's images, newest at the top left. The grid hides when the pane is under 560pt tall.
+
+Nothing uses `UIScreen.main`, orientation or size class checks, and no hinge API: Apple's page names none, and the hinge and point sizes on third-party sites are not in Apple's docs.
+
+Build with Xcode 27.1 or later (the iOS 27.1 SDK). Apps built with the iOS 26 SDK show letterboxed in the middle of the Duo's inner display, and the 27.0 SDK leaves the status bar strip. With the 27.1 SDK the system tab bar and toolbars move to a vertical bar below the status bar on the inner display; Studio's dock is its own view inside the safe area, so it stays put. The deployment target stays iOS 26.0.
+
+Test in the iPhone Duo simulator in Xcode 27.1 (folded and unfolded), and in the resizable simulator dragged across 600pt.
+
+## Run notifications
+
+ComfyUI has no push, so notifications come from the app itself. When you leave the app during a run, it asks iOS for background time (`beginBackgroundTask`), and the WebSocket keeps listening. A run that finishes in that window posts one notification with its image, which updates in place for later runs ("3 images are ready"). iOS usually allows about 30 seconds, so a run that finishes later shows up in Studio and History when you return, without a notification. Coming back clears the notification and resyncs the queue, so a run that finished while the app was suspended no longer reads as running. Permission is asked on the first Generate, or when the setting is turned on.
+
 ## Layout
 
-- `ios/Sources/`: the app. `ComfyClient.swift` is the only HTTP path, `ComfySocket.swift` the WebSocket and binary previews, `PromptTransform.swift` and `EditorGraph.swift` mirror `src/workflows.ts`, `StudioModel.swift` holds app state.
+- `ios/Sources/`: the app. `ComfyClient.swift` is the only HTTP path, `ComfySocket.swift` the WebSocket and binary previews, `PromptTransform.swift` and `EditorGraph.swift` mirror `src/workflows.ts`, `StudioModel.swift` holds app state, `StudioSplit.swift` the width-based two-pane Studio, `RunNotifier.swift` run notifications and background time.
 - `ios/project.yml`: the xcodegen spec. The `.xcodeproj` is generated from it and also committed.
 - `ios/Resources/Assets.xcassets`: the app icon, rendered full-bleed from `crates/comfy-studio-rune/assets/icons/icon.svg` (the Mac icon) at 1024 px with no alpha. iOS applies its own corner mask.
 - `ios/comfy-studio/Info.plist`: allows plain HTTP (`NSAllowsArbitraryLoads`) because the server is `http://` over Tailscale. That is fine for personal use and would not pass App Store review.

@@ -89,12 +89,62 @@ struct Settings: Equatable, Codable, Sendable {
     var outputMode: OutputMode
     var tagSuggestions: Bool
     var tagStyle: TagStyle
+    /// Post a local notification when a run this device queued finishes while the app is away.
+    var notifyWhenDone: Bool
 
     static let `default` = Settings(
         profiles: [ServerProfile(id: "ios", name: "My server", url: "", ssh: nil, service: nil)],
         activeProfile: "ios", cacheMb: 256, previewMethod: .auto, livePreview: true,
-        outputMode: .workflow, tagSuggestions: true, tagStyle: .spaces
+        outputMode: .workflow, tagSuggestions: true, tagStyle: .spaces, notifyWhenDone: true
     )
+
+    init(profiles: [ServerProfile], activeProfile: String, cacheMb: Int, previewMethod: PreviewMethod,
+         livePreview: Bool, outputMode: OutputMode, tagSuggestions: Bool, tagStyle: TagStyle,
+         notifyWhenDone: Bool) {
+        self.profiles = profiles
+        self.activeProfile = activeProfile
+        self.cacheMb = cacheMb
+        self.previewMethod = previewMethod
+        self.livePreview = livePreview
+        self.outputMode = outputMode
+        self.tagSuggestions = tagSuggestions
+        self.tagStyle = tagStyle
+        self.notifyWhenDone = notifyWhenDone
+    }
+
+    /// Missing or unreadable keys fall back to the defaults, so a stored file from an older
+    /// build still loads after a field is added.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let fallback = Settings.default
+        let profiles = (try? container.decode([ServerProfile].self, forKey: .profiles)) ?? []
+        self.profiles = profiles.isEmpty ? fallback.profiles : profiles
+        activeProfile = (try? container.decode(String.self, forKey: .activeProfile)) ?? self.profiles[0].id
+        cacheMb = (try? container.decode(Int.self, forKey: .cacheMb)) ?? fallback.cacheMb
+        previewMethod = (try? container.decode(PreviewMethod.self, forKey: .previewMethod)) ?? fallback.previewMethod
+        livePreview = (try? container.decode(Bool.self, forKey: .livePreview)) ?? fallback.livePreview
+        outputMode = (try? container.decode(OutputMode.self, forKey: .outputMode)) ?? fallback.outputMode
+        tagSuggestions = (try? container.decode(Bool.self, forKey: .tagSuggestions)) ?? fallback.tagSuggestions
+        tagStyle = (try? container.decode(TagStyle.self, forKey: .tagStyle)) ?? fallback.tagStyle
+        notifyWhenDone = (try? container.decode(Bool.self, forKey: .notifyWhenDone)) ?? fallback.notifyWhenDone
+    }
+}
+
+/// Keeps Settings on the device (server address and name, generation and prompt options).
+/// Only URLs and names are stored; ComfyClient already rejects credentials in URLs.
+enum SettingsStore {
+    private static let key = "comfy-studio.settings.v1"
+
+    static func load(from defaults: UserDefaults = .standard) -> Settings {
+        guard let data = defaults.data(forKey: key),
+              let settings = try? JSONDecoder().decode(Settings.self, from: data) else { return .default }
+        return settings
+    }
+
+    static func save(_ settings: Settings, to defaults: UserDefaults = .standard) {
+        guard let data = try? JSONEncoder().encode(settings) else { return }
+        defaults.set(data, forKey: key)
+    }
 }
 
 // MARK: - Server responses
@@ -289,6 +339,20 @@ struct ResultItem: Identifiable, Equatable, Sendable {
     var duration: Double?
     var media: String
     var byStudio: Bool
+    /// The server's queue number for the run, which breaks ties in `created`.
+    var queueNumber: Double = 0
+
+    /// Newest first, and the same order on every refresh: submit time, then the server's queue
+    /// number, then the file name (ComfyUI's save counter grows), then the id. History arrives
+    /// as a dictionary, so without the tie-breaks a batch's images landed in a random order.
+    static func newestFirst(_ a: ResultItem, _ b: ResultItem) -> Bool {
+        if a.created != b.created { return a.created > b.created }
+        if a.queueNumber != b.queueNumber { return a.queueNumber > b.queueNumber }
+        if a.asset.filename != b.asset.filename {
+            return a.asset.filename.localizedStandardCompare(b.asset.filename) == .orderedDescending
+        }
+        return a.id > b.id
+    }
 }
 
 // MARK: - Recipes

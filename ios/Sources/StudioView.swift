@@ -14,42 +14,23 @@ struct StudioView: View {
     @State private var tab = 0
     #endif
     @State private var viewerResultId: String?
+    /// The space Studio has, ignoring the keyboard, so typing never flips the layout.
+    @State private var size: CGSize = .zero
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 0) {
-                    Well(model: model, zoom: zoom, onOpen: openViewer)
-                        .frame(height: wellHeight)
-                        .padding(.horizontal, 16)
-                    StatusLine(model: model)
-                        .padding(.horizontal, 16)
-                    // The tab picker pins under the nav bar so the well can scroll away and give the
-                    // controls the whole screen.
-                    LazyVStack(spacing: 0, pinnedViews: .sectionHeaders) {
-                        Section {
-                            ControlsArea(model: model, tab: $tab)
-                        } header: {
-                            Picker("Controls", selection: $tab) {
-                                Text("Prompt").tag(0)
-                                Text("Model").tag(1)
-                                Text("Sampling").tag(2)
-                            }
-                            .pickerStyle(.segmented)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 12)
-                            .background(Palette.ground)
-                        }
-                    }
+            Group {
+                switch StudioLayout(size: size) {
+                case .stacked: stacked
+                case .split(let controlsWidth): splitPanes(controlsWidth: controlsWidth)
                 }
             }
-            .scrollDismissesKeyboard(.interactively)
-            .background(Palette.ground)
-            .safeAreaInset(edge: .bottom) {
-                Dock(model: model)
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 8)
+            .background {
+                Color.clear
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+                    .ignoresSafeArea(.keyboard)
             }
+            .background(Palette.ground)
             .navigationTitle(model.workflowName.isEmpty ? "Comfy Studio" : model.workflowName)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -66,6 +47,59 @@ struct StudioView: View {
         }
     }
 
+    // MARK: Narrow: one column (iPhone, iPhone Duo folded)
+
+    private var stacked: some View {
+        ScrollView {
+            VStack(spacing: 0) {
+                Well(model: model, zoom: zoom, onOpen: openViewer)
+                    .frame(height: wellHeight)
+                    .padding(.horizontal, 16)
+                StatusLine(model: model)
+                    .padding(.horizontal, 16)
+                // The tab picker pins under the nav bar so the well can scroll away and give the
+                // controls the whole screen.
+                LazyVStack(spacing: 0, pinnedViews: .sectionHeaders) {
+                    Section {
+                        ControlsArea(model: model, tab: $tab)
+                    } header: {
+                        Picker("Controls", selection: $tab) {
+                            Text("Prompt").tag(0)
+                            Text("Model").tag(1)
+                            Text("Sampling").tag(2)
+                        }
+                        .pickerStyle(.segmented)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                        .background(Palette.ground)
+                    }
+                }
+            }
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge: .bottom) {
+            Dock(model: model)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
+        }
+        .transition(.opacity)
+    }
+
+    // MARK: Wide: two panes (iPhone Duo unfolded, iPad, iPhone landscape)
+
+    private func splitPanes(controlsWidth: CGFloat) -> some View {
+        HStack(spacing: 0) {
+            ControlsPane(model: model)
+                .frame(width: controlsWidth)
+            Rectangle()
+                .fill(Palette.separator)
+                .frame(width: 0.5)
+                .ignoresSafeArea(edges: .bottom)
+            StagePane(model: model, zoom: zoom, onOpenWell: openViewer, onOpenResult: { viewerResultId = $0 })
+        }
+        .transition(.opacity)
+    }
+
     /// The newest finished image, which is the one the well is showing. During a run the well
     /// shows a live preview that is not a result yet, so there is nothing to open.
     private func openViewer() {
@@ -73,9 +107,11 @@ struct StudioView: View {
         viewerResultId = id
     }
 
+    /// 40 percent of the height Studio has, between 220 and 400 (design spec 4.3.1).
     private var wellHeight: CGFloat {
         if typeSize.isAccessibilitySize { return 180 }
-        return 300
+        guard size.height > 0 else { return 300 }
+        return min(max(size.height * 0.4, 220), 400)
     }
 
     private var workflowMenu: some View {

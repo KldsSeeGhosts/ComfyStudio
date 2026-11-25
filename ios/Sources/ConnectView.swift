@@ -4,7 +4,8 @@ import SwiftUI
 
 @main
 struct ComfyStudioApp: App {
-    @State private var model = StudioModel()
+    @State private var model = StudioModel(settings: SettingsStore.load())
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
@@ -17,6 +18,13 @@ struct ComfyStudioApp: App {
             }
             .studioRoot()
         }
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .background: model.didEnterBackground()
+            case .active: Task { await model.didBecomeActive() }
+            default: break
+            }
+        }
     }
 }
 
@@ -24,7 +32,12 @@ struct MainTabs: View {
     @State var model: StudioModel
 
     var body: some View {
-        tabs.environment(model)
+        tabs
+            .environment(model)
+            // A saved server reconnects on launch instead of waiting for a tap.
+            .task {
+                if model.connection == .offline, !model.serverURL.isEmpty { await model.connect() }
+            }
     }
 
     @ViewBuilder
