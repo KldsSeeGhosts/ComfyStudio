@@ -79,7 +79,7 @@ struct LoraCard: View {
             Spacer(minLength: 8)
             Toggle("", isOn: enabled)
                 .labelsHidden()
-                .tint(Palette.controlOn)
+                .tint(Palette.accent)
                 .accessibilityLabel("\(displayName), LoRA")
         }
         .frame(minHeight: 52)

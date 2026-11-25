@@ -1,67 +1,91 @@
 import SwiftUI
 import UIKit
 
-// MARK: - Controls area (Prompt / Model / Sampling)
+// MARK: - Tune (Avoid, Model, Sampling)
 
-struct ControlsArea: View {
+/// The prompt field the composer shows: the workflow's "Prompt", else its first positive text.
+enum ComposerPrompt {
+    static func main(_ controls: [Control]) -> Control? {
+        controls.first { $0.group == .prompt && $0.label == "Prompt" }
+            ?? controls.first { $0.group == .prompt && $0.label != "Negative prompt" }
+    }
+
+    /// Every other prompt field, Avoid included, for the Tune sections.
+    static func others(_ controls: [Control]) -> [Control] {
+        let mainId = main(controls)?.id
+        return controls.filter { $0.group == .prompt && $0.id != mainId }
+    }
+}
+
+/// Everything the composer does not show: Avoid and any other prompt fields, Model and
+/// Sampling. The same sections fill the Tune sheet when narrow and the leading pane when wide.
+struct TuneSections: View {
     @Bindable var model: StudioModel
-    @Binding var tab: Int
     @Environment(\.colorSchemeContrast) private var contrast
 
-    /// Content only; StudioView owns the scroll view so the well can scroll away on small screens.
     var body: some View {
-        VStack(spacing: 12) {
-            switch tab {
-            case 0: promptTab
-            case 1: modelTab
-            default: samplingTab
+        VStack(alignment: .leading, spacing: 20) {
+            ForEach(ComposerPrompt.others(model.controls)) { control in
+                section(control.label == "Negative prompt" ? "Avoid" : control.label) {
+                    PromptEditor(
+                        text: binding(for: control),
+                        negative: control.label == "Negative prompt",
+                        minHeight: 44,
+                        maxHeight: 160
+                    )
+                    .padding(14)
+                    .background(Palette.raised, in: .rect(cornerRadius: 12, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(contrast == .increased ? Palette.separatorStrong : Palette.separator,
+                                          lineWidth: contrast == .increased ? 1 : 0.5)
+                    }
+                }
+            }
+            if hasModelControls {
+                section("Model") { modelContent }
+            }
+            if hasSamplingControls {
+                section("Sampling") { samplingContent }
             }
         }
         .padding(.horizontal, 16)
-        .padding(.bottom, 12)
-        .animation(Motion.snappy, value: tab)
     }
 
-    // MARK: Prompt
-
-    private var promptControls: [Control] {
-        model.controls.filter { $0.group == .prompt }
+    private var hasSamplingControls: Bool {
+        let groups = ControlGrouping.sampling(model.controls)
+        return groups.size != nil || !groups.numbers.isEmpty || !groups.choices.isEmpty
+            || groups.seed != nil || !groups.booleans.isEmpty || !groups.more.isEmpty
     }
 
-    private var promptTab: some View {
-        ForEach(promptControls) { control in
-            VStack(alignment: .leading, spacing: 8) {
-                if control.label == "Negative prompt" {
-                    Text("Avoid").font(.footnote).foregroundStyle(Palette.text3)
-                }
-                PromptEditor(text: binding(for: control), negative: control.label == "Negative prompt")
-            }
-            .padding(16)
-            .background(Palette.raised, in: .rect(cornerRadius: 12, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(contrast == .increased ? Palette.separatorStrong : Palette.separator,
-                                  lineWidth: contrast == .increased ? 1 : 0.5)
-            }
+    private var hasModelControls: Bool {
+        !ControlGrouping.modelControls(model.controls).isEmpty || !ControlGrouping.loras(model.controls).isEmpty
+    }
+
+    private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SectionLabel(text: title)
+                .padding(.leading, 4)
+            content()
         }
     }
 
     private func binding(for control: Control) -> Binding<String> {
         Binding(
-            get: { control.value.stringValue ?? "" },
-            set: { model.setValue(control: control, value: .string($0)) }
+            get: { model.control(id: control.id)?.value.stringValue ?? "" },
+            set: { model.setValue(control: model.control(id: control.id) ?? control, value: .string($0)) }
         )
     }
 
-    // MARK: Model (design spec 4.3.1)
+    // MARK: Model
 
-    private var modelTab: some View {
+    private var modelContent: some View {
         let models = ControlGrouping.modelControls(model.controls)
         let loras = ControlGrouping.loras(model.controls)
-        return VStack(alignment: .leading, spacing: 12) {
+        return VStack(alignment: .leading, spacing: 10) {
             if !models.isEmpty {
                 Card {
-                    VStack(spacing: 20) {
+                    VStack(spacing: 14) {
                         ForEach(models) { control in
                             ChoiceRow(model: model, control: control)
                         }
@@ -70,6 +94,8 @@ struct ControlsArea: View {
             }
             if !loras.isEmpty {
                 SectionLabel(text: "LoRAs", count: "\(loras.count)")
+                    .padding(.leading, 4)
+                    .padding(.top, 4)
                 ForEach(loras) { lora in
                     LoraCard(model: model, nameControl: lora.name)
                 }
@@ -77,36 +103,34 @@ struct ControlsArea: View {
         }
     }
 
-    // MARK: Sampling (design spec 4.3.1)
+    // MARK: Sampling
 
-    private var samplingTab: some View {
+    private var samplingContent: some View {
         let groups = ControlGrouping.sampling(model.controls)
-        return VStack(alignment: .leading, spacing: 12) {
-            Card {
-                VStack(spacing: 20) {
-                    if let size = groups.size {
-                        AspectRatioRow(model: model, width: size.width, height: size.height)
-                        StepperRow(model: model, control: size.width, range: ControlRange.size(size.width), step: 64)
-                        StepperRow(model: model, control: size.height, range: ControlRange.size(size.height), step: 64)
-                        if let batch = size.batch {
-                            StepperRow(model: model, control: batch, range: ControlRange.batch(batch), step: 1)
-                        }
+        return Card {
+            VStack(spacing: 14) {
+                if let size = groups.size {
+                    AspectRatioRow(model: model, width: size.width, height: size.height)
+                    StepperRow(model: model, control: size.width, range: ControlRange.size(size.width), step: 64)
+                    StepperRow(model: model, control: size.height, range: ControlRange.size(size.height), step: 64)
+                    if let batch = size.batch {
+                        StepperRow(model: model, control: batch, range: ControlRange.batch(batch), step: 1)
                     }
-                    ForEach(groups.numbers) { control in
-                        NumericControlRow(model: model, control: control)
-                    }
-                    ForEach(groups.choices) { control in
-                        ChoiceRow(model: model, control: control)
-                    }
-                    if let seed = groups.seed {
-                        SeedRow(model: model, control: seed)
-                    }
-                    ForEach(groups.booleans) { control in
-                        BooleanRow(model: model, control: control)
-                    }
-                    if !groups.more.isEmpty {
-                        MoreSection(model: model, controls: groups.more)
-                    }
+                }
+                ForEach(groups.numbers) { control in
+                    NumericControlRow(model: model, control: control)
+                }
+                ForEach(groups.choices) { control in
+                    ChoiceRow(model: model, control: control)
+                }
+                if let seed = groups.seed {
+                    SeedRow(model: model, control: seed)
+                }
+                ForEach(groups.booleans) { control in
+                    BooleanRow(model: model, control: control)
+                }
+                if !groups.more.isEmpty {
+                    MoreSection(model: model, controls: groups.more)
                 }
             }
         }
@@ -123,7 +147,7 @@ struct MoreSection: View {
 
     var body: some View {
         DisclosureGroup(isExpanded: $expanded) {
-            VStack(spacing: 20) {
+            VStack(spacing: 14) {
                 ForEach(controls) { control in
                     switch control.kind {
                     case .number:
@@ -135,10 +159,10 @@ struct MoreSection: View {
                     }
                 }
             }
-            .padding(.top, 20)
+            .padding(.top, 14)
         } label: {
             Text("More")
-                .font(.subheadline.weight(.semibold))
+                .font(.subheadline.weight(.medium))
                 .foregroundStyle(Palette.text2)
         }
         .tint(Palette.text2)
@@ -186,7 +210,7 @@ struct SliderRow: View {
             Slider(value: binding, in: range, step: step)
                 .tint(Palette.controlOn)
         }
-        .frame(minHeight: 64)
+        .frame(minHeight: 56)
     }
 
     private var value: Double { control.value.numberValue ?? range.lowerBound }
@@ -272,7 +296,7 @@ struct BooleanRow: View {
         ))
         .font(.body)
         .foregroundStyle(Palette.text1)
-        .tint(Palette.controlOn)
+        .tint(Palette.accent)
         .frame(minHeight: 44)
     }
 }

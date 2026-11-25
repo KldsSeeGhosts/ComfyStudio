@@ -2,7 +2,23 @@
 
 Native Swift/SwiftUI client for a remote ComfyUI server. iOS 26 minimum, iPhone and iPad, light and dark by system trait. This is a design spec, not code. API names are given where they pin down a decision. Where a symbol or modifier may differ in the shipping SDK, the spec says "verify" and names the fallback.
 
-Desktop source of truth for the design and tokens: `design/apple-pro-spec.md` and `src/styles/tokens.css`, with project behavior and writing rules in `AGENTS.md`. The approved iOS palette below adapts the neutral surfaces, hairline edges and monochrome controls to native iOS materials, including a dark image well in both themes.
+Desktop source of truth for the design and tokens: `design/studio-redesign.md` and `crates/comfy-studio-rune/src/theme.rs`, with project behavior and writing rules in `AGENTS.md`.
+
+## Studio redesign (November 2026): read this first
+
+The iOS app now follows the desktop Studio redesign. This section replaces the palette in section 2, the serif display roles in section 3, the Studio anatomy in sections 4.3.1 to 4.3.3, and the dock in section 6.1. The rest of this spec still applies where it does not conflict.
+
+**Tokens.** `Palette` in `ios/Sources/Palette.swift` uses the desktop values: canvas `ground` `#101010` dark, `#F3F3F3` light; `raised` `#181818` / `#FFFFFF`; floating `overlay` `#1F1F1F` / `#FFFFFF`; `well` `#080808` / `#E8E8E8`; ink, muted and faint text `#F2F2F2`, `#A8A8A8`, `#8A8A8A` dark and `#141414`, `#595959`, `#616161` light; hairlines `#FFFFFF14` / `#00000014`. One cobalt accent: `accent` `#4762F0` dark, `#3A57E8` light, for Generate, switches, the focus ring and the progress line. `accentText` and the live colour are `#93A5FF` / `#2F49CF`. `ok`, `warn` and `fault` take the desktop `ok`, `warn` and `danger`. Media overlays (`glass` 62% black, `glassInk` white) are the same in both themes. The clay accent and the serif are gone. Titles use SF semibold through `Font.display`.
+
+**Shapes.** Cards radius 12, the hero 16, grid tiles 12, the composer 20. Hairline borders, no shadows except under the composer.
+
+**Studio, narrow (under 600pt: iPhone, iPhone Duo folded).** The stage fills the screen: a status row ("Ready", "Generating 16 / 28", "Done", or the error, with an Auto badge and an "N waiting" chip that opens the queue), then the hero at full width (the live run or the newest image, at most half the stage tall), then the session's other images in three square columns, newest first. The composer floats at the bottom in thumb reach: the prompt (one line, growing to about six), then a strip with Tune and the run count on the leading side and Stop, Auto and Generate on the trailing side. Tune opens a sheet (medium and large detents) with Avoid, Model and Sampling.
+
+**Studio, wide (600pt and wider: iPhone Duo unfolded, iPad, iPhone landscape).** A leading pane, 340pt (380pt from 900pt), holds Avoid, Model and Sampling with the same composer pinned at its bottom. The stage fills the rest: the hero spans all but one column, square, with the next newest images stacked beside it, and the grid continues below, so Recent shows real results from the first frame of the default unfolded landscape pose.
+
+**The live run.** The hero shows the preview frames as they arrive. Until the first frame, the last image stays at 35% with "Generating" over it. A glass badge with a pulsing dot reads "16 / 28" in tabular figures, and a 3pt cobalt line along the bottom edge tracks the steps. Reduce Motion stops the pulse.
+
+**Composer controls.** Generate is a cobalt capsule with "Generate" and an arrow; when the strip is short of room it becomes a 40pt circle with the arrow only, like the desktop. Generate always queues another run, also while one is going. Stop appears only while something runs or waits, as a red-tinted pill; touch and hold it for Stop and clear queue. Auto is a 40pt circle with the infinity symbol, cobalt-tinted when on. The prompt field takes a cobalt border while it has focus.
 
 ## 0. Decisions at a glance
 
@@ -340,9 +356,9 @@ Two panes in an `HStack`:
 - The tab bar uses the system landscape layout (labels collapse). `tabBarMinimizeBehavior(.onScrollDown)` frees height as the controls scroll.
 - Keyboard up: the well hides entirely, the controls pane takes the full width.
 
-#### 4.3.3 iPad
+#### 4.3.3 iPad and iPhone Duo
 
-Layout is chosen by container width (so Split View, Slide Over, and Stage Manager work), measured with a `GeometryReader` at the Studio root.
+Layout is chosen by container width (so Split View, Slide Over, Stage Manager and the iPhone Duo outer and inner displays work), measured with a `GeometryReader` at the Studio root. iPhone Duo unfolded uses the two-pane rows; folded uses the phone layout. As built: the trailing pane holds the well, the status line and a "Recent" grid of session images, newest first, when the pane is at least 560pt tall; the leading pane adds a Queue section under Prompt while anything is queued. The inspector and sidebar rows below are not built yet.
 
 | Container width | Layout | Detail |
 |---|---|---|
@@ -825,7 +841,7 @@ Focus order in Studio: nav title, connection button, well, status line, tab cont
 | Appearance picker, custom accent | System trait only. |
 | Tab "edited since last run" clay dot | Not possible on the native segmented control. |
 | Multi-window and multiple scenes | iPad multitasking is supported through resizing, not additional scenes. |
-| Live Activities, Dynamic Island, widgets, notifications, Shortcuts / App Intents | The WebSocket does not survive backgrounding, so out-of-app progress needs push infrastructure the server does not have. Candidates for v1.1: a "Generate again" App Intent and a Home Screen widget. |
+| Live Activities, Dynamic Island, widgets, Shortcuts / App Intents | The WebSocket does not survive backgrounding, so out-of-app progress needs push infrastructure the server does not have. Candidates for v1.1: a "Generate again" App Intent and a Home Screen widget. A local "run finished" notification now covers runs that finish during the short background window iOS allows (docs/ios.md). |
 | Per-user cache size setting | Fixed policy plus a "Clear" button. |
 | Resizable columns, drawers, hover affordances | Replaced by system idioms. |
 

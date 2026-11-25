@@ -18,13 +18,19 @@ struct ViewerView: View {
     @State private var preview: UIImage?
     @State private var banner: String?
     @State private var deletions = 0
+    /// True while the newest image is on screen. A new image then replaces it, so Auto and
+    /// batch runs play through in full screen. Paging back to an older image stops following
+    /// until you page forward to the newest again.
+    @State private var following: Bool
 
     init(model: StudioModel, resultId: String? = nil, zoom: Namespace.ID) {
         self.model = model
         self.resultId = resultId
         self.zoom = zoom
         let images = model.results.filter { $0.media == "image" }
-        _currentId = State(initialValue: images.contains { $0.id == resultId } ? resultId : images.first?.id)
+        let start = images.contains { $0.id == resultId } ? resultId : images.first?.id
+        _currentId = State(initialValue: start)
+        _following = State(initialValue: start == images.first?.id)
     }
 
     private var pages: [ResultItem] { model.results.filter { $0.media == "image" } }
@@ -49,6 +55,11 @@ struct ViewerView: View {
             zoomed = false
             preview = nil
             banner = nil
+            following = currentId == pages.first?.id
+        }
+        .onChange(of: pages.first?.id) { old, newest in
+            guard let newest, newest != old, following, !zoomed else { return }
+            withAnimation(Motion.smooth) { currentId = newest }
         }
     }
 
@@ -197,11 +208,11 @@ private struct ViewerPage: View {
                 ViewerZoomableImage(id: result.id, image: image, zoomed: $zoomed, onToggleChrome: onToggleChrome)
             } else if failed {
                 VStack(spacing: 8) {
-                    Image(systemName: "photo").font(.title).foregroundStyle(Palette.onWellDim)
-                    Text("Couldn't load this image").font(.footnote).foregroundStyle(Palette.onWellDim)
+                    Image(systemName: "photo").font(.title).foregroundStyle(Palette.glassMuted)
+                    Text("Couldn't load this image").font(.footnote).foregroundStyle(Palette.glassMuted)
                 }
             } else {
-                ProgressView().tint(Palette.onWellDim)
+                ProgressView().tint(Palette.glassMuted)
             }
         }
         .task(id: result.id) { await loadThumbnail() }

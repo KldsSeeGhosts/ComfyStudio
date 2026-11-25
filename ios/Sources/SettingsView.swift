@@ -75,9 +75,28 @@ struct SettingsView: View {
                         get: { model.settings.livePreview },
                         set: { model.settings.livePreview = $0 }
                     ))
-                    .tint(Palette.controlOn)
+                    .tint(Palette.accent)
                 } header: {
                     SectionLabel(text: "Generation")
+                }
+                .textCase(nil)
+                .listRowBackground(Palette.raised)
+                .listRowSeparatorTint(Palette.separator)
+                Section {
+                    Toggle("Notify when a run finishes", isOn: Binding(
+                        get: { model.settings.notifyWhenDone },
+                        set: {
+                            model.settings.notifyWhenDone = $0
+                            if $0 { Task { await model.notifier.requestAuthorization() } }
+                        }
+                    ))
+                    .tint(Palette.accent)
+                } header: {
+                    SectionLabel(text: "Notifications")
+                } footer: {
+                    Text("Works for runs that finish shortly after you leave the app, while iOS still lets it run. Later ones show up when you come back.")
+                        .font(.footnote)
+                        .foregroundStyle(Palette.text3)
                 }
                 .textCase(nil)
                 .listRowBackground(Palette.raised)
@@ -90,7 +109,7 @@ struct SettingsView: View {
                             if $0 { Task { await model.loadTags() } }
                         }
                     ))
-                    .tint(Palette.controlOn)
+                    .tint(Palette.accent)
                     Picker("Insert tags with", selection: Binding(
                         get: { model.settings.tagStyle },
                         set: { model.settings.tagStyle = $0 }

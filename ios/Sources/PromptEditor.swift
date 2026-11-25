@@ -8,6 +8,11 @@ import UIKit
 struct PromptEditor: View {
     @Binding var text: String
     var negative: Bool
+    /// Height bounds; nil keeps the defaults (132 or 72 points tall, up to 40 percent of the screen).
+    var minHeight: CGFloat? = nil
+    var maxHeight: CGFloat? = nil
+    var placeholder: String? = nil
+    var onEditingChanged: ((Bool) -> Void)? = nil
 
     /// Optional, so the editor still works when nothing injects the model: it then only loses suggestions.
     @Environment(StudioModel.self) private var model: StudioModel?
@@ -21,10 +26,13 @@ struct PromptEditor: View {
                 negative: negative,
                 model: model,
                 typeSize: typeSize,
-                suggestions: suggestions
+                suggestions: suggestions,
+                minHeight: minHeight,
+                maxHeight: maxHeight,
+                onEditingChanged: onEditingChanged
             )
             if text.isEmpty {
-                Text(negative ? "What to avoid" : "Describe the image")
+                Text(placeholder ?? (negative ? "What to avoid" : "Describe the image"))
                     .font(negative ? .subheadline : .body)
                     .foregroundStyle(Palette.text3)
                     .allowsHitTesting(false)
@@ -41,6 +49,9 @@ private struct PromptTextView: UIViewRepresentable {
     var model: StudioModel?
     var typeSize: DynamicTypeSize
     var suggestions: PromptSuggestionState
+    var minHeight: CGFloat?
+    var maxHeight: CGFloat?
+    var onEditingChanged: ((Bool) -> Void)?
 
     func makeCoordinator() -> PromptEditorCoordinator {
         PromptEditorCoordinator(text: $text, negative: negative, suggestions: suggestions, model: model)
@@ -53,7 +64,7 @@ private struct PromptTextView: UIViewRepresentable {
         view.isOpaque = false
         view.textContainerInset = .zero
         view.textContainer.lineFragmentPadding = 0
-        view.tintColor = UIColor(Palette.text1)
+        view.tintColor = UIColor(Palette.accentText)
         view.autocorrectionType = .no
         view.autocapitalizationType = .none
         view.smartQuotesType = .no
@@ -67,23 +78,24 @@ private struct PromptTextView: UIViewRepresentable {
 
     func updateUIView(_ uiView: UITextView, context: Context) {
         context.coordinator.text = $text
+        context.coordinator.onEditingChanged = onEditingChanged
         context.coordinator.update(uiView, text: text, model: model, typeSize: typeSize)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
         let width = proposal.width ?? uiView.bounds.width
         guard width > 0, width.isFinite else { return nil }
-        let limit = Self.maxHeight(for: uiView)
+        let limit = max(maxHeight ?? Self.screenLimit(for: uiView), resolvedMinHeight)
         let content = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
         let scrolls = content > limit
         if uiView.isScrollEnabled != scrolls { uiView.isScrollEnabled = scrolls }
-        return CGSize(width: width, height: min(max(content, minHeight), limit))
+        return CGSize(width: width, height: min(max(content, resolvedMinHeight), limit))
     }
 
-    private var minHeight: CGFloat { negative ? 72 : 132 }
+    private var resolvedMinHeight: CGFloat { minHeight ?? (negative ? 72 : 132) }
 
     /// The editor grows to 40 percent of the screen height, then scrolls.
-    private static func maxHeight(for view: UIView) -> CGFloat {
+    private static func screenLimit(for view: UIView) -> CGFloat {
         let scene = view.window?.windowScene
             ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         let screenHeight = scene?.screen.bounds.height ?? 800
@@ -97,6 +109,7 @@ private struct PromptTextView: UIViewRepresentable {
 final class PromptEditorCoordinator: NSObject, UITextViewDelegate {
     /// Refreshed on every update: a stale binding's getter reads an old control value.
     var text: Binding<String>
+    var onEditingChanged: ((Bool) -> Void)?
     private let negative: Bool
     private let suggestions: PromptSuggestionState
     private let haptics = UISelectionFeedbackGenerator()
@@ -201,6 +214,14 @@ final class PromptEditorCoordinator: NSObject, UITextViewDelegate {
         let value = textView.text ?? ""
         text.wrappedValue = value
         scheduleSearch()
+    }
+
+    func textViewDidBeginEditing(_ textView: UITextView) {
+        onEditingChanged?(true)
+    }
+
+    func textViewDidEndEditing(_ textView: UITextView) {
+        onEditingChanged?(false)
     }
 
     func textViewDidChangeSelection(_ textView: UITextView) {

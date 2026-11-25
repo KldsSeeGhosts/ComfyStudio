@@ -1,55 +1,29 @@
 import SwiftUI
 
-// MARK: - Studio (design spec section 4.3)
+// MARK: - Studio (design spec section 4.3, desktop `studio_view.rs`)
 
 struct StudioView: View {
     @Bindable var model: StudioModel
-    @Environment(\.dynamicTypeSize) private var typeSize
     @Namespace private var zoom
-    #if DEBUG
-    @State private var tab = ["prompt": 0, "model": 1, "sampling": 2][
-        ProcessInfo.processInfo.environment["SIM_COMFY_STUDIO_TAB"]?.lowercased() ?? ""
-    ] ?? 0
-    #else
-    @State private var tab = 0
-    #endif
     @State private var viewerResultId: String?
+    @State private var tuneOpen = false
+    /// The space Studio has, ignoring the keyboard, so typing never flips the layout.
+    @State private var size: CGSize = .zero
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 0) {
-                    Well(model: model, zoom: zoom, onOpen: openViewer)
-                        .frame(height: wellHeight)
-                        .padding(.horizontal, 16)
-                    StatusLine(model: model)
-                        .padding(.horizontal, 16)
-                    // The tab picker pins under the nav bar so the well can scroll away and give the
-                    // controls the whole screen.
-                    LazyVStack(spacing: 0, pinnedViews: .sectionHeaders) {
-                        Section {
-                            ControlsArea(model: model, tab: $tab)
-                        } header: {
-                            Picker("Controls", selection: $tab) {
-                                Text("Prompt").tag(0)
-                                Text("Model").tag(1)
-                                Text("Sampling").tag(2)
-                            }
-                            .pickerStyle(.segmented)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 12)
-                            .background(Palette.ground)
-                        }
-                    }
+            Group {
+                switch StudioLayout(size: size) {
+                case .stacked: stacked
+                case .split(let controlsWidth): splitPanes(controlsWidth: controlsWidth)
                 }
             }
-            .scrollDismissesKeyboard(.interactively)
-            .background(Palette.ground)
-            .safeAreaInset(edge: .bottom) {
-                Dock(model: model)
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 8)
+            .background {
+                Color.clear
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+                    .ignoresSafeArea(.keyboard)
             }
+            .background(Palette.ground)
             .navigationTitle(model.workflowName.isEmpty ? "Comfy Studio" : model.workflowName)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -63,19 +37,48 @@ struct StudioView: View {
             .navigationDestination(item: $viewerResultId) { id in
                 ViewerView(model: model, resultId: id, zoom: zoom)
             }
+            .sheet(isPresented: $tuneOpen) {
+                TuneSheet(model: model)
+            }
+            .onChange(of: StudioLayout(size: size)) { _, layout in
+                // Unfolding shows Tune beside the stage, so the sheet has nothing left to do.
+                if case .split = layout { tuneOpen = false }
+            }
         }
     }
 
-    /// The newest finished image, which is the one the well is showing. During a run the well
-    /// shows a live preview that is not a result yet, so there is nothing to open.
-    private func openViewer() {
-        guard model.runState != .running, let id = model.results.first(where: { $0.media == "image" })?.id else { return }
-        viewerResultId = id
+    // MARK: Narrow: one column (iPhone, iPhone Duo folded)
+
+    /// The stage fills the screen and the composer floats at the bottom, in thumb reach.
+    private var stacked: some View {
+        StageView(model: model, zoom: zoom, narrow: true, onOpenNewest: openViewer, onOpen: { viewerResultId = $0 })
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                Composer(model: model, onTune: { tuneOpen = true })
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 8)
+                    .padding(.top, 4)
+                    .background { ComposerFade() }
+            }
+            .transition(.opacity)
     }
 
-    private var wellHeight: CGFloat {
-        if typeSize.isAccessibilitySize { return 180 }
-        return 300
+    // MARK: Wide: two panes (iPhone Duo unfolded, iPad, iPhone landscape)
+
+    private func splitPanes(controlsWidth: CGFloat) -> some View {
+        HStack(spacing: 0) {
+            TunePane(model: model)
+                .frame(width: controlsWidth)
+            StageView(model: model, zoom: zoom, narrow: false, onOpenNewest: openViewer, onOpen: { viewerResultId = $0 })
+        }
+        .transition(.opacity)
+    }
+
+    /// Opens the newest finished image. During a run (Auto included) the hero shows a live
+    /// preview that is not a result yet, so the viewer opens on the newest result and then
+    /// follows each new one as it lands.
+    private func openViewer() {
+        guard let id = model.results.first(where: { $0.media == "image" })?.id else { return }
+        viewerResultId = id
     }
 
     private var workflowMenu: some View {
@@ -95,144 +98,47 @@ struct StudioView: View {
             HStack(spacing: 4) {
                 Text(model.workflowName.isEmpty ? "Choose workflow" : model.workflowName)
                     .font(.headline)
+                    .foregroundStyle(Palette.text1)
                     .lineLimit(1)
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.caption2)
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.semibold))
                     .foregroundStyle(Palette.text3)
             }
         }
+        .accessibilityLabel("Workflow")
+        .accessibilityValue(model.workflowName)
     }
 }
 
-// MARK: - Well (design spec sections 4.3.1, 5)
+// MARK: - Tune sheet (narrow)
 
-struct Well: View {
+/// Avoid, Model and Sampling as a sheet over the stage. Half height first, so the image and the
+/// composer stay in view while you change a setting.
+struct TuneSheet: View {
     @Bindable var model: StudioModel
-    var zoom: Namespace.ID
-    var onOpen: () -> Void
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .fill(Palette.well)
-            if let image = model.latestImage {
-                if let id = newestImageId {
-                    wellImage(image).matchedTransitionSource(id: id, in: zoom)
-                } else {
-                    wellImage(image)
-                }
-            } else if model.runState == .running {
-                VStack(spacing: 8) {
-                    Image(systemName: "sparkle")
-                        .font(.system(size: 28))
-                        .foregroundStyle(Palette.accentSoft)
-                        .symbolEffect(.breathe)
-                    Text(model.progressNodeTitle ?? "Waiting for the first preview")
-                        .font(.footnote)
-                        .foregroundStyle(Palette.onWellDim)
-                }
-            } else {
-                placeholder
+        NavigationStack {
+            ScrollView {
+                TuneSections(model: model)
+                    .padding(.top, 4)
+                    .padding(.bottom, 24)
             }
-            if model.isRunning {
-                VStack {
-                    Spacer()
-                    ProgressView(value: model.progress)
-                        .progressViewStyle(.linear)
-                        .tint(Palette.accentSoft)
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 12)
+            .scrollDismissesKeyboard(.interactively)
+            .background(Palette.ground)
+            .navigationTitle("Tune")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
                 }
             }
         }
-        .frame(maxHeight: .infinity)
-        .contentShape(.rect)
-        .onTapGesture { onOpen() }
-    }
-
-    private func wellImage(_ image: UIImage) -> some View {
-        Image(uiImage: image)
-            .resizable()
-            .aspectRatio(contentMode: .fit)
-            .clipShape(.rect(cornerRadius: 8, style: .continuous))
-            .padding(16)
-            .animation(Motion.easeOut, value: image)
-    }
-
-    /// The dashed frame waiting for the first image, at the size the workflow will produce.
-    private var placeholder: some View {
-        RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .strokeBorder(style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
-            .foregroundStyle(.white.opacity(0.18))
-            .aspectRatio(targetSize.map { $0.width / $0.height }, contentMode: .fit)
-            .overlay {
-                VStack(spacing: 6) {
-                    Text("Your next image appears here")
-                        .font(.displayM)
-                        .foregroundStyle(Palette.onWell)
-                    if let targetSize {
-                        Text(verbatim: "\(Int(targetSize.width)) × \(Int(targetSize.height))")
-                            .font(.footnote.monospacedDigit())
-                            .foregroundStyle(Palette.onWellDim)
-                    }
-                }
-                .padding(10)
-            }
-            .padding(16)
-    }
-
-    /// The newest finished image, which is the one the viewer opens on.
-    private var newestImageId: String? {
-        model.results.first { $0.media == "image" }?.id
-    }
-
-    /// The workflow's own width and height inputs, so the frame matches the image to come.
-    private var targetSize: (width: Double, height: Double)? {
-        guard let width = model.controls.first(where: { $0.key == "width" })?.value.numberValue,
-              let height = model.controls.first(where: { $0.key == "height" })?.value.numberValue,
-              width > 0, height > 0 else { return nil }
-        return (width, height)
-    }
-}
-
-// MARK: - Status line (design spec 4.3.1)
-
-struct StatusLine: View {
-    @Bindable var model: StudioModel
-
-    var body: some View {
-        HStack(spacing: 6) {
-            switch model.runState {
-            case .idle:
-                Text("Ready").font(.footnote).foregroundStyle(Palette.text3)
-            case .queued:
-                Image(systemName: "clock").font(.caption).foregroundStyle(Palette.text3)
-                Text("Queued").font(.footnote).foregroundStyle(Palette.text3)
-            case .running:
-                Image(systemName: "sparkle").font(.caption).foregroundStyle(Palette.accentSoft)
-                Text("Developing \(Int(model.progressValue)) / \(Int(model.progressMax))")
-                    .font(.footnote.monospacedDigit())
-                    .foregroundStyle(Palette.text2)
-                    .monospacedDigit()
-            case .done:
-                Image(systemName: "checkmark.circle.fill").font(.caption).foregroundStyle(Palette.ok)
-                Text("Done").font(.footnote).foregroundStyle(Palette.text2)
-            case .failed:
-                Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(Palette.fault)
-                Text(model.errorText ?? "Run failed").font(.footnote).foregroundStyle(Palette.fault)
-                    .lineLimit(3)
-            case .stopped:
-                Text("Stopped").font(.footnote).foregroundStyle(Palette.text3)
-            }
-            Spacer()
-            if model.connection != .connected {
-                Image(systemName: model.connection == .connecting ? "arrow.triangle.2.circlepath" : "wifi.slash")
-                    .font(.caption)
-                    .foregroundStyle(model.connection == .connecting ? Palette.warn : Palette.fault)
-                Text("Not connected").font(.footnote).foregroundStyle(Palette.text3)
-            }
-        }
-        .frame(height: 28)
+        .environment(model)
+        .presentationDetents([.medium, .large])
+        .presentationBackground(Palette.ground)
+        .presentationDragIndicator(.visible)
     }
 }
 

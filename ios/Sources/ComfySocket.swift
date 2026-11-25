@@ -170,7 +170,8 @@ final class ComfySocket: NSObject, URLSessionWebSocketDelegate, @unchecked Senda
         var mime: String
         var offset: Int
         if event == 1 {
-            let format = bytes[4]
+            // A 4-byte big-endian format, as ComfyUI packs it and comfy-core decodes it.
+            let format = UInt32(bytes[4]) << 24 | UInt32(bytes[5]) << 16 | UInt32(bytes[6]) << 8 | UInt32(bytes[7])
             switch format {
             case 1: mime = "image/jpeg"
             case 2: mime = "image/png"
