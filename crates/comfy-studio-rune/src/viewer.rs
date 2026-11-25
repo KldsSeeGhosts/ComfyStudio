@@ -409,8 +409,9 @@ pub fn mount_fullscreen_viewer(
         );
     }
 
-    let track_width = if window_width >= 1100.0 { 100.0 } else { 48.0 };
-    let mut center = row().min_w(0.0).center();
+    let compact_toolbar = window_width < 1100.0;
+    let track_width = if compact_toolbar { 48.0 } else { 100.0 };
+    let mut center = row().grow(1.0).min_w(0.0).center();
     if let Some((prompt_id, step, max_steps, _)) = &live_run {
         let frac = if *max_steps > 0 {
             (*step as f32 / *max_steps as f32).clamp(0.0, 1.0)
@@ -422,7 +423,7 @@ pub fn mount_fullscreen_viewer(
         } else {
             "Developing".to_string()
         };
-        if s.queue.len() > 1 {
+        if !compact_toolbar && s.queue.len() > 1 {
             label.push_str(&format!(" · {} queued", s.queue.len() - 1));
         }
         let stop_id = prompt_id.clone();
@@ -451,7 +452,7 @@ pub fn mount_fullscreen_viewer(
                     ui::media_pill(
                         &icons::STOP,
                         "Stop this run",
-                        false,
+                        compact_toolbar,
                         false,
                         t,
                         move |s: &mut StudioApp| s.cancel_queue_job(&stop_id),
@@ -507,9 +508,6 @@ pub fn mount_fullscreen_viewer(
     )
     .key("fullscreen-preview-toggle");
     let mut tools = row()
-        .grow(1.0)
-        .min_w(0.0)
-        .justify_end()
         .gap(4.0)
         .center_y()
         .child(preview_toggle);
@@ -543,7 +541,7 @@ pub fn mount_fullscreen_viewer(
         })
         .gap(8.0)
         .center_y()
-        .child(row().grow(1.0).min_w(0.0).child(position))
+        .child(position)
         .child(center)
         .child(tools.child(info_toggle).child(close_btn));
 

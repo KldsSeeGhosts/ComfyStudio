@@ -1701,6 +1701,18 @@ mod tests {
         assert!(rt.find("fullscreen-info").is_some());
         assert!(rt.state.viewer_prompt_open);
         assert!(rt.state.viewer_fullscreen);
+
+        rt.set_viewport((920.0, 640.0), 1.0);
+        rt.update(|s, _| {
+            scene_studio_live(s);
+            s.tune_drawer_open = true;
+        });
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        let live = rt.presented("fullscreen-live-step").unwrap().0;
+        let preview = rt.presented("fullscreen-preview-toggle").unwrap().0;
+        assert!(live[0] + live[2] <= preview[0], "{live:?} overlaps {preview:?}");
     }
 
     #[test]
