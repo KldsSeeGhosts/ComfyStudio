@@ -1364,14 +1364,30 @@ pub fn has_unsaved_edits(workflow: &Workflow) -> bool {
     }
 }
 
+fn is_prompt_text_key(key: &str) -> bool {
+    matches!(
+        key,
+        "text" | "prompt" | "positive" | "negative" | "text_g" | "text_l" | "clip_l" | "t5xxl"
+    )
+}
+
 fn text_sources(prompt: &Prompt, sampler_input: &str) -> HashSet<String> {
     let mut results = HashSet::new();
     let mut pending = Vec::new();
     for node in prompt.values() {
-        if node.class_type.to_ascii_lowercase().contains("sampler") {
-            if let Some(val) = node.inputs.get(sampler_input) {
-                if let Some((src_id, _)) = as_link(val, prompt) {
-                    pending.push(src_id);
+        let lower = node.class_type.to_ascii_lowercase();
+        let is_sampler = lower.contains("sampler");
+        let is_guider = lower.contains("guider");
+        if is_sampler || is_guider {
+            let mut keys: Vec<&str> = vec![sampler_input];
+            if is_guider && sampler_input == "positive" {
+                keys.extend(["conditioning", "cond1", "cond2"]);
+            }
+            for key in keys {
+                if let Some(val) = node.inputs.get(key) {
+                    if let Some((src_id, _)) = as_link(val, prompt) {
+                        pending.push(src_id);
+                    }
                 }
             }
         }
@@ -1384,9 +1400,9 @@ fn text_sources(prompt: &Prompt, sampler_input: &str) -> HashSet<String> {
         let Some(node) = prompt.get(&id) else {
             continue;
         };
-        if node.inputs.get("text").is_some_and(Value::is_string)
-            || node.inputs.get("prompt").is_some_and(Value::is_string)
-        {
+        if node.inputs.iter().any(|(k, v)| {
+            (is_prompt_text_key(k) || matches!(k.as_str(), "value" | "string")) && v.is_string()
+        }) {
             results.insert(id.clone());
         }
         for val in node.inputs.values() {
@@ -1520,7 +1536,9 @@ pub fn controls_for(prompt: &Prompt, definitions: &NodeDefinitions) -> Vec<Contr
             if key == "image" && node.class_type.to_ascii_lowercase().contains("loadimage") {
                 group = ControlGroup::ReferenceImages;
                 kind = ControlKind::Image;
-            } else if matches!(key.as_str(), "text" | "prompt" | "positive" | "negative")
+            } else if (is_prompt_text_key(key)
+                || (matches!(key.as_str(), "value" | "string")
+                    && (positives.contains(id) || negatives.contains(id))))
                 && value.is_string()
             {
                 group = ControlGroup::Prompt;
@@ -3407,6 +3425,85 @@ mod tests {
         let outs = ckpt["outputs"].as_array().unwrap();
         assert!(outs[0]["links"].as_array().is_some_and(|a| !a.is_empty()));
         assert!(outs[1]["links"].as_array().is_some_and(|a| !a.is_empty()));
+    }
+
+    #[test]
+    fn prompt_text_handles_cfg_guider_and_primitive_string_multiline() {
+        let mut prompt = Prompt::new();
+        prompt.insert(
+            "1".into(),
+            PromptNode {
+                class_type: "PrimitiveStringMultiline".into(),
+                inputs: BTreeMap::from([("value".into(), json!("cinematic harbor at dusk"))]),
+                _meta: None,
+            },
+        );
+        prompt.insert(
+            "2".into(),
+            PromptNode {
+                class_type: "CLIPTextEncode".into(),
+                inputs: BTreeMap::from([("text".into(), json!(["1", 0]))]),
+                _meta: None,
+            },
+        );
+        prompt.insert(
+            "3".into(),
+            PromptNode {
+                class_type: "CLIPTextEncode".into(),
+                inputs: BTreeMap::from([("text".into(), json!("blurry, watermark"))]),
+                _meta: None,
+            },
+        );
+        prompt.insert(
+            "4".into(),
+            PromptNode {
+                class_type: "CFGGuider".into(),
+                inputs: BTreeMap::from([
+                    ("positive".into(), json!(["2", 0])),
+                    ("negative".into(), json!(["3", 0])),
+                ]),
+                _meta: None,
+            },
+        );
+        assert_eq!(prompt_text(&prompt), "cinematic harbor at dusk");
+        assert_eq!(
+            primary_prompt_target(&prompt),
+            Some((
+                "1".into(),
+                "value".into(),
+                "cinematic harbor at dusk".into()
+            ))
+        );
+        assert_eq!(
+            negative_prompt_text(&prompt),
+            Some(("3".into(), "text".into(), "blurry, watermark".into()))
+        );
+    }
+
+    #[test]
+    fn prompt_text_handles_basic_guider_and_flux_encoder() {
+        let mut prompt = Prompt::new();
+        prompt.insert(
+            "1".into(),
+            PromptNode {
+                class_type: "CLIPTextEncodeFlux".into(),
+                inputs: BTreeMap::from([
+                    ("clip_l".into(), json!("neon alley")),
+                    ("t5xxl".into(), json!("rainy neon alley in Tokyo")),
+                ]),
+                _meta: None,
+            },
+        );
+        prompt.insert(
+            "2".into(),
+            PromptNode {
+                class_type: "BasicGuider".into(),
+                inputs: BTreeMap::from([("conditioning".into(), json!(["1", 0]))]),
+                _meta: None,
+            },
+        );
+        assert!(!prompt_text(&prompt).is_empty());
+        assert!(primary_prompt_target(&prompt).is_some());
     }
 }
 pub use crate::capabilities::*;

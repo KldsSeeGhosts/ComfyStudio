@@ -23,9 +23,10 @@ use comfy_core::types::{
 };
 use comfy_core::types::{MediaKind, Project, Prompt};
 use comfy_core::workflows::{
-    add_lora, anime_lora_workflow, apply_output_mode_owned, bypass_nodes, import_workflow,
-    negative_prompt_text, patch_editor_graph, primary_prompt_target, prompt_text, remove_lora,
-    results_from_history, run_prompt, starter_workflow, with_input,
+    add_lora, anime_lora_workflow, apply_output_mode_owned, bypass_nodes, has_unsaved_edits,
+    hash_workflow_state, import_workflow, negative_prompt_text, patch_editor_graph,
+    primary_prompt_target, prompt_text, remove_lora, results_from_history, run_prompt,
+    starter_workflow, with_input,
 };
 use rune::{Image, ImageCache, Live, TextEdit, Waker};
 use rune_kit::PaneState;
@@ -196,6 +197,111 @@ pub struct NoticeToast {
     pub tone: NoticeTone,
     pub message: String,
     pub action: Option<(String, NoticeAction)>,
+    pub expires_at: Option<f64>,
+}
+
+const MAX_VISIBLE_TOASTS: usize = 4;
+
+fn toast_ttl_secs(tone: NoticeTone, has_action: bool) -> f64 {
+    match tone {
+        NoticeTone::Error => {
+            if has_action {
+                10.0
+            } else {
+                8.0
+            }
+        }
+        NoticeTone::Info | NoticeTone::Success => {
+            if has_action {
+                6.0
+            } else {
+                4.0
+            }
+        }
+    }
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{}...", head.trim_end())
+    } else {
+        head
+    }
+}
+
+/// Turn raw ComfyUI JSON error payloads into a short, readable message for toasts and banners.
+fn format_error_message(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('{')
+        && let Ok(val) = serde_json::from_str::<Value>(trimmed)
+    {
+        let err_msg = val
+            .get("error")
+            .and_then(|e| e.get("message"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let err_details = val
+            .get("error")
+            .and_then(|e| e.get("details"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let node_err = val
+            .get("node_errors")
+            .and_then(Value::as_object)
+            .and_then(|map| {
+                map.values().find_map(|entry| {
+                    let class = entry
+                        .get("class_type")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let first = entry.get("errors").and_then(Value::as_array)?.first()?;
+                    let msg = first
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let details = first
+                        .get("details")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let body = match (msg, details) {
+                        (Some(m), Some(d)) if d != m => format!("{m}: {d}"),
+                        (Some(m), _) => m.to_string(),
+                        (None, Some(d)) => d.to_string(),
+                        (None, None) => return None,
+                    };
+                    Some(match class {
+                        Some(c) => format!("{c}: {body}"),
+                        None => body,
+                    })
+                })
+            });
+
+        let summary = if let Some(node_detail) = node_err {
+            node_detail
+        } else {
+            match (err_msg, err_details) {
+                (Some(m), Some(d)) if d != m => format!("{m}: {d}"),
+                (Some(m), _) => m.to_string(),
+                (None, Some(d)) => d.to_string(),
+                (None, None) => val
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| trimmed.to_string()),
+            }
+        };
+        return truncate_chars(&summary, 220);
+    }
+    truncate_chars(trimmed, 240)
 }
 
 pub enum WorkerMessage {
@@ -221,7 +327,10 @@ pub enum WorkerMessage {
     ConnectFailed(String),
     PortStatus(bool),
     TagsLoaded(Vec<Tag>),
-    WorkflowsLoaded(Vec<Workflow>),
+    WorkflowsLoaded {
+        sync: ServerWorkflowSync,
+        announce: bool,
+    },
     ModelsLoaded {
         folders: Vec<String>,
         folder: String,
@@ -358,11 +467,14 @@ pub struct StudioApp {
     pub definitions: NodeDefinitions,
 
     pub workflows: Vec<Workflow>,
+    pub workflow_sync_active: bool,
+    workflow_sync_baseline: Option<(String, u64)>,
     pub open_tabs: Vec<String>,
     pub active_workflow_id: String,
 
     pub prompt_edit: TextEdit,
     pub negative_edit: TextEdit,
+    negative_baselines: HashMap<String, String>,
     pub show_negative: bool,
     /// Create shows one picture at a time instead of the feed.
     pub single_view: bool,
@@ -408,6 +520,7 @@ pub struct StudioApp {
     /// The prompt bar floats over the full screen viewer, so a new picture can be
     /// queued without leaving it. It stays where it was left between openings.
     pub viewer_prompt_open: bool,
+    pub viewer_info_open: bool,
 
     // Bounded decoded image cache + live preview handle
     pub image_cache: Option<Arc<ImageCache>>,
@@ -817,6 +930,8 @@ impl StudioApp {
                 NodeDefinitions::new()
             },
 
+            workflow_sync_active: false,
+            workflow_sync_baseline: None,
             workflows: comfy_core::workflows::starter_workflows()
                 .into_iter()
                 .chain(wf2)
@@ -863,9 +978,10 @@ impl StudioApp {
             project_writer: None,
             projects_loaded: false,
             open_tabs,
-            active_workflow_id: active_id,
+            active_workflow_id: active_id.clone(),
 
             prompt_edit: TextEdit::new(initial_prompt),
+            negative_baselines: HashMap::from([(active_id, initial_neg.clone())]),
             negative_edit: TextEdit::new(initial_neg),
             show_negative: settings.show_negative,
             single_view: settings.single_view,
@@ -904,6 +1020,7 @@ impl StudioApp {
             viewer_fullscreen: false,
             follow_latest: true,
             viewer_prompt_open: false,
+            viewer_info_open: settings.viewer_info_open,
 
             image_cache: None,
             result_images: HashMap::new(),
@@ -1103,6 +1220,7 @@ impl StudioApp {
             }
             .to_string(),
             show_negative: self.show_negative,
+            viewer_info_open: self.viewer_info_open,
             single_view: self.single_view,
             server_profiles: self.server_profiles.clone(),
             active_profile: self.active_profile,
@@ -1202,6 +1320,8 @@ impl StudioApp {
     /// cannot leak stale data or route mutations to the wrong host.
     fn clear_server_state(&mut self) {
         self.demo_pending.clear();
+        self.workflow_sync_active = false;
+        self.workflow_sync_baseline = None;
         self.tag_suggestions.get_mut().take();
         self.invalidate_takes();
         self.missing_files.clear();
@@ -1258,6 +1378,8 @@ impl StudioApp {
         }
         self.open_tabs
             .retain(|id| self.workflows.iter().any(|w| &w.id == id));
+        self.negative_baselines
+            .retain(|id, _| self.workflows.iter().any(|w| &w.id == id));
         if !self
             .workflows
             .iter()
@@ -1324,6 +1446,9 @@ impl StudioApp {
             .map(|(_, _, t)| t)
             .unwrap_or_default();
         self.negative_edit.replace_text(&neg);
+        self.negative_baselines
+            .entry(workflow_id.to_string())
+            .or_insert(neg);
         self.save_name_edit
             .replace_text(&format!("{} recipe", wf.name));
         self.editing_control_id = None;
@@ -1355,6 +1480,14 @@ impl StudioApp {
         self.open_tabs.push(id.clone());
         self.select_workflow(&id);
         self.page = Page::Studio;
+    }
+
+    pub fn negative_changed(&self) -> bool {
+        let baseline = self
+            .negative_baselines
+            .get(&self.active_workflow_id)
+            .map_or("", String::as_str);
+        self.negative_edit.text.trim() != baseline.trim()
     }
 
     pub fn sync_prompt_edits_to_workflow(&mut self) {
@@ -1723,6 +1856,12 @@ impl StudioApp {
     ) {
         let family = self.capabilities(&wf).family;
         let project = project.unwrap_or_else(|| self.active_project.clone());
+        if self.viewer_fullscreen && project == self.active_project {
+            crate::viewer::show_latest(self);
+        }
+        if self.demo_mode || self.connection == ConnectionState::Connected {
+            self.status_banner = None;
+        }
         // A locked seed with a batch of four would make four copies of one picture, so
         // the batch counts up from the locked seed instead.
         let seed_mode = if seed_mode == SeedMode::Fixed && count > 1 {
@@ -1997,6 +2136,8 @@ impl StudioApp {
         self.last_demo_mode = false;
         self.connection = ConnectionState::Connecting;
         self.reconnect_at = None;
+        self.workflow_sync_active = false;
+        self.workflow_sync_baseline = None;
         self.save_settings();
 
         if let Some(old) = self.socket_task.take() {
@@ -2012,6 +2153,7 @@ impl StudioApp {
             return;
         };
 
+        self.workflow_sync_active = true;
         let server = self.profile.url.clone();
         let client_id = self.client_id.clone();
 
@@ -2096,7 +2238,7 @@ impl StudioApp {
                 epoch,
                 Box::new(WorkerMessage::Connected {
                     stats,
-                    definitions: defs,
+                    definitions: defs.clone(),
                     node_list_problem,
                     results,
                     helper_installed,
@@ -2116,49 +2258,17 @@ impl StudioApp {
                 }
             }
 
-            // Load server workflows & recipes
-            let mut loaded = Vec::new();
-            for dir in [WORKFLOW_DIR, RECIPE_DIR] {
-                let route = format!(
-                    "/userdata?dir={}&recurse=true",
-                    comfy_core::server_files::percent_encode_component(dir)
-                );
-                if let Ok(Value::Array(files)) =
-                    client.request_json(&server, &route, "GET", None).await
-                {
-                    for f in files.iter().filter_map(Value::as_str) {
-                        if !f.ends_with(".json") {
-                            continue;
-                        }
-                        let full = format!("{dir}/{f}");
-                        let get_route = userdata_route(&full, None);
-                        if let Ok(raw) = client.request_json(&server, &get_route, "GET", None).await
-                        {
-                            if dir == RECIPE_DIR {
-                                if let Some(wf) = workflow_from_recipe(&raw, &full, &server) {
-                                    loaded.push(wf);
-                                }
-                            } else if let Ok(mut wf) = import_workflow(
-                                &raw,
-                                f,
-                                &NodeDefinitions::new(),
-                                WorkflowSource::Server,
-                                Some(server.clone()),
-                            ) {
-                                wf.server_file = Some(full);
-                                loaded.push(wf);
-                            }
-                        }
-                    }
-                }
-            }
-            if !loaded.is_empty() {
-                let _ = tx.send(WorkerMessage::Scoped(
-                    epoch,
-                    Box::new(WorkerMessage::WorkflowsLoaded(loaded)),
-                ));
-                waker();
-            }
+            // Load server workflows & recipes using the live node definitions so editor
+            // graphs map their widget values instead of landing with empty inputs.
+            let sync = fetch_server_workflows(&client, &server, &defs).await;
+            let _ = tx.send(WorkerMessage::Scoped(
+                epoch,
+                Box::new(WorkerMessage::WorkflowsLoaded {
+                    sync,
+                    announce: false,
+                }),
+            ));
+            waker();
 
             if let Ok(Value::Array(folders_val)) =
                 client.request_json(&server, "/models", "GET", None).await
@@ -2349,13 +2459,36 @@ impl StudioApp {
         msg: impl Into<String>,
         action: Option<(String, NoticeAction)>,
     ) {
+        let raw = msg.into();
+        let message = if tone == NoticeTone::Error {
+            format_error_message(&raw)
+        } else {
+            raw
+        };
+        let ttl = toast_ttl_secs(tone, action.is_some());
+        let expires_at = (self.clock > 0.0).then_some(self.clock + ttl);
+        if let Some(index) = self
+            .toasts
+            .iter()
+            .position(|t| t.tone == tone && t.message == message)
+        {
+            let mut existing = self.toasts.remove(index);
+            existing.action = action;
+            existing.expires_at = expires_at;
+            self.toasts.push(existing);
+            return;
+        }
+        while self.toasts.len() >= MAX_VISIBLE_TOASTS {
+            self.toasts.remove(0);
+        }
         let id = self.next_toast_id;
         self.next_toast_id = self.next_toast_id.wrapping_add(1).max(1);
         self.toasts.push(NoticeToast {
             id,
             tone,
-            message: msg.into(),
+            message,
             action,
+            expires_at,
         });
     }
 
@@ -2386,6 +2519,28 @@ impl StudioApp {
 
     /// Close whichever overlay sits on top. Returns true when one closed.
     pub fn dismiss_top_overlay(&mut self) -> bool {
+        // Dialogs first, then the surfaces they may sit on, then popovers, drawers and the
+        // detail view, so one Esc always closes the thing on top.
+        if self.service_confirm_action.take().is_some()
+            || self.delete_confirm_id.take().is_some()
+            || self.rename_tab_id.take().is_some()
+        {
+            return true;
+        }
+        for open in [
+            &mut self.shortcut_sheet_open,
+            &mut self.save_dialog_open,
+            &mut self.settings_open,
+            &mut self.palette_open,
+        ] {
+            if std::mem::take(open) {
+                return true;
+            }
+        }
+        if self.compare_view.is_some() {
+            crate::compare::close(self);
+            return true;
+        }
         if self.tile_menu.take().is_some() {
             return true;
         }
@@ -2394,75 +2549,107 @@ impl StudioApp {
             self.project_rename = None;
             return true;
         }
-        if self.service_confirm_action.is_some() {
-            self.service_confirm_action = None;
+        if self.open_select.take().is_some()
+            || std::mem::take(&mut self.generate_menu_open)
+            || self.open_chip.take().is_some()
+        {
             return true;
         }
-        if self.delete_confirm_id.is_some() {
-            self.delete_confirm_id = None;
+        if std::mem::take(&mut self.queue_popover_open) {
             return true;
         }
-        if self.rename_tab_id.is_some() {
-            self.rename_tab_id = None;
-            return true;
-        }
-        if self.shortcut_sheet_open {
-            self.shortcut_sheet_open = false;
-            return true;
-        }
-        if self.save_dialog_open {
-            self.save_dialog_open = false;
-            return true;
-        }
-        if self.settings_open {
-            self.settings_open = false;
-            return true;
-        }
-        if self.palette_open {
-            self.palette_open = false;
-            return true;
-        }
-        // The prompt bar over the viewer, and a menu opened from it, go before the viewer.
-        if self.viewer_fullscreen && self.viewer_prompt_open {
-            if self.open_chip.take().is_none() && !std::mem::take(&mut self.tune_drawer_open) {
-                self.viewer_prompt_open = false;
-            }
-            return true;
-        }
-        if self.viewer_fullscreen {
-            self.viewer_fullscreen = false;
-            return true;
-        }
-        if self.compare_view.is_some() {
-            crate::compare::close(self);
-            return true;
-        }
-        if self.gallery_detail_id.is_some() {
-            self.gallery_detail_id = None;
-            return true;
-        }
-        if self.generate_menu_open {
-            self.generate_menu_open = false;
-            return true;
-        }
-        if self.open_chip.is_some() {
-            self.open_chip = None;
-            return true;
-        }
-        if self.queue_popover_open {
-            self.queue_popover_open = false;
-            return true;
-        }
-        // The sidebar shows on every page and sits above the tune drawer, so it goes first.
         if self.sidebar.is_open() {
             self.sidebar.set_open(false);
             return true;
         }
-        if self.tune_drawer_open {
+        if self.tune_drawer_is_visible() {
             self.tune_drawer_open = false;
             return true;
         }
-        false
+        if self.viewer_fullscreen {
+            if crate::viewer::prompt_in_viewer(self) {
+                self.viewer_prompt_open = false;
+            } else {
+                self.close_viewer();
+            }
+            return true;
+        }
+        self.gallery_detail_id.take().is_some()
+    }
+
+    /// Whether the Tune drawer is mounted on the current page.
+    pub fn can_open_tune_drawer(&self) -> bool {
+        self.page == Page::Studio && self.workspace_mode == WorkspaceMode::App
+    }
+
+    pub fn tune_drawer_is_visible(&self) -> bool {
+        self.tune_drawer_open
+            && self.can_open_tune_drawer()
+            && (!self.viewer_fullscreen || self.viewer_prompt_open)
+    }
+
+    /// Close the detail view and stop any clip it was playing.
+    pub fn close_viewer(&mut self) {
+        if crate::viewer::prompt_in_viewer(self) {
+            self.tune_drawer_open = false;
+            self.open_chip = None;
+            self.open_select = None;
+            self.generate_menu_open = false;
+        }
+        self.viewer_prompt_open = false;
+        self.viewer_fullscreen = false;
+        self.stop_playback();
+    }
+
+    /// A text field has focus, so single-letter shortcuts and arrows belong to it.
+    pub fn typing(&self) -> bool {
+        [
+            &self.prompt_edit,
+            &self.negative_edit,
+            &self.chip_search,
+            &self.chip_number_edit,
+            &self.controls_filter,
+            &self.number_edit,
+            &self.gallery_search,
+            &self.graph_search,
+            &self.workflow_search,
+            &self.model_search,
+            &self.palette_search,
+            &self.save_name_edit,
+            &self.rename_tab_input,
+            &self.project_edit,
+            &self.profile_name_edit,
+            &self.profile_url_edit,
+            &self.profile_ssh_edit,
+            &self.profile_service_edit,
+        ]
+        .iter()
+        .any(|e| e.focused)
+    }
+
+    /// A popover, menu or drawer is open, so single-letter shortcuts stay quiet.
+    pub fn transient_open(&self) -> bool {
+        self.tile_menu.is_some()
+            || self.project_open
+            || self.generate_menu_open
+            || self.open_chip.is_some()
+            || self.queue_popover_open
+            || self.sidebar.is_open()
+            || self.open_select.is_some()
+            || self.tune_drawer_is_visible()
+            || self.compare_view.is_some()
+    }
+
+    pub fn arm_action_in_viewer(&mut self, action: ActionKind, id: &str, allow_run: bool) {
+        let Some(take) = self.take(id) else { return };
+        if let Some(reason) = self.action_blocker(action, take) {
+            self.push_toast(NoticeTone::Info, reason, None);
+            return;
+        }
+        self.arm_action(action, id, allow_run);
+        if self.source.as_deref() == Some(id) && self.action == action {
+            self.viewer_prompt_open = true;
+        }
     }
 
     /// Whether Delete is offered for a result: the helper only removes `output` and `temp`
@@ -2541,16 +2728,6 @@ impl StudioApp {
         });
     }
 
-    pub fn copy_result_prompt(&mut self, result_id: &str) {
-        let Some(res) = self.results.iter().find(|r| r.id == result_id) else {
-            return;
-        };
-        let text = prompt_text(&res.prompt);
-        self.prompt_edit.replace_text(&text);
-        self.sync_prompt_edits_to_workflow();
-        self.push_toast(NoticeTone::Success, "Prompt copied", None);
-    }
-
     /// Lock the seed a take was made with. The seed chip in the prompt bar shows it is
     /// locked, so the same picture coming back is never a mystery.
     pub fn reuse_result_seed(&mut self, result_id: &str) {
@@ -2578,17 +2755,172 @@ impl StudioApp {
     }
 
     pub fn reuse_result_prompt(&mut self, result_id: &str) {
-        let Some(res) = self.results.iter().find(|r| r.id == result_id).cloned() else {
+        let Some(res) = self.take(result_id) else {
             return;
         };
         let pos = prompt_text(&res.prompt);
-        let neg = negative_prompt_text(&res.prompt)
-            .map(|(_, _, t)| t)
-            .unwrap_or_default();
-        self.prompt_edit.replace_text(&pos);
-        self.negative_edit.replace_text(&neg);
+        let neg = negative_prompt_text(&res.prompt).map(|(_, _, text)| text);
+        if pos.is_empty() && neg.as_deref().is_none_or(str::is_empty) {
+            self.push_toast(NoticeTone::Info, "This take has no prompt to reuse.", None);
+            return;
+        }
+        if !pos.is_empty() {
+            self.prompt_edit.replace_text(&pos);
+        }
+        self.negative_edit
+            .replace_text(neg.as_deref().unwrap_or(""));
         self.sync_prompt_edits_to_workflow();
-        self.push_toast(NoticeTone::Success, "Prompt reused", None);
+        if self.compare_view.is_some() {
+            crate::compare::close(self);
+        }
+        self.page = Page::Studio;
+        self.workspace_mode = WorkspaceMode::App;
+        if self.viewer_fullscreen {
+            self.viewer_prompt_open = true;
+        }
+        self.focus_composer = true;
+        self.push_toast(NoticeTone::Success, "Reused the prompt.", None);
+    }
+
+    pub fn refresh_server_workflows(&mut self) {
+        if self.demo_mode
+            || self.connection != ConnectionState::Connected
+            || self.workflow_sync_active
+        {
+            return;
+        }
+        let (Some(rt), Some(client), Some(tx), Some(waker)) = (
+            self.tokio_rt.clone(),
+            self.client.clone(),
+            self.tx.clone(),
+            self.waker.clone(),
+        ) else {
+            return;
+        };
+        self.workflow_sync_active = true;
+        let server = self.profile.url.clone();
+        let defs = self.definitions.clone();
+        let epoch = self.connection_gen;
+        rt.spawn(async move {
+            let sync = fetch_server_workflows(&client, &server, &defs).await;
+            let _ = tx.send(WorkerMessage::Scoped(
+                epoch,
+                Box::new(WorkerMessage::WorkflowsLoaded {
+                    sync,
+                    announce: true,
+                }),
+            ));
+            waker();
+        });
+    }
+
+    fn reconcile_server_workflows(
+        &mut self,
+        sync: ServerWorkflowSync,
+        can_choose_initial_workflow: bool,
+    ) {
+        let server = &self.profile.url;
+        let mut existing = HashMap::new();
+        let mut local = Vec::new();
+        for wf in self.workflows.drain(..) {
+            if wf.server.as_ref() == Some(server)
+                && let Some(path) = wf.server_file.clone()
+            {
+                existing.insert(path, wf);
+            } else {
+                local.push(wf);
+            }
+        }
+
+        let has_local_edits = |wf: &Workflow| {
+            has_unsaved_edits(wf)
+                || (wf.source == WorkflowSource::Server
+                    && (!wf.pinned.is_empty() || !wf.bypassed.is_empty()))
+        };
+        let mut active_updated = false;
+        let mut synced = Vec::new();
+        for mut fresh in sync.workflows {
+            let path = fresh
+                .server_file
+                .as_ref()
+                .expect("fetched workflow has a path");
+            if let Some(old) = existing.remove(path) {
+                if has_local_edits(&old)
+                    || (old.server_revision == fresh.server_revision
+                        && old.synced_hash == fresh.synced_hash)
+                {
+                    synced.push(old);
+                    continue;
+                }
+                fresh.id = old.id;
+                self.negative_baselines.remove(&fresh.id);
+                active_updated |= fresh.id == self.active_workflow_id;
+            }
+            synced.push(fresh);
+        }
+        for (path, old) in existing {
+            let listed_directory = sync.complete_dirs.iter().any(|dir| {
+                path.strip_prefix(dir)
+                    .is_some_and(|tail| tail.starts_with('/'))
+            });
+            if !listed_directory || sync.listed.contains(&path) || has_local_edits(&old) {
+                synced.push(old);
+            } else {
+                self.negative_baselines.remove(&old.id);
+            }
+        }
+
+        synced.sort_by_cached_key(|wf| (wf.name.to_ascii_lowercase(), wf.id.clone()));
+        self.workflows = synced;
+        self.workflows.extend(local);
+        self.open_tabs
+            .retain(|id| self.workflows.iter().any(|w| &w.id == id));
+        self.route_cache.get_mut().clear();
+        self.graph_revision += 1;
+
+        if active_updated {
+            let id = self.active_workflow_id.clone();
+            self.select_workflow(&id);
+        } else if self.active_workflow().is_none() {
+            let id = self
+                .choices(self.action, self.source.as_deref())
+                .into_iter()
+                .next()
+                .or_else(|| self.workflows.first())
+                .map(|wf| wf.id.clone());
+            if let Some(id) = id {
+                self.select_workflow(&id);
+            }
+        } else if can_choose_initial_workflow
+            && self.action == ActionKind::Create
+            && !self.auto_queue
+            && self.queue.is_empty()
+            && !self.prompt_edit.focused
+            && self
+                .active_workflow()
+                .is_some_and(|w| w.source == WorkflowSource::Starter)
+            && comfy_core::workflows::starter_workflows()
+                .into_iter()
+                .find(|w| w.id == self.active_workflow_id)
+                .is_some_and(|w| {
+                    prompt_text(&w.prompt) == self.prompt_edit.text
+                        && negative_prompt_text(&w.prompt)
+                            .map_or(String::new(), |(_, _, text)| text)
+                            == self.negative_edit.text
+                })
+        {
+            let preferred = self.action_workflows.get(&ActionKind::Create);
+            let choice = self
+                .choices(ActionKind::Create, None)
+                .into_iter()
+                .find(|w| preferred.map_or(w.source == WorkflowSource::Server, |id| id == &w.id));
+            if let Some(id) = choice
+                .map(|w| w.id.clone())
+                .filter(|id| id != &self.active_workflow_id)
+            {
+                self.select_workflow(&id);
+            }
+        }
     }
 
     /// Put everything a take was made with back in the prompt bar: its workflow, model,
@@ -3392,7 +3724,8 @@ impl StudioApp {
                             let _ = tx.send(WorkerMessage::Scoped(
                                 epoch,
                                 Box::new(WorkerMessage::ErrorMessage(format!(
-                                    "Could not write backup: {err}"
+                                    "Could not write backup. {}",
+                                    format_error_message(&err),
                                 ))),
                             ));
                             waker();
@@ -3403,7 +3736,8 @@ impl StudioApp {
                         let _ = tx.send(WorkerMessage::Scoped(
                             epoch,
                             Box::new(WorkerMessage::ErrorMessage(format!(
-                                "Could not read the existing file for backup: {err}"
+                                "Could not read the existing file for backup. {}",
+                                format_error_message(&err),
                             ))),
                         ));
                         waker();
@@ -3951,6 +4285,10 @@ impl StudioApp {
                         self.adopt_starter_models();
                         self.prefer_runnable_create_starter();
                     }
+                    if self.workflow_sync_active {
+                        self.workflow_sync_baseline =
+                            Some((self.active_workflow_id.clone(), self.graph_revision));
+                    }
                     self.helper_installed = helper_installed;
                     self.result_images.clear();
                     self.image_recency.clear();
@@ -3964,6 +4302,8 @@ impl StudioApp {
                     }
                 }
                 WorkerMessage::ConnectFailed(err) => {
+                    self.workflow_sync_active = false;
+                    self.workflow_sync_baseline = None;
                     if let Some(old) = self.socket_task.take() {
                         old.abort();
                     }
@@ -4003,16 +4343,34 @@ impl StudioApp {
                     self.tags = tags;
                     self.tag_suggestions.get_mut().take();
                 }
-                WorkerMessage::WorkflowsLoaded(mut loaded) => {
-                    self.route_cache.get_mut().clear();
-                    for wf in loaded.drain(..) {
-                        if !self
-                            .workflows
-                            .iter()
-                            .any(|w| w.server_file == wf.server_file)
-                        {
-                            self.workflows.push(wf);
-                        }
+                WorkerMessage::WorkflowsLoaded { sync, announce } => {
+                    self.workflow_sync_active = false;
+                    let can_choose_initial_workflow = self
+                        .workflow_sync_baseline
+                        .take()
+                        .is_some_and(|(id, revision)| {
+                            id == self.active_workflow_id && revision == self.graph_revision
+                        });
+                    if self.demo_mode || self.connection != ConnectionState::Connected {
+                        continue;
+                    }
+                    let count = sync.workflows.len();
+                    let incomplete = sync.incomplete;
+                    self.reconcile_server_workflows(sync, can_choose_initial_workflow);
+                    if announce {
+                        let (tone, text) = if incomplete {
+                            (
+                                NoticeTone::Error,
+                                "Some server workflows could not be synced.".into(),
+                            )
+                        } else {
+                            let noun = if count == 1 { "workflow" } else { "workflows" };
+                            (
+                                NoticeTone::Success,
+                                format!("Synced {count} {noun} from the server."),
+                            )
+                        };
+                        self.push_toast(tone, text, None);
                     }
                 }
                 WorkerMessage::ModelsLoaded {
@@ -4079,6 +4437,14 @@ impl StudioApp {
                         let defs = &self.definitions;
                         let failure =
                             friendly_submit_error(&message, |id| node_label(&job.prompt, defs, id));
+                        if self.viewer_fullscreen {
+                            let text = if failure.hint.is_empty() {
+                                failure.title.clone()
+                            } else {
+                                format!("{}. {}", failure.title.trim_end_matches('.'), failure.hint)
+                            };
+                            self.push_toast(NoticeTone::Error, text, None);
+                        }
                         self.run_phase = ActiveRunPhase::Failed {
                             message: failure.title.clone(),
                         };
@@ -4370,6 +4736,31 @@ impl StudioApp {
             changed = true;
         }
 
+        // Auto-dismiss expired toasts and schedule the next wakeup while any remain.
+        if !self.toasts.is_empty() {
+            for toast in &mut self.toasts {
+                if toast.expires_at.is_none() {
+                    let ttl = toast_ttl_secs(toast.tone, toast.action.is_some());
+                    toast.expires_at = Some(now + ttl);
+                }
+            }
+            let before = self.toasts.len();
+            self.toasts
+                .retain(|t| t.expires_at.is_none_or(|due| now < due));
+            if self.toasts.len() != before {
+                changed = true;
+            }
+            if let Some(earliest) = self
+                .toasts
+                .iter()
+                .filter_map(|t| t.expires_at)
+                .min_by(f64::total_cmp)
+            {
+                let wait_ms = ((earliest - now).max(0.05) * 1000.0) as u64;
+                tx.wake_after(Duration::from_millis(wait_ms));
+            }
+        }
+
         // The start window ran out without a connection: say so once and stop trying.
         if self.retry_until.is_some_and(|until| now >= until)
             && self.connection == ConnectionState::Disconnected
@@ -4423,6 +4814,7 @@ impl StudioApp {
                     || old.live_preview != self.live_preview
                     || old.output_mode != self.output_mode
                     || old.show_negative != self.show_negative
+                    || old.viewer_info_open != self.viewer_info_open
                     || old.single_view != self.single_view
                     || old.finishes != self.finishes
                     || old.sidebar_open != self.sidebar.is_open()
@@ -4452,6 +4844,94 @@ impl StudioApp {
 
         changed
     }
+}
+
+#[derive(Default)]
+pub struct ServerWorkflowSync {
+    workflows: Vec<Workflow>,
+    listed: HashSet<String>,
+    complete_dirs: HashSet<&'static str>,
+    incomplete: bool,
+}
+
+async fn fetch_server_workflows(
+    client: &ComfyClient,
+    server: &str,
+    defs: &NodeDefinitions,
+) -> ServerWorkflowSync {
+    let mut sync = ServerWorkflowSync::default();
+    for dir in [WORKFLOW_DIR, RECIPE_DIR] {
+        let route = format!(
+            "/userdata?dir={}&recurse=true",
+            comfy_core::server_files::percent_encode_component(dir),
+        );
+        let files = match client.request_json(server, &route, "GET", None).await {
+            Ok(Value::Array(files)) => files,
+            Err(error)
+                if serde_json::from_str::<Value>(&error)
+                    .ok()
+                    .is_some_and(|v| v["status"] == 404) =>
+            {
+                Vec::new()
+            }
+            _ => {
+                sync.incomplete = true;
+                continue;
+            }
+        };
+        let prefix = format!("{dir}/");
+        let mut complete = true;
+        for entry in &files {
+            let Some(name) = entry
+                .as_str()
+                .or_else(|| entry.get("path").and_then(Value::as_str))
+            else {
+                complete = false;
+                continue;
+            };
+            let normalized = name.replace('\\', "/");
+            let relative = normalized.trim_start_matches('/');
+            let relative = relative.strip_prefix(&prefix).unwrap_or(relative);
+            if !relative.ends_with(".json") {
+                continue;
+            }
+            let path = format!("{dir}/{relative}");
+            if !sync.listed.insert(path.clone()) {
+                continue;
+            }
+            let route = userdata_route(&path, None);
+            let Ok(raw) = client.request_json(server, &route, "GET", None).await else {
+                sync.incomplete = true;
+                continue;
+            };
+            if dir == RECIPE_DIR {
+                // This directory may also hold JSON files that are not recipes.
+                if let Some(wf) = workflow_from_recipe(&raw, &path, server) {
+                    sync.workflows.push(wf);
+                }
+            } else if let Ok(mut wf) = import_workflow(
+                &raw,
+                relative,
+                defs,
+                WorkflowSource::Server,
+                Some(server.to_string()),
+            ) {
+                wf.id = format!("workflow:{server}:{path}");
+                wf.server_file = Some(path);
+                wf.server_revision = comfy_core::saved_state::saved_state_signature(&raw).ok();
+                wf.synced_hash = hash_workflow_state(&wf).ok();
+                sync.workflows.push(wf);
+            } else {
+                sync.incomplete = true;
+            }
+        }
+        if complete {
+            sync.complete_dirs.insert(dir);
+        } else {
+            sync.incomplete = true;
+        }
+    }
+    sync
 }
 
 #[cfg(test)]
@@ -4863,6 +5343,7 @@ mod tests {
         app.projects[0].compare = app.results.iter().take(2).map(|r| r.id.clone()).collect();
         crate::compare::open(&mut app);
         app.viewer_fullscreen = true;
+        app.viewer_prompt_open = true;
         app.palette_open = true;
         app.settings_open = true;
         app.save_dialog_open = true;
@@ -4885,13 +5366,9 @@ mod tests {
         assert!(app.dismiss_top_overlay());
         assert!(!app.settings_open && app.palette_open);
         assert!(app.dismiss_top_overlay());
-        assert!(!app.palette_open && app.viewer_fullscreen);
+        assert!(!app.palette_open && app.compare_view.is_some());
         assert!(app.dismiss_top_overlay());
-        assert!(!app.viewer_fullscreen && app.compare_view.is_some());
-        assert!(app.dismiss_top_overlay());
-        assert!(app.compare_view.is_none() && app.gallery_detail_id.is_some());
-        assert!(app.dismiss_top_overlay());
-        assert!(app.gallery_detail_id.is_none() && app.generate_menu_open);
+        assert!(app.compare_view.is_none() && app.viewer_fullscreen);
         assert!(app.dismiss_top_overlay());
         assert!(!app.generate_menu_open && app.queue_popover_open);
         assert!(app.dismiss_top_overlay());
@@ -4899,7 +5376,13 @@ mod tests {
         assert!(app.dismiss_top_overlay());
         assert!(!app.sidebar.is_open() && app.tune_drawer_open);
         assert!(app.dismiss_top_overlay());
-        assert!(!app.tune_drawer_open);
+        assert!(!app.tune_drawer_open && app.viewer_prompt_open);
+        assert!(app.dismiss_top_overlay());
+        assert!(!app.viewer_prompt_open && app.viewer_fullscreen);
+        assert!(app.dismiss_top_overlay());
+        assert!(!app.viewer_fullscreen && app.gallery_detail_id.is_some());
+        assert!(app.dismiss_top_overlay());
+        assert!(app.gallery_detail_id.is_none());
         assert!(!app.dismiss_top_overlay());
     }
 
@@ -5864,5 +6347,236 @@ mod tests {
         app.clear_queued_jobs();
         assert_eq!(app.queue.len(), 1);
         assert_eq!(app.queue[0].prompt_id, "running-1");
+    }
+
+    #[test]
+    fn toasts_auto_dismiss_dedupe_and_cap() {
+        let mut app = StudioApp::init();
+        let mut tx = rune::Tx::default();
+        app.poll(10.0, &mut tx);
+
+        app.push_toast(NoticeTone::Success, "Copied prompt.", None);
+        app.push_toast(NoticeTone::Error, "Server failed.", None);
+        // Duplicate refreshes expiry without stacking a second card.
+        app.push_toast(NoticeTone::Error, "Server failed.", None);
+        assert_eq!(app.toasts.len(), 2);
+
+        // Info/Success expires at 4 s, Error stays until 8 s.
+        assert!(app.poll(14.1, &mut tx));
+        assert_eq!(app.toasts.len(), 1);
+        assert_eq!(app.toasts[0].tone, NoticeTone::Error);
+
+        assert!(app.poll(18.1, &mut tx));
+        assert!(app.toasts.is_empty());
+
+        // Capped at MAX_VISIBLE_TOASTS.
+        for i in 0..6 {
+            app.push_toast(NoticeTone::Info, format!("Notice {i}"), None);
+        }
+        assert_eq!(app.toasts.len(), MAX_VISIBLE_TOASTS);
+        assert_eq!(app.toasts[0].message, "Notice 2");
+    }
+
+    #[test]
+    fn format_error_message_reads_comfyui_json() {
+        let node_json = r#"{"error":{"details":"","extra_info":{},"message":"Prompt outputs failed validation"},"node_errors":{"4":{"class_type":"CheckpointLoaderSimple","errors":[{"details":"ckpt_name: 'missing.safetensors' not in list","message":"Value not in list"}]}},"status":400}"#;
+        assert_eq!(
+            format_error_message(node_json),
+            "CheckpointLoaderSimple: Value not in list: ckpt_name: 'missing.safetensors' not in list"
+        );
+
+        let detail_json = r#"{"error":{"details":"Exception when validating node: 'foo'","extra_info":{},"message":"Prompt outputs failed validation"},"status":400}"#;
+        assert_eq!(
+            format_error_message(detail_json),
+            "Prompt outputs failed validation: Exception when validating node: 'foo'"
+        );
+
+        assert_eq!(format_error_message("Plain error."), "Plain error.");
+    }
+
+    #[test]
+    fn server_workflow_sync_maps_widgets_from_live_definitions() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let server = format!("http://{}", listener.local_addr().unwrap());
+        let graph = json!({
+            "nodes": [{
+                "id": 1, "type": "CLIPTextEncode", "inputs": [],
+                "widgets_values": ["Text from the server"]
+            }],
+            "links": []
+        });
+        let fixture = std::thread::spawn(move || {
+            for (path, body) in [
+                (
+                    "/userdata?dir=workflows&recurse=true",
+                    json!([
+                        {"path": "/workflows/nested/Picture.json"},
+                        "nested/Picture.json",
+                    ]),
+                ),
+                ("/userdata/workflows%2Fnested%2FPicture.json", graph),
+                (
+                    "/userdata?dir=comfy-studio%2Frecipes&recurse=true",
+                    json!([]),
+                ),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut lines = BufReader::new(&stream).lines();
+                assert_eq!(
+                    lines.next().unwrap().unwrap(),
+                    format!("GET {path} HTTP/1.1")
+                );
+                for line in lines {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                let body = body.to_string();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len(),
+                )
+                .unwrap();
+            }
+        });
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let client = ComfyClient::new().unwrap();
+        let sync = runtime.block_on(fetch_server_workflows(&client, &server, &sdxl_defs()));
+        assert!(!sync.incomplete);
+        fixture.join().unwrap();
+        assert_eq!(sync.workflows.len(), 1);
+        let wf = &sync.workflows[0];
+        assert_eq!(
+            wf.server_file.as_deref(),
+            Some("workflows/nested/Picture.json")
+        );
+        assert_eq!(prompt_text(&wf.prompt), "Text from the server");
+        assert!(!has_unsaved_edits(wf));
+    }
+
+    #[test]
+    fn reconcile_server_workflows_updates_prunes_and_leads_list() {
+        let mut app = StudioApp::init();
+        app.demo_mode = false;
+        let server = "http://127.0.0.1:8188";
+        app.profile.url = server.into();
+        // Start with a starter workflow active.
+        assert_eq!(
+            app.active_workflow().unwrap().source,
+            WorkflowSource::Starter
+        );
+
+        let mut wf_a = starter_workflow();
+        wf_a.id = "srv-a".into();
+        wf_a.name = "Alpha".into();
+        wf_a.source = WorkflowSource::Server;
+        wf_a.pinned.clear();
+        wf_a.server = Some(server.into());
+        wf_a.server_file = Some("workflows/Alpha.json".into());
+        wf_a.synced_hash = hash_workflow_state(&wf_a).ok();
+
+        let mut wf_b = starter_workflow();
+        wf_b.id = "srv-b".into();
+        wf_b.name = "Beta".into();
+        wf_b.source = WorkflowSource::Server;
+        wf_b.pinned.clear();
+        wf_b.server = Some(server.into());
+        wf_b.server_file = Some("workflows/Beta.json".into());
+        wf_b.synced_hash = hash_workflow_state(&wf_b).ok();
+
+        let mut recipe = wf_b.clone();
+        recipe.id = "recipe-b".into();
+        recipe.source = WorkflowSource::Preset;
+        recipe.server_file = Some(format!("{RECIPE_DIR}/Beta.json"));
+        recipe.synced_hash = hash_workflow_state(&recipe).ok();
+
+        app.reconcile_server_workflows(
+            ServerWorkflowSync {
+                workflows: vec![wf_a.clone(), wf_b, recipe],
+                complete_dirs: HashSet::from([WORKFLOW_DIR]),
+                ..Default::default()
+            },
+            true,
+        );
+        // Server workflows lead the list and auto-select over the clean starter.
+        assert_eq!(app.workflows[0].name, "Alpha");
+        assert_eq!(app.active_workflow_id, "srv-a");
+        assert!(!app.unsaved(&app.workflows[0]));
+
+        // Re-sync with Beta removed and Alpha updated: keeps Alpha's id, prunes Beta.
+        let mut wf_a2 = wf_a;
+        wf_a2.id = "new-uuid".into();
+        wf_a2.prompt = with_input(&wf_a2.prompt, "2", "text", json!("updated prompt"));
+        wf_a2.synced_hash = hash_workflow_state(&wf_a2).ok();
+        app.reconcile_server_workflows(
+            ServerWorkflowSync {
+                workflows: vec![wf_a2],
+                complete_dirs: HashSet::from([WORKFLOW_DIR, RECIPE_DIR]),
+                ..Default::default()
+            },
+            false,
+        );
+        assert_eq!(app.active_workflow_id, "srv-a");
+        assert_eq!(app.prompt_edit.text, "updated prompt");
+        assert!(!app.workflows.iter().any(|w| w.name == "Beta"));
+
+        // A failed file read still lists its path. Keep the loaded version until a retry.
+        app.reconcile_server_workflows(
+            ServerWorkflowSync {
+                listed: HashSet::from(["workflows/Alpha.json".into()]),
+                complete_dirs: HashSet::from([WORKFLOW_DIR]),
+                incomplete: true,
+                ..Default::default()
+            },
+            false,
+        );
+        assert_eq!(app.active_workflow_id, "srv-a");
+
+        // Even a confirmed remote deletion must preserve unsaved local changes.
+        app.prompt_edit.replace_text("local edit");
+        app.sync_prompt_edits_to_workflow();
+        app.reconcile_server_workflows(
+            ServerWorkflowSync {
+                complete_dirs: HashSet::from([WORKFLOW_DIR]),
+                ..Default::default()
+            },
+            false,
+        );
+        assert_eq!(app.active_workflow_id, "srv-a");
+        assert_eq!(
+            prompt_text(&app.active_workflow().unwrap().prompt),
+            "local edit"
+        );
+    }
+
+    #[test]
+    fn reuse_result_prompt_switches_to_studio_and_preserves_prompt_when_empty() {
+        let mut app = StudioApp::init();
+        app.page = Page::Gallery;
+        app.prompt_edit.replace_text("existing prompt");
+
+        // Reusing a take with a real prompt updates prompt_edit and returns to Studio.
+        let take_id = app.results[0].id.clone();
+        let expected = prompt_text(&app.results[0].prompt);
+        assert!(!expected.is_empty());
+        app.reuse_result_prompt(&take_id);
+        assert_eq!(app.prompt_edit.text, expected);
+        assert_eq!(app.page, Page::Studio);
+        assert!(app.focus_composer);
+
+        // Reusing a take with an empty prompt leaves prompt_edit intact.
+        let mut empty_take = (*app.results[0]).clone();
+        empty_take.id = "empty-take".into();
+        empty_take.prompt.clear();
+        app.results.push(Arc::new(empty_take));
+        app.reuse_result_prompt("empty-take");
+        assert_eq!(app.prompt_edit.text, expected);
     }
 }

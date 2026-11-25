@@ -98,7 +98,14 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
                     .fill(p.well)
                     .center_y()
                     .child(rune::el().size(6.0, 6.0).radius(3.0).fill(p.warn).mr(10.0))
-                    .child(text(msg.clone()).font(Type::SMALL).color(p.muted).grow(1.0))
+                    .child(
+                        text(msg.clone())
+                            .font(Type::SMALL)
+                            .color(p.muted)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .wrap(),
+                    )
                     .child(ui::icon_button(
                         &icons::CLOSE,
                         "Dismiss",
@@ -184,7 +191,13 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
                 .anchored("tile-more", rune::Side::Bottom, rune::Align::End, 6.),
         )
     }
-    viewer::mount_fullscreen_viewer(s, &t, cx.is_reduced_motion(), &mut layer);
+    viewer::mount_fullscreen_viewer(
+        s,
+        &t,
+        cx.is_reduced_motion(),
+        cx.chrome_insets(),
+        &mut layer,
+    );
     if !s.viewer_fullscreen
         && matches!(s.page, Page::Gallery | Page::Studio)
         && let Some(tray) = compare::tray(s, &t)
@@ -259,64 +272,12 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
         || s.save_dialog_open
         || s.settings_open
         || s.palette_open;
-    if ev.key == Key::Escape && modal_open {
-        if s.dismiss_top_overlay() {
-            return true;
-        }
-    }
-    if s.viewer_fullscreen && (s.prompt_edit.focused || s.negative_edit.focused) {
-        // Typing in the viewer's prompt bar: Esc puts the bar away, every other key
-        // belongs to the field.
-        if ev.key == Key::Escape {
-            viewer::toggle_viewer_prompt(s, tx);
-            return true;
-        }
-    } else if s.viewer_fullscreen {
-        if matches!(&ev.key, Key::Text(k) if k == "/") && !ev.mods.cmd && !ev.mods.ctrl {
-            viewer::toggle_viewer_prompt(s, tx);
-            return true;
-        }
-        if matches!(&ev.key, Key::Text(k) if k.eq_ignore_ascii_case("p"))
-            && !ev.mods.cmd
-            && !ev.mods.ctrl
-            && !ev.mods.alt
-        {
-            s.live_preview = !s.live_preview;
-            return true;
-        }
-        if matches!(&ev.key,Key::Text(k) if k==" ")
-            && let Some(id) = s.selected_result_id.clone()
-            && s.results.iter().any(|r| r.id == id && r.animated)
-        {
-            s.toggle_transport(&[id]);
-            return true;
-        }
-        if ev.key == Key::Escape {
-            // The prompt bar goes away first, then the viewer.
-            if s.viewer_prompt_open {
-                viewer::toggle_viewer_prompt(s, tx);
-            } else {
-                viewer::close_fullscreen_viewer(s, tx);
-            }
-            return true;
-        }
-        if ev.key == Key::Left {
-            viewer::step_fullscreen_result(s, -1);
-            return true;
-        }
-        if ev.key == Key::Right {
-            viewer::step_fullscreen_result(s, 1);
-            return true;
-        }
-        if (ev.is_command('f') && ev.mods.shift)
-            || matches!(&ev.key, Key::Text(t) if t.eq_ignore_ascii_case("f") && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt)
-        {
-            viewer::close_fullscreen_viewer(s, tx);
-            return true;
-        }
-    }
     if ev.key == Key::Escape {
+        if tx.key_repeat() {
+            return true;
+        }
         if s.dismiss_top_overlay() {
+            tx.animated();
             return true;
         }
         if s.source.is_some() {
@@ -324,39 +285,87 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
     }
+    if modal_open {
+        return false;
+    }
     let tray_size = s.tray().len();
-    if !modal_open && let Some(v) = &mut s.compare_view {
+    if let Some(v) = &mut s.compare_view {
         return v.press(&ev.key, tray_size);
     }
-    if !modal_open
-        && !s.viewer_fullscreen
-        && !s.project_open
-        && !s.sidebar.is_open()
-        && !s.tune_drawer_open
-        && s.open_chip.is_none()
-        && !s.queue_popover_open
-        && !s.prompt_edit.focused
-        && !s.negative_edit.focused
-        && !s.gallery_search.focused
-        && !s.controls_filter.focused
+    let typing = s.typing();
+    let transient_open = s.transient_open();
+    let plain = !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt;
+    if s.viewer_fullscreen && !typing && !transient_open {
+        if matches!(&ev.key, Key::Text(k) if k == "/") && plain && s.can_open_tune_drawer() {
+            viewer::toggle_viewer_prompt(s, tx);
+            return true;
+        }
+        if matches!(&ev.key, Key::Text(k) if k.eq_ignore_ascii_case("p")) && plain {
+            s.live_preview = !s.live_preview;
+            return true;
+        }
+        if matches!(&ev.key, Key::Text(k) if k.eq_ignore_ascii_case("i")) && plain {
+            s.viewer_info_open = !s.viewer_info_open;
+            return true;
+        }
+        if matches!(&ev.key, Key::Text(k) if k == " ")
+            && plain
+            && let Some(id) = viewer::shown(s)
+                .res
+                .filter(|r| r.animated)
+                .map(|r| r.id.clone())
+        {
+            s.toggle_transport(&[id]);
+            return true;
+        }
+        if (ev.is_command('f') && ev.mods.shift)
+            || (plain && matches!(&ev.key, Key::Text(k) if k.eq_ignore_ascii_case("f")))
+        {
+            s.close_viewer();
+            tx.animated();
+            return true;
+        }
+    }
+    if !transient_open
+        && !typing
         && !ev.mods.cmd
         && !ev.mods.ctrl
         && matches!(s.page, Page::Studio | Page::Gallery)
-        && s.workspace_mode == WorkspaceMode::App
+        && (s.viewer_fullscreen || s.workspace_mode == WorkspaceMode::App)
         && let Key::Text(ch) = &ev.key
-        && let Some(id) = s.selected_result_id.clone()
+        && let Some(id) = if s.viewer_fullscreen {
+            let shown = viewer::shown(s);
+            (!shown.live)
+                .then_some(shown.res)
+                .flatten()
+                .map(|r| r.id.clone())
+        } else {
+            s.selected_result_id.clone()
+        }
     {
         use comfy_core::types::ActionKind::*;
+        let arm = |s: &mut StudioApp, action, allow_run| {
+            if s.viewer_fullscreen {
+                s.arm_action_in_viewer(action, &id, allow_run);
+            } else {
+                s.arm_action(action, &id, allow_run);
+            }
+        };
         match ch.to_ascii_lowercase().as_str() {
-            "v" => s.arm_action(Vary, &id, !ev.mods.alt),
-            "e" => s.arm_action(Edit, &id, false),
-            "a" => s.arm_action(Animate, &id, false),
-            "u" => s.arm_action(Upscale, &id, !ev.mods.alt),
+            "v" => arm(s, Vary, !ev.mods.alt),
+            "e" => arm(s, Edit, false),
+            "a" => arm(s, Animate, false),
+            "u" => arm(s, Upscale, !ev.mods.alt),
             "r" => s.rerun(&id),
             "s" => s.toggle_favorite(&id),
             "c" if ev.mods.shift => compare::open(s),
             "c" => s.toggle_compare(&id),
-            "g" => s.open_result_in_graph(&id),
+            "g" => {
+                if s.viewer_fullscreen && s.take(&id).is_some_and(|r| !r.prompt.is_empty()) {
+                    s.close_viewer();
+                }
+                s.open_result_in_graph(&id);
+            }
             _ => {}
         }
         if matches!(
@@ -378,13 +387,17 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.shortcut_sheet_open = !s.shortcut_sheet_open;
         return true;
     }
-    if ev.is_command('e') {
-        s.tune_drawer_open = !s.tune_drawer_open;
-        s.inspector.set_open(false);
+    if ev.is_command('e') || (ev.is_command('i') && ev.mods.alt) {
+        if s.can_open_tune_drawer() && (!s.viewer_fullscreen || s.viewer_prompt_open) {
+            s.tune_drawer_open = !s.tune_drawer_open;
+            s.inspector.set_open(false);
+        }
         return true;
     }
     if ev.is_command('b') && !ev.mods.shift && !ev.mods.alt {
-        s.sidebar.toggle();
+        if !s.viewer_fullscreen {
+            s.sidebar.toggle();
+        }
         return true;
     }
     // In the single view, P shows or hides the run's step previews, as in the viewer.
@@ -396,10 +409,8 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
         && !ev.mods.cmd
         && !ev.mods.ctrl
         && !ev.mods.alt
-        && !s.prompt_edit.focused
-        && !s.negative_edit.focused
-        && !s.controls_filter.focused
-        && s.number_target.is_none()
+        && !typing
+        && !transient_open
     {
         s.live_preview = !s.live_preview;
         return true;
@@ -435,13 +446,14 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return true;
     }
-    if (ev.is_command('f') && ev.mods.shift)
-        || (matches!(&ev.key, Key::Text(t) if t.eq_ignore_ascii_case("f") && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt)
-            && s.page == Page::Studio
-            && s.workspace_mode == WorkspaceMode::App
-            && !s.palette_open
-            && !s.settings_open
-            && !s.save_dialog_open)
+    if !s.viewer_fullscreen
+        && !typing
+        && !transient_open
+        && ((ev.is_command('f') && ev.mods.shift)
+            || (plain
+                && matches!(&ev.key, Key::Text(t) if t.eq_ignore_ascii_case("f"))
+                && s.page == Page::Studio
+                && s.workspace_mode == WorkspaceMode::App))
     {
         viewer::open_fullscreen_viewer(s, tx);
         return true;
@@ -449,16 +461,15 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // On a Mac, ⌃⌘S folds the window's sidebar away, as in Finder and Mail; ⌘⇧B still
     // opens the workflow switcher.
     if platform::mac() && ev.is_command('s') && ev.mods.ctrl && !ev.mods.shift && !ev.mods.alt {
-        s.mac_sidebar_hidden = !s.mac_sidebar_hidden;
+        if !s.viewer_fullscreen {
+            s.mac_sidebar_hidden = !s.mac_sidebar_hidden;
+        }
         return true;
     }
     if shell::is_sidebar_toggle(ev) || (ev.is_command('s') && ev.mods.alt) {
-        s.sidebar.toggle();
-        return true;
-    }
-    if ev.is_command('i') && ev.mods.alt {
-        s.tune_drawer_open = !s.tune_drawer_open;
-        s.inspector.set_open(false);
+        if !s.viewer_fullscreen {
+            s.sidebar.toggle();
+        }
         return true;
     }
     if ev.is_command('k') {
@@ -820,6 +831,12 @@ fn scene_vary(s: &mut StudioApp) {
 
 fn setup(s: &mut StudioApp, waker: rune::Waker) {
     s.setup_runtime(waker);
+    if std::env::args_os().any(|arg| arg == "--scene") {
+        // The capture can render its only frame before the cache decodes the demo art.
+        for image in s.result_images.values() {
+            let _ = image.wait();
+        }
+    }
 }
 
 fn poll(s: &mut StudioApp, now: f64, tx: &mut Tx) -> bool {
@@ -1621,11 +1638,17 @@ mod tests {
         assert!(rt.find("prompt-composer-lent").is_some());
         assert!(rt.find("fullscreen-viewer").is_some());
 
-        // Esc puts the bar away first, then closes the viewer.
-        assert!(rt.state.prompt_edit.focused, "the caret goes into the prompt");
+        // Escape blurs the prompt, then closes its bar, then closes the viewer.
+        assert!(
+            rt.state.prompt_edit.focused,
+            "the caret goes into the prompt"
+        );
         // Typing an F in the prompt doesn't close the viewer.
         press(&mut rt, Key::Text("f".into()));
         assert!(rt.state.viewer_fullscreen);
+        press(&mut rt, Key::Escape);
+        assert!(!rt.state.prompt_edit.focused);
+        assert!(rt.state.viewer_prompt_open);
         press(&mut rt, Key::Escape);
         assert!(!rt.state.viewer_prompt_open);
         assert!(rt.state.viewer_fullscreen);
@@ -1633,6 +1656,86 @@ mod tests {
         assert!(!rt.state.viewer_fullscreen);
         assert!(rt.find("prompt-composer").is_some());
         assert!(rt.find("prompt-composer-lent").is_none());
+    }
+
+    #[test]
+    fn viewer_tune_keeps_generate_clear_and_escape_returns_to_the_prompt() {
+        let mut rt = test_runtime();
+        rt.update(|s, _| s.tags.clear());
+        let press = |rt: &mut Runtime<StudioApp>, key, mods| {
+            rt.key(KeyEvent { key, mods });
+            for _ in 0..30 {
+                rt.frame(1.0 / 60.0);
+            }
+        };
+        press(&mut rt, Key::Text("f".into()), Mods::default());
+        press(&mut rt, Key::Text("/".into()), Mods::default());
+        assert!(rt.state.prompt_edit.focused);
+        press(&mut rt, Key::Escape, Mods::default());
+        assert!(!rt.state.prompt_edit.focused);
+        press(
+            &mut rt,
+            Key::Command('e'),
+            Mods {
+                cmd: true,
+                ..Default::default()
+            },
+        );
+        let generate = rt.presented("generate-button").unwrap().0;
+        let tune = rt.presented("tune-drawer").unwrap().0;
+        assert!(generate[0] + generate[2] <= tune[0]);
+        assert!(rt.find("fullscreen-info").is_none());
+
+        let (x, y) = rt.find("controls-filter").unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.controls_filter.focused);
+        press(&mut rt, Key::Escape, Mods::default());
+        assert!(!rt.state.controls_filter.focused);
+        assert!(rt.state.tune_drawer_open);
+        press(&mut rt, Key::Escape, Mods::default());
+        assert!(!rt.state.tune_drawer_open);
+        assert!(rt.find("tune-drawer").is_none());
+        assert!(rt.find("fullscreen-info").is_some());
+        assert!(rt.state.viewer_prompt_open);
+        assert!(rt.state.viewer_fullscreen);
+
+        rt.set_viewport((920.0, 640.0), 1.0);
+        rt.update(|s, _| {
+            scene_studio_live(s);
+            s.tune_drawer_open = true;
+        });
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        let live = rt.presented("fullscreen-live-step").unwrap().0;
+        let preview = rt.presented("fullscreen-preview-toggle").unwrap().0;
+        assert!(live[0] + live[2] <= preview[0], "{live:?} overlaps {preview:?}");
+    }
+
+    #[test]
+    fn compare_use_returns_to_the_viewer_prompt() {
+        let mut rt = test_runtime();
+        rt.update(|s, _| {
+            scene_tray(s, &["run-04", "run-05"]);
+            s.viewer_fullscreen = true;
+            compare::open(s);
+        });
+        rt.frame(0.5);
+        let id = rt.state.tray()[0].clone();
+        let prompt = comfy_core::workflows::prompt_text(&rt.state.take(&id).unwrap().prompt);
+        assert!(!prompt.is_empty());
+        let (x, y) = rt.find("compare-use-A").unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.6);
+        assert!(rt.state.compare_view.is_none());
+        assert!(rt.state.viewer_fullscreen);
+        assert!(rt.state.viewer_prompt_open);
+        assert_eq!(rt.state.prompt_edit.text, prompt);
     }
 
     #[test]

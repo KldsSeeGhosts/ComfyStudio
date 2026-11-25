@@ -37,6 +37,11 @@ pub fn build_studio_app_mode(
         layer.extend(drawer_popups);
     }
 
+    let inset = if s.tune_drawer_open && !s.viewer_fullscreen {
+        controls::TUNE_DRAWER_WIDTH
+    } else {
+        0.0
+    };
     let has_feed = s.feed_results().next().is_some()
         || s.queue.iter().any(|j| s.job_in_project(j))
         || s.settled.iter().any(|j| s.job_in_project(j));
@@ -46,6 +51,7 @@ pub fn build_studio_app_mode(
             s,
             t,
             el().key("studio-app-mode")
+                .pr(inset)
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
@@ -100,8 +106,7 @@ pub fn build_studio_app_mode(
     }
 
     let scrim = el()
-        .pin(Some(0.0), None, Some(0.0), Some(0.0))
-        .w_full()
+        .pin(Some(0.0), None, Some(inset), Some(0.0))
         .h(160.0)
         .a11y_hidden()
         .linear_gradient(
@@ -111,8 +116,7 @@ pub fn build_studio_app_mode(
 
     // The same accent glow pools under the prompt bar when the feed is full.
     let glow = el()
-        .pin(Some(0.0), None, Some(0.0), Some(0.0))
-        .w_full()
+        .pin(Some(0.0), None, Some(inset), Some(0.0))
         .h(260.0)
         .a11y_hidden()
         .radial_gradient(
@@ -125,8 +129,7 @@ pub fn build_studio_app_mode(
         );
 
     let floating_composer = el()
-        .pin(Some(0.0), None, Some(0.0), Some(20.0))
-        .w_full()
+        .pin(Some(0.0), None, Some(inset), Some(20.0))
         .center()
         // The press target keeps presses on the pill's padding from reaching tiles under it.
         .child(
@@ -140,6 +143,7 @@ pub fn build_studio_app_mode(
         s,
         t,
         el().key("studio-app-mode")
+            .pr(inset)
             .w_full()
             .grow(1.0)
             .min_h(0.0)
