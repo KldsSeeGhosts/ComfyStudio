@@ -949,8 +949,16 @@ fn prompt_aspect(prompt: &Prompt) -> Option<f32> {
 /// no place on a clip, Delete none on a take this app can't remove.
 pub fn tile_menu_entries(s: &StudioApp, r: &GenerationResult) -> Vec<(&'static str, bool)> {
     let mut out = Vec::new();
-    for name in ["Upscale", "Reuse", "Prompt only", "Open in graph", "Delete"] {
+    for name in ["Upscale", "Reuse", "Prompt only", "Open in graph", "Use as workflow cover", "Delete"] {
         if name == "Delete" && !s.can_delete_result(r) || name == "Upscale" && r.animated {
+            continue;
+        }
+        // A still from a workflow that is still loaded can stand for it on Workflows.
+        if name == "Use as workflow cover"
+            && (r.animated
+                || r.media != comfy_core::types::MediaKind::Image
+                || crate::preset_art::workflow_of(s, r).is_none())
+        {
             continue;
         }
         let enabled = name != "Upscale" || !s.choices(ActionKind::Upscale, Some(&r.id)).is_empty();
@@ -967,6 +975,18 @@ pub fn run_tile_menu(s: &mut StudioApp, id: &str, name: &str) {
         "Reuse" => s.reuse_result_all(id),
         "Prompt only" => s.reuse_result_prompt(id),
         "Open in graph" => s.open_result_in_graph(id),
+        "Use as workflow cover" => {
+            let workflow = s
+                .results
+                .iter()
+                .find(|r| r.id == id)
+                .and_then(|r| crate::preset_art::workflow_of(s, r))
+                .map(|w| w.id.clone());
+            if let Some(w) = workflow {
+                s.workflow_covers.insert(w, id.to_string());
+                s.save_settings();
+            }
+        }
         "Delete" => s.delete_confirm_id = Some(id.to_string()),
         _ => {}
     }

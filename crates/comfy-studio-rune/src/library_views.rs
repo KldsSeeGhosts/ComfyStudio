@@ -312,6 +312,109 @@ fn preset_blurb(id: &str, profile: &str) -> String {
     }
 }
 
+/// Width of a workflow card; its picture is 4:3.
+const PRESET_CARD_W: f32 = 236.0;
+
+/// One built-in workflow as a picture-led card: what it makes, then its name and one line.
+/// The whole card picks it and opens Create; a right-click chooses its picture.
+fn preset_card(s: &StudioApp, t: &StudioTheme, w: &comfy_core::types::Workflow, glyph: &'static rune::Icon, blurb: String) -> El {
+    use crate::preset_art::{self, Cover};
+    let cover = match preset_art::cover(s, w) {
+        Cover::Take(r) => {
+            let rid = r.id.clone();
+            crate::compare::media(s, r, t, rune::SurfaceFit::Fill).on_visible(move |s: &mut StudioApp, on, _| {
+                if on {
+                    s.ensure_result_asset_loaded(&rid)
+                }
+            })
+        }
+        Cover::Drawn(name) => match s.preset_art.get(name) {
+            Some(img) => el().fill(t.p.well).pixels_fit(img.pixels(), rune::SurfaceFit::Fill),
+            None => el().fill(t.p.well).center().child(icon(glyph, 22.0).color(t.p.faint)),
+        },
+    };
+    let picture = el()
+        .w_full()
+        .aspect_ratio(4.0 / 3.0)
+        .radius(StudioTheme::R_MD)
+        .clip_rounded(StudioTheme::R_MD)
+        .fill(t.p.well)
+        .child(cover.absolute(0.0, 0.0).w_full().h_full())
+        // What kind of workflow it is, small, over the picture's corner.
+        .child(
+            el().pin(Some(8.0), None, None, Some(8.0))
+                .size(26.0, 26.0)
+                .radius(8.0)
+                .fill(t.p.glass)
+                .center()
+                .child(icon(glyph, 14.0).color(t.p.glass_ink)),
+        );
+    let id = w.id.clone();
+    let menu_id = w.id.clone();
+    col()
+        .key(format!("preset-tile-{}", w.id))
+        .role("button")
+        .label(format!("Use {}", s.preset_name(w)))
+        .w(PRESET_CARD_W)
+        .padding(6.0)
+        .gap(2.0)
+        .radius(StudioTheme::R_LG)
+        .cursor(Cursor::Pointer)
+        .hover(t.p.hover)
+        .press_scale(0.98)
+        .focus_ring(2.0, 2.0, t.p.accent_text)
+        .on_press(move |s: &mut StudioApp| {
+            s.pick_workflow(&id);
+            s.workspace_mode = WorkspaceMode::App;
+            s.page = Page::Studio;
+        })
+        .on_secondary_press(move |s: &mut StudioApp, at: rune::PointerPress, tx: &mut rune::Tx| {
+            open_cover_menu(s, &menu_id, at, tx)
+        })
+        .child(picture)
+        .child(
+            text(s.preset_name(w))
+                .font(Type::LABEL)
+                .color(t.p.ink)
+                .truncate()
+                .pt(8.0)
+                .px(4.0),
+        )
+        .child(text(blurb).font(Type::SMALL).color(t.p.muted).truncate().px(4.0).pb(4.0))
+}
+
+/// A workflow card's right-click menu: show its latest take, or the drawn picture.
+fn open_cover_menu(s: &mut StudioApp, id: &str, at: rune::PointerPress, tx: &mut rune::Tx) {
+    if !rune::popup_menu_supported() {
+        return;
+    }
+    let Some(w) = s.workflows.iter().find(|w| w.id == id) else {
+        return;
+    };
+    let has_takes = s.results.iter().any(|r| r.workflow == w.name);
+    let current = s.workflow_covers.get(id).map(String::as_str);
+    let menu = rune::PopupMenu::new()
+        .item(
+            rune::PopupItem::new("latest", "Show latest picture")
+                .enabled(has_takes)
+                .checked(has_takes && current != Some(crate::preset_art::BUNDLED)),
+        )
+        .item(rune::PopupItem::new("drawn", "Show built-in picture").checked(!has_takes || current == Some(crate::preset_art::BUNDLED)));
+    let id = id.to_string();
+    tx.popup_menu(menu, at, move |s: &mut StudioApp, picked, _| {
+        match picked {
+            Some("latest") => {
+                s.workflow_covers.remove(&id);
+            }
+            Some("drawn") => {
+                s.workflow_covers.insert(id, crate::preset_art::BUNDLED.to_string());
+            }
+            _ => return,
+        }
+        s.save_settings();
+    });
+}
+
 /// The ready-made workflows, grouped by what they make, each a tile with one button.
 fn preset_tiles(s: &StudioApp, t: &StudioTheme, query: &str) -> El {
     use comfy_core::types::WorkflowSource;
@@ -337,7 +440,7 @@ fn preset_tiles(s: &StudioApp, t: &StudioTheme, query: &str) -> El {
     for (i, (label, glyph)) in GROUPS.into_iter().enumerate() {
         let mut list = std::mem::take(&mut groups[i]);
         list.sort_by_key(|w| comfy_core::workflows::starter_preference(&w.id));
-        let mut tiles = row().w_full().gap(10.0).flex_wrap();
+        let mut tiles = row().w_full().gap(16.0).flex_wrap();
         let mut any = false;
         for w in list {
             if let Some(why) = s.workflow_blocker(w) {
@@ -346,59 +449,7 @@ fn preset_tiles(s: &StudioApp, t: &StudioTheme, query: &str) -> El {
             }
             any = true;
             let profile = comfy_core::models::profile(s.capabilities(w).family).name;
-            let id = w.id.clone();
-            let use_id = id.clone();
-            tiles = tiles.child(
-                col()
-                    .key(format!("preset-tile-{}", w.id))
-                    .role("button")
-                    .label(format!("Use {}", s.preset_name(w)))
-                    .w(232.0)
-                    .h(112.0)
-                    .padding(14.0)
-                    .gap(4.0)
-                    .radius(StudioTheme::R_MD)
-                    .fill(t.p.raised)
-                    .border(1.0, t.p.line)
-                    .cursor(Cursor::Pointer)
-                    .hover(t.p.hover)
-                    .press_scale(0.98)
-                    .on_press(move |s: &mut StudioApp| {
-                        s.pick_workflow(&id);
-                        s.workspace_mode = WorkspaceMode::App;
-                        s.page = Page::Studio;
-                    })
-                    .child(
-                        row()
-                            .w_full()
-                            .center_y()
-                            .gap(8.0)
-                            .child(
-                                el().size(26.0, 26.0)
-                                    .radius(8.0)
-                                    .fill(t.p.accent_bg)
-                                    .center()
-                                    .child(icon(glyph, 14.0).color(t.p.accent_text)),
-                            )
-                            .child(text(s.preset_name(w)).font(Type::LABEL).color(t.p.ink).truncate()),
-                    )
-                    .child(
-                        text(preset_blurb(&w.id, profile))
-                            .font(Type::SMALL)
-                            .color(t.p.muted)
-                            .max_lines(2)
-                            .wrap(),
-                    )
-                    .child(spacer())
-                    .child(
-                        row()
-                            .key(format!("preset-use-{use_id}"))
-                            .center_y()
-                            .gap(4.0)
-                            .child(text("Use").font(Type::LABEL).color(t.p.accent_text))
-                            .child(icon(&icons::CHEVRON_RIGHT, 12.0).color(t.p.accent_text)),
-                    ),
-            );
+            tiles = tiles.child(preset_card(s, t, w, glyph, preset_blurb(&w.id, profile)));
         }
         if any {
             out = out.child(
@@ -410,35 +461,49 @@ fn preset_tiles(s: &StudioApp, t: &StudioTheme, query: &str) -> El {
             );
         }
     }
-    // Built-in workflows that need a model or a node first, one quiet line each.
+    // Built-in workflows that need a model or a node first: folded into one quiet line,
+    // opened to one line each with what's missing.
     if !waiting.is_empty() {
-        let mut rows = col().w_full().gap(2.0);
-        for (w, group, why) in waiting {
-            rows = rows.child(
-                row()
-                    .key(format!("preset-blocked-{}", w.id))
-                    .w_full()
-                    .h(30.0)
-                    .gap(10.0)
-                    .center_y()
-                    .child(
-                        text(s.preset_name(w))
-                            .font(Type::LABEL)
-                            .color(t.p.muted)
-                            .w(190.0)
-                            .truncate(),
-                    )
-                    .child(text(group).font(Type::SMALL).color(t.p.faint).w(70.0))
-                    .child(text(why).font(Type::SMALL).color(t.p.faint).grow(1.0).min_w(0.0).truncate()),
-            );
-        }
-        out = out.child(
-            col()
-                .w_full()
+        let open = s.workflows_setup_open || !query.is_empty();
+        let count = waiting.len();
+        let mut block = col().w_full().gap(4.0).child(
+            row()
+                .key("presets-needs-setup")
+                .role("button")
+                .label("Needs setup")
+                .h(28.0)
                 .gap(6.0)
-                .child(ui::section_label("Needs setup", t))
-                .child(rows),
+                .center_y()
+                .cursor(Cursor::Pointer)
+                .on_press(|s: &mut StudioApp| s.workflows_setup_open = !s.workflows_setup_open)
+                .child(icon(if open { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT }, 12.0).color(t.p.faint))
+                .child(
+                    text(if count == 1 {
+                        "1 more needs setup".to_string()
+                    } else {
+                        format!("{count} more need setup")
+                    })
+                    .font(Type::SMALL)
+                    .color(t.p.muted),
+                ),
         );
+        if open {
+            for (w, group, why) in waiting {
+                block = block.child(
+                    row()
+                        .key(format!("preset-blocked-{}", w.id))
+                        .w_full()
+                        .h(26.0)
+                        .pl(18.0)
+                        .gap(10.0)
+                        .center_y()
+                        .child(text(s.preset_name(w)).font(Type::SMALL).color(t.p.muted).w(190.0).truncate())
+                        .child(text(group).font(Type::SMALL).color(t.p.faint).w(70.0))
+                        .child(text(why).font(Type::SMALL).color(t.p.faint).grow(1.0).min_w(0.0).truncate()),
+                );
+            }
+        }
+        out = out.child(block);
     }
     out
 }

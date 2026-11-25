@@ -120,6 +120,9 @@ pub struct AppSettings {
     pub prompt_history: Vec<String>,
     /// Draft runs fast for exploring; Final runs the workflow as saved.
     pub quality: comfy_core::models::Quality,
+    /// The picture on each workflow's card, by workflow id: a take's id, or "bundled" for
+    /// the drawn one. A workflow not listed shows its latest take, else the drawn one.
+    pub workflow_covers: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for AppSettings {
@@ -150,6 +153,7 @@ impl Default for AppSettings {
             active_profile: 0,
             prompt_history: Vec::new(),
             quality: Default::default(),
+            workflow_covers: Default::default(),
         }
     }
 }

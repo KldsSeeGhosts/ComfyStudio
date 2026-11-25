@@ -330,6 +330,12 @@ pub struct StudioApp {
     pub sidebar: PaneState,
     /// On a Mac, whether the window's sidebar is folded away (View > Hide sidebar, ⌃⌘S).
     pub mac_sidebar_hidden: bool,
+    /// The picture on each workflow's card (see `AppSettings::workflow_covers`).
+    pub workflow_covers: std::collections::BTreeMap<String, String>,
+    /// The drawn cover pictures, decoded once at start.
+    pub preset_art: HashMap<&'static str, Image>,
+    /// Whether Workflows lists the built-in workflows that need setup.
+    pub workflows_setup_open: bool,
     pub inspector: PaneState,
 
     pub demo_mode: bool,
@@ -860,6 +866,9 @@ impl StudioApp {
             auto_queue: false,
             batch_runs,
             quality: settings.quality,
+            workflow_covers: settings.workflow_covers.clone(),
+            preset_art: HashMap::new(),
+            workflows_setup_open: false,
 
             run_phase: ActiveRunPhase::Idle,
             queue: Vec::new(),
@@ -996,6 +1005,9 @@ impl StudioApp {
 
     pub fn setup_runtime(&mut self, waker: Waker) {
         let cache = ImageCache::new(waker.clone());
+        for (name, bytes) in crate::preset_art::ART {
+            self.preset_art.insert(name, cache.load(*bytes));
+        }
         self.image_cache = Some(Arc::new(cache));
 
         let (tx, rx) = mpsc::channel();
@@ -1067,6 +1079,7 @@ impl StudioApp {
             .to_string(),
             image_count: self.batch_runs,
             quality: self.quality,
+            workflow_covers: self.workflow_covers.clone(),
             batch_mode: match self.batch_mode {
                 BatchMode::Queue => "queue",
                 BatchMode::Latent => "latent",

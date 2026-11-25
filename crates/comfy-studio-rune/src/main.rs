@@ -19,6 +19,7 @@ mod menus;
 #[cfg(test)]
 mod perf_tests;
 mod platform;
+mod preset_art;
 mod projects;
 mod settings;
 mod shell_ui;

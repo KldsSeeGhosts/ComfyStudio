@@ -13,10 +13,11 @@ pub fn mac() -> bool {
     *MAC.get_or_init(|| cfg!(target_os = "macos") || std::env::var_os("COMFY_MAC_PREVIEW").is_some())
 }
 
-/// Whether the window is see-through, so the sidebar's glass shows what is behind it. Only on
-/// macOS itself; `COMFY_STUDIO_OPAQUE=1` keeps it solid.
+/// Whether the window is see-through, so the sidebar's glass shows the desktop behind it. Off
+/// by default: the sidebar matches the app's own theme. Only on macOS, and only when asked
+/// for with `COMFY_STUDIO_GLASS=1`.
 pub fn translucent() -> bool {
-    cfg!(target_os = "macos") && std::env::var_os("COMFY_STUDIO_OPAQUE").is_none()
+    cfg!(target_os = "macos") && std::env::var_os("COMFY_STUDIO_GLASS").is_some()
 }
 
 /// Where macOS draws the close button, in points from the window's top-left: inside the

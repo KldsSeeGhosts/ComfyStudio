@@ -1125,7 +1125,7 @@ fn mac_sidebar_toggle(s: &StudioApp, t: &StudioTheme) -> El {
 }
 
 /// The Mac window's sidebar: it runs the full height of the window with the traffic
-/// lights in its top band, on the system's translucent material, and lists the pages
+/// lights in its top band, on the app's own canvas, and lists the pages
 /// as a Mac source list does: an icon and a name on each row, the current page on a
 /// soft rounded highlight. Search, appearance and Settings sit at its foot.
 pub fn build_mac_sidebar(s: &StudioApp, t: &StudioTheme) -> El {
@@ -1149,8 +1149,9 @@ pub fn build_mac_sidebar(s: &StudioApp, t: &StudioTheme) -> El {
             .center_y()
             .radius(8.0)
             .cursor(Cursor::Pointer)
-            .fill(if active { p.ink.alpha(if t.dark { 0.10 } else { 0.08 }) } else { Color::TRANSPARENT })
-            .hover(if active { p.ink.alpha(if t.dark { 0.10 } else { 0.08 }) } else { p.ink.alpha(0.05) })
+            .fill(if active { p.accent_bg } else { Color::TRANSPARENT })
+            .border(1.0, if active { p.accent.alpha(0.18) } else { Color::TRANSPARENT })
+            .hover(if active { p.accent_bg } else { p.ink.alpha(0.05) })
             .focus_ring(2.0, 1.0, p.accent_text)
             .child(icon(glyph, 16.0).color(if active { p.accent_text } else { p.muted }))
             .child(text(label).font(Type::LABEL).color(p.ink).truncate().grow(1.0))
@@ -1214,14 +1215,15 @@ pub fn build_mac_sidebar(s: &StudioApp, t: &StudioTheme) -> El {
             .help(format!("Settings ({})", crate::shortcuts::format_chord("mod+,"))),
         );
 
-    // The material shows only in a see-through window; elsewhere the fill stands in, a
-    // shade off the canvas as a Mac sidebar is.
+    // The sidebar shares the app's canvas, as the rail did, with a hairline between it and
+    // the page. Glass is opt-in (`COMFY_STUDIO_GLASS=1`); its material shows only in a
+    // see-through window.
     let mut panel = col()
         .key("mac-sidebar")
         .w(MAC_SIDEBAR_WIDTH)
         .h_full()
         .min_h(0.0)
-        .fill(if t.dark { h_mix(p.canvas, p.ink, 0.045) } else { h_mix(p.canvas, p.ink, 0.035) })
+        .fill(p.canvas)
         .border_sides([0.0, 1.0, 0.0, 0.0], p.line)
         .child(header)
         .child(list)
@@ -1231,11 +1233,6 @@ pub fn build_mac_sidebar(s: &StudioApp, t: &StudioTheme) -> El {
         panel = panel.system_material(rune::SystemMaterial::Popover);
     }
     panel
-}
-
-/// `a` moved toward `b` by `k`, opaque.
-fn h_mix(a: Color, b: Color, k: f32) -> Color {
-    Color { r: a.r + (b.r - a.r) * k, g: a.g + (b.g - a.g) * k, b: a.b + (b.b - a.b) * k, a: 1.0 }
 }
 
 #[cfg(test)]

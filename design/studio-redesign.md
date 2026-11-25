@@ -1932,3 +1932,23 @@ projects and moving takes between them, audio, and sharing project files between
 - Gallery empty states are a quiet stack with no card. A temporary output whose file is gone
   is dropped instead of shown as missing.
 - Scenes added: `gallery-empty`, `models`, `workflows`.
+
+## 10. The Mac window and workflow covers (November 2026)
+
+- On macOS (or with `COMFY_MAC_PREVIEW=1` in a headless run) the shell is a Mac window: a
+  216 pt sidebar runs the full height with the traffic lights at (20, 19) in its top band
+  (`mac-sidebar`, rows `top-tab-{label}`), the 52 pt toolbar sits beside it, ⌃⌘S or
+  `mac-sidebar-toggle` hides it. The sidebar shares the canvas colour with a hairline on its
+  trailing edge; the current page takes the accent pill. Glass is opt-in with
+  `COMFY_STUDIO_GLASS=1`, since the desktop showing through clashed with the app.
+- Text uses the system font and SF Mono on macOS. `menus.rs` fills the menu bar: Settings…
+  on ⌘, in the app menu, then File, View and Help, every item with the shortcut the window
+  already answers, plus Rune's standard Edit and Window menus.
+- A take's More button and a right-click on it open the system's own menu where there is
+  one; elsewhere the drawn menu stays. "Use as workflow cover" makes a still the picture on
+  its workflow's card.
+- Workflows shows each built-in workflow as a picture-led card (`preset-tile-{id}`, the whole
+  card picks it). The picture is the chosen cover, else the workflow's latest still, else a
+  drawn picture from `assets/presets` (`scripts/preset-art.py`, no outside art). A right-click
+  on a card switches between the latest picture and the drawn one. The workflows that need
+  setup fold into one line (`presets-needs-setup`).
