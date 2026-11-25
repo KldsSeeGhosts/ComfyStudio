@@ -3,8 +3,8 @@ use crate::stage;
 use crate::state::{GalleryFilter, Page, StudioApp, WorkspaceMode};
 use crate::theme::{StudioTheme, Type};
 use crate::ui;
-use comfy_core::types::GenerationResult;
-use rune::{El, ScrollSpec, col, el, icon, memo, row, spacer, text};
+use comfy_core::types::{ActionKind, GenerationResult};
+use rune::{Color, Cursor, El, ScrollSpec, col, el, icon, memo, row, spacer, text};
 use rune_kit::TextInput;
 
 fn gallery_filter(s: &StudioApp) -> GalleryFilter {
@@ -42,11 +42,17 @@ pub fn build_gallery_page(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) 
                 .center_y()
                 .gap(12.0)
                 .child(text("Gallery").font(Type::TITLE).color(t.p.ink))
-                .child(ui::badge(
-                    &format!("{} / {} outputs", filtered.len(), s.results.len()),
-                    ui::BadgeTone::Neutral,
-                    t,
-                ))
+                .child(if s.results.is_empty() {
+                    el()
+                } else {
+                    text(if filtered.len() == s.results.len() {
+                        format!("{}", s.results.len())
+                    } else {
+                        format!("{} of {}", filtered.len(), s.results.len())
+                    })
+                    .font(Type::NUM_LG)
+                    .color(t.p.muted)
+                })
                 .child(spacer())
                 .child(if compare_ready {
                     ui::button(
@@ -140,107 +146,79 @@ pub fn build_gallery_page(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) 
                 ),
         );
 
+    // Empty states are a quiet stack in the middle of the page: a mark, one line and
+    // the way forward. No card, so nothing can spill out of one.
+    let empty_state = |key: &str, glyph: &'static rune::Icon, title: &str, note: Option<&str>, action: El| {
+        let mut stack = col()
+            .w_full()
+            .max_w(360.0)
+            .gap(10.0)
+            .center()
+            .child(
+                el().size(56.0, 56.0)
+                    .radius(28.0)
+                    .fill(t.p.accent_bg)
+                    .border(1.0, t.p.accent.alpha(0.18))
+                    .center()
+                    .child(icon(glyph, 22.0).color(t.p.accent_text)),
+            )
+            .child(text(title.to_string()).font(Type::HEADING).color(t.p.ink).pt(4.0));
+        if let Some(note) = note {
+            stack = stack.child(
+                text(note.to_string())
+                    .font(Type::BODY)
+                    .color(t.p.muted)
+                    .align(rune::Align::Center)
+                    .wrap(),
+            );
+        }
+        col()
+            .key(key.to_string())
+            .w_full()
+            .grow(1.0)
+            .center()
+            .padding(32.0)
+            .child(stack.child(el().h(4.0)).child(action))
+    };
     let body = if s.results.is_empty() {
-        col()
-            .key("gallery-empty")
-            .w_full()
-            .grow(1.0)
-            .center()
-            .padding(32.0)
-            .child(
-                t.floating(
-                    col()
-                        .max_w(420.0)
-                        .padding(28.0)
-                        .gap(12.0)
-                        .center()
-                        .radius(StudioTheme::R_MD)
-                        .child(
-                            t.outlined(
-                                el().size(44.0, 44.0)
-                                    .radius(StudioTheme::R_SM)
-                                    .fill(t.p.well)
-                                    .center()
-                                    .child(icon(&icons::IMAGE, 22.0).color(t.p.ok)),
-                            ),
-                        )
-                        .child(
-                            text("No images yet")
-                                .font(Type::HEADING)
-                                .color(t.p.ink),
-                        )
-                        .child(
-                            text("Generated outputs and server history will appear here once you run a workflow.")
-                                .font(Type::BODY)
-                                .color(t.p.muted),
-                        )
-                        .child(
-                            ui::button(
-                                "Open Studio",
-                                ui::ButtonVariant::Primary,
-                                ui::ButtonSize::Md,
-                                false,
-                                t,
-                                |s: &mut StudioApp| {
-                                    s.page = Page::Studio;
-                                    s.workspace_mode = WorkspaceMode::App;
-                                },
-                            )
-                                .key("gallery-empty-studio-btn"),
-                        ),
-                ),
+        empty_state(
+            "gallery-empty",
+            &icons::IMAGE,
+            "No images yet",
+            None,
+            ui::button(
+                "Start creating",
+                ui::ButtonVariant::Primary,
+                ui::ButtonSize::Md,
+                false,
+                t,
+                |s: &mut StudioApp| {
+                    s.page = Page::Studio;
+                    s.workspace_mode = WorkspaceMode::App;
+                },
             )
+            .key("gallery-empty-studio-btn"),
+        )
     } else if filtered.is_empty() {
-        col()
-            .key("gallery-no-match")
-            .w_full()
-            .grow(1.0)
-            .center()
-            .padding(32.0)
-            .child(
-                t.floating(
-                    col()
-                        .max_w(420.0)
-                        .padding(28.0)
-                        .gap(12.0)
-                        .center()
-                        .radius(StudioTheme::R_MD)
-                        .child(
-                            t.outlined(
-                                el().size(44.0, 44.0)
-                                    .radius(StudioTheme::R_SM)
-                                    .fill(t.p.well)
-                                    .center()
-                                    .child(icon(&icons::SEARCH, 22.0).color(t.p.warn)),
-                            ),
-                        )
-                        .child(
-                            text("No matching images")
-                                .font(Type::HEADING)
-                                .color(t.p.ink),
-                        )
-                        .child(
-                            text("Try clearing your search or switching back to All outputs.")
-                                .font(Type::BODY)
-                                .color(t.p.muted),
-                        )
-                        .child(
-                            ui::button(
-                                "Clear filters",
-                                ui::ButtonVariant::Secondary,
-                                ui::ButtonSize::Md,
-                                false,
-                                t,
-                                |s: &mut StudioApp| {
-                                    s.gallery_filter = GalleryFilter::All;
-                                    s.gallery_search.replace_text("");
-                                    s.gallery_favorites_only = false;
-                                },
-                            )
-                            .key("gallery-clear-filters-btn"),
-                        ),
-                ),
+        empty_state(
+            "gallery-no-match",
+            &icons::SEARCH,
+            "Nothing matches",
+            Some("Clear the search or the filter to see everything."),
+            ui::button(
+                "Clear filters",
+                ui::ButtonVariant::Secondary,
+                ui::ButtonSize::Md,
+                false,
+                t,
+                |s: &mut StudioApp| {
+                    s.gallery_filter = GalleryFilter::All;
+                    s.gallery_search.replace_text("");
+                    s.gallery_favorites_only = false;
+                },
             )
+            .key("gallery-clear-filters-btn"),
+        )
     } else {
         let width = memo::layout_with("gallery-page", |[_, _, w, _]| w).unwrap_or(1440.0);
         let columns = stage::column_count(width);
@@ -301,13 +279,179 @@ pub fn build_gallery_page(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) 
         .child(body)
 }
 
+/// The group a built-in workflow sits in on the Workflows page, from what it does.
+fn preset_group(actions: &[ActionKind]) -> usize {
+    use ActionKind::*;
+    if actions.contains(&Animate) {
+        2
+    } else if actions.contains(&Upscale) {
+        3
+    } else if actions.contains(&Create) || actions.contains(&Vary) && !actions.contains(&Edit) {
+        0
+    } else {
+        1
+    }
+}
+
+/// One line on what a built-in workflow is good for.
+fn preset_blurb(id: &str, profile: &str) -> String {
+    match id {
+        "starter-sdxl" => "Any SDXL checkpoint, all-round pictures".into(),
+        "starter-h3-create" => "Sharp 4 MP pictures that follow long prompts".into(),
+        "starter-h3-gguf-create" => "H3 Image from a smaller GGUF file".into(),
+        "starter-anima-dit" => "Anime and illustration".into(),
+        "starter-flux3-create" => "Photoreal pictures and clean text".into(),
+        "starter-zimage-create" => "Fast photoreal pictures".into(),
+        "starter-vary" => "New takes on a picture you made".into(),
+        "starter-upscale" => "Four times bigger, quick".into(),
+        "starter-upscale-refine" => "Bigger, then redrawn for fine detail".into(),
+        "starter-seedvr2-upscale" => "Bigger photos with real texture".into(),
+        id if id.contains("edit") => "Change a picture by describing it".into(),
+        id if id.contains("animate") => "Turn a picture into a short clip".into(),
+        _ => profile.into(),
+    }
+}
+
+/// The ready-made workflows, grouped by what they make, each a tile with one button.
+fn preset_tiles(s: &StudioApp, t: &StudioTheme, query: &str) -> El {
+    use comfy_core::types::WorkflowSource;
+    const GROUPS: [(&str, &rune::Icon); 4] = [
+        ("Pictures", &icons::IMAGE),
+        ("Edit", &icons::EDIT),
+        ("Video", &icons::ANIMATE),
+        ("Upscale", &icons::UPSCALE),
+    ];
+    let mut groups: [Vec<&comfy_core::types::Workflow>; 4] = Default::default();
+    for w in s.workflows.iter().filter(|w| w.source == WorkflowSource::Starter) {
+        let name = s.preset_name(w);
+        if !query.is_empty()
+            && !name.to_ascii_lowercase().contains(query)
+            && !w.name.to_ascii_lowercase().contains(query)
+        {
+            continue;
+        }
+        groups[preset_group(&s.capabilities(w).actions)].push(w);
+    }
+    let mut out = col().w_full().gap(18.0);
+    let mut waiting = Vec::new();
+    for (i, (label, glyph)) in GROUPS.into_iter().enumerate() {
+        let mut list = std::mem::take(&mut groups[i]);
+        list.sort_by_key(|w| comfy_core::workflows::starter_preference(&w.id));
+        let mut tiles = row().w_full().gap(10.0).flex_wrap();
+        let mut any = false;
+        for w in list {
+            if let Some(why) = s.workflow_blocker(w) {
+                waiting.push((w, label, why));
+                continue;
+            }
+            any = true;
+            let profile = comfy_core::models::profile(s.capabilities(w).family).name;
+            let id = w.id.clone();
+            let use_id = id.clone();
+            tiles = tiles.child(
+                col()
+                    .key(format!("preset-tile-{}", w.id))
+                    .role("button")
+                    .label(format!("Use {}", s.preset_name(w)))
+                    .w(232.0)
+                    .h(112.0)
+                    .padding(14.0)
+                    .gap(4.0)
+                    .radius(StudioTheme::R_MD)
+                    .fill(t.p.raised)
+                    .border(1.0, t.p.line)
+                    .cursor(Cursor::Pointer)
+                    .hover(t.p.hover)
+                    .press_scale(0.98)
+                    .on_press(move |s: &mut StudioApp| {
+                        s.pick_workflow(&id);
+                        s.workspace_mode = WorkspaceMode::App;
+                        s.page = Page::Studio;
+                    })
+                    .child(
+                        row()
+                            .w_full()
+                            .center_y()
+                            .gap(8.0)
+                            .child(
+                                el().size(26.0, 26.0)
+                                    .radius(8.0)
+                                    .fill(t.p.accent_bg)
+                                    .center()
+                                    .child(icon(glyph, 14.0).color(t.p.accent_text)),
+                            )
+                            .child(text(s.preset_name(w)).font(Type::LABEL).color(t.p.ink).truncate()),
+                    )
+                    .child(
+                        text(preset_blurb(&w.id, profile))
+                            .font(Type::SMALL)
+                            .color(t.p.muted)
+                            .max_lines(2)
+                            .wrap(),
+                    )
+                    .child(spacer())
+                    .child(
+                        row()
+                            .key(format!("preset-use-{use_id}"))
+                            .center_y()
+                            .gap(4.0)
+                            .child(text("Use").font(Type::LABEL).color(t.p.accent_text))
+                            .child(icon(&icons::CHEVRON_RIGHT, 12.0).color(t.p.accent_text)),
+                    ),
+            );
+        }
+        if any {
+            out = out.child(
+                col()
+                    .w_full()
+                    .gap(8.0)
+                    .child(ui::section_label(label, t))
+                    .child(tiles),
+            );
+        }
+    }
+    // Built-in workflows that need a model or a node first, one quiet line each.
+    if !waiting.is_empty() {
+        let mut rows = col().w_full().gap(2.0);
+        for (w, group, why) in waiting {
+            rows = rows.child(
+                row()
+                    .key(format!("preset-blocked-{}", w.id))
+                    .w_full()
+                    .h(30.0)
+                    .gap(10.0)
+                    .center_y()
+                    .child(
+                        text(s.preset_name(w))
+                            .font(Type::LABEL)
+                            .color(t.p.muted)
+                            .w(190.0)
+                            .truncate(),
+                    )
+                    .child(text(group).font(Type::SMALL).color(t.p.faint).w(70.0))
+                    .child(text(why).font(Type::SMALL).color(t.p.faint).grow(1.0).min_w(0.0).truncate()),
+            );
+        }
+        out = out.child(
+            col()
+                .w_full()
+                .gap(6.0)
+                .child(ui::section_label("Needs setup", t))
+                .child(rows),
+        );
+    }
+    out
+}
+
 pub fn build_workflows_page(s: &StudioApp, t: &StudioTheme) -> El {
+    use comfy_core::types::WorkflowSource;
     let k = &t.kit;
     let query = s.workflow_search.text.trim().to_ascii_lowercase();
 
-    let matched: Vec<_> = s
+    let mine: Vec<_> = s
         .workflows
         .iter()
+        .filter(|wf| wf.source != WorkflowSource::Starter)
         .filter(|wf| query.is_empty() || wf.name.to_ascii_lowercase().contains(&query))
         .collect();
 
@@ -320,17 +464,12 @@ pub fn build_workflows_page(s: &StudioApp, t: &StudioTheme) -> El {
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], t.p.line)
         .child(text("Workflows").font(Type::TITLE).color(t.p.ink))
-        .child(ui::badge(
-            &format!("{} WORKFLOWS", matched.len()),
-            ui::BadgeTone::Neutral,
-            t,
-        ))
         .child(spacer())
         .child(
             TextInput::new(&s.workflow_search)
                 .leading_icon(&icons::SEARCH)
-                .placeholder("Search workflows, recipes, and templates...")
-                .width(Some(280.0))
+                .placeholder("Search workflows")
+                .width(Some(240.0))
                 .on_edit(|s: &mut StudioApp| &mut s.workflow_search)
                 .build(k)
                 .key("workflows-search"),
@@ -347,248 +486,159 @@ pub fn build_workflows_page(s: &StudioApp, t: &StudioTheme) -> El {
             .key("wf-page-new"),
         );
 
-    let body = if s.workflows.is_empty() {
-        col()
-            .key("workflows-empty")
-            .w_full()
-            .grow(1.0)
-            .center()
-            .padding(32.0)
-            .child(
-                t.outlined(
-                    col()
-                        .max_w(420.0)
-                        .padding(28.0)
-                        .gap(12.0)
-                        .center()
-                        .radius(6.0)
-                        .fill(t.p.raised)
-                        .child(
-                            t.outlined(
-                                el().size(44.0, 44.0)
-                                    .radius(4.0)
-                                    .fill(t.p.well)
-                                    .center()
-                                    .child(icon(&icons::WORKFLOWS, 22.0).color(t.p.ok)),
-                            ),
-                        )
-                        .child(
-                            text("No workflows yet")
-                                .font(Type::HEADING)
-                                .color(t.p.ink),
-                        )
-                        .child(
-                            text("Create a new workflow tab or connect to a ComfyUI server to load saved graphs.")
-                                .font(Type::BODY)
-                                .color(t.p.muted),
-                        )
-                        .child(
-                            ui::button(
-                                "New workflow",
-                                ui::ButtonVariant::Primary,
-                                ui::ButtonSize::Md,
-                                false,
-                                t,
-                                |s: &mut StudioApp| s.new_workflow_tab(),
-                            ),
-                        ),
-                ),
-            )
-    } else if matched.is_empty() {
-        col()
-            .key("workflows-no-match")
-            .w_full()
-            .grow(1.0)
-            .center()
-            .padding(32.0)
-            .child(
-                t.outlined(
-                    col()
-                        .max_w(420.0)
-                        .padding(28.0)
-                        .gap(12.0)
-                        .center()
-                        .radius(6.0)
-                        .fill(t.p.raised)
-                        .child(
-                            t.outlined(
-                                el().size(44.0, 44.0)
-                                    .radius(4.0)
-                                    .fill(t.p.well)
-                                    .center()
-                                    .child(icon(&icons::SEARCH, 22.0).color(t.p.warn)),
-                            ),
-                        )
-                        .child(
-                            text("No matching workflows")
-                                .font(Type::HEADING)
-                                .color(t.p.ink),
-                        )
-                        .child(ui::button(
-                            "Clear search",
-                            ui::ButtonVariant::Secondary,
-                            ui::ButtonSize::Md,
-                            false,
-                            t,
-                            |s: &mut StudioApp| s.workflow_search.replace_text(""),
-                        )),
-                ),
-            )
-    } else {
-        let mut list = col()
-            .w_full()
-            .max_w(1040.0)
-            .padding(24.0)
-            .gap(12.0)
-            .child(ui::section_label("Library", t));
-
-        for wf in matched {
-            let controls = s.controls(wf);
-            let id_app = wf.id.clone();
-            let id_graph = wf.id.clone();
-            let id_dup = wf.id.clone();
-            let id_ren = wf.id.clone();
-            let name_ren = wf.name.clone();
-            let dirty = s.unsaved(wf);
-            let source_label = wf.source.label().to_string();
-
-            let card = t.outlined(
-                row()
-                    .key(format!("wf-row-{}", wf.id))
-                    .w_full()
-                    .padding(14.0)
-                    .gap(14.0)
-                    .center_y()
-                    .radius(6.0)
-                    .fill(t.p.raised)
-                    .child(
-                        t.outlined(
-                            el().size(42.0, 42.0)
-                                .radius(4.0)
-                                .fill(t.p.well)
-                                .center()
-                                .child(icon(&icons::WORKFLOWS, 20.0).color(t.p.ok)),
-                        ),
-                    )
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .gap(4.0)
-                            .child(
-                                row()
-                                    .center_y()
-                                    .gap(8.0)
-                                    .child(text(wf.name.clone()).font(Type::HEADING).color(t.p.ink))
-                                    .child(ui::badge(&source_label, ui::BadgeTone::Ok, t))
-                                    .child(ui::badge(
-                                        &format!("{} nodes", wf.prompt.len()),
-                                        ui::BadgeTone::Neutral,
-                                        t,
-                                    ))
-                                    .child(if dirty {
-                                        ui::badge("Unsaved", ui::BadgeTone::Warn, t)
-                                    } else {
-                                        el()
-                                    }),
-                            )
-                            .child(
-                                text(format!(
-                                    "{} controls · {}",
-                                    controls.len(),
-                                    wf.server_file.as_deref().unwrap_or("Local workspace"),
-                                ))
-                                .font(Type::SMALL)
-                                .color(t.p.muted),
-                            ),
-                    )
-                    .child(ui::button(
-                        "Open",
-                        ui::ButtonVariant::Primary,
-                        ui::ButtonSize::Sm,
-                        false,
-                        t,
-                        move |s: &mut StudioApp| {
-                            s.select_workflow(&id_app);
-                            s.workspace_mode = WorkspaceMode::App;
-                            s.page = Page::Studio;
-                        },
-                    ))
-                    .child(ui::button(
-                        "Graph",
-                        ui::ButtonVariant::Secondary,
-                        ui::ButtonSize::Sm,
-                        false,
-                        t,
-                        move |s: &mut StudioApp| {
-                            s.select_workflow(&id_graph);
-                            s.workspace_mode = WorkspaceMode::Graph;
-                            s.page = Page::Studio;
-                        },
-                    ))
-                    .child(
-                        ui::icon_button(
-                            &icons::COPY,
-                            "Duplicate workflow",
-                            false,
-                            false,
-                            t,
-                            move |s: &mut StudioApp| s.duplicate_tab(&id_dup),
-                        )
-                        .key(format!("wf-dup-{}", wf.id)),
-                    )
-                    .child(
-                        ui::icon_button(
-                            &icons::PENCIL,
-                            "Rename workflow",
-                            false,
-                            false,
-                            t,
-                            move |s: &mut StudioApp| {
-                                s.rename_tab_id = Some(id_ren.clone());
-                                s.rename_tab_input.replace_text(&name_ren);
-                            },
-                        )
-                        .key(format!("wf-ren-{}", wf.id)),
-                    ),
-            );
-            let caps = s.capabilities(wf);
-            let supported = s.allowed_actions(wf);
-            let mut use_for = row()
+    let mut list = col()
+        .w_full()
+        .max_w(1040.0)
+        .padding(24.0)
+        .gap(14.0)
+        .child(preset_tiles(s, t, &query))
+        .child(el().h(6.0))
+        .child(
+            row()
+                .w_full()
                 .center_y()
-                .gap(6.)
-                .child(ui::section_label("Use for", t));
-            if let Some(why) = caps.blocked {
-                use_for = use_for.child(ui::badge(
-                    match why {
-                        comfy_core::capabilities::Blocked::NoOutput => "No output",
-                        comfy_core::capabilities::Blocked::NeedsMask => "Needs a mask",
-                        comfy_core::capabilities::Blocked::NeedsVideoInput => "Needs a video",
-                        comfy_core::capabilities::Blocked::NeedsSeveralImages => {
-                            "Needs several images"
-                        }
-                    },
-                    ui::BadgeTone::Warn,
+                .gap(8.0)
+                .child(ui::section_label("Your workflows", t))
+                .child(text(format!("{}", mine.len())).font(Type::NUM_SM).color(t.p.faint)),
+        );
+
+    if mine.is_empty() {
+        list = list.child(
+            text(if query.is_empty() {
+                "Workflows you import, save or load from the server show up here."
+            } else {
+                "None of yours match that search."
+            })
+            .font(Type::SMALL)
+            .color(t.p.muted)
+            .key(if query.is_empty() { "workflows-empty" } else { "workflows-no-match" }),
+        );
+    }
+
+    for wf in mine {
+        let id_app = wf.id.clone();
+        let id_graph = wf.id.clone();
+        let id_dup = wf.id.clone();
+        let id_ren = wf.id.clone();
+        let id_uses = wf.id.clone();
+        let name_ren = wf.name.clone();
+        let caps = s.capabilities(wf);
+        let supported = s.allowed_actions(wf);
+        let mut detail = Vec::new();
+        if caps.family != comfy_core::capabilities::ModelFamily::Unknown {
+            detail.push(comfy_core::models::profile(caps.family).name.to_string());
+        }
+        detail.push(wf.source.label().to_string());
+        if s.unsaved(wf) {
+            detail.push("unsaved".into());
+        }
+        let blocker = s.workflow_blocker(wf);
+        let uses = if supported.is_empty() {
+            "Not used in Create".to_string()
+        } else {
+            format!(
+                "Used for {}",
+                supported.iter().map(|a| a.label().to_lowercase()).collect::<Vec<_>>().join(", ")
+            )
+        };
+        let uses_open = s.workflow_uses_open.as_deref() == Some(wf.id.as_str());
+
+        let card = row()
+            .key(format!("wf-row-{}", wf.id))
+            .w_full()
+            .px(14.0)
+            .py(12.0)
+            .gap(12.0)
+            .center_y()
+            .radius(StudioTheme::R_MD)
+            .fill(t.p.raised)
+            .border(1.0, t.p.line)
+            .child(
+                el().size(36.0, 36.0)
+                    .radius(10.0)
+                    .fill(t.p.accent_bg)
+                    .center()
+                    .child(icon(&icons::WORKFLOWS, 17.0).color(t.p.accent_text)),
+            )
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(text(wf.name.clone()).font(Type::LABEL).color(t.p.ink).truncate())
+                    .child(
+                        text(match &blocker {
+                            Some(why) => why.clone(),
+                            None => detail.join(" · "),
+                        })
+                        .font(Type::SMALL)
+                        .color(if blocker.is_some() { t.p.warn } else { t.p.muted })
+                        .truncate(),
+                    ),
+            )
+            .child(
+                ghost_text_button(t, &uses, uses_open, move |s: &mut StudioApp| {
+                    s.workflow_uses_open =
+                        (s.workflow_uses_open.as_deref() != Some(id_uses.as_str())).then(|| id_uses.clone())
+                })
+                .key(format!("wf-uses-{}", wf.id)),
+            )
+            .child(ui::button(
+                "Use",
+                ui::ButtonVariant::Primary,
+                ui::ButtonSize::Sm,
+                false,
+                t,
+                move |s: &mut StudioApp| {
+                    s.pick_workflow(&id_app);
+                    s.workspace_mode = WorkspaceMode::App;
+                    s.page = Page::Studio;
+                },
+            ))
+            .child(
+                ui::icon_button(&icons::GRAPH, "Edit in graph", false, false, t, move |s: &mut StudioApp| {
+                    s.select_workflow(&id_graph);
+                    s.workspace_mode = WorkspaceMode::Graph;
+                    s.page = Page::Studio;
+                })
+                .key(format!("wf-graph-{}", wf.id)),
+            )
+            .child(
+                ui::icon_button(
+                    &icons::COPY,
+                    "Duplicate workflow",
+                    false,
+                    false,
                     t,
-                ))
-            }
-            let missing = comfy_core::capabilities::missing_nodes(&wf.prompt, &s.definitions);
-            if !missing.is_empty() {
-                use_for = use_for.child(
-                    ui::badge("Missing nodes", ui::BadgeTone::Warn, t).help(missing.join(", ")),
+                    move |s: &mut StudioApp| s.duplicate_tab(&id_dup),
                 )
-            }
-            for a in comfy_core::types::ActionKind::ALL {
+                .key(format!("wf-dup-{}", wf.id)),
+            )
+            .child(
+                ui::icon_button(
+                    &icons::PENCIL,
+                    "Rename workflow",
+                    false,
+                    false,
+                    t,
+                    move |s: &mut StudioApp| {
+                        s.rename_tab_id = Some(id_ren.clone());
+                        s.rename_tab_input.replace_text(&name_ren);
+                    },
+                )
+                .key(format!("wf-ren-{}", wf.id)),
+            );
+
+        let mut item = col().w_full().gap(6.0).child(card);
+        if uses_open {
+            let mut use_for = row().w_full().pl(62.0).center_y().gap(6.0).flex_wrap();
+            for a in ActionKind::ALL {
                 let key = comfy_core::capabilities::workflow_key(wf);
                 let current = supported.clone();
                 let selected = current.contains(&a);
                 use_for = use_for.child(ui::button(
                     a.label(),
-                    if selected {
-                        ui::ButtonVariant::Secondary
-                    } else {
-                        ui::ButtonVariant::Ghost
-                    },
+                    if selected { ui::ButtonVariant::Secondary } else { ui::ButtonVariant::Ghost },
                     ui::ButtonSize::Sm,
                     caps.blocked.is_some() || a.needs_source() != caps.source_slot.is_some(),
                     t,
@@ -606,18 +656,10 @@ pub fn build_workflows_page(s: &StudioApp, t: &StudioTheme) -> El {
                     },
                 ))
             }
-            list = list.child(col().gap(6.).child(card).child(use_for));
+            item = item.child(use_for);
         }
-
-        el().key("workflows-scroll")
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .scroll(ScrollSpec {
-                stick_bottom: false,
-            })
-            .child(list)
-    };
+        list = list.child(item);
+    }
 
     col()
         .key("workflows-page")
@@ -626,5 +668,30 @@ pub fn build_workflows_page(s: &StudioApp, t: &StudioTheme) -> El {
         .min_h(0.0)
         .fill(t.p.canvas)
         .child(header)
-        .child(body)
+        .child(
+            el().key("workflows-scroll")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec { stick_bottom: false })
+                .child(list),
+        )
+}
+
+/// A quiet text button that shows a choice's current state, like "Used for create".
+fn ghost_text_button(t: &StudioTheme, label: &str, active: bool, f: impl Fn(&mut StudioApp) + 'static) -> El {
+    row()
+        .role("button")
+        .label(label.to_string())
+        .h(28.0)
+        .px(10.0)
+        .center_y()
+        .gap(4.0)
+        .radius(14.0)
+        .cursor(Cursor::Pointer)
+        .fill(if active { t.p.hover } else { Color::TRANSPARENT })
+        .hover(t.p.hover)
+        .on_press(f)
+        .child(text(label.to_string()).font(Type::SMALL).color(t.p.muted))
+        .child(icon(if active { &icons::CHEVRON_UP } else { &icons::CHEVRON_DOWN }, 11.0).color(t.p.faint))
 }

@@ -3,7 +3,7 @@ use crate::state::{EnvironmentSnapshot, ManagerSection, StudioApp, WorkerMessage
 use crate::theme::{StudioTheme, Type};
 use crate::ui;
 use comfy_core::types::{ConnectionState, ServiceState};
-use rune::{El, ScrollSpec, col, el, row, spacer, text};
+use rune::{Color, Cursor, El, ScrollSpec, col, el, icon, row, spacer, text};
 use rune_kit::TextInput;
 use serde_json::Value;
 
@@ -266,8 +266,8 @@ pub fn build_server_page(s: &StudioApp, t: &StudioTheme) -> El {
             vram_blocks = vram_blocks.child(
                 el().size(12.0, 14.0)
                     .radius(2.0)
-                    .fill(if filled { fill_color } else { t.p.ink })
-                    .border(1.0, if filled { t.p.line_strong } else { t.p.line }),
+                    .fill(if filled { fill_color } else { t.p.hover })
+                    .border(1.0, if filled { fill_color.alpha(0.0) } else { t.p.line }),
             );
         }
 
@@ -300,6 +300,16 @@ pub fn build_server_page(s: &StudioApp, t: &StudioTheme) -> El {
                                 )),
                         )
                         .child(vram_blocks)
+                        .child(match &s.node_list_problem {
+                            Some(problem) => row()
+                                .key("server-node-list-problem")
+                                .w_full()
+                                .gap(8.0)
+                                .center_y()
+                                .child(icon(&icons::ALERT, 14.0).color(t.p.warn))
+                                .child(text(problem.clone()).font(Type::SMALL).color(t.p.warn).wrap()),
+                            None => el(),
+                        })
                         .child(el().w_full().h(1.0).fill(t.p.line))
                         .child(
                             row()
@@ -319,6 +329,53 @@ pub fn build_server_page(s: &StudioApp, t: &StudioTheme) -> El {
         col().w_full()
     };
 
+    // The state of the connection at a glance, over a band of drifting dots that
+    // only moves while the server is reachable.
+    let live = s.demo_mode || s.connection == ConnectionState::Connected;
+    let summary = s.stats.as_ref().map(|stats| {
+        let mut parts = vec![format!("ComfyUI {}", stats.system.comfyui_version)];
+        if let Some(d) = stats.devices.first() {
+            parts.push(crate::shell_ui::device_name(&d.name));
+        }
+        parts.push(format!("{} node types", s.definitions.len()));
+        parts.join(" · ")
+    });
+    let hero = el()
+        .key("server-hero")
+        .w_full()
+        .h(128.0)
+        .radius(StudioTheme::R_LG)
+        .clip_rounded(StudioTheme::R_LG)
+        .fill(t.p.raised)
+        .border(1.0, t.p.line)
+        .child(if live {
+            el().absolute(0.0, -156.0).w_full().opacity(0.55).child(crate::dither::field(s, t))
+        } else {
+            el()
+        })
+        .child(
+            row().absolute(0.0, 0.0).w_full().h_full().px(28.0).center_y().child(
+            col()
+                .gap(6.0)
+                .child(
+                    row()
+                        .gap(10.0)
+                        .center_y()
+                        .child(el().size(10.0, 10.0).radius(5.0).fill(match conn_tone {
+                            ui::BadgeTone::Ok => t.p.ok,
+                            ui::BadgeTone::Danger => t.p.danger,
+                            _ => t.p.warn,
+                        }))
+                        .child(text(conn_label).font(Type::TITLE).color(t.p.ink)),
+                )
+                .child(
+                    text(summary.unwrap_or_else(|| s.profile.url.clone()))
+                        .font(Type::BODY)
+                        .color(t.p.muted),
+                ),
+            ),
+        );
+
     let page_header = row()
         .w_full()
         .px(24.0)
@@ -328,7 +385,6 @@ pub fn build_server_page(s: &StudioApp, t: &StudioTheme) -> El {
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], t.p.line)
         .child(text("Server").font(Type::TITLE).color(t.p.ink))
-        .child(ui::badge(conn_label, conn_tone, t))
         .child(spacer())
         .child(
             text(s.profile.url.clone())
@@ -400,8 +456,10 @@ pub fn build_server_page(s: &StudioApp, t: &StudioTheme) -> El {
         .max_w(1040.0)
         .padding(24.0)
         .gap(18.0)
+        .child(hero)
         .child(row().w_full().gap(16.0).child(conn_card).child(service_col))
         .child(system_section)
+        .child(build_launch_args_card(s, t))
         .child(logs_card);
 
     col()
@@ -434,11 +492,6 @@ pub fn build_manager_page(s: &StudioApp, t: &StudioTheme) -> El {
             .center_y()
             .border_sides([0.0, 0.0, 1.0, 0.0], t.p.line)
             .child(text("Models").font(Type::TITLE).color(t.p.ink))
-            .child(ui::badge(
-                &format!("{} FILES", s.model_files.len()),
-                ui::BadgeTone::Neutral,
-                t,
-            ))
             .child(spacer());
 
         let content = col()
@@ -446,8 +499,7 @@ pub fn build_manager_page(s: &StudioApp, t: &StudioTheme) -> El {
             .max_w(1040.0)
             .padding(24.0)
             .gap(18.0)
-            .child(build_models_tab(s, t))
-            .child(build_launch_args_card(s, t));
+            .child(build_models_tab(s, t));
 
         return col()
             .key("manager-page")
@@ -513,8 +565,7 @@ pub fn build_manager_page(s: &StudioApp, t: &StudioTheme) -> El {
             .max_w(1040.0)
             .padding(24.0)
             .gap(18.0)
-            .child(build_models_tab(s, t))
-            .child(build_launch_args_card(s, t)),
+            .child(build_models_tab(s, t)),
         ManagerSection::Snapshots => build_snapshots_tab(s, t),
         ManagerSection::Terminal => build_terminal_tab(s, t),
     };
@@ -638,160 +689,288 @@ fn build_extensions_tab(s: &StudioApp, t: &StudioTheme) -> El {
     list
 }
 
+/// Folders in the order people look for them; anything else follows by name.
+const FOLDER_ORDER: [&str; 12] = [
+    "diffusion_models",
+    "checkpoints",
+    "unet",
+    "loras",
+    "text_encoders",
+    "clip",
+    "vae",
+    "upscale_models",
+    "controlnet",
+    "clip_vision",
+    "embeddings",
+    "latent_upscale_models",
+];
+
+/// A model folder's name as people say it.
+pub fn folder_label(folder: &str) -> String {
+    match folder {
+        "diffusion_models" => "Diffusion models".into(),
+        "checkpoints" => "Checkpoints".into(),
+        "unet" => "UNet".into(),
+        "loras" => "LoRAs".into(),
+        "text_encoders" => "Text encoders".into(),
+        "clip" => "CLIP".into(),
+        "vae" => "VAE".into(),
+        "vae_approx" => "Preview decoders".into(),
+        "upscale_models" => "Upscalers".into(),
+        "controlnet" => "ControlNet".into(),
+        "clip_vision" => "CLIP vision".into(),
+        "embeddings" => "Embeddings".into(),
+        "latent_upscale_models" => "Latent upscalers".into(),
+        other => {
+            let mut words = other.replace(['_', '-'], " ");
+            if let Some(first) = words.get_mut(0..1) {
+                first.make_ascii_uppercase();
+            }
+            words
+        }
+    }
+}
+
+fn folder_rank(folder: &str) -> usize {
+    FOLDER_ORDER.iter().position(|f| *f == folder).unwrap_or(FOLDER_ORDER.len())
+}
+
+/// The folder the Models page opens on: the first in the usual order that holds files.
+pub fn first_model_folder(
+    folders: &[String],
+    library: &std::collections::BTreeMap<String, Vec<String>>,
+) -> Option<String> {
+    let mut sorted: Vec<_> = folders.iter().collect();
+    sorted.sort_by_key(|f| (folder_rank(f), f.to_string()));
+    sorted
+        .iter()
+        .find(|f| library.get(f.as_str()).is_some_and(|files| !files.is_empty()))
+        .or(sorted.first())
+        .map(|f| f.to_string())
+}
+
+/// Shows `folder`, from the library when it has it, else asks the server.
+fn open_model_folder(s: &mut StudioApp, folder: String) {
+    s.active_model_folder = folder.clone();
+    if let Some(files) = s.model_library.get(&folder) {
+        s.model_files = files.clone();
+        s.model_revision += 1;
+        return;
+    }
+    if let (Some(rt), Some(client), Some(tx), Some(waker)) =
+        (s.tokio_rt.clone(), s.client.clone(), s.tx.clone(), s.waker.clone())
+    {
+        let server = s.profile.url.clone();
+        let folders = s.model_folders.clone();
+        let epoch = s.connection_gen;
+        rt.spawn(async move {
+            let files: Vec<String> = client
+                .request_json(&server, &format!("/models/{folder}"), "GET", None)
+                .await
+                .ok()
+                .and_then(|v| v.as_array().cloned())
+                .map(|arr| arr.iter().filter_map(Value::as_str).map(ToOwned::to_owned).collect())
+                .unwrap_or_default();
+            let _ = tx.send(WorkerMessage::Scoped(
+                epoch,
+                Box::new(WorkerMessage::ModelsLoaded { folders, folder, files }),
+            ));
+            waker();
+        });
+    }
+}
+
+/// The model library: folders down the left with how many files each holds, the open
+/// folder's files on the right, each with the kind of model it is when that's known.
 fn build_models_tab(s: &StudioApp, t: &StudioTheme) -> El {
     let k = &t.kit;
     let query = s.model_search.text.trim().to_ascii_lowercase();
 
-    let mut folder_pills = row().gap(8.0).center_y();
-    for folder in &s.model_folders {
-        let f_clone = folder.clone();
+    let mut folders: Vec<_> = s.model_folders.iter().collect();
+    let count = |f: &str| s.model_library.get(f).map(Vec::len);
+    folders.sort_by_key(|f| (count(f) == Some(0), folder_rank(f), f.to_string()));
+
+    let mut nav = col().key("model-folders").w(220.0).gap(2.0);
+    let mut shown_empty = false;
+    for folder in folders {
+        let n = count(folder);
+        if n == Some(0) && !shown_empty {
+            shown_empty = true;
+            nav = nav.child(
+                text("Empty")
+                    .font(Type::SECTION)
+                    .color(t.p.faint)
+                    .pt(10.0)
+                    .pb(2.0)
+                    .px(10.0),
+            );
+        }
         let active = &s.active_model_folder == folder;
-        folder_pills = folder_pills.child(ui::chip(
-            &folder.to_string(),
-            "",
-            active,
-            false,
-            false,
-            t,
-            move |s: &mut StudioApp| {
-                s.active_model_folder = f_clone.clone();
-                if s.demo_mode {
-                    s.model_files = match f_clone.as_str() {
-                        "loras" => vec![
-                            "ink_wash_lighting.safetensors".into(),
-                            "kodak_vision3_grain.safetensors".into(),
-                            "architectural_detail_v2.safetensors".into(),
-                        ],
-                        "vae" => vec!["sdxl_vae_fp16fix.safetensors".into()],
-                        _ => vec![
-                            "sd_xl_base_1.0.safetensors".into(),
-                            "anima_xl_v4.safetensors".into(),
-                            "flux1_dev_fp8.safetensors".into(),
-                        ],
-                    };
-                } else if let (Some(rt), Some(client), Some(tx), Some(waker)) = (
-                    s.tokio_rt.clone(),
-                    s.client.clone(),
-                    s.tx.clone(),
-                    s.waker.clone(),
-                ) {
-                    let server = s.profile.url.clone();
-                    let folders = s.model_folders.clone();
-                    let folder = f_clone.clone();
-                    let epoch = s.connection_gen;
-                    rt.spawn(async move {
-                        let files: Vec<String> = client
-                            .request_json(&server, &format!("/models/{folder}"), "GET", None)
-                            .await
-                            .ok()
-                            .and_then(|v| v.as_array().cloned())
-                            .map(|arr| {
-                                arr.iter()
-                                    .filter_map(Value::as_str)
-                                    .map(ToOwned::to_owned)
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        let _ = tx.send(WorkerMessage::Scoped(
-                            epoch,
-                            Box::new(WorkerMessage::ModelsLoaded {
-                                folders,
-                                folder,
-                                files,
-                            }),
-                        ));
-                        waker();
-                    });
-                }
-            },
-        ));
+        let f = folder.clone();
+        nav = nav.child(
+            row()
+                .key(format!("model-folder-{folder}"))
+                .role("button")
+                .label(folder_label(folder))
+                .w_full()
+                .h(34.0)
+                .px(10.0)
+                .gap(8.0)
+                .center_y()
+                .radius(8.0)
+                .cursor(Cursor::Pointer)
+                .fill(if active { t.p.accent_bg } else { Color::TRANSPARENT })
+                .hover(if active { t.p.accent_bg } else { t.p.hover })
+                .on_press(move |s: &mut StudioApp| open_model_folder(s, f.clone()))
+                .child(icon(&icons::FOLDER, 14.0).color(if active { t.p.accent_text } else { t.p.faint }))
+                .child(
+                    text(folder_label(folder))
+                        .font(Type::LABEL)
+                        .color(if active {
+                            t.p.ink
+                        } else if n == Some(0) {
+                            t.p.faint
+                        } else {
+                            t.p.muted
+                        })
+                        .truncate(),
+                )
+                .child(spacer())
+                .child(match n {
+                    Some(n) if n > 0 => text(format!("{n}"))
+                        .font(Type::NUM_SM)
+                        .color(if active { t.p.accent_text } else { t.p.faint }),
+                    _ => el(),
+                }),
+        );
     }
 
-    let body = col()
+    let header = row()
         .w_full()
-        .gap(12.0)
-        .child(ui::section_label("Models", t))
+        .center_y()
+        .gap(10.0)
         .child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(10.0)
-                .child(folder_pills)
-                .child(spacer())
-                .child(
-                    TextInput::new(&s.model_search)
-                        .leading_icon(&icons::SEARCH)
-                        .placeholder("Filter models...")
-                        .width(Some(240.0))
-                        .on_edit(|s: &mut StudioApp| &mut s.model_search)
-                        .build(k),
-                ),
+            text(if s.active_model_folder.is_empty() {
+                "Models".to_string()
+            } else {
+                folder_label(&s.active_model_folder)
+            })
+            .font(Type::HEADING)
+            .color(t.p.ink),
+        )
+        .child(
+            text(format!("{}", s.model_files.len()))
+                .font(Type::NUM_LG)
+                .color(t.p.faint),
+        )
+        .child(spacer())
+        .child(
+            TextInput::new(&s.model_search)
+                .leading_icon(&icons::SEARCH)
+                .placeholder("Filter files")
+                .width(Some(220.0))
+                .on_edit(|s: &mut StudioApp| &mut s.model_search)
+                .build(k),
         );
 
-    let card = rune::memo(
+    let files = rune::memo(
         "manager-model-files",
-        (
-            s.connection_gen,
-            s.model_revision,
-            &s.active_model_folder,
-            &query,
-            t.dark,
-        ),
+        (s.connection_gen, s.model_revision, &s.active_model_folder, &query, t.dark),
         || {
-            let mut filtered_files = s
+            let shown: Vec<_> = s
                 .model_files
                 .iter()
                 .filter(|m| query.is_empty() || m.to_ascii_lowercase().contains(&query))
-                .peekable();
-
-            if filtered_files.peek().is_none() {
-                return t.outlined(
-                    col()
-                        .w_full()
-                        .padding(28.0)
-                        .gap(6.0)
-                        .center()
-                        .radius(6.0)
-                        .fill(t.p.raised)
-                        .child(
-                            text(if s.model_files.is_empty() {
-                                "No models loaded. Connect to a server to browse models."
-                            } else {
-                                "No matching models."
-                            })
-                            .font(Type::BODY)
-                            .color(t.p.muted),
-                        ),
-                );
+                .collect();
+            if shown.is_empty() {
+                return col()
+                    .w_full()
+                    .py(40.0)
+                    .gap(6.0)
+                    .center()
+                    .child(icon(&icons::MODELS, 22.0).color(t.p.faint))
+                    .child(
+                        text(if s.model_folders.is_empty() {
+                            "Connect to a server to see its models"
+                        } else if s.model_files.is_empty() {
+                            "Nothing in this folder"
+                        } else {
+                            "No files match"
+                        })
+                        .font(Type::BODY)
+                        .color(t.p.muted),
+                    );
             }
-
-            let mut card = col().w_full().radius(6.0).fill(t.p.raised);
-            for (i, file) in filtered_files.into_iter().enumerate() {
-                if i > 0 {
-                    card = card.child(el().w_full().h(1.0).fill(t.p.line));
-                }
-                let ext = file.rsplit('.').next().unwrap_or("bin").to_string();
-                card = card.child(
+            let kinds = matches!(
+                s.active_model_folder.as_str(),
+                "checkpoints" | "diffusion_models" | "unet"
+            );
+            let mut list = col().w_full().gap(2.0);
+            for file in shown {
+                let (dir, name) = file.rsplit_once(['/', '\\']).unwrap_or(("", file));
+                let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
+                let family = comfy_core::capabilities::model_family(file);
+                let kind = (kinds && family != comfy_core::capabilities::ModelFamily::Unknown)
+                    .then(|| comfy_core::models::profile(family).name);
+                list = list.child(
                     row()
                         .w_full()
-                        .px(16.0)
-                        .py(11.0)
-                        .center_y()
+                        .h(44.0)
+                        .px(12.0)
                         .gap(10.0)
-                        .child(ui::badge(&ext, ui::BadgeTone::Ok, t))
-                        .child(text(file.clone()).font(Type::LABEL).color(t.p.ink))
-                        .child(spacer())
+                        .center_y()
+                        .radius(8.0)
+                        .hover(t.p.hover)
                         .child(
-                            text(format!("models/{}", s.active_model_folder))
-                                .font(Type::SMALL)
-                                .color(t.p.faint),
-                        ),
+                            el().size(28.0, 28.0)
+                                .radius(8.0)
+                                .fill(t.p.hover)
+                                .center()
+                                .child(icon(&icons::CHIP, 14.0).color(t.p.muted)),
+                        )
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .child(text(stem.to_string()).font(Type::LABEL).color(t.p.ink).truncate())
+                                .child(if dir.is_empty() {
+                                    el()
+                                } else {
+                                    text(dir.to_string()).font(Type::SMALL).color(t.p.faint).truncate()
+                                }),
+                        )
+                        .child(match kind {
+                            Some(kind) => ui::badge(kind, ui::BadgeTone::Neutral, t),
+                            None => el(),
+                        })
+                        .child(text(ext.to_string()).font(Type::SMALL).color(t.p.faint).w(90.0).align(rune::Align::End)),
                 );
             }
-            t.outlined(card)
+            list
         },
     );
-    body.child(card)
+
+    row()
+        .key("models-library")
+        .w_full()
+        .gap(20.0)
+        .child(nav)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(12.0)
+                .child(header)
+                .child(
+                    col()
+                        .w_full()
+                        .padding(6.0)
+                        .radius(StudioTheme::R_MD)
+                        .fill(t.p.raised)
+                        .border(1.0, t.p.line)
+                        .child(files),
+                ),
+        )
 }
 
 fn build_launch_args_card(s: &StudioApp, t: &StudioTheme) -> El {
@@ -1011,4 +1190,28 @@ fn version_fact(label: &str, value: &str, t: &StudioTheme) -> El {
         .gap(8.0)
         .child(text(label.to_string()).font(Type::SMALL).color(t.p.faint))
         .child(text(value.to_string()).font(Type::SMALL).color(t.p.ink))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn models_open_on_the_first_folder_that_holds_files() {
+        let folders: Vec<String> = ["checkpoints", "loras", "diffusion_models", "vae"]
+            .map(String::from)
+            .to_vec();
+        let mut library = BTreeMap::from([
+            ("checkpoints".to_string(), vec![]),
+            ("diffusion_models".to_string(), vec![]),
+            ("loras".to_string(), vec!["a.safetensors".to_string()]),
+            ("vae".to_string(), vec!["b.safetensors".to_string()]),
+        ]);
+        assert_eq!(first_model_folder(&folders, &library).as_deref(), Some("loras"));
+        library.insert("diffusion_models".into(), vec!["c.safetensors".into()]);
+        assert_eq!(first_model_folder(&folders, &library).as_deref(), Some("diffusion_models"));
+        assert_eq!(folder_label("upscale_models"), "Upscalers");
+        assert_eq!(folder_label("model_patches"), "Model patches");
+    }
 }

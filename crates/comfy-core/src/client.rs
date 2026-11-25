@@ -16,6 +16,9 @@ use url::Url;
 pub const USER_DIRS: [&str; 2] = ["workflows", "comfy-studio"];
 pub const MAX_JSON_REQUEST_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_JSON_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+/// A server with many custom nodes and model folders can send a node list far bigger
+/// than any other answer.
+pub const MAX_OBJECT_INFO_BYTES: usize = 384 * 1024 * 1024;
 pub const MAX_UPLOAD_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_ASSET_BYTES: usize = 128 * 1024 * 1024;
 pub const ASSET_TOO_LARGE: &str =
@@ -553,7 +556,7 @@ async fn response_bytes(
     Ok(bytes)
 }
 
-async fn json_response(response: reqwest::Response) -> Result<Value, String> {
+async fn json_response(response: reqwest::Response, limit: usize) -> Result<Value, String> {
     let status = response.status();
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
         return Err(format!(
@@ -562,7 +565,7 @@ async fn json_response(response: reqwest::Response) -> Result<Value, String> {
     }
     let bytes = response_bytes(
         response,
-        MAX_JSON_RESPONSE_BYTES,
+        limit,
         "ComfyUI returned a response that is too large.",
     )
     .await?;
@@ -631,10 +634,18 @@ impl ComfyClient {
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
                 .body(bytes);
         }
+        if path == "/object_info" {
+            req = req.timeout(Duration::from_secs(180));
+        }
         let resp = req.send().await.map_err(|_| {
             "Cannot reach ComfyUI. Check that the server is running and reachable.".to_string()
         })?;
-        json_response(resp).await
+        let limit = if path == "/object_info" {
+            MAX_OBJECT_INFO_BYTES
+        } else {
+            MAX_JSON_RESPONSE_BYTES
+        };
+        json_response(resp, limit).await
     }
 
     pub async fn fetch_text(&self, server: &str, path: &str) -> Result<Option<String>, String> {
@@ -683,7 +694,7 @@ impl ComfyClient {
             .send()
             .await
             .map_err(|e| e.to_string())?;
-        json_response(resp).await
+        json_response(resp, MAX_JSON_RESPONSE_BYTES).await
     }
 
     pub fn asset_url(server: &str, asset: &Asset) -> Result<Url, String> {

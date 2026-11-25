@@ -42,8 +42,8 @@ pub enum Quality {
 impl Quality {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Draft => "Draft",
-            Self::Final => "Final",
+            Self::Draft => "Fast",
+            Self::Final => "Full",
         }
     }
 }

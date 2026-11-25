@@ -61,6 +61,14 @@ pub fn build_studio_app_mode(
                         (1.0, Color::TRANSPARENT),
                     ],
                 )
+                // A band of dithered accent dots drifts behind the question.
+                .child(
+                    el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                        .center_y()
+                        .pb(140.0)
+                        .a11y_hidden()
+                        .child(crate::dither::field(s, t)),
+                )
                 .child(
                     col()
                         .key("image-well")

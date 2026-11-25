@@ -638,11 +638,13 @@ popover keeps its content and gains a first row: the GPU name, a `progress` bar 
 use and the "11.2 / 32 GB" figure. `demo_stats()` changes to "NVIDIA GeForce RTX 5090
 (Demo)" with 32 GiB total and 20.8 GiB free.
 
-### Rail (56 px, `canvas`, no border)
+### Rail (72 px, `canvas`, no border)
 
-Buttons are 40 x 40, radius 10, centred in the rail, 4 px apart, icon 18 pt. Resting: icon
-`muted`. Hover: `hover` fill, `ink` icon. Active page: `press` fill, `ink` icon. There is no
-accent bar. Tooltips name the page and its chord ("Gallery  Ctrl+2").
+Each page is an 18 pt icon with its name under it in `NUM_SM`, 52 px tall, radius 12, so the
+rail never needs to open over the page to say what it holds (it used to expand on hover, and
+on Windows the expanded panel covered the page). The active page has the matched
+`rail-active-pill` fill and `rail-active-bar`. The three utility buttons at the bottom stay
+icon only and name themselves in a tooltip.
 
 | Position | Label and key | Icon | Goes to |
 | --- | --- | --- | --- |
@@ -1449,8 +1451,8 @@ Row 5, the control strip, 36 px tall, 2 px between chips:
 
 | Position | Control | Key | Notes |
 | --- | --- | --- | --- |
-| 1 | Workflow | `chip-workflow` | `WORKFLOWS` icon and the workflow name. Menu of `compatible_workflows` only, each a `menu_row` with its source label as detail. Footer rows "Open in graph" and "Manage workflows". Empty text: "No workflow on this server can {action}." |
-| 2 | Model | `chip-model` | `CHIP` icon and the shortened model name. Menu of `compatible_models` with the filter field, ending in "Show all files". "Pick a model" in `warn` when the saved file is not on the server. Hidden when the workflow has no model control. |
+| 1 | Workflow and model | `chip-model` | One picker. The workflow by `preset_name` (a built-in one by the model it runs, "SDXL", "Anima"; anything else by its own name) in `LABEL`, then the short model file in `SMALL` `muted`, `warn` "Pick a model" when the saved file is not on the server. The popover lists the workflows that can run now (`preset-{id}`, detail "Built in" or "Yours, {family}"), then up to four built-in ones under "Needs setup", dimmed with `workflow_blocker`'s reason (`preset-blocked-{id}`). Below, "Model file" with the files the workflow can load, a filter only past eight files, and "Show every file". Footer "Edit in graph" and "All workflows". There is no separate workflow chip. |
+| 2 | Quality | `chip-quality` | Two halves, "Fast" (`quality-fast`) and "Full" (`quality-full`), the chosen one raised. Tooltip gives both step counts. |
 | 3 and 4 | Key chips | `chip-size`, `batch-runs-cycle`, `chip-strength`, `chip-scale`, `chip-length` | From the action table in section 5. |
 | 5 | Settings | `chip-settings` | `SLIDERS` icon. A 5 px `accent_text` dot on it while any LoRA is active. One popover, sections from the action table. |
 | spacer | | | |
@@ -1909,3 +1911,24 @@ run for the milestone.
 Local files and drag and drop as sources, mask painting and inpaint workflows, clips as
 sources (extend, restyle), first and last frame video, a Difference compare mode, removing
 projects and moving takes between them, audio, and sharing project files between machines.
+
+## 9. First screen, presets and the library pages (November 2026)
+
+- The first screen has a band of accent dots on an 8 x 8 Bayer grid behind the question
+  (`dither.rs`, key `dither-field`). Two tiles at different phases drift opposite ways and
+  breathe on their own beats; reduced motion holds them still. The Server page reuses the band
+  in its status banner (`server-hero`) while the server is reachable.
+- The top bar reads mark, "ComfyStudio", a hairline, then the project as a folder icon and
+  its name.
+- Workflows opens on ready-made tiles grouped as Pictures, Edit, Video and Upscale
+  (`preset-tile-{id}`, one press picks it and opens Create). Built-in workflows that need a
+  model or node first are one line each under "Needs setup". "Your workflows" follow, one row
+  each with "Used for ..." that opens the action toggles (`wf-uses-{id}`).
+- Models is a folder list with file counts (`model-folder-{folder}`), empty folders last,
+  and the open folder's files with their model kind. All folders are read once on connect
+  (`ModelLibraryLoaded`) and the page opens on the first folder that holds files.
+- Launch arguments moved from Models to Server. Server shows why the node list is short when
+  ComfyUI sent nodes it couldn't read (`server-node-list-problem`).
+- Gallery empty states are a quiet stack with no card. A temporary output whose file is gone
+  is dropped instead of shown as missing.
+- Scenes added: `gallery-empty`, `models`, `workflows`.

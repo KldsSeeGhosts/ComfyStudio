@@ -13,9 +13,7 @@ use rune::{ChromeInsets, Color, Cursor, El, ScrollSpec, col, el, icon, memo, row
 use rune_kit::{Placement, Popover, scrim};
 
 /// Width of the left icon rail.
-pub const RAIL_WIDTH: f32 = 64.0;
-/// The rail while the pointer is over it.
-pub const RAIL_OPEN_WIDTH: f32 = 208.0;
+pub const RAIL_WIDTH: f32 = 72.0;
 /// Width of the floating workflow switcher.
 const SWITCHER_WIDTH: f32 = 340.0;
 
@@ -44,6 +42,13 @@ pub fn build_topbar(
         )
         .color(p.ink),
     );
+    // The app's name beside its mark, then a hairline, then the project: a folder and
+    // its name, so it reads as "which project" rather than a mystery word.
+    if !compact {
+        leading_content = leading_content
+            .child(text("ComfyStudio").font(Type::HEADING).color(p.ink))
+            .child(el().size(1.0, 16.0).fill(p.line_strong));
+    }
     let project_name = s.project().map_or("Main", |p| p.name.as_str());
     leading_content = leading_content.child(
         row()
@@ -57,12 +62,13 @@ pub fn build_topbar(
             .cursor(Cursor::Pointer)
             .role("button")
             .label("Switch project")
-            .help("Switch project")
+            .help("Project: each keeps its own pictures")
             .focus_ring(2., 2., p.accent_text)
             .on_press(|s: &mut StudioApp| {
                 s.project_open = !s.project_open;
                 s.sidebar.set_open(false)
             })
+            .child(icon(&icons::FOLDER, 14.).color(p.muted))
             .child(
                 text(project_name.to_string())
                     .font(Type::LABEL)
@@ -187,7 +193,7 @@ pub fn build_topbar(
     // Centre: the current workflow opens the switcher. A brass dot flags unsaved edits.
     let wf_name = s
         .active_workflow()
-        .map(|w| w.name.clone())
+        .map(|w| s.preset_name(w))
         .unwrap_or_else(|| "No workflow".to_string());
     let dirty = s.active_workflow().is_some_and(|w| s.unsaved(w));
     let wf_button = row()
@@ -305,8 +311,6 @@ fn build_mode_switch(s: &StudioApp, t: &StudioTheme, _compact: bool) -> El {
 /// panel over the page with each page's name. The active page sits on an accent pill
 /// that glides to whichever page you pick, with a lit bar on its leading edge.
 pub fn build_rail(s: &StudioApp, t: &StudioTheme) -> El {
-    let p = &t.p;
-    let open = s.rail_open;
     let pages: [(Page, &str, &rune::Icon); 5] = [
         (Page::Studio, "Create", &icons::CREATE),
         (Page::Gallery, "Gallery", &icons::GALLERY),
@@ -315,36 +319,21 @@ pub fn build_rail(s: &StudioApp, t: &StudioTheme) -> El {
         (Page::Server, "Server", &crate::icons::MONITOR),
     ];
 
-    let mut items = col().w_full().pt(10.0).px(8.0).gap(4.0);
+    // Every page is named under its icon, so the rail never has to open over the page
+    // to say what it holds.
+    let mut items = col().w_full().pt(10.0).px(6.0).gap(6.0);
     for (page, label, glyph) in pages {
-        items = items.child(rail_button(
-            glyph,
-            label,
-            s.page == page,
-            open,
-            t,
-            move |s: &mut StudioApp| s.page = page,
-        ));
+        items = items.child(rail_button(glyph, label, s.page == page, true, t, move |s: &mut StudioApp| {
+            s.page = page
+        }));
     }
 
-    items = items.child(spacer()).child(
-        el().mx(10.0)
-            .mb(6.0)
-            .h(1.0)
-            .self_stretch()
-            .fill(p.line.alpha(if open { 0.45 } else { 0.0 })),
-    );
-
     items = items
+        .child(spacer())
         .child(
-            rail_button(
-                &icons::SEARCH,
-                "Search",
-                s.palette_open,
-                open,
-                t,
-                |s: &mut StudioApp| s.palette_open = true,
-            )
+            rail_button(&icons::SEARCH, "Search", s.palette_open, false, t, |s: &mut StudioApp| {
+                s.palette_open = true
+            })
             .key("toolbar-palette"),
         )
         .child(
@@ -352,7 +341,7 @@ pub fn build_rail(s: &StudioApp, t: &StudioTheme) -> El {
                 if t.dark { &icons::SUN } else { &icons::MOON },
                 if t.dark { "Light mode" } else { "Dark mode" },
                 false,
-                open,
+                false,
                 t,
                 |s: &mut StudioApp| {
                     s.appearance = match s.appearance {
@@ -365,82 +354,47 @@ pub fn build_rail(s: &StudioApp, t: &StudioTheme) -> El {
             .key("toolbar-theme"),
         )
         .child(
-            rail_button(
-                &icons::SETTINGS,
-                "Settings",
-                s.settings_open,
-                open,
-                t,
-                |s: &mut StudioApp| s.settings_open = true,
-            )
+            rail_button(&icons::SETTINGS, "Settings", s.settings_open, false, t, |s: &mut StudioApp| {
+                s.settings_open = true
+            })
             .key("toolbar-settings"),
         )
         .child(el().h(10.0));
-
-    let panel = items
-        .key("rail-panel")
-        .absolute(0.0, 0.0)
-        .w(if open { RAIL_OPEN_WIDTH } else { RAIL_WIDTH })
-        .h_full()
-        .min_h(0.0)
-        .clip_rounded(0.0)
-        .fill(if open { p.floating.alpha(0.94) } else { p.canvas.alpha(0.0) })
-        .backdrop_blur(if open { 28.0 } else { 0.0 })
-        .border_sides(
-            [0.0, 1.0, 0.0, 0.0],
-            if open { p.line } else { p.line.alpha(0.0) },
-        )
-        .box_shadow(rune::Shadow {
-            x: 12.0,
-            y: 0.0,
-            blur: 40.0,
-            spread: 0.0,
-            color: p.shadow.alpha(if open { if t.dark { 0.45 } else { 0.10 } } else { 0.0 }),
-            inset: false,
-        })
-        .motion(rune::tok::motion::REFLOW)
-        // A short delay on the way in, so passing the pointer to the page doesn't flash it.
-        .hover_delays(
-            std::time::Duration::from_millis(180),
-            std::time::Duration::from_millis(80),
-        )
-        .on_hover_change(|s: &mut StudioApp, inside, _| s.rail_open = inside)
-        .raise();
 
     el().key("rail")
         .w(RAIL_WIDTH)
         .h_full()
         .min_h(0.0)
-        .child(panel)
+        .child(items.key("rail-panel").w_full().h_full().min_h(0.0))
 }
 
-/// One rail row: a 48 pt icon slot, and the page's name while the rail is open.
+/// One rail entry: the icon, and under it the page's name when `named`. Utility
+/// buttons keep to the icon and say their name on hover.
 fn rail_button(
     glyph: &'static rune::Icon,
     label: &'static str,
     active: bool,
-    open: bool,
+    named: bool,
     t: &StudioTheme,
     on_press: impl Fn(&mut StudioApp) + 'static,
 ) -> El {
     let p = &t.p;
     let fg = if active { p.accent_text } else { p.muted };
-    let mut item = row()
+    let mut item = col()
         .key(format!("top-tab-{label}"))
         .role("button")
         .label(label)
         .w_full()
-        .h(40.0)
-        .gap(12.0)
-        .px(11.0)
-        .center_y()
+        .h(if named { 52.0 } else { 38.0 })
+        .gap(3.0)
+        .center()
         .radius(12.0)
         .cursor(Cursor::Pointer)
         .hover(if active { Color::TRANSPARENT } else { p.ink.alpha(0.06) })
         .press_scale(0.96)
         .focus_ring(2.0, 2.0, p.accent_text)
         .on_press(on_press);
-    if !open {
+    if !named {
         item = item.help(label.to_string());
     }
     if active {
@@ -457,8 +411,8 @@ fn rail_button(
                     .matched("rail-active-pill"),
             )
             .child(
-                el().absolute(-8.0, 12.0)
-                    .size(3.0, 16.0)
+                el().absolute(-6.0, 16.0)
+                    .size(3.0, 20.0)
                     .radius(2.0)
                     .fill(p.accent)
                     .box_shadow(rune::Shadow {
@@ -473,15 +427,11 @@ fn rail_button(
             );
     }
     item = item.child(icon(glyph, 18.0).color(fg));
-    if open {
+    if named {
         item = item.child(
             text(label)
-                .font(Type::LABEL)
-                .color(if active { p.ink } else { p.muted })
-                .truncate()
-                .transition(
-                    rune::Transition::offset(-6.0, 0.0).combined(rune::Transition::opacity()),
-                ),
+                .font(Type::NUM_SM)
+                .color(if active { p.ink } else { p.muted }),
         );
     }
     item
@@ -573,11 +523,12 @@ fn build_sidebar(s: &StudioApp, t: &StudioTheme) -> El {
         let name_for_rename = wf.name.clone();
         let id_for_rename = id.clone();
         let id_for_close = id.clone();
+        let shown_name = s.preset_name(wf);
 
         let mut wf_row = row()
             .key(format!("sb-wf-{}", wf.id))
             .role("button")
-            .label(wf.name.clone())
+            .label(shown_name.clone())
             .w_full()
             .h(34.0)
             .pr(8.0)
@@ -603,7 +554,7 @@ fn build_sidebar(s: &StudioApp, t: &StudioTheme) -> El {
             .pl(8.)
             .child(icon(&icons::WORKFLOWS, 14.0).color(if selected { p.ink } else { p.muted }))
             .child(
-                text(wf.name.clone())
+                text(shown_name)
                     .font(Type::LABEL)
                     .color(if selected { p.ink } else { p.muted })
                     .truncate()

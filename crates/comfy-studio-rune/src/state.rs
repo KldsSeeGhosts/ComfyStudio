@@ -214,6 +214,7 @@ pub enum WorkerMessage {
     Connected {
         stats: ServerStats,
         definitions: NodeDefinitions,
+        node_list_problem: Option<String>,
         results: Vec<GenerationResult>,
         helper_installed: bool,
     },
@@ -226,6 +227,8 @@ pub enum WorkerMessage {
         folder: String,
         files: Vec<String>,
     },
+    /// Every folder's files, for the Models page.
+    ModelLibraryLoaded(BTreeMap<String, Vec<String>>),
     Socket(SocketEvent),
     HistoryResults(Vec<GenerationResult>),
     /// `/history/<id>` stayed empty after every retry.
@@ -420,6 +423,11 @@ pub struct StudioApp {
     pub model_folders: Vec<String>,
     pub active_model_folder: String,
     pub model_files: Vec<String>,
+    /// Every model folder's files, read once on connect, so the Models page can show
+    /// counts and switch folders without a round trip.
+    pub model_library: BTreeMap<String, Vec<String>>,
+    /// Why the server's node list came back short, when it did.
+    pub node_list_problem: Option<String>,
     pub model_search: TextEdit,
     pub extension_packs: Vec<ExtensionPack>,
     pub snapshots: Vec<EnvironmentSnapshot>,
@@ -458,6 +466,8 @@ pub struct StudioApp {
     pub delete_confirm_id: Option<String>,
     pub service_confirm_action: Option<&'static str>,
     pub rename_tab_id: Option<String>,
+    /// The workflow whose "used for" choices are open on the Workflows page.
+    pub workflow_uses_open: Option<String>,
     pub rename_tab_input: TextEdit,
     pub save_mode: SaveMode,
     pub batch_mode: BatchMode,
@@ -516,6 +526,24 @@ fn demo_model_folders() -> Vec<String> {
         "clip".into(),
         "controlnet".into(),
     ]
+}
+
+fn demo_model_library() -> BTreeMap<String, Vec<String>> {
+    let files = |list: &[&str]| list.iter().map(|f| f.to_string()).collect::<Vec<_>>();
+    BTreeMap::from([
+        ("checkpoints".into(), demo_model_files()),
+        (
+            "loras".into(),
+            files(&[
+                "ink_wash_lighting.safetensors",
+                "kodak_vision3_grain.safetensors",
+                "anime/architectural_detail_v2.safetensors",
+            ]),
+        ),
+        ("vae".into(), files(&["sdxl_vae_fp16fix.safetensors"])),
+        ("clip".into(), Vec::new()),
+        ("controlnet".into(), Vec::new()),
+    ])
 }
 
 fn demo_model_files() -> Vec<String> {
@@ -882,6 +910,8 @@ impl StudioApp {
                 String::new()
             },
             model_files: if demo { demo_model_files() } else { Vec::new() },
+            model_library: if demo { demo_model_library() } else { BTreeMap::new() },
+            node_list_problem: None,
             model_search: TextEdit::new(""),
             extension_packs: if demo {
                 demo_extension_packs()
@@ -919,6 +949,7 @@ impl StudioApp {
             delete_confirm_id: None,
             service_confirm_action: None,
             rename_tab_id: None,
+            workflow_uses_open: None,
             rename_tab_input: TextEdit::new(""),
             save_mode: SaveMode::Recipe,
             batch_mode,
@@ -1116,6 +1147,7 @@ impl StudioApp {
         self.model_folders = demo_model_folders();
         self.active_model_folder = "checkpoints".into();
         self.model_files = demo_model_files();
+        self.model_library = demo_model_library();
         self.extension_packs = demo_extension_packs();
         self.snapshots = demo_snapshots();
         self.server_logs = demo_server_logs();
@@ -1174,6 +1206,7 @@ impl StudioApp {
         self.model_folders.clear();
         self.active_model_folder.clear();
         self.model_files.clear();
+        self.model_library.clear();
         self.extension_packs.clear();
         self.snapshots.clear();
         self.server_logs.clear();
@@ -1893,12 +1926,21 @@ impl StudioApp {
                     return;
                 }
             };
-            let defs: NodeDefinitions = client
-                .request_json(&server, "/object_info", "GET", None)
-                .await
-                .ok()
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or_default();
+            let (defs, node_list_problem) =
+                match client.request_json(&server, "/object_info", "GET", None).await {
+                    Ok(v) => {
+                        let (defs, skipped) = comfy_core::types::parse_node_definitions(v);
+                        let problem = if defs.is_empty() {
+                            Some("ComfyUI sent an empty node list".to_string())
+                        } else {
+                            (skipped > 0).then(|| {
+                                format!("{skipped} custom nodes couldn't be read and are left out")
+                            })
+                        };
+                        (defs, problem)
+                    }
+                    Err(e) => (NodeDefinitions::new(), Some(format!("Couldn't read the node list: {e}"))),
+                };
             let history = client
                 .request_json(&server, "/history?max_items=200", "GET", None)
                 .await
@@ -1916,6 +1958,7 @@ impl StudioApp {
                 Box::new(WorkerMessage::Connected {
                     stats,
                     definitions: defs,
+                    node_list_problem,
                     results,
                     helper_installed,
                 }),
@@ -1986,22 +2029,31 @@ impl StudioApp {
                     .filter_map(Value::as_str)
                     .map(ToOwned::to_owned)
                     .collect();
-                let first = folders
-                    .first()
-                    .cloned()
+                // Read every folder, then open the first one that holds something,
+                // so the page never opens on an empty folder when models exist.
+                let mut library = BTreeMap::new();
+                for folder in &folders {
+                    let files: Vec<String> = client
+                        .request_json(&server, &format!("/models/{folder}"), "GET", None)
+                        .await
+                        .ok()
+                        .and_then(|v| v.as_array().cloned())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .map(ToOwned::to_owned)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    library.insert(folder.clone(), files);
+                }
+                let first = crate::manager_views::first_model_folder(&folders, &library)
                     .unwrap_or_else(|| "checkpoints".into());
-                let files: Vec<String> = client
-                    .request_json(&server, &format!("/models/{first}"), "GET", None)
-                    .await
-                    .ok()
-                    .and_then(|v| v.as_array().cloned())
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(Value::as_str)
-                            .map(ToOwned::to_owned)
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let files = library.get(&first).cloned().unwrap_or_default();
+                let _ = tx.send(WorkerMessage::Scoped(
+                    epoch,
+                    Box::new(WorkerMessage::ModelLibraryLoaded(library)),
+                ));
                 let _ = tx.send(WorkerMessage::Scoped(
                     epoch,
                     Box::new(WorkerMessage::ModelsLoaded {
@@ -3679,7 +3731,7 @@ impl StudioApp {
                                 None,
                             );
                         }
-                        self.missing_files.insert(id);
+                        self.file_gone(id);
                     }
                 }
                 WorkerMessage::ClipReady(id, result) => {
@@ -3697,9 +3749,7 @@ impl StudioApp {
                                 self.activate_player(&id, play)
                             }
                         }
-                        Err(e) if e.contains("404") => {
-                            self.missing_files.insert(id);
-                        }
+                        Err(e) if e.contains("404") => self.file_gone(id),
                         Err(e) => self.push_toast(NoticeTone::Error, e, None),
                     }
                 }
@@ -3727,9 +3777,14 @@ impl StudioApp {
                 WorkerMessage::Connected {
                     stats,
                     definitions,
+                    node_list_problem,
                     results,
                     helper_installed,
                 } => {
+                    if let Some(p) = &node_list_problem {
+                        self.push_toast(NoticeTone::Error, p.clone(), None);
+                    }
+                    self.node_list_problem = node_list_problem;
                     self.connection = ConnectionState::Connected;
                     self.reconnect_at = None;
                     if self.retry_until.take().is_some()
@@ -3818,6 +3873,10 @@ impl StudioApp {
                     self.model_folders = folders;
                     self.active_model_folder = folder;
                     self.model_files = files;
+                    self.model_revision += 1;
+                }
+                WorkerMessage::ModelLibraryLoaded(library) => {
+                    self.model_library = library;
                     self.model_revision += 1;
                 }
                 WorkerMessage::HistoryResults(results) => {
@@ -5107,6 +5166,34 @@ mod tests {
         assert!(w.prompt.values().any(|n| n.class_type == "LoadImage"));
         assert_eq!(app.action, ActionKind::Vary);
     }
+
+    #[test]
+    fn pickers_name_built_in_workflows_by_their_model() {
+        let app = StudioApp::init();
+        let name = |id: &str| app.preset_name(app.workflows.iter().find(|w| w.id == id).unwrap());
+        assert_eq!(name("starter-sdxl"), "SDXL");
+        assert_eq!(name("starter-anima-dit"), "Anima");
+        assert_eq!(name("starter-h3-gguf-create"), "MiniMax H3 Image GGUF");
+        assert_eq!(name("starter-h3-gguf-edit"), "MiniMax H3 Image GGUF edit");
+        assert_eq!(name("starter-flux3-edit"), "Flux 3 edit");
+        assert_eq!(name("starter-edit"), "Flux Kontext");
+        // No two built-in workflows share a name in a list.
+        let mut names: Vec<String> = app.workflows.iter().map(|w| app.preset_name(w)).collect();
+        let total = names.len();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), total);
+        // Variations and upscalers say what they do instead.
+        assert_eq!(name("starter-vary"), "Image variation");
+        assert_eq!(name("starter-upscale-refine"), "Upscale and refine");
+        // A built-in workflow the demo server can't run says what it needs.
+        let anima = app.workflows.iter().find(|w| w.id == "starter-anima-dit").unwrap();
+        assert!(app.workflow_blocker(anima).unwrap().starts_with("Needs a model like anima"));
+        assert!(app.blocked_starters(ActionKind::Create).iter().any(|(w, _)| w.id == "starter-anima-dit"));
+        let sdxl = app.workflows.iter().find(|w| w.id == "starter-sdxl").unwrap();
+        assert_eq!(app.workflow_blocker(sdxl), None);
+    }
+
 
     #[test]
     fn upscale_follows_the_style_of_the_picture() {

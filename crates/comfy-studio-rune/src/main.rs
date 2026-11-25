@@ -8,6 +8,7 @@ mod compare;
 mod composer;
 mod controls;
 mod dialogs;
+mod dither;
 mod graph_view;
 mod icons;
 mod imports;
@@ -715,6 +716,18 @@ const SCENES: &[(&str, fn(&mut StudioApp))] = &[
     ("studio-settings", scene_studio_settings),
     ("node-graph", scene_node_graph),
     ("gallery", scene_gallery),
+    ("gallery-empty", |s| {
+        scene_gallery(s);
+        s.results.clear()
+    }),
+    ("models", |s| {
+        scene_manager(s);
+        s.manager_section = ManagerSection::Models
+    }),
+    ("workflows", |s| {
+        s.appearance = AppearanceMode::Dark;
+        s.page = Page::Workflows
+    }),
     ("manager", scene_manager),
     ("server", scene_server),
 ];

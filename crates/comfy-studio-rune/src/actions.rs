@@ -60,6 +60,20 @@ impl StudioApp {
             });
         }
     }
+    /// The server no longer has a take's file. Temp files are cleared when ComfyUI
+    /// restarts, so a temp take whose file is gone leaves the feed and the gallery by
+    /// itself; a saved one stays, marked missing, so nothing kept vanishes silently.
+    pub fn file_gone(&mut self, id: String) {
+        let temp = self
+            .results
+            .iter()
+            .any(|r| r.id == id && r.asset.kind == "temp");
+        if temp && self.source.as_deref() != Some(id.as_str()) {
+            self.remove_local_take(&id);
+        } else {
+            self.missing_files.insert(id);
+        }
+    }
     pub fn remove_local_take(&mut self, id: &str) {
         if let Some(r) = self.results.iter().find(|r| r.id == id)
             && let Some(p) = self
@@ -303,33 +317,94 @@ impl StudioApp {
         }
         // Say what the closest workflow is missing, so the fix is obvious.
         let verb = a.label().to_lowercase();
-        let cache = self.route_cache.borrow();
         // The default models speak first, so the reason says what they need.
         let mut workflows: Vec<_> = self.workflows.iter().collect();
         workflows.sort_by_key(|w| comfy_core::workflows::starter_preference(&w.id));
         for w in workflows {
-            let Some(route) = cache.get(&w.id) else {
-                continue;
-            };
-            if !route.capabilities.actions.contains(&a) {
+            if !self.capabilities(w).actions.contains(&a) {
                 continue;
             }
-            if let Some(node) = route.missing.first() {
-                if let Some(min) = minimax_min_version(node)
-                    && self.server_older_than(min)
-                {
-                    return Some(format!("Needs ComfyUI {min} or later"));
-                }
-                return Some(format!("Needs the {node} node on the server"));
-            }
-            if let Some(m) = route.missing_models.first() {
-                let folder = comfy_core::jobs::model_folder(&m.class_type, &m.key);
-                let like = m.value.rsplit(['/', '\\']).next().unwrap_or(&m.value);
-                let like = like.rsplit_once('.').map_or(like, |(stem, _)| stem);
-                return Some(format!("Needs a model like {like} in {folder}"));
+            if let Some(why) = self.workflow_blocker(w) {
+                return Some(why);
             }
         }
         Some(format!("No workflow can {verb} yet"))
+    }
+
+    /// Why `w` can't run on this server, in a few words; `None` when it can.
+    pub fn workflow_blocker(&self, w: &Workflow) -> Option<String> {
+        self.ensure_route(w);
+        let cache = self.route_cache.borrow();
+        let route = &cache[&w.id];
+        if let Some(node) = route.missing.first() {
+            if let Some(min) = minimax_min_version(node)
+                && self.server_older_than(min)
+            {
+                return Some(format!("Needs ComfyUI {min} or later"));
+            }
+            return Some(format!("Needs the {node} node on the server"));
+        }
+        let m = route.missing_models.first()?;
+        let folder = comfy_core::jobs::model_folder(&m.class_type, &m.key);
+        let like = m.value.rsplit(['/', '\\']).next().unwrap_or(&m.value);
+        let like = like.rsplit_once('.').map_or(like, |(stem, _)| stem);
+        Some(format!("Needs a model like {like} in {folder}"))
+    }
+
+    /// The built-in workflows that could `a` but can't run here yet, each with why.
+    pub fn blocked_starters(&self, a: ActionKind) -> Vec<(&Workflow, String)> {
+        let mut out: Vec<_> = self
+            .workflows
+            .iter()
+            .filter(|w| w.source == WorkflowSource::Starter)
+            .filter(|w| self.capabilities(w).actions.contains(&a))
+            .filter_map(|w| Some((w, self.workflow_blocker(w)?)))
+            .collect();
+        out.sort_by_key(|(w, _)| comfy_core::workflows::starter_preference(&w.id));
+        out
+    }
+
+    /// What a workflow is called in pickers. A built-in one goes by the kind of model
+    /// it runs, so Create lists SDXL, Anima and Flux 3 rather than three "Text to
+    /// image"s. Everything else keeps its own name.
+    pub fn preset_name(&self, w: &Workflow) -> String {
+        let caps = self.capabilities(w);
+        let family = caps.family;
+        // Upscalers and variations say what they do, since their model isn't the point.
+        let by_model = [ActionKind::Create, ActionKind::Edit, ActionKind::Animate]
+            .iter()
+            .any(|a| caps.actions.contains(a))
+            && !caps.actions.contains(&ActionKind::Upscale);
+        if w.source != WorkflowSource::Starter
+            || !by_model
+            || matches!(family, ModelFamily::Unknown | ModelFamily::Upscaler)
+        {
+            return w.name.clone();
+        }
+        if w.id == "starter-wan22-animate" {
+            return "Wan 2.2".into();
+        }
+        let mut name = comfy_core::models::profile(family).name.to_string();
+        if w.id.contains("-gguf-") {
+            name.push_str(" GGUF");
+        }
+        // When the same model also has a create starter, the edit one says so, so the
+        // two don't share a name in a list.
+        let edit_only = caps.actions.contains(&ActionKind::Edit) && !caps.actions.contains(&ActionKind::Create);
+        let has_create_twin = edit_only
+            && self.workflows.iter().any(|o| {
+                o.id != w.id
+                    && o.source == WorkflowSource::Starter
+                    && o.id.contains("-gguf-") == w.id.contains("-gguf-")
+                    && {
+                        let oc = self.capabilities(o);
+                        oc.family == family && oc.actions.contains(&ActionKind::Create)
+                    }
+            });
+        if has_create_twin {
+            name.push_str(" edit");
+        }
+        name
     }
 
     /// Picks a model file in the active workflow. When the new model was trained at a

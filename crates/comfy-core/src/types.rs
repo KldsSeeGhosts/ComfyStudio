@@ -438,3 +438,104 @@ pub enum SocketEvent {
     },
     StatusChanged,
 }
+
+/// Reads `/object_info` one node at a time, so a custom node with an unusual shape
+/// (a combo list among its outputs, a `null` where a map belongs) doesn't hide every
+/// other node. Returns the definitions and how many nodes couldn't be read at all.
+pub fn parse_node_definitions(value: Value) -> (NodeDefinitions, usize) {
+    let Value::Object(map) = value else {
+        return (NodeDefinitions::new(), 0);
+    };
+    let mut defs = NodeDefinitions::new();
+    let mut skipped = 0;
+    for (name, mut node) in map {
+        if let Value::Object(n) = &mut node {
+            for key in ["output", "output_name"] {
+                match n.get_mut(key) {
+                    Some(Value::Array(items)) => {
+                        for item in items.iter_mut() {
+                            if !item.is_string() {
+                                // Classic nodes may return a list of options as a
+                                // combo output; the type is a combo either way.
+                                *item = Value::String("COMBO".into());
+                            }
+                        }
+                    }
+                    Some(Value::String(_)) | None => {}
+                    Some(_) => {
+                        n.remove(key);
+                    }
+                }
+                if let Some(Value::String(one)) = n.get(key).cloned() {
+                    n.insert(key.into(), Value::Array(vec![Value::String(one)]));
+                }
+            }
+            for key in ["display_name", "category", "description"] {
+                if n.get(key).is_some_and(|v| !v.is_string()) {
+                    n.remove(key);
+                }
+            }
+            if n.get("output_node").is_some_and(|v| !v.is_boolean()) {
+                let on = n.get("output_node").is_some_and(|v| v.as_i64() == Some(1));
+                n.insert("output_node".into(), Value::Bool(on));
+            }
+            match n.get_mut("input") {
+                Some(Value::Object(input)) => {
+                    for part in ["required", "optional"] {
+                        if input.get(part).is_some_and(|v| !v.is_object()) {
+                            input.remove(part);
+                        }
+                    }
+                }
+                Some(_) => {
+                    n.remove("input");
+                }
+                None => {}
+            }
+            if let Some(Value::Object(order)) = n.get_mut("input_order") {
+                for part in ["required", "optional"] {
+                    if let Some(Value::Array(keys)) = order.get_mut(part) {
+                        keys.retain(Value::is_string);
+                    } else {
+                        order.remove(part);
+                    }
+                }
+            } else {
+                n.remove("input_order");
+            }
+        }
+        match serde_json::from_value::<NodeDefinition>(node) {
+            Ok(def) => {
+                defs.insert(name, def);
+            }
+            Err(_) => skipped += 1,
+        }
+    }
+    (defs, skipped)
+}
+
+#[cfg(test)]
+mod node_info_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn one_odd_custom_node_doesnt_hide_the_rest() {
+        let info = json!({
+            "KSampler": {"input": {"required": {"seed": ["INT"]}}, "output": ["LATENT"], "output_node": false},
+            "ImpactSchedulerAdapter": {
+                "input": {"required": {"scheduler": [["normal", "karras"]]}, "optional": null},
+                "output": [["normal", "karras"]],
+                "output_name": [["normal", "karras"]],
+                "display_name": null,
+                "input_order": {"required": ["scheduler"], "optional": null}
+            },
+            "Broken": "not a node"
+        });
+        let (defs, skipped) = parse_node_definitions(info);
+        assert_eq!(skipped, 1);
+        assert_eq!(defs.len(), 2);
+        assert_eq!(defs["ImpactSchedulerAdapter"].output.as_deref(), Some(&["COMBO".to_string()][..]));
+        assert!(defs["ImpactSchedulerAdapter"].input.required.contains_key("scheduler"));
+    }
+}
