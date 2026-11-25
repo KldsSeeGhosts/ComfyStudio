@@ -7,13 +7,15 @@ A native SwiftUI client for the same remote ComfyUI server as the desktop app. I
 - Connect to a server, then pick a workflow from `workflows/` on the server.
 - Edit the prompt in the composer with Danbooru tag suggestions above the keyboard. Tune has Avoid; Model, with searchable model and LoRA lists and a card per LoRA with an on/off switch and strength sliders; and Sampling, with size and aspect ratio presets, steps, CFG, sampler, scheduler, a seed with Random, Fixed and +1 each run, and anything else under More.
 - Studio follows the desktop app: a neutral canvas with one cobalt accent, the newest image or the live run as the hero, the session's other images in a grid beside and below it, and a floating composer with the prompt, Tune, the run count, Stop, Auto and Generate.
-- Generate 1 to 16 runs at once, stop the current run or clear the queue (touch and hold Stop, or the "N waiting" chip), or let Auto requeue when the queue empties.
+- Generate 1 to 16 runs at once, stop the current run or clear the queue (touch and hold Stop, or the "N waiting" chip), or let Auto keep generating: turning it on with nothing running starts the first run, and it requeues whenever the queue empties. Stop, Stop and clear queue, or a failed run turn Auto off.
 - Live preview frames while a run is going, with the step count and a progress line on the hero, replaced by the finished image when it completes. Outside Studio the run shows in the tab bar accessory (iOS 26.1 and later).
 - History with thumbnails and a queue where each run can be cancelled. The viewer pages through results with pinch and double-tap zoom, Save to Photos and Share.
 - Results are ordered newest first and keep that order across refreshes (submit time, then the server's queue number, then the file name).
-- The viewer follows new images while the newest one is on screen, so Auto and batch runs play through in full screen. Paging back to an older image stops following until you page forward again.
+- The viewer follows new images while the newest one is on screen, so Auto and batch runs play through in full screen. Paging back to an older image stops following until you page forward again, and a "1 new image" pill jumps back to the newest.
+- The viewer's prompt button and touch and hold on a Studio image both offer Use this prompt, which puts that image's prompt back in the composer. The Studio menu also has Save to Photos, Share and Delete.
 - A local notification when a run this device queued finishes while the app is in the background (Settings, Notifications). See the limits below.
 - The server address and settings are kept on the device, and a saved server reconnects on launch.
+- Reconnecting keeps the gallery and the prompt you were writing; only a different server starts fresh. When the WebSocket drops or the app comes back from the background, Studio reconnects at once and reads the queue and history again, so a run that finished meanwhile no longer reads as running and Auto carries on. A server that can't be reached shows why, with Retry, and pulling down on Studio or History tries again. Coming back to the app retries too. The connection dot in the nav bar opens a menu with the server and Reconnect.
 - Delete generated files through the server helper node, only when `GET /comfy-studio/status` says it is installed.
 
 Not on iOS: starting, stopping or restarting ComfyUI over SSH (the phone has no `ssh`), saving workflows or recipes back to the server, and the graph view.

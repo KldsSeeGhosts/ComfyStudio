@@ -46,13 +46,13 @@ final class ComfyClient: Sendable {
 
     // MARK: Request core
 
-    func request(_ path: String, method: String = "GET", body: JSONValue? = nil) async throws -> JSONValue {
+    func request(_ path: String, method: String = "GET", body: JSONValue? = nil, timeout: TimeInterval = 65) async throws -> JSONValue {
         guard let url = URL(string: path, relativeTo: server)?.absoluteURL else {
             throw ComfyError.transport("Invalid request path: \(path)")
         }
         var request = URLRequest(url: url)
         request.httpMethod = method
-        request.timeoutInterval = 65
+        request.timeoutInterval = timeout
         if let body {
             request.httpBody = Data(try CanonicalJSON.serialize(body).utf8)
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -165,8 +165,10 @@ final class ComfyClient: Sendable {
         try await request("/queue", method: "POST", body: .object(["delete": .array([.string(promptId)])]))
     }
 
-    func systemStats() async throws -> ServerStats {
-        let value = try await request("/system_stats")
+    /// The first call to a server. A short timeout, so a wrong address or a sleeping server
+    /// fails in seconds instead of after the 65 second request ceiling.
+    func systemStats(timeout: TimeInterval = 10) async throws -> ServerStats {
+        let value = try await request("/system_stats", timeout: timeout)
         return try JSONDecoder().decode(ServerStats.self, from: Data(try CanonicalJSON.serialize(value).utf8))
     }
 

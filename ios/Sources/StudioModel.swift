@@ -62,6 +62,18 @@ final class StudioModel {
     private var client: ComfyClient?
     private var socket: ComfySocket?
     private var refreshClock = Date.distantPast
+    /// The server the loaded results and workflow came from. Reconnecting to it keeps them.
+    private var loadedServer: String?
+    /// Set when the socket drops after it was up, so the next open catches up on what it missed.
+    private var socketDropped = false
+    /// The server refused this device. Coming back to the app does not retry on its own.
+    private(set) var denied = false
+    /// Runs this device started that finished or failed while you watched, for haptics.
+    private(set) var finishedRuns = 0
+    private(set) var failedRuns = 0
+    /// One id for the life of the app. ComfyUI sends a run's events to the client id it was
+    /// queued with, so a reconnect must keep it or runs already waiting go silent.
+    private let clientId = UUID().uuidString.lowercased()
 
     init(settings: Settings = .default) {
         self.settings = settings
@@ -90,10 +102,23 @@ final class StudioModel {
         connecting = true
         defer { connecting = false }
         connection = .connecting
-        runState = .idle
-        results = []
-        queue = ComfyQueue()
         errorText = nil
+        denied = false
+        // The same server keeps the gallery and the prompt you were writing; only a new
+        // server starts from nothing.
+        let sameServer = loadedServer == serverURL
+        if !sameServer {
+            runState = .idle
+            results = []
+            queue = ComfyQueue()
+            workflow = nil
+            controls = []
+            latestImage = nil
+        }
+        // An old socket left running would keep reconnecting and deliver every event twice,
+        // so Auto would queue two runs for each one that finished.
+        socket?.stop()
+        socket = nil
         do {
             let client = try ComfyClient(server: serverURL)
             self.client = client
@@ -102,43 +127,62 @@ final class StudioModel {
             self.definitions = (try? await client.objectInfo()) ?? [:]
             helperInstalled = (try? await client.helperInstalled()) ?? false
             Task { await loadTags() }
-            await loadWorkflows(client: client)
-            let clientId = UUID().uuidString.lowercased()
+            await loadWorkflows(client: client, keepCurrent: sameServer && workflow != nil)
+            loadedServer = serverURL
             let socket = ComfySocket(server: client.server, clientId: clientId)
             self.socket = socket
-            socket.onState = { [weak self] state in
+            socketDropped = false
+            socket.onState = { [weak self, weak socket] state in
                 NSLog("ComfySocket: model onState %@", state.rawValue)
                 Task { @MainActor in
-                    switch state {
-                    case .connected: self?.connection = .connected
-                    case .reconnecting: if self?.connection == .connected { self?.connection = .connecting }
-                    case .denied:
-                        self?.connection = .offline
-                        self?.errorText = "Authentication denied. Check the server access policy; the studio will not retry."
-                    }
+                    guard let self, let socket, self.socket === socket else { return }
+                    self.socketStateChanged(state)
                 }
             }
-            socket.onEvent = { [weak self] event in
-                Task { @MainActor in self?.handle(event) }
-            }
-            socket.onPreview = { [weak self] frame in
+            socket.onEvent = { [weak self, weak socket] event in
                 Task { @MainActor in
-                    guard var model = self else { return }
-                    model.frames = (model.frames + [frame]).suffix(4)
+                    guard let self, let socket, self.socket === socket else { return }
+                    self.handle(event)
+                }
+            }
+            socket.onPreview = { [weak self, weak socket] frame in
+                Task { @MainActor in
+                    guard let self, let socket, self.socket === socket else { return }
+                    self.frames = (self.frames + [frame]).suffix(4)
                     if let comma = frame.dataURL.firstIndex(of: ","),
                        let data = Data(base64Encoded: String(frame.dataURL[frame.dataURL.index(after: comma)...])),
                        let image = UIImage(data: data) {
-                        model.latestImage = image
+                        self.latestImage = image
                     }
                 }
             }
             socket.connect()
             connection = .connected
-            await refresh()
+            await resync()
             await showNewestResult()
         } catch {
             connection = .offline
             errorText = (error as? ComfyError)?.errorDescription ?? error.localizedDescription
+        }
+    }
+
+    private func socketStateChanged(_ state: ComfySocket.ConnectionState) {
+        switch state {
+        case .connected:
+            connection = .connected
+            if socketDropped {
+                socketDropped = false
+                Task { await resync() }
+            }
+        case .reconnecting:
+            if connection == .connected {
+                connection = .connecting
+                socketDropped = true
+            }
+        case .denied:
+            connection = .offline
+            denied = true
+            errorText = "Authentication denied. Check the server access policy; the studio will not retry."
         }
     }
 
@@ -150,12 +194,14 @@ final class StudioModel {
         stats = nil
     }
 
-    private func loadWorkflows(client: ComfyClient) async {
+    /// `keepCurrent` leaves the loaded workflow alone, with its edited prompt and settings.
+    private func loadWorkflows(client: ComfyClient, keepCurrent: Bool = false) async {
         // Mobile v1 reads server workflow files, read-only, matching the desktop listing.
         if let files = try? await client.listFiles(directory: "workflows") {
             workflowList = files.map { ComfyError.baseName($0) }.sorted()
         }
-        if workflowName.isEmpty {
+        if keepCurrent { return }
+        if workflowName.isEmpty || (!workflowList.isEmpty && !workflowList.contains(workflowName)) {
             workflowName = workflowList.first ?? ""
         }
         await loadWorkflow(name: workflowName)
@@ -210,6 +256,12 @@ final class StudioModel {
         }
     }
 
+    /// Pull to refresh: skips the one second throttle the socket events use.
+    func refreshNow() async {
+        refreshClock = .distantPast
+        await refresh()
+    }
+
     // MARK: Events (mirrors handler in src/useStudio.ts)
 
     private func handle(_ event: ComfyEvent) {
@@ -244,6 +296,11 @@ final class StudioModel {
             Task { await handleCompletion(promptId: finishedId) }
         case "execution_error":
             runState = .failed
+            // Auto would otherwise stay lit with nothing left to queue it.
+            auto = false
+            if let id = event.data["prompt_id"]?.stringValue, submittedPromptIds.remove(id) != nil {
+                failedRuns += 1
+            }
             let nodeType = event.data["node_type"]?.stringValue ?? "Workflow"
             let message = event.data["exception_message"]?.stringValue ?? "Execution failed."
             errorText = "\(nodeType): \(message)"
@@ -271,9 +328,12 @@ final class StudioModel {
         await refresh()
         await showNewestResult()
         if let promptId, submittedPromptIds.remove(promptId) != nil {
+            finishedRuns += 1
             await notifyFinished(promptId: promptId)
         }
-        if auto, queue.queuePending.isEmpty, connection == .connected {
+        // `runState` is `.queued` while a generate is already submitting (from a resync
+        // running at the same time), so Auto never queues two runs for one.
+        if auto, queue.queuePending.isEmpty, runState != .queued, connection == .connected {
             await generate()
         }
         // After Auto has queued the next run, so its background time is not cut short.
@@ -304,7 +364,7 @@ final class StudioModel {
             ]
             do {
                 _ = try await client.submit(SubmittedPrompt(
-                    prompt: prompt, clientId: socket?.clientId ?? UUID().uuidString.lowercased(),
+                    prompt: prompt, clientId: clientId,
                     promptId: promptId, extraData: extra
                 ))
                 // Stop and clear queue arrived while this submit was in flight.
@@ -315,6 +375,8 @@ final class StudioModel {
                 }
             } catch {
                 runState = .failed
+                // Otherwise every reconnect and return to the app would submit again.
+                auto = false
                 errorText = (error as? ComfyError)?.errorDescription ?? error.localizedDescription
                 NSLog("ComfySocket: submit failed: %@", errorText ?? "")
                 return
@@ -327,8 +389,10 @@ final class StudioModel {
         }
     }
 
+    /// Stops the current run. Auto goes off too: Stop means stop, not skip to the next one.
     func stop() async {
         guard let client else { return }
+        auto = false
         if runState == .running, let id = progressPromptId {
             try? await client.interrupt(promptId: id)
         } else if let id = queue.queuePending.first?.promptId {
@@ -412,9 +476,23 @@ final class StudioModel {
 
     /// Back in the foreground: clear the waiting notification and catch up on anything the
     /// suspended socket missed, so a run that finished meanwhile does not still read as running.
+    /// A connection that failed earlier (Tailscale off, the PC asleep) is tried again.
     func didBecomeActive() async {
         notifier.endBackgroundTime()
         notifier.clearDelivered()
+        guard !serverURL.isEmpty else { return }
+        if client == nil || connection == .offline {
+            if !denied { await connect() }
+            return
+        }
+        socket?.reconnectNow()
+        await resync()
+    }
+
+    /// Reads the queue and history again and settles the run state against them. Used after
+    /// the socket was away (a dropped connection, the app in the background), when its
+    /// finished and failed events may never have arrived.
+    private func resync() async {
         guard client != nil else { return }
         refreshClock = .distantPast
         await refresh()
@@ -425,9 +503,14 @@ final class StudioModel {
             frames = []
             await showNewestResult()
         }
-        // Runs that finished while the socket was suspended are no longer this session's to report.
+        // Runs that finished while the socket was away are no longer this session's to report.
         let live = Set(queue.queueRunning.map(\.promptId) + queue.queuePending.map(\.promptId))
         submittedPromptIds.formIntersection(live)
+        // Auto waits for a finished event to queue the next run; if that event was missed,
+        // the loop would stop here without a word.
+        if auto, !isRunning, connection == .connected {
+            await generate()
+        }
     }
 
     private func notifyFinished(promptId: String) async {
@@ -470,6 +553,21 @@ final class StudioModel {
 
     func control(id: String) -> Control? {
         controls.first { $0.id == id }
+    }
+
+    /// The prompt an image was made with. History titles a result with its prompt, or with
+    /// the file name when the run had no prompt text.
+    func promptText(of result: ResultItem) -> String? {
+        let text = result.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty || result.title == result.asset.filename ? nil : result.title
+    }
+
+    /// Puts an earlier image's prompt back in the composer, ready to run again or change.
+    @discardableResult
+    func reusePrompt(of result: ResultItem) -> Bool {
+        guard let text = promptText(of: result), let control = ComposerPrompt.main(controls) else { return false }
+        setValue(control: control, value: .string(text))
+        return true
     }
 
     /// Positive prompt text binding for the editor.

@@ -799,7 +799,7 @@ All via `.sensoryFeedback` unless noted. Never haptic during preview development
 | Generate | "Generate" | Value "{n} images". Hint "Starts a run." Disabled hint explains the reason ("Not connected"). |
 | Stop (same control) | "Stop" | Hint "Stops the current run." Trait `startsMediaSession` is not used. Actions: "Stop and clear queue". |
 | Run count | "Images per run" | Value "4". Adjustable. |
-| Auto | "Auto" | Toggle value on/off. Hint "Queues another run when the queue is empty." |
+| Auto | "Auto" | Toggle value on/off. Hint "Keeps generating: queues a run whenever the queue is empty." |
 | Connection button | "Server connection" | Value "Connected to {name}" / "Reconnecting" / "Offline". |
 | Slider | "{label}" | Adjustable, value with units |
 | Seed | "Seed" | Value the number read as digits; separate "Roll a new seed" button; segmented mode announced as "Random, selected". |

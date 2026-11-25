@@ -166,6 +166,10 @@ struct Composer: View {
     private var autoButton: some View {
         Button {
             model.auto.toggle()
+            // The queue is already empty, so Auto starts the first run itself.
+            if model.auto, !model.isRunning, !isDisabled {
+                Task { await model.generate() }
+            }
         } label: {
             Image(systemName: "infinity")
                 .font(.system(size: 16, weight: .semibold))
@@ -181,7 +185,7 @@ struct Composer: View {
         .sensoryFeedback(.selection, trigger: model.auto)
         .accessibilityLabel("Auto")
         .accessibilityValue(model.auto ? "On" : "Off")
-        .accessibilityHint("Queues another run when the queue is empty.")
+        .accessibilityHint("Keeps generating: queues a run whenever the queue is empty.")
     }
 
     private var isDisabled: Bool { model.connection != .connected || model.workflow == nil }
@@ -189,6 +193,8 @@ struct Composer: View {
     private var generateButton: some View {
         Button {
             generated += 1
+            // Out of the way, so the run is in view as it develops.
+            if onTune != nil { dismissKeyboard() }
             Task { await model.generate() }
         } label: {
             ViewThatFits(in: .horizontal) {
@@ -201,6 +207,10 @@ struct Composer: View {
         .sensoryFeedback(.impact(flexibility: .soft), trigger: generated)
         .accessibilityLabel("Generate")
         .accessibilityHint(isDisabled ? "Connect to a server first." : "Queues \(model.runCount) run\(model.runCount == 1 ? "" : "s").")
+    }
+
+    private func dismissKeyboard() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
     private func generateLabel(showsText: Bool) -> some View {

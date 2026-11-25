@@ -13,9 +13,15 @@ struct StudioView: View {
     var body: some View {
         NavigationStack {
             Group {
-                switch StudioLayout(size: size) {
-                case .stacked: stacked
-                case .split(let controlsWidth): splitPanes(controlsWidth: controlsWidth)
+                if size == .zero {
+                    // Nothing until the first measurement, so an unfolded iPhone Duo never
+                    // flashes the one-column layout before the two panes.
+                    Color.clear
+                } else {
+                    switch StudioLayout(size: size) {
+                    case .stacked: stacked
+                    case .split(let controlsWidth): splitPanes(controlsWidth: controlsWidth)
+                    }
                 }
             }
             .background {
@@ -40,6 +46,11 @@ struct StudioView: View {
             .sheet(isPresented: $tuneOpen) {
                 TuneSheet(model: model)
             }
+            // One tap when your run or batch is done, none per image in Auto; a buzz if it fails.
+            .sensoryFeedback(.success, trigger: model.finishedRuns) { _, _ in
+                !model.auto && model.queue.queuePending.isEmpty
+            }
+            .sensoryFeedback(.error, trigger: model.failedRuns)
             .onChange(of: StudioLayout(size: size)) { _, layout in
                 // Unfolding shows Tune beside the stage, so the sheet has nothing left to do.
                 if case .split = layout { tuneOpen = false }
@@ -144,23 +155,47 @@ struct TuneSheet: View {
 
 // MARK: - Connection button (nav bar trailing)
 
+/// Connected: a menu that names the server and offers Reconnect, so a stray tap never reloads
+/// the studio. Offline or connecting: one tap tries again.
 struct ConnectionButton: View {
     @Bindable var model: StudioModel
 
     var body: some View {
-        Button {
-            Task { await model.connect() }
-        } label: {
-            switch model.connection {
-            case .connected:
+        if model.connection == .connected {
+            Menu {
+                Section(menuTitle) {
+                    Button {
+                        Task { await model.connect() }
+                    } label: {
+                        Label("Reconnect", systemImage: "arrow.clockwise")
+                    }
+                }
+            } label: {
                 Image(systemName: "circle.fill").font(.system(size: 10)).foregroundStyle(Palette.ok)
-            case .connecting:
-                Image(systemName: "arrow.triangle.2.circlepath").foregroundStyle(Palette.warn)
-            case .offline:
-                Image(systemName: "wifi.slash").foregroundStyle(Palette.fault)
             }
+            .accessibilityLabel("Server connection")
+            .accessibilityValue("Connected to \(model.serverName)")
+        } else {
+            Button {
+                Task { await model.connect() }
+            } label: {
+                if model.connection == .connecting {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .foregroundStyle(Palette.warn)
+                } else {
+                    Image(systemName: "wifi.slash").foregroundStyle(Palette.fault)
+                }
+            }
+            .accessibilityLabel("Server connection")
+            .accessibilityValue(model.connection.rawValue)
+            .accessibilityHint("Tries to connect again")
         }
-        .accessibilityLabel("Server connection")
-        .accessibilityValue(model.connection == .connected ? "Connected to \(model.serverName)" : model.connection.rawValue)
+    }
+
+    private var menuTitle: String {
+        if let version = model.stats?.system?.comfyuiVersion, !version.isEmpty {
+            return "\(model.serverName), ComfyUI \(version)"
+        }
+        return model.serverName
     }
 }

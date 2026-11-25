@@ -32,6 +32,10 @@ struct StageView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     StageHeader(model: model, imageCount: images.count)
+                    if model.connection == .offline {
+                        OfflineNotice(model: model)
+                            .transition(.opacity)
+                    }
                     if narrow {
                         hero(width: metrics.contentWidth, height: metrics.narrowHeroHeight(aspect: heroAspect))
                         grid(Array(recent), metrics: metrics)
@@ -43,9 +47,18 @@ struct StageView: View {
                 .padding(.top, 4)
                 .padding(.bottom, 16)
                 .animation(Motion.snappy, value: recent.map(\.id))
+                .animation(Motion.snappy, value: model.connection == .offline)
             }
             .scrollIndicators(.hidden)
             .scrollDismissesKeyboard(.interactively)
+            // Pull down to catch up with the server, or to try again when it was unreachable.
+            .refreshable {
+                if model.connection == .offline {
+                    await model.connect()
+                } else {
+                    await model.refreshNow()
+                }
+            }
         }
     }
 
@@ -120,6 +133,57 @@ struct StageMetrics {
         let natural = contentWidth / max(aspect, 0.2)
         let cap = max(size.height * 0.5, 200)
         return min(max(natural, 180), cap)
+    }
+}
+
+// MARK: - Offline
+
+/// Why the server can't be reached, and one tap to try again (design spec 6.8). The gallery
+/// stays below it, so what you made is still there to look at.
+struct OfflineNotice: View {
+    @Bindable var model: StudioModel
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: model.denied ? "lock.slash" : "wifi.slash")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(Palette.fault)
+                .padding(.top, 2)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(model.denied ? "Access needs your attention" : "Can't reach \(model.serverName)")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Palette.warnInk)
+                Text(model.errorText ?? "Check that the server is running and this iPhone is on Tailscale.")
+                    .font(.footnote)
+                    .foregroundStyle(Palette.warnInk.opacity(0.85))
+                    .lineLimit(4)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            Button {
+                Task { await model.connect() }
+            } label: {
+                Text("Retry")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Palette.text1)
+                    .frame(minWidth: 44, minHeight: 32)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.vertical, 10)
+        .padding(.leading, 14)
+        .padding(.trailing, 10)
+        .background(Palette.warnWash, in: .rect(cornerRadius: 12, style: .continuous))
+        .overlay(alignment: .leading) {
+            Rectangle().fill(Palette.fault).frame(width: 3)
+        }
+        .clipShape(.rect(cornerRadius: 12, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Palette.warnLine, lineWidth: 0.5)
+        }
+        .accessibilityElement(children: .contain)
     }
 }
 
@@ -351,7 +415,7 @@ struct HeroTile: View {
             StudioMark()
                 .frame(width: 36, height: 36)
                 .opacity(0.9)
-            Text(model.connection == .connected ? "Describe an image to start" : "Connect to a server to start")
+            Text(placeholderTitle)
                 .font(.headline)
                 .foregroundStyle(Palette.text1)
             Text(subtitle)
@@ -360,6 +424,14 @@ struct HeroTile: View {
                 .multilineTextAlignment(.center)
         }
         .padding(20)
+    }
+
+    private var placeholderTitle: String {
+        switch model.connection {
+        case .connected: "Describe an image to start"
+        case .connecting: "Connecting to \(model.serverName)"
+        case .offline: "Not connected"
+        }
     }
 
     private var subtitle: String {
@@ -420,6 +492,9 @@ struct GalleryTile: View {
     let result: ResultItem
     var zoom: Namespace.ID
     @State private var image: UIImage?
+    @State private var photoSave = PhotoSave()
+    @State private var confirmingDelete = false
+    @State private var reused = 0
 
     var body: some View {
         Color.clear
@@ -444,6 +519,42 @@ struct GalleryTile: View {
             .accessibilityLabel(result.title)
             .accessibilityAddTraits(.isButton)
             .accessibilityHint("Opens the image")
+            .contextMenu { menu }
+            .photoSave(photoSave)
+            .confirmDelete(isPresented: $confirmingDelete) { try? await model.delete(result) }
+            .sensoryFeedback(.selection, trigger: reused)
+    }
+
+    /// The viewer's actions, one touch and hold away, without leaving the stage.
+    @ViewBuilder
+    private var menu: some View {
+        if model.promptText(of: result) != nil {
+            Button {
+                if model.reusePrompt(of: result) { reused += 1 }
+            } label: {
+                Label("Use this prompt", systemImage: "text.insert")
+            }
+        }
+        Button {
+            Task {
+                if let data = await model.originalData(for: result) { await photoSave.save(data) }
+            }
+        } label: {
+            Label("Save to Photos", systemImage: "square.and.arrow.down")
+        }
+        ShareLink(
+            item: SharedResultImage(server: model.serverURL, asset: result.asset),
+            preview: SharePreview(result.asset.filename, image: Image(uiImage: image ?? sharePlaceholderImage))
+        ) {
+            Label("Share", systemImage: "square.and.arrow.up")
+        }
+        if model.canDelete(result) {
+            Button(role: .destructive) {
+                confirmingDelete = true
+            } label: {
+                Label("Delete", systemImage: "trash")
+            }
+        }
     }
 }
 
