@@ -184,8 +184,7 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
             if let Some(handled) = tag_keys(s, ev, tx) {
                 return handled;
             }
-            if ev.is_command('\r') || (ev.key == Key::Enter && (ev.mods.cmd || ev.mods.ctrl)) {
-                s.generate(scene_clock().now);
+            if run_keys(s, ev) {
                 return true;
             }
             if (ev.mods.cmd || ev.mods.ctrl) && (ev.key == Key::Up || ev.key == Key::Down) {
@@ -252,6 +251,12 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
                 .pt(10.),
         )
     }
+    // Generate forever sits by Generate on Create, and wherever it is still on, so it can
+    // always be turned off.
+    if s.action == ActionKind::Create || s.auto_queue {
+        let enabled = s.run_disabled().is_none() && go_ready(s);
+        prompt_row = prompt_row.child(forever_button(s, t, enabled));
+    }
     deck = deck.child(prompt_row.child(go_button(s, t)));
 
     // 3. The negative prompt lives inside the same pill, under a hairline, once it has
@@ -274,8 +279,7 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
                 if let Some(handled) = tag_keys(s, ev, tx) {
                     return handled;
                 }
-                if ev.is_command('\r') || (ev.key == Key::Enter && (ev.mods.cmd || ev.mods.ctrl)) {
-                    s.generate(scene_clock().now);
+                if run_keys(s, ev) {
                     return true;
                 }
                 if (ev.mods.cmd || ev.mods.ctrl) && (ev.key == Key::Up || ev.key == Key::Down) {
@@ -798,13 +802,18 @@ fn ghost_button(
 
 /// The round Generate button at the end of the prompt. It says the action's name when an
 /// image is attached, so "Vary" or "Animate" is never a guess.
-fn go_button(s: &StudioApp, t: &StudioTheme) -> El {
-    let offline = !s.demo_mode
-        && matches!(
+/// Whether the server is there to take a run.
+fn go_ready(s: &StudioApp) -> bool {
+    s.demo_mode
+        || !matches!(
             s.connection,
             comfy_core::types::ConnectionState::Disconnected
                 | comfy_core::types::ConnectionState::Denied
-        );
+        )
+}
+
+fn go_button(s: &StudioApp, t: &StudioTheme) -> El {
+    let offline = !go_ready(s);
     let reason = if offline {
         Some("Not connected")
     } else {
@@ -1586,9 +1595,9 @@ fn mount_chip_popover(
                 .child(switch_row(
                     t,
                     "auto-queue-toggle",
-                    "Auto queue",
+                    "Generate forever",
                     s.auto_queue,
-                    |s: &mut StudioApp| s.auto_queue = !s.auto_queue,
+                    |s: &mut StudioApp| s.set_generate_forever(!s.auto_queue, scene_clock().now),
                 ))
                 .child(switch_row(
                     t,
@@ -1962,6 +1971,59 @@ fn tag_row(s: &StudioApp, t: &StudioTheme, suggestions: &[comfy_core::tags::Sugg
         );
     }
     strip
+}
+
+/// ⌘↵ generates and ⇧⌘↵ turns Generate forever on or off, from either prompt field.
+pub fn run_keys(s: &mut StudioApp, ev: &rune::KeyEvent) -> bool {
+    if !(ev.is_command('\r') || (ev.key == Key::Enter && (ev.mods.cmd || ev.mods.ctrl))) {
+        return false;
+    }
+    if ev.mods.shift {
+        s.set_generate_forever(!s.auto_queue, scene_clock().now);
+    } else {
+        s.generate(scene_clock().now);
+    }
+    true
+}
+
+/// The infinity button beside Generate: on, a new picture starts as each one finishes.
+fn forever_button(s: &StudioApp, t: &StudioTheme, enabled: bool) -> El {
+    let on = s.auto_queue;
+    let keys = crate::shortcuts::format_chord("mod+shift+enter");
+    let help = if on {
+        format!("Generate forever is on. Press to stop after this picture  {keys}")
+    } else {
+        format!("Generate forever: start a new picture as each one finishes  {keys}")
+    };
+    let mut b = row()
+        .key("generate-forever")
+        .role("switch")
+        .label("Generate forever")
+        .checked(on)
+        .help(help)
+        .size(40., 40.)
+        .center()
+        .radius(20.)
+        .fill(if on { t.p.accent_bg } else { Color::TRANSPARENT })
+        .border(1., if on { t.p.accent.alpha(0.55) } else { t.p.line_strong })
+        .focus_ring(2., 2., t.p.accent_text)
+        .child(icon(&icons::INFINITY, 18.).color(if on {
+            t.p.accent_text
+        } else if enabled {
+            t.p.muted
+        } else {
+            t.p.faint
+        }));
+    if enabled || on {
+        b = b
+            .cursor(Cursor::Pointer)
+            .hover(if on { t.p.accent_bg } else { t.p.hover })
+            .press_scale(0.92)
+            .on_press(|s: &mut StudioApp| s.set_generate_forever(!s.auto_queue, scene_clock().now));
+    } else {
+        b = b.cursor(Cursor::NotAllowed).disabled(true);
+    }
+    b
 }
 
 /// Typing in either field brings the pills back with the first one highlighted.

@@ -1532,11 +1532,38 @@ impl StudioApp {
             now,
         );
         // Increment means the next press continues where this one stopped, so the
-        // same seeds (and the same images) never come back by accident.
-        if self.seed_mode == SeedMode::Increment
+        // same seeds (and the same images) never come back by accident. Generate forever
+        // starts from a locked seed and counts up, so each picture is new.
+        if (self.seed_mode == SeedMode::Increment
+            || (self.auto_queue && self.seed_mode == SeedMode::Fixed))
             && let Some(wf) = self.active_workflow_mut()
         {
             wf.prompt = run_prompt(&wf.prompt, SeedMode::Increment, count as u64);
+        }
+    }
+
+    /// Generate forever: while it is on, a new picture starts as each one finishes, from
+    /// the prompt and settings as they are then. Turning it on starts the first one when
+    /// nothing of ours is running; turning it off lets the current picture finish.
+    pub fn set_generate_forever(&mut self, on: bool, now: f64) {
+        if on && self.run_disabled().is_some() {
+            return;
+        }
+        self.auto_queue = on;
+        if on && self.queue.is_empty() {
+            self.generate(now);
+            if self.queue.is_empty() {
+                // Nothing could start (a source still uploading, say), so nothing repeats.
+                self.auto_queue = false;
+            }
+        }
+    }
+
+    /// Generate forever ends when a run fails or the server goes away, with a word on why.
+    fn end_generate_forever(&mut self, why: &str) {
+        if self.auto_queue {
+            self.auto_queue = false;
+            self.push_toast(NoticeTone::Info, format!("Generate forever stopped: {why}"), None);
         }
     }
 
@@ -3658,6 +3685,10 @@ impl StudioApp {
             Routed::Failed { prompt_id } | Routed::Cancelled { prompt_id } => {
                 if let Some(pos) = self.queue.iter().position(|j| j.prompt_id == prompt_id) {
                     let job = self.queue.remove(pos);
+                    if let Some(f) = job.failure() {
+                        let why = format!("{}.", f.title.trim_end_matches('.'));
+                        self.end_generate_forever(&why);
+                    }
                     self.run_phase = match job.failure() {
                         Some(f) => ActiveRunPhase::Failed {
                             message: f.title.clone(),
@@ -3684,6 +3715,7 @@ impl StudioApp {
                 raw: String::new(),
             });
             self.settle(job);
+            self.end_generate_forever("ComfyUI restarted.");
             if self.queue.iter().all(|j| !j.running()) {
                 self.run_phase = ActiveRunPhase::Idle;
                 self.live_preview_image = None;
@@ -3886,6 +3918,7 @@ impl StudioApp {
                         continue;
                     }
                     self.connection = ConnectionState::Disconnected;
+                    self.end_generate_forever("the connection to ComfyUI dropped.");
                     let retrying = self.retry_until.is_some_and(|until| now < until);
                     if retrying {
                         self.status_banner = Some("Waiting for ComfyUI to start...".into());
@@ -3976,6 +4009,7 @@ impl StudioApp {
                     }
                 }
                 WorkerMessage::PromptSubmitFailed { prompt_id, message } => {
+                    self.end_generate_forever("ComfyUI didn't take the last run.");
                     if let Some(pos) = self.queue.iter().position(|j| j.prompt_id == prompt_id) {
                         let mut job = self.queue.remove(pos);
                         let defs = &self.definitions;
@@ -4013,6 +4047,9 @@ impl StudioApp {
                         {
                             let was = self.connection;
                             self.connection = state;
+                            if matches!(state, ConnectionState::Disconnected | ConnectionState::Denied) {
+                                self.end_generate_forever("the connection to ComfyUI dropped.");
+                            }
                             if state == ConnectionState::Connected {
                                 self.reconnect_at = None;
                                 self.status_banner = None;

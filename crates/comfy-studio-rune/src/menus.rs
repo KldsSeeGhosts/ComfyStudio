@@ -46,6 +46,9 @@ pub const ENTRIES: &[Entry] = &[
     after_line(entry("generate", Some("File"), "Generate", Some("mod+enter"), |s, _| {
         s.generate(scene_clock().now)
     })),
+    entry("generate-forever", Some("File"), "Generate forever", Some("mod+shift+enter"), |s, _| {
+        s.set_generate_forever(!s.auto_queue, scene_clock().now)
+    }),
     entry("show-create", Some("View"), "Create", Some("mod+1"), |s, _| show_page(s, Page::Studio)),
     entry("show-gallery", Some("View"), "Gallery", Some("mod+2"), |s, _| show_page(s, Page::Gallery)),
     entry("show-workflows", Some("View"), "Workflows", Some("mod+3"), |s, _| show_page(s, Page::Workflows)),

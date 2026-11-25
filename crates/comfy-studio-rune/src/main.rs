@@ -37,7 +37,7 @@ use dialogs::mount_dialogs;
 use graph_view::build_node_graph_mode;
 use library_views::{build_gallery_page, build_workflows_page};
 use manager_views::{build_manager_page, build_server_page};
-use rune::{App, AppSpec, Chrome, Cx, El, Key, KeyEvent, Tx, col, row, scene_clock, text};
+use rune::{App, AppSpec, Chrome, Cx, El, Key, KeyEvent, Tx, col, row, text};
 use rune_kit::shell;
 use shell_ui::{build_mac_sidebar, build_rail, build_sidebar_overlay, build_topbar};
 use state::{ActiveRunPhase, ManagerSection, Page, StudioApp, WorkspaceMode};
@@ -468,8 +468,7 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
         };
         return true;
     }
-    if ev.is_command('\r') || (ev.key == Key::Enter && (ev.mods.cmd || ev.mods.ctrl)) {
-        s.generate(scene_clock().now);
+    if composer::run_keys(s, ev) {
         return true;
     }
     if ev.is_command('1') {
@@ -1122,6 +1121,79 @@ mod tests {
         click(&mut rt, "tag-sug-0", &mut now);
         assert!(rt.state.negative_edit.focused, "Avoid lost focus");
         assert!(!rt.state.negative_edit.text.ends_with("obser"), "{}", rt.state.negative_edit.text);
+    }
+
+    #[test]
+    fn generate_forever_keeps_making_pictures_until_turned_off() {
+        let mut rt = test_runtime();
+        let mut now = 0.01;
+        let click = |rt: &mut Runtime<StudioApp>, key: &str, now: &mut f64| {
+            rt.frame(*now);
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("Missing {key}"));
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            *now += 0.1;
+            rt.frame(*now);
+        };
+        // Runs frames until `done` holds, or fails after a while.
+        let until = |rt: &mut Runtime<StudioApp>, now: &mut f64, what: &str, done: &dyn Fn(&StudioApp) -> bool| {
+            for _ in 0..400 {
+                if done(&rt.state) {
+                    return;
+                }
+                *now += 0.05;
+                rt.frame(*now);
+            }
+            panic!("{what}");
+        };
+        click(&mut rt, "positive-prompt-field", &mut now);
+        rt.key(KeyEvent { key: Key::Command('a'), mods: Mods { cmd: true, ..Default::default() } });
+        rt.paste("A lighthouse in fog");
+        // A locked seed counts up while it runs, so every picture is new.
+        rt.state.seed_mode = comfy_core::types::SeedMode::Fixed;
+        let seed = |rt: &Runtime<StudioApp>| {
+            rt.state.active_workflow().and_then(|w| crate::state::take_seed(&w.prompt)).and_then(|v| v.as_u64())
+        };
+        let first_seed = seed(&rt).expect("the workflow has a seed");
+
+        click(&mut rt, "generate-forever", &mut now);
+        assert!(rt.state.auto_queue);
+        assert!(!rt.state.queue.is_empty(), "turning it on starts a picture");
+        let made = |s: &StudioApp, title: &str| s.results.iter().filter(|r| r.title == title).count();
+        until(&mut rt, &mut now, "it stopped after one picture", &|s| made(s, "A lighthouse in fog") >= 3);
+        assert!(rt.state.auto_queue);
+        assert!(seed(&rt).unwrap() > first_seed, "a locked seed counts up");
+
+        // Typing a new prompt shows up in the next picture.
+        click(&mut rt, "positive-prompt-field", &mut now);
+        rt.key(KeyEvent { key: Key::Command('a'), mods: Mods { cmd: true, ..Default::default() } });
+        rt.paste("A lighthouse at dawn");
+        until(&mut rt, &mut now, "the new prompt never ran", &|s| {
+            s.results.iter().any(|r| r.title == "A lighthouse at dawn")
+        });
+
+        // Shift-Cmd-Return turns it off; the current picture finishes and nothing follows.
+        rt.key(KeyEvent { key: Key::Enter, mods: Mods { cmd: true, shift: true, ..Default::default() } });
+        now += 0.05;
+        rt.frame(now);
+        assert!(!rt.state.auto_queue);
+        until(&mut rt, &mut now, "the last picture never finished", &|s| s.queue.is_empty());
+        let settled = made(&rt.state, "A lighthouse at dawn");
+        for _ in 0..60 {
+            now += 0.05;
+            rt.frame(now);
+        }
+        assert!(rt.state.queue.is_empty(), "it kept going after it was turned off");
+        assert_eq!(made(&rt.state, "A lighthouse at dawn"), settled);
+
+        // The shortcut turns it back on, and Stop ends it.
+        rt.key(KeyEvent { key: Key::Enter, mods: Mods { cmd: true, shift: true, ..Default::default() } });
+        now += 0.05;
+        rt.frame(now);
+        assert!(rt.state.auto_queue && !rt.state.queue.is_empty());
+        rt.state.stop_runs();
+        assert!(!rt.state.auto_queue);
     }
 
     fn test_runtime() -> Runtime<StudioApp> {

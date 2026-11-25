@@ -145,6 +145,10 @@ line_icon!(
     r#"<rect x="4" y="12" width="8" height="8" rx="2"/><path d="M13.5 4.5h6v6M19.5 4.5L13 11"/>"#
 );
 line_icon!(
+    INFINITY,
+    r#"<path d="M12 12c-1.8-2.4-3.2-3.5-5-3.5a3.5 3.5 0 0 0 0 7c1.8 0 3.2-1.1 5-3.5s3.2-3.5 5-3.5a3.5 3.5 0 0 1 0 7c-1.8 0-3.2-1.1-5-3.5z"/>"#
+);
+line_icon!(
     RERUN,
     r#"<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3l2.2 2.2"/><path d="M19.5 4.4v4.5H15"/>"#
 );
@@ -297,6 +301,7 @@ pub const ALL: &[&Icon] = &[
     &ANIMATE,
     &UPSCALE,
     &RERUN,
+    &INFINITY,
     &STAR,
     &STAR_OFF,
     &COMPARE,
@@ -341,7 +346,7 @@ mod tests {
     #[test]
     fn all_icons_fit_the_grid_and_render_with_the_text_color() {
         use std::collections::HashSet;
-        assert_eq!(super::ALL.len(), 58);
+        assert_eq!(super::ALL.len(), 59);
         let mut names = HashSet::new();
         for icon in super::ALL {
             assert!(names.insert(icon.name));
