@@ -115,6 +115,8 @@ pub struct AppSettings {
     #[serde(default = "default_batch_mode")]
     pub batch_mode: String,
     pub show_negative: bool,
+    /// Create shows one picture at a time, following each new one, instead of the feed.
+    pub single_view: bool,
     pub server_profiles: Vec<ServerProfile>,
     pub active_profile: usize,
     pub prompt_history: Vec<String>,
@@ -149,6 +151,7 @@ impl Default for AppSettings {
             image_count: default_image_count(),
             batch_mode: default_batch_mode(),
             show_negative: false,
+            single_view: false,
             server_profiles: Vec::new(),
             active_profile: 0,
             prompt_history: Vec::new(),

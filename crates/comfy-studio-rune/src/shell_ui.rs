@@ -256,6 +256,9 @@ pub fn build_topbar(
     // so the bar only carries it on the other pages and in the graph.
     let creating = s.page == Page::Studio && s.workspace_mode == WorkspaceMode::App;
     if creating {
+        trailing_content = trailing_content.child(build_view_switch(s, t));
+    }
+    if creating {
         trailing_content = trailing_content.child(
             ui::icon_button(
                 if s.feed_favorites {
@@ -305,6 +308,49 @@ pub fn build_topbar(
         .child(leading)
         .child(mode_switch.unwrap_or_else(el))
         .child(trailing)
+}
+
+/// Feed or one picture, in Create: two icons in a small well, the chosen one raised.
+fn build_view_switch(s: &StudioApp, t: &StudioTheme) -> El {
+    let p = &t.p;
+    let keys = crate::shortcuts::format_chord("mod+shift+g");
+    let mut well = row()
+        .key("create-view-switch")
+        .role("group")
+        .label("Create view")
+        .h(28.)
+        .padding(2.)
+        .gap(2.)
+        .center_y()
+        .radius(8.)
+        .fill(if t.dark { p.well } else { p.press });
+    for (single, glyph, key, tip) in [
+        (false, &icons::GRID, "create-view-feed", "Every picture"),
+        (true, &icons::IMAGE, "create-view-single", "One picture, following each new one"),
+    ] {
+        let on = s.single_view == single;
+        let shadow = if on { t.small_shadow() } else { Default::default() };
+        well = well.child(
+            row()
+                .key(key)
+                .role("radio")
+                .label(tip)
+                .checked(on)
+                .help(format!("{tip}  {keys}"))
+                .size(30., 24.)
+                .center()
+                .radius(6.)
+                .fill(if on { p.floating } else { Color::TRANSPARENT })
+                .border(1., if on { p.line } else { Color::TRANSPARENT })
+                .box_shadow(shadow)
+                .hover(if on { p.floating } else { p.hover })
+                .cursor(Cursor::Pointer)
+                .focus_ring(2., 2., p.accent_text)
+                .on_press(move |s: &mut StudioApp| s.single_view = single)
+                .child(icon(glyph, 14.).color(if on { p.ink } else { p.muted })),
+        );
+    }
+    well
 }
 
 /// The App mode / Node graph segmented control, Studio page only.

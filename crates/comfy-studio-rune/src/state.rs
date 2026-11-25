@@ -362,6 +362,8 @@ pub struct StudioApp {
     pub prompt_edit: TextEdit,
     pub negative_edit: TextEdit,
     pub show_negative: bool,
+    /// Create shows one picture at a time instead of the feed.
+    pub single_view: bool,
     pub tag_style: TagStyle,
     pub tags: Vec<Tag>,
     pub tag_index: usize,
@@ -864,6 +866,7 @@ impl StudioApp {
             prompt_edit: TextEdit::new(initial_prompt),
             negative_edit: TextEdit::new(initial_neg),
             show_negative: settings.show_negative,
+            single_view: settings.single_view,
             tag_style,
             tags: if demo { demo_tags() } else { Vec::new() },
             tag_index: 0,
@@ -1096,6 +1099,7 @@ impl StudioApp {
             }
             .to_string(),
             show_negative: self.show_negative,
+            single_view: self.single_view,
             server_profiles: self.server_profiles.clone(),
             active_profile: self.active_profile,
             prompt_history: self.prompt_history.clone(),
@@ -4345,6 +4349,7 @@ impl StudioApp {
                     || old.live_preview != self.live_preview
                     || old.output_mode != self.output_mode
                     || old.show_negative != self.show_negative
+                    || old.single_view != self.single_view
                     || old.sidebar_open != self.sidebar.is_open()
                     || old.inspector_open != self.inspector.is_open()
                     || old.image_count != self.batch_runs

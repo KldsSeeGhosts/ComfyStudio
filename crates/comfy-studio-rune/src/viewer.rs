@@ -90,6 +90,223 @@ fn visible_results(s: &StudioApp) -> Vec<&GenerationResult> {
     }
 }
 
+/// What the viewer shows: the selected picture, or while following, the newest one that
+/// has loaded (the last stays up until the next is ready), or the run's step preview.
+pub struct Shown<'a> {
+    pub visible: Vec<&'a GenerationResult>,
+    pub selected_idx: Option<usize>,
+    pub selected_res: Option<&'a GenerationResult>,
+    pub res: Option<&'a GenerationResult>,
+    pub idx: Option<usize>,
+    pub img: Option<&'a rune::Image>,
+    /// The picture is the running job's step preview.
+    pub live: bool,
+}
+
+pub fn shown(s: &StudioApp) -> Shown<'_> {
+    let is_running = matches!(s.run_phase, ActiveRunPhase::Running { .. });
+    let visible = visible_results(s);
+    let selected_idx = s
+        .selected_result_id
+        .as_ref()
+        .and_then(|rid| visible.iter().position(|r| &r.id == rid))
+        .or_else(|| (!visible.is_empty()).then_some(0));
+    let selected_res = selected_idx.and_then(|i| visible.get(i).copied());
+    // With preview on, a followed run shows its step frames. With it off, or until the
+    // first frame lands, the last finished picture stays up until the next one has loaded.
+    let live = (is_running && s.follow_latest && s.live_preview)
+        .then_some(s.live_preview_image.as_ref())
+        .flatten();
+    let loaded = |r: &GenerationResult| r.animated || s.result_images.get(&r.id).is_some();
+    let res = selected_res
+        .filter(|r| !s.follow_latest || loaded(r))
+        .or_else(|| {
+            s.follow_latest
+                .then(|| visible.iter().copied().find(|r| loaded(r)))
+                .flatten()
+        })
+        .or(selected_res);
+    let idx = res.and_then(|r| visible.iter().position(|v| v.id == r.id));
+    let img = live.or_else(|| res.and_then(|r| s.result_images.get(&r.id)));
+    Shown { selected_idx, selected_res, res, idx, img, live: live.is_some(), visible }
+}
+
+/// The aspect of what [`shown`] picked, from the picture once loaded, else its recorded size.
+pub fn shown_aspect(sh: &Shown<'_>) -> Option<f32> {
+    sh.img
+        .and_then(|img| img.size())
+        .filter(|[w, h]| *w > 0 && *h > 0)
+        .map(|[w, h]| w as f32 / h as f32)
+        .or_else(|| {
+            sh.res
+                .and_then(|r| r.dimensions)
+                .filter(|d| d.width > 0 && d.height > 0)
+                .map(|d| d.width as f32 / d.height as f32)
+        })
+}
+
+/// Create's single view: one picture fills the page above the prompt bar and follows each
+/// new one, as the full screen viewer does. The last picture stays up until the next has
+/// loaded; with step previews on, a running picture develops in place.
+pub fn build_single_stage(s: &StudioApp, t: &StudioTheme) -> El {
+    let sh = shown(s);
+    let aspect = shown_aspect(&sh).unwrap_or(1.0);
+    let total = sh.visible.len();
+    let mut stage = col()
+        .key("single-stage")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .center()
+        .px(72.0)
+        .pt(64.0)
+        // The prompt bar floats over the bottom of the page.
+        .pb(196.0);
+
+    if let Some(r) = sh.res.filter(|r| r.animated && !sh.live) {
+        stage = stage.child(
+            crate::compare::media(s, r, t, SurfaceFit::Fit)
+                .matched(format!("art-{}", r.id))
+                .key("single-artwork")
+                .aspect_fit(aspect)
+                .radius(StudioTheme::R_MD)
+                .clip_rounded(StudioTheme::R_MD),
+        );
+    } else if let Some(img) = sh.img {
+        let mut frame = el();
+        if let Some(r) = sh.res.filter(|_| !sh.live) {
+            frame = frame.matched(format!("art-{}", r.id));
+        }
+        let pic = if sh.live {
+            "single-pic-live".to_string()
+        } else {
+            format!("single-pic-{}", sh.res.map_or("none", |r| r.id.as_str()))
+        };
+        let fade = rune::SpringPair::new(rune::tok::motion::DRIFT, rune::tok::motion::DRIFT);
+        stage = stage.child(
+            frame
+                .key("single-artwork")
+                .aspect_fit(aspect)
+                .radius(StudioTheme::R_MD)
+                .clip_rounded(StudioTheme::R_MD)
+                .fill(t.p.well)
+                .box_shadow(t.large_shadow())
+                .child(
+                    el().key(pic)
+                        .absolute(0.0, 0.0)
+                        .w_full()
+                        .h_full()
+                        .pixels_fit(img.pixels(), SurfaceFit::Fit)
+                        .transition(Transition::opacity().springs(fade)),
+                ),
+        );
+    } else {
+        let note = if total == 0 { "Your next picture shows here" } else { "Loading the picture" };
+        stage = stage.child(
+            col()
+                .key("single-artwork")
+                .center()
+                .gap(8.0)
+                .child(icon(&icons::IMAGE, 24.0).color(t.p.faint))
+                .child(text(note).font(Type::BODY).color(t.p.muted)),
+        );
+    }
+
+    let chevron = |glyph: &'static Icon, tip: &'static str, disabled: bool, delta: isize| {
+        el().size(40.0, 40.0)
+            .radius(20.0)
+            .fill(t.p.raised.alpha(0.55))
+            .center()
+            .child(
+                ui::icon_button(glyph, tip, false, disabled, t, move |s: &mut StudioApp| {
+                    step_fullscreen_result(s, delta)
+                })
+                .hover(t.p.ink.alpha(0.08)),
+            )
+    };
+    let prev_disabled = sh.selected_idx.is_none_or(|i| i == 0);
+    let next_disabled = sh.selected_idx.is_none_or(|i| i + 1 >= total);
+    if total > 1 {
+        stage = stage
+            .child(
+                el().pin(Some(16.0), Some(0.0), None, Some(140.0))
+                    .center_y()
+                    .key("single-prev")
+                    .child(chevron(&icons::CHEVRON_LEFT, "Newer picture", prev_disabled, -1)),
+            )
+            .child(
+                el().pin(None, Some(0.0), Some(16.0), Some(140.0))
+                    .center_y()
+                    .key("single-next")
+                    .child(chevron(&icons::CHEVRON_RIGHT, "Older picture", next_disabled, 1)),
+            );
+    }
+
+    // A quiet capsule over the top: where you are, a way back to the newest picture, the
+    // run's progress and step previews.
+    let mut capsule = row()
+        .key("single-controls")
+        .h(32.0)
+        .px(12.0)
+        .gap(10.0)
+        .center_y()
+        .radius(StudioTheme::R_LG)
+        .fill(t.p.raised.alpha(0.72))
+        .child(
+            text(match sh.idx.or(sh.selected_idx) {
+                Some(i) if total > 0 => format!("{} / {}", i + 1, total),
+                _ => "0 / 0".to_string(),
+            })
+            .key("single-position")
+            .font(Type::NUM)
+            .color(t.p.muted),
+        );
+    if let ActiveRunPhase::Running { step, max_steps, .. } = &s.run_phase {
+        let frac = if *max_steps > 0 { (*step as f32 / *max_steps as f32).clamp(0.0, 1.0) } else { 0.0 };
+        capsule = capsule.child(
+            row()
+                .key("single-progress")
+                .gap(6.0)
+                .center_y()
+                .child(el().size(6.0, 6.0).radius(3.0).fill(t.p.accent_text))
+                .child(ui::progress(frac, 72.0, t)),
+        );
+    }
+    if !s.follow_latest && total > 0 {
+        capsule = capsule.child(
+            ui::button("Latest", ui::ButtonVariant::Ghost, ui::ButtonSize::Sm, false, t, |s: &mut StudioApp| {
+                if let Some(first) = visible_results(s).first() {
+                    let id = first.id.clone();
+                    s.select_result(&id);
+                }
+            })
+            .key("single-latest"),
+        );
+    }
+    capsule = capsule.child(
+        ui::icon_button(
+            &icons::EYE,
+            if s.live_preview { "Hide step previews (P)" } else { "Show step previews (P)" },
+            s.live_preview,
+            false,
+            t,
+            |s: &mut StudioApp| s.live_preview = !s.live_preview,
+        )
+        .key("single-preview-toggle"),
+    );
+    capsule = capsule.child(
+        ui::icon_button(&icons::EXPAND, "Full screen", false, sh.res.is_none(), t, |_: &mut StudioApp| {})
+            .key("single-fullscreen")
+            .on_press_tx(open_fullscreen_viewer),
+    );
+    stage.child(
+        el().pin(Some(0.0), Some(14.0), Some(0.0), None)
+            .w_full()
+            .center()
+            .child(capsule),
+    )
+}
+
 /// The full screen detail view: the image on the left with edge chevrons, and a quiet
 /// 340 px info column on the right with the prompt, parameters and actions.
 pub fn mount_fullscreen_viewer(
@@ -109,45 +326,19 @@ pub fn mount_fullscreen_viewer(
         } => Some((*step, *max_steps)),
         _ => None,
     };
-    let is_running = live_run.is_some();
 
-    let visible = visible_results(s);
+    let sh = shown(s);
+    let aspect = shown_aspect(&sh);
+    let Shown {
+        visible,
+        selected_idx,
+        selected_res,
+        res: shown_res,
+        idx: shown_idx,
+        img: active_img,
+        live: showing_preview,
+    } = sh;
     let total = visible.len();
-    let selected_idx = s
-        .selected_result_id
-        .as_ref()
-        .and_then(|rid| visible.iter().position(|r| &r.id == rid))
-        .or_else(|| (!visible.is_empty()).then_some(0));
-    let selected_res = selected_idx.and_then(|i| visible.get(i).copied());
-
-    // With preview on, a followed run shows its step frames. With it off, or until the
-    // first frame lands, the last finished picture stays up until the next one has loaded.
-    let live = (is_running && s.follow_latest && s.live_preview)
-        .then_some(s.live_preview_image.as_ref())
-        .flatten();
-    let showing_preview = live.is_some();
-    let loaded = |r: &GenerationResult| r.animated || s.result_images.get(&r.id).is_some();
-    let shown_res = selected_res
-        .filter(|r| !s.follow_latest || loaded(r))
-        .or_else(|| {
-            s.follow_latest
-                .then(|| visible.iter().copied().find(|r| loaded(r)))
-                .flatten()
-        })
-        .or(selected_res);
-    let shown_idx = shown_res.and_then(|r| visible.iter().position(|v| v.id == r.id));
-    let active_img = live.or_else(|| shown_res.and_then(|r| s.result_images.get(&r.id)));
-
-    let aspect = active_img
-        .and_then(|img| img.size())
-        .filter(|[w, h]| *w > 0 && *h > 0)
-        .map(|[w, h]| w as f32 / h as f32)
-        .or_else(|| {
-            shown_res
-                .and_then(|r| r.dimensions)
-                .filter(|d| d.width > 0 && d.height > 0)
-                .map(|d| d.width as f32 / d.height as f32)
-        });
 
     let pos_label = if let Some(idx) = shown_idx.or(selected_idx) {
         format!("{} / {}", idx + 1, total)

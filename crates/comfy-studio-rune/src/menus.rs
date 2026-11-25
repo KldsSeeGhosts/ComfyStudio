@@ -61,6 +61,10 @@ pub const ENTRIES: &[Entry] = &[
             WorkspaceMode::Graph => WorkspaceMode::App,
         };
     })),
+    entry("single-view", Some("View"), "One picture or the feed", Some("mod+shift+g"), |s, _| {
+        s.page = Page::Studio;
+        s.single_view = !s.single_view;
+    }),
     entry("full-screen-viewer", Some("View"), "Full screen viewer", Some("mod+shift+f"), |s, tx| {
         viewer::open_fullscreen_viewer(s, tx)
     }),

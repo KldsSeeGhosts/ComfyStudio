@@ -387,6 +387,23 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.sidebar.toggle();
         return true;
     }
+    // In the single view, P shows or hides the run's step previews, as in the viewer.
+    if s.single_view
+        && s.page == Page::Studio
+        && s.workspace_mode == WorkspaceMode::App
+        && !s.viewer_fullscreen
+        && matches!(&ev.key, Key::Text(k) if k.eq_ignore_ascii_case("p"))
+        && !ev.mods.cmd
+        && !ev.mods.ctrl
+        && !ev.mods.alt
+        && !s.prompt_edit.focused
+        && !s.negative_edit.focused
+        && !s.controls_filter.focused
+        && s.number_target.is_none()
+    {
+        s.live_preview = !s.live_preview;
+        return true;
+    }
     if (ev.key == Key::Left || ev.key == Key::Right)
         && s.page == Page::Studio
         && s.workspace_mode == WorkspaceMode::App
@@ -458,6 +475,11 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if ev.is_command('t') {
         s.new_workflow_tab();
+        return true;
+    }
+    if ev.is_command('g') && ev.mods.shift {
+        s.page = Page::Studio;
+        s.single_view = !s.single_view;
         return true;
     }
     if ev.is_command('g') {
@@ -697,6 +719,11 @@ const SCENES: &[(&str, fn(&mut StudioApp))] = &[
         scene_studio_live(s);
         s.rail_open = true;
         s.appearance = AppearanceMode::Light
+    }),
+    ("studio-single", |s| {
+        scene_studio_live(s);
+        s.single_view = true;
+        s.auto_queue = true
     }),
     ("studio-sidebar", scene_studio_sidebar),
     ("studio-fullscreen", scene_studio_fullscreen),
@@ -1194,6 +1221,68 @@ mod tests {
         assert!(rt.state.auto_queue && !rt.state.queue.is_empty());
         rt.state.stop_runs();
         assert!(!rt.state.auto_queue);
+    }
+
+    #[test]
+    fn single_view_follows_each_new_picture_and_keeps_the_prompt_bar() {
+        let mut rt = test_runtime();
+        let mut now = 0.01;
+        let click = |rt: &mut Runtime<StudioApp>, key: &str, now: &mut f64| {
+            rt.frame(*now);
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("Missing {key}"));
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            *now += 0.1;
+            rt.frame(*now);
+        };
+        // Let the demo feed load, then switch to one picture from the toolbar.
+        for _ in 0..20 {
+            now += 0.05;
+            rt.frame(now);
+        }
+        click(&mut rt, "create-view-single", &mut now);
+        assert!(rt.state.single_view);
+        assert!(rt.find("single-stage").is_some() && rt.find("single-artwork").is_some());
+        assert!(rt.find("positive-prompt-field").is_some(), "the prompt bar stays");
+        assert!(rt.find("generate-button").is_some());
+
+        // A new picture takes the stage once it lands.
+        click(&mut rt, "positive-prompt-field", &mut now);
+        rt.key(KeyEvent { key: Key::Command('a'), mods: Mods { cmd: true, ..Default::default() } });
+        rt.paste("A paper boat on a pond");
+        click(&mut rt, "generate-button", &mut now);
+        for _ in 0..200 {
+            if rt.state.queue.is_empty() {
+                break;
+            }
+            now += 0.05;
+            rt.frame(now);
+        }
+        for _ in 0..10 {
+            now += 0.05;
+            rt.frame(now);
+        }
+        let newest = rt.state.feed_results().next().map(|r| (r.title.clone(), r.id.clone()));
+        let (title, id) = newest.unwrap();
+        assert_eq!(title, "A paper boat on a pond");
+        // It is selected and followed; the stage swaps to it once its picture has loaded
+        // and holds the last one until then.
+        assert_eq!(rt.state.selected_result_id.as_deref(), Some(id.as_str()));
+        assert!(rt.state.follow_latest);
+        let shown = crate::viewer::shown(&rt.state);
+        let held = shown.res.map(|r| r.id.as_str());
+        let loaded = rt.state.result_images.contains_key(&id);
+        assert!(loaded == (held == Some(id.as_str())), "showing {held:?}");
+
+        // The view is remembered, and Shift-Cmd-G goes back to the feed.
+        assert!(rt.state.settings_snapshot().single_view);
+        rt.key(KeyEvent { key: Key::Command('g'), mods: Mods { cmd: true, shift: true, ..Default::default() } });
+        now += 0.05;
+        rt.frame(now);
+        assert!(!rt.state.single_view);
+        assert_eq!(rt.state.workspace_mode, WorkspaceMode::App, "the graph stays shut");
+        assert!(rt.find("single-stage").is_none());
     }
 
     fn test_runtime() -> Runtime<StudioApp> {

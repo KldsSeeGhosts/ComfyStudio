@@ -144,7 +144,11 @@ pub fn build_studio_app_mode(
             .grow(1.0)
             .min_h(0.0)
             .fill(t.p.canvas)
-            .child(stage::build_feed(s, t, reduced_motion))
+            .child(if s.single_view {
+                crate::viewer::build_single_stage(s, t)
+            } else {
+                stage::build_feed(s, t, reduced_motion)
+            })
             .child(scrim)
             .child(glow)
             .child(floating_composer),

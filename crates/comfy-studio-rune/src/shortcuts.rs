@@ -85,6 +85,18 @@ pub fn all_shortcuts() -> &'static [ShortcutDef] {
             group: "Studio",
         },
         ShortcutDef {
+            id: "generate-forever",
+            label: "Generate forever, on or off",
+            chord: "mod+shift+enter",
+            group: "Studio",
+        },
+        ShortcutDef {
+            id: "single-view",
+            label: "One picture or the whole feed",
+            chord: "mod+shift+g",
+            group: "Studio",
+        },
+        ShortcutDef {
             id: "command-palette",
             label: "Command palette",
             chord: "mod+k",
