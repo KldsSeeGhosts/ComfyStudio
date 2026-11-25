@@ -460,7 +460,14 @@ fn result_tile(
         .child(badges);
     // The ring marks the picture the prompt bar is working from, not the last one clicked.
     if s.source.as_deref() == Some(r.id.as_str()) {
-        frame = frame.outline(2., 2., t.p.accent_text)
+        frame = frame.child(
+            el().absolute(0., 0.)
+                .w_full()
+                .h_full()
+                .radius(TILE_RADIUS)
+                .border(2., t.p.accent_text)
+                .a11y_hidden(),
+        );
     }
     if let Some(f) = progress {
         frame = frame.child(
@@ -484,7 +491,7 @@ fn result_tile(
                 .radius(12.)
                 .center()
                 .fill(t.p.glass)
-                .group_opacity(if selected { 0. } else { 1. }, 0.)
+                .group_opacity(1., 0.)
                 .child(icon(&icons::STAR, 14.).color(t.p.media_favorite)),
         )
     }

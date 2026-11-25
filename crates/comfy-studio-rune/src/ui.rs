@@ -557,7 +557,7 @@ pub fn toast_stack<S: 'static>(
     on_action: impl Fn(&mut S, ToastAction) + Clone + 'static,
 ) -> El {
     let p = &t.p;
-    let mut stack = col().gap(8.0).items_end().w(340.0);
+    let mut stack = col().gap(8.0).items_end().w(360.0);
 
     for toast in toasts {
         let accent = match toast.tone {
@@ -571,7 +571,7 @@ pub fn toast_stack<S: 'static>(
         let mut card = row()
             .key(format!("toast-{id}"))
             .w_full()
-            .center_y()
+            .items_start()
             .fill(p.floating)
             .border(1.0, p.line)
             .box_shadow(t.soft_shadow())
@@ -579,27 +579,35 @@ pub fn toast_stack<S: 'static>(
             .clip_rounded(StudioTheme::R_MD)
             .pl(12.)
             .child(
-                icon(
-                    match toast.tone {
-                        ToastTone::Info => &icons::INFO,
-                        ToastTone::Success => &icons::CHECK,
-                        ToastTone::Error => &icons::ALERT,
-                    },
-                    16.,
-                )
-                .color(accent),
+                row().pt(10.0).child(
+                    icon(
+                        match toast.tone {
+                            ToastTone::Info => &icons::INFO,
+                            ToastTone::Success => &icons::CHECK,
+                            ToastTone::Error => &icons::ALERT,
+                        },
+                        16.,
+                    )
+                    .color(accent),
+                ),
             )
             .child(
                 col()
                     .grow(1.0)
+                    .min_w(0.0)
                     .py(9.0)
                     .pl(10.0)
                     .pr(6.0)
                     .gap(6.0)
-                    .child(text(toast.message.clone()).font(Type::SMALL).color(p.ink)),
+                    .child(
+                        text(toast.message.clone())
+                            .font(Type::SMALL)
+                            .color(p.ink)
+                            .wrap(),
+                    ),
             );
 
-        let mut trailing = col().center().py(9.0).pr(10.0).gap(6.0);
+        let mut trailing = col().center().py(7.0).pr(10.0).gap(6.0);
         if let Some((label, action)) = &toast.action {
             let act = action.clone();
             let on_action = on_action.clone();

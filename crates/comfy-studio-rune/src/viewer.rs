@@ -8,7 +8,6 @@ use rune::{
     El, Icon, ScrollSpec, SurfaceFit, TextStyle, Transition, Tx, col, el, icon, memo, row, spacer,
     text,
 };
-use std::sync::atomic::{AtomicBool, Ordering};
 
 #[allow(dead_code)]
 pub static EXPAND: Icon = Icon {
@@ -17,11 +16,17 @@ pub static EXPAND: Icon = Icon {
     body: icons::EXPAND.body,
 };
 
-static VIEWER_ENTERED_NATIVE_FS: AtomicBool = AtomicBool::new(false);
-
 pub fn open_fullscreen_viewer(s: &mut StudioApp, tx: &mut Tx) {
     if !s.viewer_fullscreen {
         s.viewer_fullscreen = true;
+        s.tile_menu = None;
+        s.project_open = false;
+        s.project_rename = None;
+        s.queue_popover_open = false;
+        s.generate_menu_open = false;
+        s.open_chip = None;
+        s.open_select = None;
+        s.sidebar.set_open(false);
         if let Some(id) = s.selected_result_id.clone().filter(|id| {
             s.results
                 .iter()
@@ -37,16 +42,6 @@ pub fn open_fullscreen_viewer(s: &mut StudioApp, tx: &mut Tx) {
     }
 }
 
-pub fn close_fullscreen_viewer(s: &mut StudioApp, tx: &mut Tx) {
-    if s.viewer_fullscreen {
-        s.viewer_fullscreen = false;
-        s.stop_playback();
-        if VIEWER_ENTERED_NATIVE_FS.swap(false, Ordering::Relaxed) {
-            tx.toggle_full_screen();
-        }
-    }
-}
-
 /// Shows or hides the prompt bar over the full screen viewer. Opening it puts the
 /// caret in the prompt; closing it hands the keys back to the viewer.
 pub fn toggle_viewer_prompt(s: &mut StudioApp, tx: &mut Tx) {
@@ -54,6 +49,9 @@ pub fn toggle_viewer_prompt(s: &mut StudioApp, tx: &mut Tx) {
     if s.viewer_prompt_open {
         s.focus_composer = true;
     } else {
+        s.open_chip = None;
+        s.open_select = None;
+        s.tune_drawer_open = false;
         tx.blur();
     }
     tx.animated();
@@ -61,7 +59,7 @@ pub fn toggle_viewer_prompt(s: &mut StudioApp, tx: &mut Tx) {
 
 /// Whether the prompt bar is showing inside the full screen viewer rather than on the page.
 pub fn prompt_in_viewer(s: &StudioApp) -> bool {
-    s.viewer_fullscreen && s.viewer_prompt_open
+    s.viewer_fullscreen && s.viewer_prompt_open && s.can_open_tune_drawer()
 }
 
 pub fn step_fullscreen_result(s: &mut StudioApp, delta: isize) {
@@ -80,6 +78,14 @@ pub fn step_fullscreen_result(s: &mut StudioApp, delta: isize) {
         s.select_result(&id);
     }
 }
+/// Show the newest take and keep following new ones.
+pub fn show_latest(s: &mut StudioApp) {
+    if let Some(id) = visible_results(s).first().map(|r| r.id.clone()) {
+        s.select_result(&id);
+    }
+    s.follow_latest = true;
+}
+
 fn visible_results(s: &StudioApp) -> Vec<&GenerationResult> {
     if s.page == crate::state::Page::Gallery {
         crate::library_views::gallery_results(s)
@@ -95,7 +101,6 @@ fn visible_results(s: &StudioApp) -> Vec<&GenerationResult> {
 pub struct Shown<'a> {
     pub visible: Vec<&'a GenerationResult>,
     pub selected_idx: Option<usize>,
-    pub selected_res: Option<&'a GenerationResult>,
     pub res: Option<&'a GenerationResult>,
     pub idx: Option<usize>,
     pub img: Option<&'a rune::Image>,
@@ -128,7 +133,14 @@ pub fn shown(s: &StudioApp) -> Shown<'_> {
         .or(selected_res);
     let idx = res.and_then(|r| visible.iter().position(|v| v.id == r.id));
     let img = live.or_else(|| res.and_then(|r| s.result_images.get(&r.id)));
-    Shown { selected_idx, selected_res, res, idx, img, live: live.is_some(), visible }
+    Shown {
+        selected_idx,
+        res,
+        idx,
+        img,
+        live: live.is_some(),
+        visible,
+    }
 }
 
 /// The aspect of what [`shown`] picked, from the picture once loaded, else its recorded size.
@@ -274,12 +286,14 @@ pub fn build_single_stage(s: &StudioApp, t: &StudioTheme) -> El {
     }
     if !s.follow_latest && total > 0 {
         capsule = capsule.child(
-            ui::button("Latest", ui::ButtonVariant::Ghost, ui::ButtonSize::Sm, false, t, |s: &mut StudioApp| {
-                if let Some(first) = visible_results(s).first() {
-                    let id = first.id.clone();
-                    s.select_result(&id);
-                }
-            })
+            ui::button(
+                "Latest",
+                ui::ButtonVariant::Ghost,
+                ui::ButtonSize::Sm,
+                false,
+                t,
+                show_latest,
+            )
             .key("single-latest"),
         );
     }
@@ -307,12 +321,13 @@ pub fn build_single_stage(s: &StudioApp, t: &StudioTheme) -> El {
     )
 }
 
-/// The full screen detail view: the image on the left with edge chevrons, and a quiet
-/// 340 px info column on the right with the prompt, parameters and actions.
+/// The in-window detail view: a column with the top bar, the artwork between its chevrons,
+/// the clip transport and the composer, beside an optional fixed-width info panel.
 pub fn mount_fullscreen_viewer(
     s: &StudioApp,
     t: &StudioTheme,
     reduced_motion: bool,
+    chrome: rune::ChromeInsets,
     layer: &mut Vec<El>,
 ) {
     if !s.viewer_fullscreen {
@@ -322,24 +337,26 @@ pub fn mount_fullscreen_viewer(
     let k = &t.kit;
     let live_run = match &s.run_phase {
         ActiveRunPhase::Running {
-            step, max_steps, ..
-        } => Some((*step, *max_steps)),
+            prompt_id,
+            step,
+            max_steps,
+            started_at,
+            ..
+        } => Some((prompt_id.clone(), *step, *max_steps, *started_at)),
         _ => None,
     };
-
     let sh = shown(s);
     let aspect = shown_aspect(&sh);
     let Shown {
         visible,
         selected_idx,
-        selected_res,
         res: shown_res,
         idx: shown_idx,
         img: active_img,
         live: showing_preview,
+        ..
     } = sh;
     let total = visible.len();
-
     let pos_label = if let Some(idx) = shown_idx.or(selected_idx) {
         format!("{} / {}", idx + 1, total)
     } else {
@@ -348,26 +365,369 @@ pub fn mount_fullscreen_viewer(
     let prev_disabled = selected_idx.is_none_or(|i| i == 0);
     let next_disabled = selected_idx.is_none_or(|i| i + 1 >= total);
 
-    let mut composer_popups = None;
-    let mut image_col = col()
+    let window_width =
+        memo::window_layout_with("fullscreen-viewer", |[_, _, w, _]| w).unwrap_or(1440.0);
+    // During a followed live run the panel shows the live card even before previews arrive.
+    let following_live_run = live_run.is_some() && s.follow_latest;
+
+    let mut position = row()
+        .key("fullscreen-controls")
+        .h(36.0)
+        .px(12.0)
+        .gap(10.0)
+        .center_y()
+        .radius(18.0)
+        .fill(t.p.glass)
+        .child(
+            text(pos_label)
+                .key("fullscreen-position")
+                .font(Type::NUM)
+                .color(t.p.glass_ink),
+        );
+    if !s.follow_latest && total > 0 {
+        position = position.child(
+            row()
+                .key("fullscreen-new-image")
+                .role("button")
+                .label("Latest")
+                .help("Show the newest take")
+                .cursor(rune::Cursor::Pointer)
+                .h(26.0)
+                .px(10.0)
+                .center()
+                .radius(13.0)
+                .hover_group()
+                .hover(t.p.glass_hover)
+                .focus_ring(2.0, 2.0, t.p.glass_ink)
+                .child(
+                    text("Latest")
+                        .font(Type::LABEL)
+                        .color(t.p.glass_ink)
+                        .group_color(t.p.glass_hover_ink),
+                )
+                .on_press(show_latest),
+        );
+    }
+
+    let track_width = if window_width >= 1100.0 { 100.0 } else { 48.0 };
+    let mut center = row().min_w(0.0).center();
+    if let Some((prompt_id, step, max_steps, _)) = &live_run {
+        let frac = if *max_steps > 0 {
+            (*step as f32 / *max_steps as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let mut label = if *max_steps > 0 {
+            format!("{step} / {max_steps}")
+        } else {
+            "Developing".to_string()
+        };
+        if s.queue.len() > 1 {
+            label.push_str(&format!(" · {} queued", s.queue.len() - 1));
+        }
+        let stop_id = prompt_id.clone();
+        center = center.child(
+            row()
+                .key("fullscreen-live-step")
+                .role("button")
+                .label("Show the live run")
+                .cursor(rune::Cursor::Pointer)
+                .h(36.0)
+                .pl(12.0)
+                .pr(4.0)
+                .gap(8.0)
+                .center_y()
+                .radius(18.0)
+                .fill(t.p.glass)
+                .on_press(show_latest)
+                .child(el().size(6.0, 6.0).radius(3.0).fill(t.p.live))
+                .child(row().key("fullscreen-progress-track").child(ui::progress(
+                    frac,
+                    track_width,
+                    t,
+                )))
+                .child(text(label).font(Type::NUM).color(t.p.glass_ink))
+                .child(
+                    ui::media_pill(
+                        &icons::STOP,
+                        "Stop this run",
+                        false,
+                        false,
+                        t,
+                        move |s: &mut StudioApp| s.cancel_queue_job(&stop_id),
+                    )
+                    .key("fullscreen-stop"),
+                ),
+        );
+    }
+
+    let info_toggle = ui::icon_button(
+        &icons::INFO,
+        if s.viewer_info_open {
+            "Hide details (I)"
+        } else {
+            "Show details (I)"
+        },
+        s.viewer_info_open,
+        false,
+        t,
+        |s: &mut StudioApp| {
+            s.viewer_info_open = !s.viewer_info_open;
+            s.save_settings();
+        },
+    )
+    .key("fullscreen-info-toggle");
+    let close_btn = ui::icon_button(
+        &icons::CLOSE,
+        "Close (Esc)",
+        false,
+        false,
+        t,
+        |_: &mut StudioApp| {},
+    )
+    .key("fullscreen-close")
+    .on_press_tx(|s: &mut StudioApp, tx| {
+        s.close_viewer();
+        tx.animated();
+    });
+
+    let prompt_open = prompt_in_viewer(s);
+    let tune_open = s.tune_drawer_open && prompt_open;
+    let preview_toggle = ui::icon_button(
+        &icons::EYE,
+        if s.live_preview {
+            "Hide step previews (P)"
+        } else {
+            "Show step previews (P)"
+        },
+        s.live_preview,
+        false,
+        t,
+        |s: &mut StudioApp| s.live_preview = !s.live_preview,
+    )
+    .key("fullscreen-preview-toggle");
+    let mut tools = row()
+        .grow(1.0)
+        .min_w(0.0)
+        .justify_end()
+        .gap(4.0)
+        .center_y()
+        .child(preview_toggle);
+    if s.can_open_tune_drawer() {
+        tools = tools.child(
+            ui::icon_button(
+                &icons::COMPOSE,
+                if prompt_open {
+                    "Hide the prompt (/)"
+                } else {
+                    "Write a prompt (/)"
+                },
+                prompt_open,
+                false,
+                t,
+                |_: &mut StudioApp| {},
+            )
+            .key("fullscreen-prompt-toggle")
+            .on_press_tx(toggle_viewer_prompt),
+        );
+    }
+    let top_bar = row()
+        .key("fullscreen-topbar")
+        .w_full()
+        .h(36.0)
+        .pl(chrome.leading)
+        .pr(if s.viewer_info_open || tune_open {
+            0.0
+        } else {
+            chrome.trailing
+        })
+        .gap(8.0)
+        .center_y()
+        .child(row().grow(1.0).min_w(0.0).child(position))
+        .child(center)
+        .child(tools.child(info_toggle).child(close_btn));
+
+    let artwork = build_viewer_artwork(s, t, shown_res, active_img, showing_preview, aspect);
+
+    let chevron = |glyph: &'static Icon,
+                   tip: &'static str,
+                   key: &'static str,
+                   disabled: bool,
+                   delta: isize| {
+        let base = t
+            .floating(el())
+            .key(key)
+            .role("button")
+            .label(tip)
+            .size(40.0, 40.0)
+            .radius(20.0)
+            .center()
+            .child(icon(glyph, 18.0).color(t.p.ink));
+        if disabled {
+            base.opacity(0.0).disabled(true).a11y_hidden()
+        } else {
+            base.help(tip.to_string())
+                .cursor(rune::Cursor::Pointer)
+                .hover(t.p.hover)
+                .focus_ring(2.0, 2.0, t.p.accent_text)
+                .on_press(move |s: &mut StudioApp| step_fullscreen_result(s, delta))
+        }
+    };
+
+    let artwork_row = row()
+        .key("fullscreen-artwork-row")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(16.0)
+        .center_y()
+        .child(chevron(
+            &icons::CHEVRON_LEFT,
+            "Previous image",
+            "fullscreen-prev",
+            prev_disabled,
+            -1,
+        ))
+        .child(
+            el().grow(1.0)
+                .min_w(0.0)
+                .h_full()
+                .min_h(0.0)
+                .center()
+                .child(artwork),
+        )
+        .child(chevron(
+            &icons::CHEVRON_RIGHT,
+            "Next image",
+            "fullscreen-next",
+            next_disabled,
+            1,
+        ));
+
+    // The stage is what the modal focuses when it opens or loses its focused control, so
+    // focus never falls into the prompt field and single-letter shortcuts keep working.
+    let mut stage = col()
+        .key("fullscreen-stage")
+        .focusable(true)
+        .autofocus()
+        .no_focus_ring()
         .grow(1.0)
         .min_w(0.0)
         .h_full()
         .min_h(0.0)
-        .center()
-        .padding(64.0)
-        .pt(64.0)
-        .pb(72.0);
+        .px(20.0)
+        .pt(14.0)
+        .pb(20.0)
+        .gap(14.0)
+        .child(top_bar)
+        .child(artwork_row);
 
     if let Some(r) = shown_res.filter(|r| r.animated && !showing_preview) {
-        image_col = image_col.child(
-            crate::compare::media(s, r, t, SurfaceFit::Fit)
-                .matched(format!("art-{}", r.id))
-                .key("fullscreen-artwork")
-                .aspect_fit(aspect.unwrap_or(1.))
-                .radius(16.)
-                .clip_rounded(16.),
+        stage = stage.child(
+            row()
+                .key("fullscreen-transport")
+                .w_full()
+                .center()
+                .gap(10.0)
+                .child(s.transport(vec![r.id.clone()], t)),
         );
+    }
+
+    let mut composer_popups = None;
+    if prompt_open {
+        let (card, popups) = crate::composer::build_composer(s, t);
+        composer_popups = popups;
+        stage = stage.child(
+            row().w_full().center().child(
+                el().w_full()
+                    .max_w(760.0)
+                    .on_press(|_: &mut StudioApp| {})
+                    .child(card.matched("prompt-bar")),
+            ),
+        );
+    }
+
+    // Narrow windows keep the details in a slimmer column. While the Tune drawer is open it
+    // occupies that right-hand slot so the stage and composer stay unobstructed.
+    let info_width = if window_width >= 1100.0 { 360.0 } else { 300.0 };
+    let info = if !s.viewer_info_open || tune_open {
+        None
+    } else if following_live_run {
+        live_run.as_ref().map(|(pid, step, max_steps, started)| {
+            build_live_card(s, t, pid, *step, *max_steps, *started, info_width)
+        })
+    } else {
+        shown_res.map(|res| build_info_column(s, t, res, info_width))
+    };
+
+    let mut body = row().w_full().h_full().min_h(0.0).child(stage);
+    if tune_open {
+        body = body.pr(crate::controls::TUNE_DRAWER_WIDTH);
+    } else if let Some(info) = info {
+        body = body.child(info);
+    }
+
+    let mut viewer = el()
+        .key("fullscreen-viewer")
+        .role("dialog")
+        .label("Image detail")
+        // Modal, so presses and Tab cannot reach the feed underneath. Esc goes through the
+        // app's one overlay order, so whatever sits on top closes first.
+        .on_key(|s: &mut StudioApp, ev, tx| {
+            if s.typing() || s.transient_open() {
+                return false;
+            }
+            match ev.key {
+                rune::Key::Left => step_fullscreen_result(s, -1),
+                rune::Key::Right => step_fullscreen_result(s, 1),
+                _ => return false,
+            }
+            tx.animated();
+            true
+        })
+        .modal_tx(false, |s: &mut StudioApp, tx: &mut Tx| {
+            if !tx.key_repeat() && s.dismiss_top_overlay() {
+                tx.animated();
+            }
+        })
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .backdrop_blur(36.0)
+        .fill(t.p.canvas.alpha(0.82))
+        .transition(Transition::opacity())
+        .child(body);
+
+    if !reduced_motion {
+        viewer = viewer.token_motion(k.motion.overlay);
+    }
+
+    // Keep Tune and the popovers in the modal's focus scope.
+    if tune_open {
+        let mut drawer_popups = Vec::new();
+        if let Some(drawer) = crate::controls::build_tune_drawer(s, t, &mut drawer_popups) {
+            viewer = viewer.child(drawer);
+        }
+        viewer = viewer.children(drawer_popups);
+    }
+    layer.push(viewer.children(composer_popups));
+}
+
+fn build_viewer_artwork(
+    s: &StudioApp,
+    t: &StudioTheme,
+    shown_res: Option<&GenerationResult>,
+    active_img: Option<&rune::Image>,
+    showing_preview: bool,
+    aspect: Option<f32>,
+) -> El {
+    if let Some(r) = shown_res.filter(|r| r.animated && !showing_preview) {
+        crate::compare::media(s, r, t, SurfaceFit::Fit)
+            .matched(format!("art-{}", r.id))
+            .key("fullscreen-artwork")
+            .aspect_fit(aspect.unwrap_or(1.))
+            .radius(16.)
+            .clip_rounded(16.)
     } else if let Some(img) = active_img {
         // The picture flies out of its tile into the viewer, and back on close.
         let hero = (!showing_preview)
@@ -385,289 +745,130 @@ pub fn mount_fullscreen_viewer(
             format!("viewer-pic-{}", shown_res.map_or("none", |r| r.id.as_str()))
         };
         let fade = rune::SpringPair::new(rune::tok::motion::DRIFT, rune::tok::motion::DRIFT);
-        image_col = image_col.child(
-            artwork
-                .key("fullscreen-artwork")
-                .aspect_fit(aspect.unwrap_or(1.0))
-                .radius(StudioTheme::R_MD)
-                .clip_rounded(StudioTheme::R_MD)
-                .fill(t.p.well)
-                .box_shadow(t.large_shadow())
-                .transition(Transition::scale(0.94).combined(Transition::opacity()))
-                .child(
-                    el().key(pic)
-                        .absolute(0.0, 0.0)
-                        .w_full()
-                        .h_full()
-                        .pixels_fit(img.pixels(), SurfaceFit::Fit)
-                        .transition(Transition::opacity().springs(fade)),
-                ),
-        );
+        artwork
+            .key("fullscreen-artwork")
+            .aspect_fit(aspect.unwrap_or(1.0))
+            .radius(StudioTheme::R_MD)
+            .clip_rounded(StudioTheme::R_MD)
+            .fill(t.p.well)
+            .box_shadow(t.large_shadow())
+            .transition(Transition::scale(0.94).combined(Transition::opacity()))
+            .child(
+                el().key(pic)
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .pixels_fit(img.pixels(), SurfaceFit::Fit)
+                    .transition(Transition::opacity().springs(fade)),
+            )
     } else if let Some(res) = shown_res {
-        image_col = image_col.child(
-            col()
-                .center()
-                .gap(8.0)
-                .child(icon(&icons::IMAGE, 24.0).color(t.p.faint))
-                .child(text(res.title.clone()).font(Type::BODY).color(t.p.muted)),
-        );
+        col()
+            .center()
+            .gap(8.0)
+            .child(icon(&icons::IMAGE, 24.0).color(t.p.faint))
+            .child(text(res.title.clone()).font(Type::BODY).color(t.p.muted))
     } else {
-        image_col = image_col.child(
-            col()
-                .center()
-                .gap(8.0)
-                .child(icon(&icons::IMAGE, 24.0).color(t.p.faint))
-                .child(text("No image selected").font(Type::BODY).color(t.p.muted)),
+        col()
+            .center()
+            .gap(8.0)
+            .child(icon(&icons::IMAGE, 24.0).color(t.p.faint))
+            .child(text("No image selected").font(Type::BODY).color(t.p.muted))
+    }
+}
+
+fn panel(t: &StudioTheme, width: f32) -> El {
+    col()
+        .key("fullscreen-info")
+        .w(width)
+        .h_full()
+        .min_h(0.)
+        .padding(20.)
+        .pt(64.)
+        .gap(16.)
+        .fill(t.p.raised)
+}
+
+/// The elapsed label on the live card. "Starting" shows only before the first step.
+pub(crate) fn live_elapsed_label(clock: f64, started_at: f64, step: u32) -> String {
+    if started_at > 0.0 && clock - started_at > 0.05 {
+        format!("{:.0} s", clock - started_at)
+    } else if step == 0 {
+        "Starting".to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// The info panel during a followed live run: what is running and how far along it is.
+fn build_live_card(
+    s: &StudioApp,
+    t: &StudioTheme,
+    prompt_id: &str,
+    step: u32,
+    max_steps: u32,
+    started_at: f64,
+    width: f32,
+) -> El {
+    let job = s.queue.iter().find(|j| j.prompt_id == prompt_id);
+    let frac = if max_steps > 0 {
+        (step as f32 / max_steps as f32).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let elapsed = live_elapsed_label(s.clock, started_at, step);
+    let mut card = col().key("fullscreen-live-card").gap(12.).child(
+        row()
+            .gap(8.)
+            .center_y()
+            .child(el().size(6.0, 6.0).radius(3.0).fill(t.p.live))
+            .child(
+                text(job.map_or_else(|| "Running".to_string(), |j| j.workflow_name.clone()))
+                    .font(Type::LABEL)
+                    .color(t.p.ink)
+                    .truncate()
+                    .grow(1.),
+            ),
+    );
+    if let Some(summary) = job.map(|j| j.summary.clone()).filter(|v| !v.is_empty()) {
+        card = card.child(
+            text(summary)
+                .font(TextStyle::new(15., 400.).lh(23.))
+                .color(t.p.muted)
+                .wrap(),
         );
     }
-
-    let chevron = |glyph: &'static Icon, tip: &'static str, disabled: bool, delta: isize| {
-        el().size(42.0, 42.0)
-            .radius(21.0)
-            .fill(t.p.raised.alpha(0.55))
-            .center()
-            .child(
-                ui::icon_button(glyph, tip, false, disabled, t, move |s: &mut StudioApp| {
-                    step_fullscreen_result(s, delta)
-                })
-                .hover(t.p.ink.alpha(0.08)),
-            )
-    };
-
-    image_col = image_col
+    let progress_width = width - 40.;
+    let stop_id = prompt_id.to_string();
+    card = card
+        .child(ui::progress(frac, progress_width, t))
         .child(
-            el().pin(Some(8.0), Some(0.0), None, Some(0.0))
+            row()
+                .gap(8.)
                 .center_y()
-                .child(chevron(
-                    &icons::CHEVRON_LEFT,
-                    "Previous image",
-                    prev_disabled,
-                    -1,
-                ))
-                .key("fullscreen-prev"),
+                .child(
+                    text(if max_steps > 0 {
+                        format!("Step {step} of {max_steps}")
+                    } else {
+                        "Developing".to_string()
+                    })
+                    .font(Type::NUM)
+                    .color(t.p.ink),
+                )
+                .child(spacer())
+                .child(text(elapsed).font(Type::NUM).color(t.p.faint)),
         )
         .child(
-            el().pin(None, Some(0.0), Some(8.0), Some(0.0))
-                .center_y()
-                .child(chevron(
-                    &icons::CHEVRON_RIGHT,
-                    "Next image",
-                    next_disabled,
-                    1,
-                ))
-                .key("fullscreen-next"),
-        );
-
-    let mut bottom_capsule = row()
-        .key("fullscreen-controls")
-        .h(36.0)
-        .px(12.0)
-        .gap(12.0)
-        .center_y()
-        .radius(StudioTheme::R_LG)
-        .fill(t.p.glass)
-        .child(
-            text(pos_label)
-                .key("fullscreen-position")
-                .font(Type::NUM)
-                .color(t.p.glass_ink),
-        );
-
-    if !s.follow_latest && !s.results.is_empty() {
-        bottom_capsule = bottom_capsule.child(
             ui::button(
-                "Latest",
-                ui::ButtonVariant::Ghost,
-                ui::ButtonSize::Sm,
+                "Stop this run",
+                ui::ButtonVariant::Secondary,
+                ui::ButtonSize::Md,
                 false,
                 t,
-                |s: &mut StudioApp| {
-                    if let Some(first) = visible_results(s).first() {
-                        let id = first.id.clone();
-                        s.select_result(&id);
-                    }
-                },
+                move |s: &mut StudioApp| s.cancel_queue_job(&stop_id),
             )
-            .key("fullscreen-new-image"),
+            .key("fullscreen-live-stop"),
         );
-    }
-    if let Some(r) = selected_res.filter(|r| r.animated) {
-        bottom_capsule = bottom_capsule.child(s.transport(vec![r.id.clone()], t))
-    }
-
-    let preview_tip = if s.live_preview {
-        "Hide step previews (P)"
-    } else {
-        "Show step previews (P)"
-    };
-    bottom_capsule = bottom_capsule.child(
-        ui::icon_button(&icons::EYE, preview_tip, s.live_preview, false, t, |s: &mut StudioApp| {
-            s.live_preview = !s.live_preview;
-        })
-        .key("fullscreen-preview-toggle"),
-    );
-    let prompt_open = s.viewer_prompt_open;
-    bottom_capsule = bottom_capsule.child(
-        ui::icon_button(
-            &icons::COMPOSE,
-            if prompt_open {
-                "Hide the prompt (/)"
-            } else {
-                "Write a prompt (/)"
-            },
-            prompt_open,
-            false,
-            t,
-            |_: &mut StudioApp| {},
-        )
-        .key("fullscreen-prompt-toggle")
-        .on_press_tx(toggle_viewer_prompt),
-    );
-
-    let mut bottom = col()
-        .pin(Some(0.0), None, Some(0.0), Some(18.0))
-        .w_full()
-        .px(24.0)
-        .gap(12.0)
-        .center()
-        .child(bottom_capsule);
-    if prompt_open {
-        let (card, popups) = crate::composer::build_composer(s, t);
-        composer_popups = popups;
-        bottom = bottom.child(
-            el().w_full()
-                .max_w(760.0)
-                // Presses on the bar's padding stay off the picture behind it.
-                .on_press(|_: &mut StudioApp| {})
-                .child(card.matched("prompt-bar")),
-        );
-        image_col = image_col.pb(228.0);
-    }
-    image_col = image_col.child(bottom);
-
-    let window_width =
-        memo::window_layout_with("fullscreen-viewer", |[_, _, w, _]| w).unwrap_or(1440.0);
-    // Narrow windows keep the prompt, parameters and actions in a slimmer column.
-    let info_width = if window_width >= 1100.0 { 360.0 } else { 300.0 };
-    // During a followed live run the image is the preview, so no result's details or
-    // Delete are shown beside it.
-    let info = shown_res
-        .filter(|_| !showing_preview)
-        .map(|res| build_info_column(s, t, res, info_width));
-
-    let close_btn = ui::icon_button(
-        &icons::CLOSE,
-        "Close detail view",
-        false,
-        false,
-        t,
-        |_: &mut StudioApp| {},
-    )
-    .key("fullscreen-close")
-    .on_press_tx(|s: &mut StudioApp, tx: &mut Tx| close_fullscreen_viewer(s, tx));
-
-    let mut overlay = col().absolute(0.0, 0.0).w_full().h_full();
-
-    if let Some((step, max_steps)) = live_run {
-        let frac = if max_steps > 0 {
-            (step as f32 / max_steps as f32).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let step_label = if max_steps > 0 {
-            format!("{step} / {max_steps}")
-        } else {
-            "Developing".to_string()
-        };
-        let bar_pill = row()
-            .key("fullscreen-live-step")
-            .h(32.0)
-            .px(12.0)
-            .gap(10.0)
-            .center_y()
-            .radius(StudioTheme::R_LG)
-            .fill(t.p.raised.alpha(0.72))
-            .child(el().size(6.0, 6.0).radius(3.0).fill(t.p.accent_text))
-            .child(
-                row()
-                    .key("fullscreen-progress-track")
-                    .child(ui::progress(frac, 120.0, t)),
-            )
-            .child(text(step_label).font(Type::SMALL).color(t.p.ink));
-
-        overlay = overlay.child(
-            el().pin(Some(0.0), Some(14.0), Some(0.0), None)
-                .w_full()
-                .center()
-                .child(bar_pill),
-        );
-    }
-
-    overlay = overlay.child(
-        row()
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .child(image_col)
-            .child(info.unwrap_or_else(|| el().size(0.0, 0.0))),
-    );
-    overlay = overlay.child(
-        el().pin(None, Some(58.0), Some(18.0), None)
-            .size(38.0, 38.0)
-            .radius(19.0)
-            .fill(t.p.raised.alpha(0.78))
-            .center()
-            .child(close_btn),
-    );
-
-    let mut viewer = el()
-        .key("fullscreen-viewer")
-        .role("dialog")
-        .label("Image detail")
-        // Modal, so presses and Tab cannot reach the composer and feed underneath.
-        // Esc goes through the app's overlay order first, so a confirmation opened from
-        // here closes before the viewer does.
-        .on_key(|s: &mut StudioApp, ev, _| match ev.key {
-            _ if s.prompt_edit.focused || s.negative_edit.focused => false,
-            rune::Key::Left => {
-                step_fullscreen_result(s, -1);
-                true
-            }
-            rune::Key::Right => {
-                step_fullscreen_result(s, 1);
-                true
-            }
-            _ => false,
-        })
-        .modal_tx(false, |s: &mut StudioApp, tx: &mut Tx| {
-            s.dismiss_top_overlay();
-            if !s.viewer_fullscreen {
-                s.viewer_fullscreen = true;
-                close_fullscreen_viewer(s, tx);
-            }
-        })
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        // The feed stays there, blurred to colour, so the picture opens over where it was.
-        .backdrop_blur(36.0)
-        .fill(t.p.canvas.alpha(0.82))
-        .transition(Transition::opacity())
-        .child(overlay);
-
-    if !reduced_motion {
-        viewer = viewer.token_motion(k.motion.overlay);
-    }
-
-    layer.push(viewer);
-    layer.extend(composer_popups);
-    if prompt_open {
-        let mut drawer_popups = Vec::new();
-        if let Some(drawer) = crate::controls::build_tune_drawer(s, t, &mut drawer_popups) {
-            layer.push(drawer);
-        }
-        layer.extend(drawer_popups);
-    }
+    panel(t, width).child(card)
 }
 
 fn build_info_column(s: &StudioApp, t: &StudioTheme, r: &GenerationResult, width: f32) -> El {
@@ -691,116 +892,33 @@ fn build_info_column(s: &StudioApp, t: &StudioTheme, r: &GenerationResult, width
         _ => format!("{} d ago", minutes / 1440),
     };
 
-    // The prompt leads; one quiet line says what made it and when.
-    let prompt = prompt_text(&r.prompt);
-    let mut meta = vec![];
+    // 1. Header: what made it, when, and the two quiet take actions.
+    let mut header = row().w_full().gap(8.).center_y();
     if r.action.needs_source() {
-        meta.push(r.action.lineage_label().to_string());
+        header = header.child(ui::media_badge(
+            r.action.label(),
+            Some(t.tint(r.action).0),
+            t,
+        ))
     }
-    meta.push(r.workflow.clone());
-    meta.push(age);
-    body = body.child(
-        col()
-            .gap(6.)
-            // Clear of the close button pinned in the panel's corner.
-            .pr(28.)
-            .child(
-                text(if prompt.is_empty() {
-                    r.title.clone()
-                } else {
-                    prompt.clone()
-                })
-                .font(TextStyle::new(15., 450.).lh(23.))
-                .color(t.p.ink)
-                .wrap(),
-            )
-            .child(
-                text(meta.join("  ·  "))
-                    .font(Type::SMALL)
-                    .color(t.p.faint)
-                    .wrap(),
-            ),
-    );
-
-    // The two things people do most get real buttons: put this take's settings back
-    // in the prompt bar, or make it again. Both close the viewer so you see it happen.
-    let id = r.id.clone();
-    let reuse = id.clone();
-    let rerun = id.clone();
-    let toggle = id.clone();
-    let fav = id.clone();
-    let graph = id.clone();
-    let no_recipe = r.prompt.is_empty();
-    let back_to_prompt = |s: &mut StudioApp| {
-        s.viewer_fullscreen = false;
-        s.stop_playback();
-        s.focus_composer = true;
-    };
-    body = body.child(
-        row()
-            .w_full()
-            .gap(6.)
-            .child(
-                ui::button_icon(
-                    &icons::SLIDERS,
-                    "Reuse",
-                    Primary,
-                    Md,
-                    no_recipe,
-                    t,
-                    move |s: &mut StudioApp| {
-                        s.reuse_result_all(&reuse);
-                        back_to_prompt(s)
-                    },
-                )
-                .help("Put its prompt, model, size and settings back".to_string())
-                .press_scale(0.96)
-                .grow(1.)
-                .key("fullscreen-reuse-all"),
-            )
-            .child(
-                ui::button_icon(
-                    &icons::RERUN,
-                    "Rerun",
-                    Secondary,
-                    Md,
-                    no_recipe,
-                    t,
-                    move |s: &mut StudioApp| {
-                        s.rerun(&rerun);
-                        back_to_prompt(s)
-                    },
-                )
-                .help("Make it again with a new seed".to_string())
-                .press_scale(0.96)
-                .grow(1.)
-                .key("fullscreen-rerun"),
-            ),
-    );
-    let mut tools = row()
-        .gap(2.)
-        .center_y()
+    let fav = r.id.clone();
+    header = header
         .child(
-            ui::icon_button(
-                &icons::COPY,
-                "Copy prompt",
-                false,
-                no_recipe,
-                t,
-                move |s: &mut StudioApp| s.copy_result_prompt(&id),
-            )
-            .key("fullscreen-copy-prompt"),
-        )
-        .child(
-            ui::icon_button(
-                &icons::COMPARE,
-                "Compare",
-                s.tray().contains(&toggle),
-                false,
-                t,
-                move |s: &mut StudioApp| s.toggle_compare(&toggle),
-            )
-            .key("fullscreen-compare"),
+            col()
+                .grow(1.)
+                .min_w(0.)
+                .gap(2.)
+                .child(
+                    text(if r.workflow.is_empty() {
+                        r.title.clone()
+                    } else {
+                        r.workflow.clone()
+                    })
+                    .font(Type::LABEL)
+                    .color(t.p.ink)
+                    .truncate(),
+                )
+                .child(text(age).font(Type::SMALL).color(t.p.faint)),
         )
         .child(
             ui::icon_button(
@@ -809,33 +927,17 @@ fn build_info_column(s: &StudioApp, t: &StudioTheme, r: &GenerationResult, width
                 } else {
                     &icons::STAR_OFF
                 },
-                "Favorite",
+                "Favorite (S)",
                 false,
                 false,
                 t,
                 move |s: &mut StudioApp| s.toggle_favorite(&fav),
             )
             .key("fullscreen-fav"),
-        )
-        .child(
-            ui::icon_button(
-                &icons::GRAPH,
-                "Open in graph",
-                false,
-                no_recipe,
-                t,
-                |_: &mut StudioApp| {},
-            )
-            .key("fullscreen-graph")
-            .on_press_tx(move |s: &mut StudioApp, tx| {
-                close_fullscreen_viewer(s, tx);
-                s.open_result_in_graph(&graph)
-            }),
-        )
-        .child(spacer());
+        );
     if s.can_delete_result(r) {
         let id = r.id.clone();
-        tools = tools.child(
+        header = header.child(
             row()
                 .key("fullscreen-delete")
                 .role("button")
@@ -845,13 +947,91 @@ fn build_info_column(s: &StudioApp, t: &StudioTheme, r: &GenerationResult, width
                 .center()
                 .radius(8.)
                 .cursor(rune::Cursor::Pointer)
-                .hover(t.p.danger.alpha(0.12))
-                .press_scale(0.94)
-                .on_press(move |s: &mut StudioApp| s.delete_confirm_id = Some(id.clone()))
-                .child(icon(&icons::TRASH, 16.).color(t.p.danger)),
+                .hover_group()
+                .hover(t.p.danger_bg)
+                .focus_ring(2., 2., t.p.accent_text)
+                .child(
+                    icon(&icons::TRASH, 16.)
+                        .color(t.p.muted)
+                        .group_color(t.p.danger),
+                )
+                .on_press(move |s: &mut StudioApp| s.delete_confirm_id = Some(id.clone())),
         )
     }
-    body = body.child(tools);
+    body = body.child(header);
+
+    // Keep the full recipe and rerun actions next to Compare.
+    let id = r.id.clone();
+    let toggle = id.clone();
+    let reuse = id.clone();
+    body = body.child(
+        row()
+            .w_full()
+            .gap(8.)
+            .child(
+                ui::button(
+                    "Reuse",
+                    Primary,
+                    Md,
+                    r.prompt.is_empty(),
+                    t,
+                    move |s: &mut StudioApp| {
+                        s.reuse_result_all(&reuse);
+                        s.page = crate::state::Page::Studio;
+                        s.workspace_mode = crate::state::WorkspaceMode::App;
+                        s.viewer_prompt_open = true;
+                        s.focus_composer = true;
+                    },
+                )
+                .help("Put its prompt, model, size and settings back".to_string())
+                .key("fullscreen-reuse-all")
+                .grow(1.),
+            )
+            .child(
+                ui::button(
+                    "Rerun",
+                    Secondary,
+                    Md,
+                    r.prompt.is_empty(),
+                    t,
+                    move |s: &mut StudioApp| s.rerun(&id),
+                )
+                .key("fullscreen-rerun")
+                .grow(1.),
+            )
+            .child(
+                ui::button(
+                    if s.tray().contains(&toggle) {
+                        "In compare"
+                    } else {
+                        "Compare"
+                    },
+                    Secondary,
+                    Md,
+                    false,
+                    t,
+                    move |s: &mut StudioApp| s.toggle_compare(&toggle),
+                )
+                .key("fullscreen-compare")
+                .grow(1.),
+            ),
+    );
+
+    if s.tray().len() >= 2 {
+        body = body.child(
+            ui::button(
+                "Open comparison",
+                Ghost,
+                Sm,
+                false,
+                t,
+                |s: &mut StudioApp| {
+                    crate::compare::open(s);
+                },
+            )
+            .key("fullscreen-open-compare"),
+        );
+    }
 
     if !r.animated {
         let mut grid = col().w_full().gap(6.);
@@ -882,8 +1062,8 @@ fn build_info_column(s: &StudioApp, t: &StudioTheme, r: &GenerationResult, width
                     btn = btn
                         .press_scale(0.97)
                         .on_press_tx(move |s: &mut StudioApp, tx| {
-                            close_fullscreen_viewer(s, tx);
-                            s.arm_action(a, &id, true)
+                            s.arm_action_in_viewer(a, &id, true);
+                            tx.animated();
                         })
                 }
                 line = line.child(btn)
@@ -893,58 +1073,128 @@ fn build_info_column(s: &StudioApp, t: &StudioTheme, r: &GenerationResult, width
         body = body.child(grid);
     }
 
+    // 3. Prompt, with Copy and Use beside its label.
+    let prompt = prompt_text(&r.prompt);
+    if !prompt.is_empty() {
+        let id = r.id.clone();
+        let copied = prompt.to_string();
+        body = body.child(
+            col()
+                .gap(6.)
+                .child(
+                    row()
+                        .w_full()
+                        .gap(2.)
+                        .center_y()
+                        .child(ui::section_label("Prompt", t))
+                        .child(spacer())
+                        .child(
+                            ui::button("Copy", Ghost, Sm, false, t, |_: &mut StudioApp| {})
+                                .key("fullscreen-copy-text")
+                                .on_press_tx(move |s: &mut StudioApp, tx| {
+                                    tx.copy(copied.clone());
+                                    s.push_toast(
+                                        crate::state::NoticeTone::Success,
+                                        "Copied the prompt.",
+                                        None,
+                                    );
+                                }),
+                        )
+                        .child(
+                            ui::button("Use", Ghost, Sm, false, t, move |s: &mut StudioApp| {
+                                s.reuse_result_prompt(&id)
+                            })
+                            .help("Put this prompt in the prompt bar".to_string())
+                            .key("fullscreen-copy-prompt"),
+                        ),
+                )
+                .child(
+                    text(prompt)
+                        .font(TextStyle::new(15., 400.).lh(23.))
+                        .color(t.p.ink)
+                        .wrap(),
+                ),
+        )
+    }
+
+    // 4. Avoid.
     if let Some((_, _, neg)) = negative_prompt_text(&r.prompt).filter(|(_, _, v)| !v.is_empty()) {
         body = body.child(
             col()
-                .gap(4.)
+                .gap(6.)
                 .child(ui::section_label("Avoid", t))
                 .child(text(neg).font(Type::SMALL).color(t.p.muted).wrap()),
         )
     }
+
+    // 5. Lineage.
     let children: Vec<_> = s.children_of(&r.id).collect();
-    let parent = r
-        .parent
-        .as_ref()
-        .and_then(|id| s.feed_results().find(|x| &x.id == id));
-    if parent.is_some() || !children.is_empty() {
-        let mut thumbs = row().key("fullscreen-lineage").flex_wrap().gap(6.);
-        for (take, from) in parent
-            .into_iter()
-            .map(|p| (p, true))
-            .chain(children.into_iter().map(|c| (c, false)))
-        {
-            let id = take.id.clone();
-            let mut thumb = crate::compare::media(s, take, t, SurfaceFit::Fill)
-                .role("button")
-                .label(if from { "Made from" } else { "Made into" })
-                .help(if from {
-                    "Made from".to_string()
-                } else {
-                    take.action.lineage_label().to_string()
-                })
-                .size(52., 52.)
-                .radius(8.)
-                .clip_rounded(8.)
-                .cursor(rune::Cursor::Pointer)
-                .press_scale(0.95)
-                .on_press(move |s: &mut StudioApp| s.select_result(&id));
-            if from {
-                thumb = thumb.outline(1.5, 1.5, t.p.line_strong);
+    if r.parent.is_some() || !children.is_empty() {
+        let mut family = col().key("fullscreen-lineage").gap(6.);
+        if let Some(id) = &r.parent {
+            family = family.child(ui::section_label("Made from", t));
+            if let Some(p) = s.feed_results().find(|x| &x.id == id) {
+                let id = id.clone();
+                family = family.child(
+                    row()
+                        .gap(8.)
+                        .center_y()
+                        .cursor(rune::Cursor::Pointer)
+                        .on_press(move |s: &mut StudioApp| s.select_result(&id))
+                        .child(
+                            crate::compare::media(s, p, t, SurfaceFit::Fill)
+                                .size(56., 56.)
+                                .clip_rounded(8.),
+                        )
+                        .child(
+                            text(p.title.clone())
+                                .font(Type::SMALL)
+                                .color(t.p.ink)
+                                .truncate()
+                                .grow(1.),
+                        )
+                        .child(icon(&icons::CHEVRON_RIGHT, 14.).color(t.p.muted)),
+                )
+            } else {
+                family = family.child(
+                    text("The source is no longer in this project")
+                        .font(Type::SMALL)
+                        .color(t.p.faint),
+                )
             }
-            thumbs = thumbs.child(thumb);
         }
-        body = body.child(
-            col()
-                .gap(6.)
-                .child(ui::section_label("Family", t))
-                .child(thumbs),
-        )
+        if !children.is_empty() {
+            let mut thumbs = row().flex_wrap().gap(6.);
+            for child in children {
+                let id = child.id.clone();
+                thumbs = thumbs.child(
+                    crate::compare::media(s, child, t, SurfaceFit::Fill)
+                        .size(56., 56.)
+                        .clip_rounded(8.)
+                        .cursor(rune::Cursor::Pointer)
+                        .on_press(move |s: &mut StudioApp| s.select_result(&id))
+                        .child(
+                            el().absolute(4., 4.)
+                                .size(6., 6.)
+                                .radius(3.)
+                                .fill(t.tint(child.action).0),
+                        ),
+                )
+            }
+            family = family
+                .child(ui::section_label("Made into", t))
+                .child(thumbs)
+        }
+        body = body.child(family)
     }
+
+    // 6. Parameters. Prompt and Avoid show above; the action is the badge, so its raw id
+    // never shows here.
     let params = rune::memo(
         "viewer-take-params",
         (&r.id, s.takes_revision, t.dark),
         || {
-            let mut params = col().gap(6.);
+            let mut params = col().gap(6.).child(ui::section_label("Settings", t));
             for (k, v) in take_params(r) {
                 if matches!(k.as_str(), "Prompt" | "Avoid" | "Action" | "Workflow") {
                     continue;
@@ -953,14 +1203,15 @@ fn build_info_column(s: &StudioApp, t: &StudioTheme, r: &GenerationResult, width
                 let mut line = row()
                     .center_y()
                     .gap(6.)
-                    .child(text(k).w(76.).color(t.p.faint).font(Type::SMALL))
-                    .child(text(v).font(Type::NUM).color(t.p.ink).grow(1.).truncate());
+                    .min_h(24.)
+                    .child(text(k).w(84.).color(t.p.faint).font(Type::SMALL))
+                    .child(text(v).font(Type::NUM_LG).color(t.p.ink).grow(1.).wrap());
                 if is_seed {
                     let id = r.id.clone();
                     line = line.child(
                         ui::icon_button(
                             &icons::SEED,
-                            "Lock this seed",
+                            "Use this seed",
                             false,
                             false,
                             t,
@@ -975,21 +1226,21 @@ fn build_info_column(s: &StudioApp, t: &StudioTheme, r: &GenerationResult, width
             params
         },
     );
-    body = body.child(
-        col()
-            .gap(8.)
-            .child(ui::section_label("Settings", t))
-            .child(params),
-    );
-    col()
-        .key("fullscreen-info")
-        .w(width)
-        .h_full()
-        .min_h(0.)
-        .padding(20.)
-        .pt(68.)
-        .gap(16.)
-        .fill(t.p.raised.alpha(0.55))
-        .border_sides([1., 0., 0., 0.], t.p.line)
-        .child(body)
+    body = body.child(params);
+
+    let id = r.id.clone();
+    panel(t, width).child(body).child(
+        ui::button(
+            "Open in graph",
+            Ghost,
+            Sm,
+            r.prompt.is_empty(),
+            t,
+            move |s: &mut StudioApp| {
+                s.close_viewer();
+                s.open_result_in_graph(&id);
+            },
+        )
+        .key("fullscreen-graph"),
+    )
 }

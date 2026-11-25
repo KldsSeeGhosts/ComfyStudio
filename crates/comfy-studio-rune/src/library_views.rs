@@ -21,6 +21,42 @@ pub fn gallery_results(s: &StudioApp) -> Vec<&GenerationResult> {
         .collect()
 }
 
+/// The Gallery count: "7 takes" when nothing filters the list, else "3 of 7 takes".
+pub fn take_count(shown: usize, total: usize, filtered: bool) -> String {
+    let noun = if total == 1 { "take" } else { "takes" };
+    if !filtered {
+        format!("{total} {noun}")
+    } else {
+        format!("{shown} of {total} {noun}")
+    }
+}
+
+/// One Gallery filter tab, in the Studio's neutral Secondary and Ghost button styles.
+fn gallery_tab(
+    t: &StudioTheme,
+    label: &str,
+    key: &str,
+    active: GalleryFilter,
+    filter: GalleryFilter,
+) -> El {
+    ui::button(
+        label,
+        if active == filter {
+            ui::ButtonVariant::Secondary
+        } else {
+            ui::ButtonVariant::Ghost
+        },
+        ui::ButtonSize::Sm,
+        false,
+        t,
+        move |s: &mut StudioApp| {
+            s.gallery_filter = filter;
+            s.gallery_favorites_only = filter == GalleryFilter::Favorites;
+        },
+    )
+    .key(key.to_string())
+}
+
 pub fn build_gallery_page(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) -> El {
     let k = &t.kit;
     let active_filter = gallery_filter(s);
@@ -42,17 +78,16 @@ pub fn build_gallery_page(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) 
                 .center_y()
                 .gap(12.0)
                 .child(text("Gallery").font(Type::TITLE).color(t.p.ink))
-                .child(if s.results.is_empty() {
-                    el()
-                } else {
-                    text(if filtered.len() == s.results.len() {
-                        format!("{}", s.results.len())
-                    } else {
-                        format!("{} of {}", filtered.len(), s.results.len())
-                    })
-                    .font(Type::NUM_LG)
-                    .color(t.p.muted)
-                })
+                .child(
+                    text(take_count(
+                        filtered.len(),
+                        s.results.len(),
+                        active_filter != GalleryFilter::All
+                            || !s.gallery_search.text.trim().is_empty(),
+                    ))
+                    .font(Type::SMALL)
+                    .color(t.p.muted),
+                )
                 .child(spacer())
                 .child(if compare_ready {
                     ui::button(
@@ -83,67 +118,35 @@ pub fn build_gallery_page(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) 
             row()
                 .w_full()
                 .center_y()
-                .gap(8.0)
-                .child(
-                    ui::chip(
-                        "All",
-                        "",
-                        active_filter == GalleryFilter::All,
-                        false,
-                        false,
-                        t,
-                        |s: &mut StudioApp| {
-                            s.gallery_filter = GalleryFilter::All;
-                            s.gallery_favorites_only = false;
-                        },
-                    )
-                    .key("gallery-filter-all"),
-                )
-                .child(
-                    ui::chip(
-                        "Favourites",
-                        "",
-                        active_filter == GalleryFilter::Favorites,
-                        false,
-                        false,
-                        t,
-                        |s: &mut StudioApp| {
-                            s.gallery_filter = GalleryFilter::Favorites;
-                            s.gallery_favorites_only = true;
-                        },
-                    )
-                    .key("gallery-filter-fav"),
-                )
-                .child(
-                    ui::chip(
-                        "Saved",
-                        "",
-                        active_filter == GalleryFilter::Saved,
-                        false,
-                        false,
-                        t,
-                        |s: &mut StudioApp| {
-                            s.gallery_filter = GalleryFilter::Saved;
-                            s.gallery_favorites_only = false;
-                        },
-                    )
-                    .key("gallery-filter-saved"),
-                )
-                .child(
-                    ui::chip(
-                        "Temp",
-                        "",
-                        active_filter == GalleryFilter::Temp,
-                        false,
-                        false,
-                        t,
-                        |s: &mut StudioApp| {
-                            s.gallery_filter = GalleryFilter::Temp;
-                            s.gallery_favorites_only = false;
-                        },
-                    )
-                    .key("gallery-filter-temp"),
-                ),
+                .gap(4.0)
+                .child(gallery_tab(
+                    t,
+                    "All",
+                    "gallery-filter-all",
+                    active_filter,
+                    GalleryFilter::All,
+                ))
+                .child(gallery_tab(
+                    t,
+                    "Favorites",
+                    "gallery-filter-fav",
+                    active_filter,
+                    GalleryFilter::Favorites,
+                ))
+                .child(gallery_tab(
+                    t,
+                    "Saved",
+                    "gallery-filter-saved",
+                    active_filter,
+                    GalleryFilter::Saved,
+                ))
+                .child(gallery_tab(
+                    t,
+                    "Temp",
+                    "gallery-filter-temp",
+                    active_filter,
+                    GalleryFilter::Temp,
+                )),
         );
 
     // Empty states are a quiet stack in the middle of the page: a mark, one line and
@@ -520,7 +523,7 @@ pub fn build_workflows_page(s: &StudioApp, t: &StudioTheme) -> El {
         .filter(|wf| query.is_empty() || wf.name.to_ascii_lowercase().contains(&query))
         .collect();
 
-    let header = row()
+    let mut header = row()
         .w_full()
         .px(24.0)
         .pt(20.0)
@@ -538,18 +541,36 @@ pub fn build_workflows_page(s: &StudioApp, t: &StudioTheme) -> El {
                 .on_edit(|s: &mut StudioApp| &mut s.workflow_search)
                 .build(k)
                 .key("workflows-search"),
-        )
-        .child(
-            ui::button(
-                "New workflow",
-                ui::ButtonVariant::Primary,
-                ui::ButtonSize::Md,
-                false,
-                t,
-                |s: &mut StudioApp| s.new_workflow_tab(),
-            )
-            .key("wf-page-new"),
         );
+    if !s.demo_mode && s.connection == comfy_core::types::ConnectionState::Connected {
+        header = header.child(
+            ui::button(
+                if s.workflow_sync_active {
+                    "Syncing..."
+                } else {
+                    "Sync"
+                },
+                ui::ButtonVariant::Secondary,
+                ui::ButtonSize::Md,
+                s.workflow_sync_active,
+                t,
+                StudioApp::refresh_server_workflows,
+            )
+            .help("Refresh workflows and recipes from ComfyUI".to_string())
+            .key("wf-page-sync"),
+        );
+    }
+    let header = header.child(
+        ui::button(
+            "New workflow",
+            ui::ButtonVariant::Primary,
+            ui::ButtonSize::Md,
+            false,
+            t,
+            |s: &mut StudioApp| s.new_workflow_tab(),
+        )
+        .key("wf-page-new"),
+    );
 
     let mut list = col()
         .w_full()
