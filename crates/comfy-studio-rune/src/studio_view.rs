@@ -7,7 +7,7 @@ use crate::theme::{StudioTheme, Type};
 use comfy_core::types::ActionKind;
 use rune::{Color, El, col, el, row, text};
 
-/// The Studio page in app mode: the prompt composer floats over a masonry feed of
+/// The Studio page in app mode: the prompt composer floats over a feed of
 /// generations, with the tune drawer and chip popovers in the overlay layer. With no
 /// results and nothing queued, the composer moves into the centre of an empty page.
 pub fn build_studio_app_mode(

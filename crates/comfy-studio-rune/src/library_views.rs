@@ -244,7 +244,7 @@ pub fn build_gallery_page(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) 
                 (tile, stage::tile_aspect(res))
             })
             .collect();
-        page_body = page_body.child(stage::masonry_grid("gallery-grid", columns, 28.0, tiles));
+        page_body = page_body.child(stage::justified_rows("gallery-grid", width, columns, 28.0, tiles));
 
         if filtered.len() > s.asset_fetch_limit {
             page_body = page_body.child(

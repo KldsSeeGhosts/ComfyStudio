@@ -1245,6 +1245,87 @@ mod tests {
     }
 
     #[test]
+    fn full_screen_follows_finished_pictures_while_generating_forever() {
+        let mut rt = test_runtime();
+        let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+        let pixel = |cache: &rune::ImageCache| cache.rgba(4, 4, vec![128; 64]);
+        let first = rt.state.feed_results().find(|r| !r.animated).unwrap().id.clone();
+        rt.state.cache_image(first.clone(), pixel(&cache));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let pick = first.clone();
+        rt.update(move |s, _| {
+            s.select_result(&pick);
+            s.follow_latest = true;
+        });
+        // Generate forever: the next run is always going, with step frames of its own.
+        let running = |rt: &mut Runtime<StudioApp>, id: &str| {
+            rt.state.run_phase = ActiveRunPhase::Running {
+                prompt_id: id.into(),
+                step: 4,
+                max_steps: 24,
+                node_id: Some("5".into()),
+                started_at: 0.0,
+            };
+            rt.state.live_preview_image = Some(cache.rgba(4, 4, vec![40; 64]));
+        };
+        rt.state.auto_queue = true;
+        rt.state.live_preview = true;
+        running(&mut rt, "next-1");
+        rt.key(KeyEvent { key: Key::Text("f".into()), mods: Mods::default() });
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+        }
+        let shown = |rt: &Runtime<StudioApp>| {
+            let sh = crate::viewer::shown(&rt.state);
+            (sh.live, sh.res.map(|r| r.id.clone()))
+        };
+        assert_eq!(shown(&rt), (false, Some(first.clone())), "the step frames took the view");
+        assert!(rt.find(&format!("viewer-pic-{first}")).is_some());
+
+        // Each picture that lands takes the view, with its details, as the next run starts.
+        let mut landed = |rt: &mut Runtime<StudioApp>, n: usize| {
+            let mut take = rt.state.results.first().unwrap().as_ref().clone();
+            take.id = format!("forever-{n}");
+            take.prompt_id = format!("next-{n}");
+            take.animated = false;
+            take.created += 1;
+            let id = take.id.clone();
+            rt.update(move |s, _| s.push_new_result(take));
+            rt.state.cache_image(id.clone(), pixel(&cache));
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            running(rt, &format!("next-{}", n + 1));
+            for _ in 0..10 {
+                rt.frame(1.0 / 60.0);
+            }
+            id
+        };
+        for n in 1..=2 {
+            let id = landed(&mut rt, n);
+            assert_eq!(shown(&rt), (false, Some(id.clone())));
+            assert!(rt.find(&format!("viewer-pic-{id}")).is_some(), "forever-{n} isn't on screen");
+            assert!(rt.state.viewer_info_open);
+            assert!(rt.find("fullscreen-info").is_some(), "forever-{n} has no details");
+            assert!(rt.find("fullscreen-live-card").is_none(), "the run's card took the details");
+        }
+
+        // Stepping back to an older picture stops following, so a new one never takes it.
+        rt.key(KeyEvent { key: Key::Right, mods: Mods::default() });
+        rt.frame(1.0 / 60.0);
+        assert!(!rt.state.follow_latest);
+        let held = rt.state.selected_result_id.clone();
+        landed(&mut rt, 3);
+        assert_eq!(rt.state.selected_result_id, held);
+        assert_eq!(shown(&rt).1, held);
+
+        // A single run still develops in place from its step frames.
+        rt.state.auto_queue = false;
+        rt.key(KeyEvent { key: Key::Left, mods: Mods::default() });
+        rt.frame(1.0 / 60.0);
+        rt.state.follow_latest = true;
+        assert!(shown(&rt).0, "a single run lost its step frames");
+    }
+
+    #[test]
     fn single_view_follows_each_new_picture_and_keeps_the_prompt_bar() {
         let mut rt = test_runtime();
         let mut now = 0.01;

@@ -117,12 +117,17 @@ pub fn shown(s: &StudioApp) -> Shown<'_> {
         .and_then(|rid| visible.iter().position(|r| &r.id == rid))
         .or_else(|| (!visible.is_empty()).then_some(0));
     let selected_res = selected_idx.and_then(|i| visible.get(i).copied());
+    let loaded = |r: &GenerationResult| r.animated || s.result_images.get(&r.id).is_some();
     // With preview on, a followed run shows its step frames. With it off, or until the
     // first frame lands, the last finished picture stays up until the next one has loaded.
-    let live = (is_running && s.follow_latest && s.live_preview)
+    // Generate forever always has a run going, so its step frames would hold the view on
+    // the next picture and each finished one would flash past. While it is on, the view
+    // follows finished pictures (and their details) and the step pill tracks the run;
+    // step frames show only until there is a finished picture to show.
+    let forever_has_picture = s.auto_queue && visible.iter().any(|r| loaded(r));
+    let live = (is_running && s.follow_latest && s.live_preview && !forever_has_picture)
         .then_some(s.live_preview_image.as_ref())
         .flatten();
-    let loaded = |r: &GenerationResult| r.animated || s.result_images.get(&r.id).is_some();
     let res = selected_res
         .filter(|r| !s.follow_latest || loaded(r))
         .or_else(|| {
@@ -368,7 +373,10 @@ pub fn mount_fullscreen_viewer(
     let window_width =
         memo::window_layout_with("fullscreen-viewer", |[_, _, w, _]| w).unwrap_or(1440.0);
     // During a followed live run the panel shows the live card even before previews arrive.
-    let following_live_run = live_run.is_some() && s.follow_latest;
+    // Generate forever is the exception once it has a finished picture up: the panel shows
+    // that picture's details, so they change with it.
+    let forever_picture = s.auto_queue && !showing_preview && shown_res.is_some();
+    let following_live_run = live_run.is_some() && s.follow_latest && !forever_picture;
 
     let mut position = row()
         .key("fullscreen-controls")

@@ -38,8 +38,8 @@ const DEFAULT_PANE: f32 = 1440.0;
 /// Room for the tallest composer (six prompt rows plus the negative field) and its offset.
 const FEED_BOTTOM_PAD: f32 = 440.0;
 
-/// The Studio feed: live and queued runs first, then every result newest first, laid
-/// out as independent masonry columns on the starfield.
+/// The Studio feed: queued and live runs first, then every result newest first, in rows
+/// that read left to right.
 pub fn build_feed(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) -> El {
     let now = s.clock;
     let width = memo_layout_width("image-well").unwrap_or(DEFAULT_PANE);
@@ -56,28 +56,31 @@ pub fn build_feed(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) -> El {
         _ => None,
     };
 
-    // Runs in flight and runs that need a decision (failed, stopped) sit at the top,
-    // left to right. They come and go, so they never move a finished image.
-    let mut pending: Vec<(El, f32)> = Vec::new();
-    for job in s.settled.iter().filter(|j| s.job_in_project(j)) {
-        pending.push((build_settled_tile(s, t, job), job_aspect(s, job).max(1.0)));
-    }
-    for (index, job) in s
+    // Everything reads newest first, left to right and then down: runs still waiting
+    // (the last one queued first), the running one, runs that need a decision (failed,
+    // stopped), then finished takes. A take that lands replaces its run's placeholder in
+    // the same place.
+    let mut items: Vec<(El, f32)> = Vec::new();
+    let ours: Vec<(usize, &QueuedJob)> = s
         .queue
         .iter()
         .enumerate()
         .filter(|(_, j)| s.job_in_project(j))
-    {
+        .collect();
+    for &(index, job) in ours.iter().rev() {
         if let Some((live_id, step, max_steps, started_at)) = live
             && job.prompt_id == live_id
         {
-            pending.push((
+            items.push((
                 build_live_tile(s, t, job, step, max_steps, started_at, now, reduced_motion),
-                job_aspect(s, job),
+                live_aspect(s, job),
             ));
         } else {
-            pending.push((build_queued_tile(s, t, job, index + 1), job_aspect(s, job)));
+            items.push((build_queued_tile(s, t, job, index + 1), job_aspect(s, job)));
         }
+    }
+    for job in s.settled.iter().filter(|j| s.job_in_project(j)) {
+        items.push((build_settled_tile(s, t, job), job_aspect(s, job).max(1.0)));
     }
 
     let selected_id = s
@@ -88,48 +91,23 @@ pub fn build_feed(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) -> El {
     let available = s.available_actions();
     let indices = s.project_indices(&s.active_project, s.feed_favorites);
     let visible = indices.len();
-    // Place every take oldest first into the shortest column, then show each column
-    // newest on top. A new image lands at the top of one column and nothing else
-    // moves sideways.
-    let aspects: Vec<f32> = indices
-        .iter()
-        .rev()
-        .map(|i| tile_aspect(&s.results[*i]))
-        .collect();
-    let placement = place_shortest(&aspects, columns);
-    let mut buckets: Vec<Vec<El>> = (0..columns).map(|_| Vec::new()).collect();
-    for (k, i) in indices.iter().enumerate().take(FEED_LIMIT) {
-        let column = placement[visible - 1 - k];
+    for i in indices.iter().take(FEED_LIMIT) {
         let res = &s.results[*i];
-        buckets[column].push(build_result_tile(
-            s,
-            t,
-            res,
-            selected_id == Some(res.id.as_str()),
-            reduced_motion,
-            &available,
+        items.push((
+            build_result_tile(
+                s,
+                t,
+                res,
+                selected_id == Some(res.id.as_str()),
+                reduced_motion,
+                &available,
+            ),
+            tile_aspect(res),
         ));
-    }
-    // Runs in flight go on top of the shortest columns: when one lands, the take
-    // is placed by the same rule, so it appears where its placeholder was.
-    let mut heights = vec![0.0f32; columns];
-    for k in 0..visible.min(FEED_LIMIT) {
-        let at = visible - 1 - k;
-        heights[placement[at]] += 1.0 / sane_aspect(aspects[at]) + 0.05;
-    }
-    let mut on_top = vec![0usize; columns];
-    for (tile, aspect) in pending {
-        let column = (0..columns)
-            .min_by(|x, y| heights[*x].total_cmp(&heights[*y]))
-            .unwrap_or(0);
-        heights[column] += 1.0 / sane_aspect(aspect) + 0.05;
-        buckets[column].insert(on_top[column], tile);
-        on_top[column] += 1;
     }
     if visible > FEED_LIMIT {
         let extra = visible - FEED_LIMIT;
-        let shortest = (0..columns).min_by_key(|c| buckets[*c].len()).unwrap_or(0);
-        buckets[shortest].push(
+        items.push((
             el().key("feed-more")
                 .role("button")
                 .label(format!("Open {extra} older images in the gallery"))
@@ -146,7 +124,8 @@ pub fn build_feed(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) -> El {
                         .font(Type::LABEL)
                         .color(t.p.muted),
                 ),
-        );
+            1.0,
+        ));
     }
 
     col()
@@ -157,56 +136,62 @@ pub fn build_feed(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) -> El {
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
-        .child(masonry_columns("filmstrip", FEED_BOTTOM_PAD, buckets))
+        .child(justified_rows("filmstrip", width, columns, FEED_BOTTOM_PAD, items))
 }
 
-/// Lay `items` into independent columns by shortest column, in order, so a run of
-/// tall images can't pile up in one column. `aspects` are width over height.
-pub fn masonry_grid(key: &str, columns: usize, bottom_pad: f32, items: Vec<(El, f32)>) -> El {
-    let columns = columns.clamp(1, MAX_COLUMNS);
-    let aspects: Vec<f32> = items.iter().map(|(_, a)| *a).collect();
-    let placement = place_shortest(&aspects, columns);
-    let mut buckets: Vec<Vec<El>> = (0..columns).map(|_| Vec::new()).collect();
-    for ((item, _), column) in items.into_iter().zip(placement) {
-        buckets[column].push(item);
-    }
-    masonry_columns(key, bottom_pad, buckets)
-}
-
-/// Each item goes to the column whose stack is shortest so far (leftmost on a tie).
-/// Heights are in tile widths: a tile of aspect `a` is `1 / a` tall.
-pub fn place_shortest(aspects: &[f32], columns: usize) -> Vec<usize> {
-    let columns = columns.clamp(1, MAX_COLUMNS);
-    let mut heights = vec![0.0f32; columns];
-    aspects
-        .iter()
-        .map(|a| {
-            let column = (0..columns)
-                .min_by(|x, y| heights[*x].total_cmp(&heights[*y]))
-                .unwrap_or(0);
-            heights[column] += 1.0 / sane_aspect(*a) + 0.05;
-            column
-        })
-        .collect()
-}
-
-pub fn masonry_columns(key: &str, bottom_pad: f32, buckets: Vec<Vec<El>>) -> El {
-    let mut grid = row()
+/// Lay `items` (newest first) in rows that read left to right and then down. Each row
+/// keeps its pictures' shapes at one shared height and fills the pane's width; the last
+/// row stays at the usual height and keeps to the left. `width` is the pane's width,
+/// `columns` how many square tiles a row holds, and the aspects are width over height.
+pub fn justified_rows(
+    key: &str,
+    width: f32,
+    columns: usize,
+    bottom_pad: f32,
+    items: Vec<(El, f32)>,
+) -> El {
+    let inner = (width - SIDE_PAD * 2.0).max(MIN_TILE);
+    let aspects: Vec<f32> = items.iter().map(|(_, a)| sane_aspect(*a)).collect();
+    let rows = row_breaks(&aspects, inner, columns);
+    let mut grid = col()
         .key(key.to_string())
         .w_full()
-        .items_start()
         .gap(GAP)
         .px(SIDE_PAD)
         .pt(SIDE_PAD)
         .pb(bottom_pad);
-    for bucket in buckets {
-        let mut column = col().grow(1.0).min_w(0.0).items_stretch().gap(GAP);
-        for item in bucket {
-            column = column.child(item);
+    let mut items = items.into_iter();
+    for (n, height) in rows {
+        let mut line = row().w_full().items_start().gap(GAP);
+        for (item, aspect) in items.by_ref().take(n) {
+            line = line.child(el().w(sane_aspect(aspect) * height).min_w(0.0).child(item));
         }
-        grid = grid.child(column);
+        grid = grid.child(line);
     }
     grid
+}
+
+/// How many items each row takes, and its height. A row closes once its items, at the
+/// height that fills `inner`, are no taller than a square tile; that height is used. The
+/// last row, still short of the width, keeps the square tile's height.
+pub fn row_breaks(aspects: &[f32], inner: f32, columns: usize) -> Vec<(usize, f32)> {
+    let columns = columns.clamp(1, MAX_COLUMNS);
+    let target = (inner - GAP * (columns - 1) as f32) / columns as f32;
+    let mut rows = Vec::new();
+    let (mut n, mut sum) = (0usize, 0.0f32);
+    for a in aspects {
+        n += 1;
+        sum += sane_aspect(*a);
+        let fit = (inner - GAP * (n - 1) as f32) / sum;
+        if fit <= target {
+            rows.push((n, fit));
+            (n, sum) = (0, 0.0);
+        }
+    }
+    if n > 0 {
+        rows.push((n, target));
+    }
+    rows
 }
 
 /// The ratio a take's tile is drawn at.
@@ -556,9 +541,7 @@ fn build_live_tile(
     reduced_motion: bool,
 ) -> El {
     let parent = job.parent.as_ref().and_then(|id| s.take(id));
-    let aspect = parent
-        .and_then(|r| recorded_aspect(r))
-        .unwrap_or_else(|| run_aspect(s));
+    let aspect = live_aspect(s, job);
     let frac = if max_steps > 0 {
         (step as f32 / max_steps as f32).clamp(0.0, 1.0)
     } else {
@@ -889,6 +872,15 @@ fn build_settled_tile(_s: &StudioApp, t: &StudioTheme, job: &QueuedJob) -> El {
         .child(body)
 }
 
+/// The running take's tile follows its source, else the settings it runs with now.
+fn live_aspect(s: &StudioApp, job: &QueuedJob) -> f32 {
+    job.parent
+        .as_ref()
+        .and_then(|id| s.take(id))
+        .and_then(|r| recorded_aspect(r))
+        .unwrap_or_else(|| run_aspect(s))
+}
+
 fn job_aspect(s: &StudioApp, job: &QueuedJob) -> f32 {
     job.parent
         .as_ref()
@@ -1027,22 +1019,31 @@ pub fn open_tile_menu(s: &mut StudioApp, id: &str, anchor: rune::PopupAnchor, tx
 
 #[cfg(test)]
 mod tests {
-    use super::{column_count, place_shortest};
+    use super::{GAP, column_count, row_breaks};
 
     #[test]
-    fn tall_images_spread_out_instead_of_piling_in_one_column() {
-        // Round robin would put both portraits in column 0.
-        let placed = place_shortest(&[0.5, 1.0, 0.5, 1.0, 1.0], 2);
-        assert_eq!(placed, [0, 1, 1, 0, 0]);
+    fn rows_fill_the_width_in_order_and_the_last_keeps_the_tile_height() {
+        // 1000 points, four squares a row: a square tile is 244 tall.
+        let inner = 1000.0;
+        let target = (inner - GAP * 3.0) / 4.0;
+        let rows = row_breaks(&[0.75, 0.75, 0.75, 0.75, 0.75, 0.75, 1.0, 1.0], inner, 4);
+        let counts: Vec<usize> = rows.iter().map(|r| r.0).collect();
+        assert_eq!(counts, [6, 2]);
+        // Six portraits fill the first row exactly, at a height no taller than a square.
+        let (n, h) = rows[0];
+        assert!(h <= target);
+        assert!((0.75 * h * n as f32 + GAP * (n - 1) as f32 - inner).abs() < 0.01);
+        assert_eq!(rows[1].1, target);
     }
 
     #[test]
-    fn adding_a_newer_image_never_moves_older_ones() {
-        let older = [1.0, 0.66, 1.5, 1.0, 0.75];
-        let before = place_shortest(&older, 3);
-        let mut newer = older.to_vec();
-        newer.push(1.0);
-        assert_eq!(&place_shortest(&newer, 3)[..older.len()], &before[..]);
+    fn every_picture_gets_a_place_in_a_row() {
+        let older = [1.0, 0.66, 1.5, 1.0, 0.75, 1.0];
+        let mut newer = vec![0.75];
+        newer.extend(older);
+        let total = |rows: &[(usize, f32)]| rows.iter().map(|r| r.0).sum::<usize>();
+        assert_eq!(total(&row_breaks(&older, 1200.0, 5)), older.len());
+        assert_eq!(total(&row_breaks(&newer, 1200.0, 5)), newer.len());
     }
 
     #[test]
