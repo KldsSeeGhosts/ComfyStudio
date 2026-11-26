@@ -60,7 +60,7 @@ final class ComfySocket: NSObject, URLSessionWebSocketDelegate, @unchecked Senda
     func connect() {
         lock.lock()
         guard !stopped, task == nil else { lock.unlock(); return }
-        let task = session.webSocketTask(with: socketURL)
+        let task = session.webSocketTask(with: URLRequest(url: socketURL, timeoutInterval: 10))
         self.task = task
         lock.unlock()
         task.resume()
@@ -140,13 +140,18 @@ final class ComfySocket: NSObject, URLSessionWebSocketDelegate, @unchecked Senda
                 switch result {
                 case .failure(let error):
                     NSLog("ComfySocket: receive failed: %@", error.localizedDescription)
-                    self.scheduleReconnect(from: task)
+                    let status = (task.response as? HTTPURLResponse)?.statusCode
+                    if status == 401 || status == 403 {
+                        self.deny(task)
+                    } else {
+                        self.scheduleReconnect(from: task)
+                    }
                 case .success(let message):
                     guard self.isLive(task) else { return }
                     switch message {
                     case .string(let text):
                         if let event = Self.parseEvent(text) {
-                            self.handle(event)
+                            self.handle(event, from: task)
                         }
                     case .data(let data):
                         if let frame = Self.parseBinary(data) {
@@ -176,7 +181,16 @@ final class ComfySocket: NSObject, URLSessionWebSocketDelegate, @unchecked Senda
         return !stopped && task === self.task
     }
 
-    private func handle(_ event: ComfyEvent) {
+    private func deny(_ task: URLSessionWebSocketTask) {
+        lock.lock()
+        guard !stopped, task === self.task else { lock.unlock(); return }
+        stopped = true
+        state = .denied
+        lock.unlock()
+        onState?(.denied)
+    }
+
+    private func handle(_ event: ComfyEvent, from task: URLSessionWebSocketTask) {
         if event.type == "connection" {
             switch event.data["state"]?.stringValue {
             case "connected":
@@ -186,11 +200,7 @@ final class ComfySocket: NSObject, URLSessionWebSocketDelegate, @unchecked Senda
                 lock.unlock()
                 onState?(.connected)
             case "denied":
-                lock.lock()
-                stopped = true
-                state = .denied
-                lock.unlock()
-                onState?(.denied)
+                deny(task)
                 return
             default:
                 onState?(.reconnecting)

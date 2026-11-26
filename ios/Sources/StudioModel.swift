@@ -61,11 +61,14 @@ final class StudioModel {
     private var submittedPromptIds: Set<String> = []
     private var client: ComfyClient?
     private var socket: ComfySocket?
+    private var socketState: ComfySocket.ConnectionState?
+    private var recoveryTask: Task<Void, Never>?
+    private var initialConnection: CheckedContinuation<Void, Never>?
     private var refreshClock = Date.distantPast
+    private var queueRevision = 0
     /// The server the loaded results and workflow came from. Reconnecting to it keeps them.
     private var loadedServer: String?
-    /// Set when the socket drops after it was up, so the next open catches up on what it missed.
-    private var socketDropped = false
+    private var submitting = false
     /// The server refused this device. Coming back to the app does not retry on its own.
     private(set) var denied = false
     /// Runs this device started that finished or failed (to run or to queue), for haptics.
@@ -100,7 +103,6 @@ final class StudioModel {
     func connect() async {
         guard !serverURL.isEmpty, !connecting else { return }
         connecting = true
-        defer { connecting = false }
         connection = .connecting
         errorText = nil
         denied = false
@@ -117,8 +119,7 @@ final class StudioModel {
         }
         // An old socket left running would keep reconnecting and deliver every event twice,
         // so Auto would queue two runs for each one that finished.
-        socket?.stop()
-        socket = nil
+        stopSocket()
         do {
             let client = try ComfyClient(server: serverURL)
             self.client = client
@@ -131,7 +132,6 @@ final class StudioModel {
             loadedServer = serverURL
             let socket = ComfySocket(server: client.server, clientId: clientId)
             self.socket = socket
-            socketDropped = false
             socket.onState = { [weak self, weak socket] state in
                 NSLog("ComfySocket: model onState %@", state.rawValue)
                 Task { @MainActor in
@@ -156,58 +156,109 @@ final class StudioModel {
                     }
                 }
             }
-            socket.connect()
-            connection = .connected
-            await resync()
-            await showNewestResult()
+            await withCheckedContinuation { continuation in
+                connecting = false
+                initialConnection = continuation
+                socketStateChanged(.reconnecting)
+                socket.connect()
+            }
         } catch {
-            connection = .offline
-            errorText = (error as? ComfyError)?.errorDescription ?? error.localizedDescription
+            connecting = false
+            reportConnectionFailure(error)
         }
     }
 
     private func socketStateChanged(_ state: ComfySocket.ConnectionState) {
+        guard socketState != state else { return }
+        socketState = state
+        recoveryTask?.cancel()
         switch state {
         case .connected:
-            connection = .connected
-            if socketDropped {
-                socketDropped = false
-                Task { await resync() }
-            }
+            recoveryTask = Task { [weak self] in await self?.catchUpAfterSocketOpen() }
         case .reconnecting:
-            if connection == .connected {
-                connection = .connecting
-                socketDropped = true
-                Task { await checkServerAfterDrop() }
-            }
+            if connection == .connected { connection = .connecting }
+            recoveryTask = Task { [weak self] in await self?.checkServerAfterDrop() }
         case .denied:
-            connection = .offline
-            denied = true
-            errorText = "Authentication denied. Check the server access policy; the studio will not retry."
+            goOffline("Authentication denied. Check the server access policy. The studio will not retry.", denied: true)
         }
     }
 
-    /// The socket only knows it lost the server, not why, and would keep retrying behind a
-    /// "Connecting" label for good. Ask the server directly; if it can't be reached, show
-    /// the reason and Retry instead. A brief drop reconnects on its own before this answers.
+    /// Give a brief drop time to recover, then explain the outage while socket backoff continues.
     private func checkServerAfterDrop() async {
-        guard let client, let socket else { return }
-        try? await Task.sleep(for: .seconds(2))
-        guard self.socket === socket, connection == .connecting else { return }
+        guard let client else { return }
         do {
-            _ = try await client.systemStats()
+            try await Task.sleep(for: .seconds(2))
+            _ = try await client.systemStats(timeout: 5)
+            try Task.checkCancellation()
+            goOffline("ComfyUI responds over HTTP, but its live connection is unavailable.")
         } catch {
-            guard self.socket === socket, connection == .connecting else { return }
-            socket.stop()
-            self.socket = nil
-            connection = .offline
-            errorText = (error as? ComfyError)?.errorDescription ?? error.localizedDescription
+            guard !Task.isCancelled else { return }
+            reportConnectionFailure(error)
         }
+    }
+
+    /// A live socket can return before HTTP. Keep the last gallery and wait for a fresh queue
+    /// and history before letting Auto decide whether to submit.
+    private func catchUpAfterSocketOpen() async {
+        guard let client else { return }
+        var delay = 1
+        while !Task.isCancelled {
+            do {
+                let revision = queueRevision
+                let history = try await client.history(maxItems: 200)
+                let queue = try await client.queue()
+                try Task.checkCancellation()
+                // A run can finish while these requests are in flight. Retry the snapshot
+                // when a live event says it may already be stale.
+                guard queueRevision == revision else { continue }
+                self.queue = queue
+                updateResults(history, client: client)
+                refreshClock = Date()
+                connection = .connected
+                errorText = nil
+                finishInitialConnection()
+                await settleRunState(showNewest: true)
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                reportConnectionFailure(error)
+                if denied { return }
+                try? await Task.sleep(for: .seconds(delay))
+                delay = min(delay * 2, 15)
+            }
+        }
+    }
+
+    private func reportConnectionFailure(_ error: Error) {
+        let comfyError = error as? ComfyError
+        goOffline(comfyError?.errorDescription ?? error.localizedDescription,
+                  denied: comfyError?.httpStatus == 401 || comfyError?.httpStatus == 403)
+    }
+
+    private func goOffline(_ message: String, denied: Bool = false) {
+        self.denied = denied
+        if denied { stopSocket() }
+        connection = .offline
+        errorText = message
+        finishInitialConnection()
+    }
+
+    private func finishInitialConnection() {
+        initialConnection?.resume()
+        initialConnection = nil
+    }
+
+    private func stopSocket() {
+        recoveryTask?.cancel()
+        recoveryTask = nil
+        socket?.stop()
+        socket = nil
+        socketState = nil
+        finishInitialConnection()
     }
 
     func disconnect() {
-        socket?.stop()
-        socket = nil
+        stopSocket()
         client = nil
         connection = .offline
         stats = nil
@@ -259,19 +310,27 @@ final class StudioModel {
 
     // MARK: Refresh
 
-    func refresh() async {
-        guard let client else { return }
+    @discardableResult
+    func refresh() async -> Bool {
+        guard let client, connection == .connected else { return false }
         let now = Date()
-        guard now.timeIntervalSince(refreshClock) > 1 else { return }
+        guard now.timeIntervalSince(refreshClock) > 1 else { return false }
         refreshClock = now
-        if let queue = try? await client.queue() {
-            self.queue = queue
-        }
-        if let history = try? await client.history(maxItems: 200) {
-            let results = PromptTransform.resultsFromHistory(history, server: client.server.absoluteString)
-            withAnimation(Motion.snappy) {
-                self.results = results
-            }
+        let queue = try? await client.queue()
+        guard !Task.isCancelled, self.client === client, connection == .connected,
+              refreshClock == now else { return false }
+        if let queue { self.queue = queue }
+        let history = try? await client.history(maxItems: 200)
+        guard !Task.isCancelled, self.client === client, connection == .connected,
+              refreshClock == now else { return false }
+        if let history { updateResults(history, client: client) }
+        return queue != nil
+    }
+
+    private func updateResults(_ history: [String: HistoryEntry], client: ComfyClient) {
+        let results = PromptTransform.resultsFromHistory(history, server: client.server.absoluteString)
+        withAnimation(Motion.snappy) {
+            self.results = results
         }
     }
 
@@ -284,6 +343,12 @@ final class StudioModel {
     // MARK: Events (mirrors handler in src/useStudio.ts)
 
     private func handle(_ event: ComfyEvent) {
+        switch event.type {
+        case "status", "execution_start", "execution_success", "execution_error", "execution_interrupted":
+            queueRevision += 1
+        default:
+            break
+        }
         switch event.type {
         case "execution_start":
             runState = .running
@@ -312,7 +377,7 @@ final class StudioModel {
         case "execution_success":
             runState = .done
             let finishedId = event.data["prompt_id"]?.stringValue ?? progressPromptId
-            Task { await handleCompletion(promptId: finishedId) }
+            if let client { Task { await handleCompletion(promptId: finishedId, client: client) } }
         case "execution_error":
             runState = .failed
             // Auto would otherwise stay lit with nothing left to queue it.
@@ -339,20 +404,24 @@ final class StudioModel {
         guard let client, let item = results.first(where: { $0.media == "image" && $0.promptId == progressPromptId })
                 ?? results.first(where: { $0.media == "image" }) else { return }
         guard let data = try? await client.fetchAsset(item.asset), let image = UIImage(data: data) else { return }
+        guard !Task.isCancelled, self.client === client else { return }
         latestImage = image
     }
 
-    private func handleCompletion(promptId: String?) async {
+    private func handleCompletion(promptId: String?, client: ComfyClient) async {
+        guard self.client === client else { return }
         refreshClock = .distantPast
         await refresh()
+        guard self.client === client else { return }
         await showNewestResult()
+        guard self.client === client else { return }
         if let promptId, submittedPromptIds.remove(promptId) != nil {
             finishedRuns += 1
             await notifyFinished(promptId: promptId)
         }
-        // `runState` is `.queued` while a generate is already submitting (from a resync
-        // running at the same time), so Auto never queues two runs for one.
-        if auto, queue.queuePending.isEmpty, runState != .queued, connection == .connected {
+        // The server can still list the finished run as active when it sends the event.
+        if self.client === client, auto, connection == .connected, runState == .done,
+           queue.queuePending.isEmpty, queue.queueRunning.allSatisfy({ $0.promptId == promptId }) {
             await generate()
         }
         // After Auto has queued the next run, so its background time is not cut short.
@@ -362,14 +431,16 @@ final class StudioModel {
     // MARK: Generate (mirrors generate in src/useStudio.ts)
 
     func generate() async {
-        guard let client, let workflow, connection == .connected else { return }
+        guard let client, let workflow, connection == .connected, !submitting else { return }
+        submitting = true
+        defer { submitting = false }
         let count = max(1, runCount)
         // The permission prompt comes with the first Generate, where its purpose is clear.
         if settings.notifyWhenDone { Task { await notifier.requestAuthorization() } }
         runState = .queued
         batchCancelled = false
         for iteration in 0..<count {
-            if batchCancelled { break }
+            if batchCancelled || Task.isCancelled || self.client !== client { break }
             var prompt = workflow.prompt
             prompt = PromptTransform.runPrompt(prompt, seedMode: seedMode, iteration: iteration)
             prompt = (try? PromptTransform.bypassNodes(prompt, ids: workflow.bypassed, definitions: definitions)) ?? prompt
@@ -386,6 +457,7 @@ final class StudioModel {
                     prompt: prompt, clientId: clientId,
                     promptId: promptId, extraData: extra
                 ))
+                guard !Task.isCancelled, self.client === client else { return }
                 // Stop and clear queue arrived while this submit was in flight.
                 if batchCancelled {
                     try? await client.deleteQueued(promptId: promptId)
@@ -393,6 +465,7 @@ final class StudioModel {
                     submittedPromptIds.insert(promptId)
                 }
             } catch {
+                guard !Task.isCancelled, self.client === client else { return }
                 runState = .failed
                 // Otherwise every reconnect and return to the app would submit again.
                 auto = false
@@ -403,7 +476,7 @@ final class StudioModel {
             }
         }
         // +1 each run: the next batch continues after the last seed used.
-        if seedMode == .increment, let prompt = self.workflow?.prompt {
+        if !Task.isCancelled, self.client === client, seedMode == .increment, let prompt = self.workflow?.prompt {
             self.workflow?.prompt = PromptTransform.runPrompt(prompt, seedMode: .increment, iteration: count)
             controls = PromptTransform.controlsFor(self.workflow?.prompt ?? prompt, definitions: definitions)
         }
@@ -500,37 +573,40 @@ final class StudioModel {
     func didBecomeActive() async {
         notifier.endBackgroundTime()
         notifier.clearDelivered()
-        guard !serverURL.isEmpty else { return }
-        if client == nil || connection == .offline {
-            if !denied { await connect() }
+        guard !serverURL.isEmpty, !denied else { return }
+        guard let socket else {
+            await connect()
             return
         }
-        socket?.reconnectNow()
-        await resync()
+        socket.reconnectNow()
+        guard connection == .connected else { return }
+        let revision = queueRevision
+        refreshClock = .distantPast
+        if await refresh(), queueRevision == revision {
+            await settleRunState()
+        }
     }
 
-    /// Reads the queue and history again and settles the run state against them. Used after
-    /// the socket was away (a dropped connection, the app in the background), when its
-    /// finished and failed events may never have arrived.
-    private func resync() async {
-        guard client != nil else { return }
-        refreshClock = .distantPast
-        await refresh()
-        if (runState == .running || runState == .queued), queue.queueRunning.isEmpty, queue.queuePending.isEmpty {
+    /// Settles against the refreshed queue after the socket may have missed a completion.
+    private func settleRunState(showNewest: Bool = false) async {
+        guard !Task.isCancelled, connection == .connected, !submitting else { return }
+        let missedFinish = (runState == .running || runState == .queued)
+            && queue.queueRunning.isEmpty && queue.queuePending.isEmpty
+        if missedFinish {
             runState = .done
             progressValue = 0
             progressMax = 0
             frames = []
-            await showNewestResult()
         }
         // Runs that finished while the socket was away are no longer this session's to report.
         let live = Set(queue.queueRunning.map(\.promptId) + queue.queuePending.map(\.promptId))
         submittedPromptIds.formIntersection(live)
         // Auto waits for a finished event to queue the next run; if that event was missed,
         // the loop would stop here without a word.
-        if auto, !isRunning, connection == .connected {
+        if auto, !isRunning {
             await generate()
         }
+        if missedFinish || showNewest { await showNewestResult() }
     }
 
     private func notifyFinished(promptId: String) async {
