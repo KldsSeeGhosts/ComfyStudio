@@ -209,10 +209,6 @@ struct Composer: View {
         .accessibilityHint(isDisabled ? "Connect to a server first." : "Queues \(model.runCount) run\(model.runCount == 1 ? "" : "s").")
     }
 
-    private func dismissKeyboard() {
-        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-    }
-
     private func generateLabel(showsText: Bool) -> some View {
         HStack(spacing: 6) {
             if showsText {
@@ -244,4 +240,10 @@ struct Composer: View {
                 .contentShape(.capsule)
         }
     }
+}
+
+/// Ends editing wherever it is, so the keyboard and its shortcut bar leave the screen.
+@MainActor
+func dismissKeyboard() {
+    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
 }

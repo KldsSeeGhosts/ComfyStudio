@@ -299,6 +299,8 @@ struct ConnectView: View {
             checks = [.waiting, .waiting, .waiting]
             return
         }
+        // Out of the way, so the checks and their result are in view.
+        dismissKeyboard()
         testTask = Task { await test() }
     }
 

@@ -138,6 +138,12 @@ struct StageMetrics {
 
 // MARK: - Offline
 
+/// What a thumbnail load depends on: the result, and whether the server can answer.
+struct ThumbnailLoad: Hashable {
+    let id: String
+    let connected: Bool
+}
+
 /// Why the server can't be reached, and one tap to try again (design spec 6.8). The gallery
 /// stays below it, so what you made is still there to look at.
 struct OfflineNotice: View {
@@ -512,8 +518,9 @@ struct GalleryTile: View {
             .contentShape(.rect(cornerRadius: 12, style: .continuous))
             .matchedTransitionSource(id: result.id, in: zoom)
             .animation(.easeOut(duration: Motion.ui), value: image != nil)
-            .task(id: result.id) {
-                image = await model.thumbnail(for: result, maxPixel: 320)
+            .task(id: ThumbnailLoad(id: result.id, connected: model.connection == .connected)) {
+                // Kept results can outlive a connection; one that failed offline loads on reconnect.
+                if image == nil { image = await model.thumbnail(for: result, maxPixel: 320) }
             }
             .accessibilityElement()
             .accessibilityLabel(result.title)

@@ -68,7 +68,7 @@ final class StudioModel {
     private var socketDropped = false
     /// The server refused this device. Coming back to the app does not retry on its own.
     private(set) var denied = false
-    /// Runs this device started that finished or failed while you watched, for haptics.
+    /// Runs this device started that finished or failed (to run or to queue), for haptics.
     private(set) var finishedRuns = 0
     private(set) var failedRuns = 0
     /// One id for the life of the app. ComfyUI sends a run's events to the client id it was
@@ -178,11 +178,30 @@ final class StudioModel {
             if connection == .connected {
                 connection = .connecting
                 socketDropped = true
+                Task { await checkServerAfterDrop() }
             }
         case .denied:
             connection = .offline
             denied = true
             errorText = "Authentication denied. Check the server access policy; the studio will not retry."
+        }
+    }
+
+    /// The socket only knows it lost the server, not why, and would keep retrying behind a
+    /// "Connecting" label for good. Ask the server directly; if it can't be reached, show
+    /// the reason and Retry instead. A brief drop reconnects on its own before this answers.
+    private func checkServerAfterDrop() async {
+        guard let client, let socket else { return }
+        try? await Task.sleep(for: .seconds(2))
+        guard self.socket === socket, connection == .connecting else { return }
+        do {
+            _ = try await client.systemStats()
+        } catch {
+            guard self.socket === socket, connection == .connecting else { return }
+            socket.stop()
+            self.socket = nil
+            connection = .offline
+            errorText = (error as? ComfyError)?.errorDescription ?? error.localizedDescription
         }
     }
 
@@ -377,6 +396,7 @@ final class StudioModel {
                 runState = .failed
                 // Otherwise every reconnect and return to the app would submit again.
                 auto = false
+                failedRuns += 1
                 errorText = (error as? ComfyError)?.errorDescription ?? error.localizedDescription
                 NSLog("ComfySocket: submit failed: %@", errorText ?? "")
                 return

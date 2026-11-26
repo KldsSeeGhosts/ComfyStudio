@@ -198,8 +198,9 @@ struct HistoryRow: View {
             }
         }
         .padding(.vertical, 4)
-        .task(id: result.id) {
-            image = await model.thumbnail(for: result, maxPixel: 240)
+        .task(id: ThumbnailLoad(id: result.id, connected: model.connection == .connected)) {
+            // Kept results can outlive a connection; one that failed offline loads on reconnect.
+            if image == nil { image = await model.thumbnail(for: result, maxPixel: 240) }
         }
         .contextMenu {
             Button {

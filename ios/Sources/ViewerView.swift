@@ -9,6 +9,7 @@ struct ViewerView: View {
     var zoom: Namespace.ID
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var currentId: String?
     @State private var zoomed = false
@@ -71,9 +72,14 @@ struct ViewerView: View {
         }
         .onChange(of: pages.first?.id) { old, newest in
             guard let newest, newest != old, following, !zoomed else { return }
-            withAnimation(Motion.smooth) { currentId = newest }
+            withAnimation(pageAnimation) { currentId = newest }
         }
+        // In two panes the prompt can keep focus; its keyboard bar would sit over the image.
+        .onAppear { dismissKeyboard() }
     }
+
+    /// Paging to a new image: a slide, or a cut with Reduce Motion on.
+    private var pageAnimation: Animation? { reduceMotion ? nil : Motion.smooth }
 
     // MARK: Pager
 
@@ -174,7 +180,7 @@ struct ViewerView: View {
         if showsNewestPill {
             Button {
                 zoomed = false
-                withAnimation(Motion.smooth) { currentId = pages.first?.id }
+                withAnimation(pageAnimation) { currentId = pages.first?.id }
             } label: {
                 Label(unseen == 1 ? "1 new image" : "\(unseen) new images", systemImage: "arrow.left.to.line")
                     .font(.footnote.weight(.medium).monospacedDigit())
@@ -185,7 +191,7 @@ struct ViewerView: View {
                     .contentShape(.capsule)
             }
             .buttonStyle(.plain)
-            .transition(.opacity.combined(with: .move(edge: .top)))
+            .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
             .accessibilityHint("Shows the newest image")
         }
     }
