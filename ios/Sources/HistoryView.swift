@@ -29,7 +29,9 @@ struct HistoryView: View {
             .navigationTitle("History")
             .navigationBarTitleDisplayMode(.large)
             .searchable(text: $searchText, prompt: "Search prompts")
-            .refreshable { await model.refresh() }
+            .refreshable {
+                if model.connection == .offline { await model.connect() } else { await model.refreshNow() }
+            }
             .navigationDestination(for: String.self) { id in
                 ViewerView(model: model, resultId: id, zoom: zoom)
             }
@@ -39,7 +41,27 @@ struct HistoryView: View {
         }
     }
 
+    @ViewBuilder
     private var emptyState: some View {
+        if model.connection == .offline {
+            ContentUnavailableView {
+                Text("Not connected").font(.displayM)
+            } description: {
+                Text("History comes from \(model.serverName). Connect to see it.").foregroundStyle(Palette.text2)
+            } actions: {
+                Button("Retry") { Task { await model.connect() } }
+                    .buttonStyle(.bordered)
+                    .tint(Palette.text1)
+            }
+        } else if model.connection == .connecting {
+            ProgressView()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            nothingYet
+        }
+    }
+
+    private var nothingYet: some View {
         ContentUnavailableView {
             Text("Nothing here yet").font(.displayM)
         } description: {
@@ -176,8 +198,9 @@ struct HistoryRow: View {
             }
         }
         .padding(.vertical, 4)
-        .task(id: result.id) {
-            image = await model.thumbnail(for: result, maxPixel: 240)
+        .task(id: ThumbnailLoad(id: result.id, connected: model.connection == .connected)) {
+            // Kept results can outlive a connection; one that failed offline loads on reconnect.
+            if image == nil { image = await model.thumbnail(for: result, maxPixel: 240) }
         }
         .contextMenu {
             Button {

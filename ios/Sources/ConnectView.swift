@@ -144,6 +144,9 @@ struct ConnectView: View {
     @State private var address = ""
     @State private var name = ""
     @State private var testing = false
+    @State private var testTask: Task<Void, Never>?
+    /// The checks passed and the studio is loading; too late to cancel.
+    @State private var committing = false
     @State private var autoConnectStarted = false
     @State private var checks: [CheckState] = [.waiting, .waiting, .waiting]
 
@@ -176,7 +179,7 @@ struct ConnectView: View {
                                     .textInputAutocapitalization(.never)
                                     .autocorrectionDisabled()
                                     .submitLabel(.go)
-                                    .onSubmit { Task { await test() } }
+                                    .onSubmit { startOrCancel() }
                                 if !address.isEmpty {
                                     Button {
                                         address = ""
@@ -190,7 +193,7 @@ struct ConnectView: View {
                         }
                     }
                     Button {
-                        Task { await test() }
+                        startOrCancel()
                     } label: {
                         HStack {
                             Spacer()
@@ -212,7 +215,7 @@ struct ConnectView: View {
                         DragGesture(minimumDistance: 0)
                             .updating($connectPressed) { _, pressed, _ in pressed = true }
                     )
-                    .disabled(!canConnect && !testing)
+                    .disabled((!canConnect && !testing) || committing)
                     if testing || checks.contains(where: { $0 != .waiting }) {
                         VStack(spacing: 0) {
                             checkRow(0, title: "Device network", detail: "Your iPhone has a network path", symbol: "wifi")
@@ -260,7 +263,7 @@ struct ConnectView: View {
             }
             if env["SIM_COMFY_AUTOCONNECT"] == "1", canConnect, !testing, !autoConnectStarted {
                 autoConnectStarted = true
-                Task { await test() }
+                startOrCancel()
                 if env["SIM_COMFY_AUTOGENERATE"] == "1" {
                     Task {
                         NSLog("ComfySocket: autogen task scheduled")
@@ -287,11 +290,21 @@ struct ConnectView: View {
         !address.trimmingCharacters(in: .whitespaces).isEmpty
     }
 
-    func test() async {
+    /// Connect starts the checks; Cancel stops them, so a wrong address never has to time out.
+    func startOrCancel() {
         if testing {
+            testTask?.cancel()
+            testTask = nil
             testing = false
+            checks = [.waiting, .waiting, .waiting]
             return
         }
+        // Out of the way, so the checks and their result are in view.
+        dismissKeyboard()
+        testTask = Task { await test() }
+    }
+
+    func test() async {
         testing = true
         checks = [.checking, .waiting, .waiting]
         // 1. Network path: reachability of the host via the stats call chain below.
@@ -304,12 +317,16 @@ struct ConnectView: View {
             // 2. Port check is implicit in the first request.
             checks[1] = .checking
             let stats = try await client.systemStats()
+            try Task.checkCancellation()
             let port = client.server.port(forScheme: client.server.scheme ?? "http") ?? 8188
             checks[1] = .ok("Port \(port) is open")
             checks[2] = .checking
             let gpu = stats.devices?.count ?? 0
             let version = stats.system?.comfyuiVersion ?? "ComfyUI"
             checks[2] = .ok("\(version), \(gpu) GPU\(gpu == 1 ? "" : "s")")
+            try Task.checkCancellation()
+            committing = true
+            defer { committing = false }
             model.serverURL = normalized
             if !name.isEmpty {
                 model.settings.profiles[0].name = name
@@ -320,13 +337,16 @@ struct ConnectView: View {
                 dismiss()
             }
         } catch {
+            // Cancel already put the checks back.
+            if Task.isCancelled { return }
             let message = (error as? ComfyError)?.errorDescription ?? error.localizedDescription
             if checks[0] == .checking { checks[0] = .failed(message) }
             else if checks[1] == .checking { checks[1] = .failed(message) }
             else if checks[2] == .checking { checks[2] = .failed(message) }
             checks = checks.map { state in state == .waiting ? .skipped : state }
         }
-        testing = false
+        // A cancelled check must not end a new one started after it.
+        if !Task.isCancelled { testing = false }
     }
 
     @ViewBuilder

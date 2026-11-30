@@ -9,6 +9,7 @@ struct ViewerView: View {
     var zoom: Namespace.ID
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var currentId: String?
     @State private var zoomed = false
@@ -18,6 +19,9 @@ struct ViewerView: View {
     @State private var preview: UIImage?
     @State private var banner: String?
     @State private var deletions = 0
+    @State private var promptActions = 0
+    /// The newest image you have seen. Anything in front of it landed while you looked elsewhere.
+    @State private var seenNewest: String?
     /// True while the newest image is on screen. A new image then replaces it, so Auto and
     /// batch runs play through in full screen. Paging back to an older image stops following
     /// until you page forward to the newest again.
@@ -31,6 +35,7 @@ struct ViewerView: View {
         let start = images.contains { $0.id == resultId } ? resultId : images.first?.id
         _currentId = State(initialValue: start)
         _following = State(initialValue: start == images.first?.id)
+        _seenNewest = State(initialValue: images.first?.id)
     }
 
     private var pages: [ResultItem] { model.results.filter { $0.media == "image" } }
@@ -41,7 +46,13 @@ struct ViewerView: View {
             Color.black.ignoresSafeArea()
             pager
         }
-        .overlay(alignment: .top) { bannerView }
+        .overlay(alignment: .top) {
+            VStack(spacing: 8) {
+                bannerView
+                newestPill
+            }
+            .animation(Motion.snappy, value: showsNewestPill)
+        }
         .navigationBarTitleDisplayMode(.inline)
         .toolbarVisibility(chrome ? .visible : .hidden, for: .navigationBar, .bottomBar)
         .toolbarVisibility(.hidden, for: .tabBar)
@@ -51,17 +62,24 @@ struct ViewerView: View {
         .confirmDelete(isPresented: $confirmingDelete) { await deleteCurrent() }
         .photoSave(photoSave)
         .sensoryFeedback(.warning, trigger: deletions)
+        .sensoryFeedback(.selection, trigger: promptActions)
         .onChange(of: currentId) {
             zoomed = false
             preview = nil
             banner = nil
             following = currentId == pages.first?.id
+            if following { seenNewest = pages.first?.id }
         }
         .onChange(of: pages.first?.id) { old, newest in
             guard let newest, newest != old, following, !zoomed else { return }
-            withAnimation(Motion.smooth) { currentId = newest }
+            withAnimation(pageAnimation) { currentId = newest }
         }
+        // In two panes the prompt can keep focus; its keyboard bar would sit over the image.
+        .onAppear { dismissKeyboard() }
     }
+
+    /// Paging to a new image: a slide, or a cut with Reduce Motion on.
+    private var pageAnimation: Animation? { reduceMotion ? nil : Motion.smooth }
 
     // MARK: Pager
 
@@ -115,6 +133,27 @@ struct ViewerView: View {
                 }
                 .accessibilityLabel("Share")
 
+                if let text = model.promptText(of: current) {
+                    Menu {
+                        Section(String(text.prefix(160))) {
+                            Button {
+                                usePrompt(current)
+                            } label: {
+                                Label("Use this prompt", systemImage: "text.insert")
+                            }
+                            Button {
+                                UIPasteboard.general.string = text
+                                promptActions += 1
+                            } label: {
+                                Label("Copy prompt", systemImage: "doc.on.doc")
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "text.quote")
+                    }
+                    .accessibilityLabel("Prompt")
+                }
+
                 if model.canDelete(current) {
                     Button {
                         confirmingDelete = true
@@ -124,6 +163,36 @@ struct ViewerView: View {
                     .accessibilityLabel("Delete image")
                 }
             }
+        }
+    }
+
+    /// How many images are newer than the newest one you saw; 0 if that one is gone.
+    private var unseen: Int {
+        guard let seenNewest else { return 0 }
+        return pages.firstIndex { $0.id == seenNewest } ?? 0
+    }
+
+    private var showsNewestPill: Bool { unseen > 0 && currentId != pages.first?.id }
+
+    /// Paged back or zoomed in while Auto or a batch keeps going: say so, one tap to the newest.
+    @ViewBuilder
+    private var newestPill: some View {
+        if showsNewestPill {
+            Button {
+                zoomed = false
+                withAnimation(pageAnimation) { currentId = pages.first?.id }
+            } label: {
+                Label(unseen == 1 ? "1 new image" : "\(unseen) new images", systemImage: "arrow.left.to.line")
+                    .font(.footnote.weight(.medium).monospacedDigit())
+                    .foregroundStyle(Palette.glassInk)
+                    .padding(.horizontal, 12)
+                    .frame(height: 32)
+                    .background(Palette.glass, in: .capsule)
+                    .contentShape(.capsule)
+            }
+            .buttonStyle(.plain)
+            .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
+            .accessibilityHint("Shows the newest image")
         }
     }
 
@@ -156,6 +225,14 @@ struct ViewerView: View {
     }
 
     // MARK: Actions
+
+    /// Back to Studio with this image's prompt in the composer.
+    private func usePrompt(_ result: ResultItem) {
+        guard model.reusePrompt(of: result) else { return }
+        promptActions += 1
+        dismiss()
+        model.selectedTab = 0
+    }
 
     private func saveToPhotos(_ result: ResultItem) async {
         guard let data = await model.originalData(for: result) else {

@@ -22,12 +22,18 @@ final class ComfySocket: NSObject, URLSessionWebSocketDelegate, @unchecked Senda
 
     let server: URL
     let clientId: String
+    /// The live task. Nil while a reconnect is waiting, so late callbacks from the task that
+    /// failed are ignored instead of starting a second reconnect or a second receive loop.
     private var task: URLSessionWebSocketTask?
-    private var timer: Timer?
     private var delay: TimeInterval = 1
+    /// Bumped by every reconnect, so a timer from an earlier one does nothing when it fires.
+    private var generation = 0
     private let lock = NSLock()
     private var stopped = false
     private(set) var state: ConnectionState = .reconnecting
+    /// The foreground ping still waiting for its pong.
+    private var pingToken: UUID?
+    private let queue = DispatchQueue(label: "com.kidsseeghosts.comfy-studio.socket", qos: .userInitiated)
 
     var onEvent: ((ComfyEvent) -> Void)?
     var onPreview: ((PreviewFrame) -> Void)?
@@ -53,66 +59,99 @@ final class ComfySocket: NSObject, URLSessionWebSocketDelegate, @unchecked Senda
 
     func connect() {
         lock.lock()
-        guard !stopped else { lock.unlock(); return }
-        let task = session.webSocketTask(with: socketURL)
+        guard !stopped, task == nil else { lock.unlock(); return }
+        let task = session.webSocketTask(with: URLRequest(url: socketURL, timeoutInterval: 10))
         self.task = task
-        stopped = false
         lock.unlock()
         task.resume()
-        receive()
+        receive(on: task)
     }
 
     func stop() {
         lock.lock()
         stopped = true
+        generation += 1
         let task = self.task
-        timer?.invalidate()
+        self.task = nil
         lock.unlock()
         task?.cancel(with: .normalClosure, reason: nil)
+        // The session holds its delegate (this socket) until it is invalidated.
+        session.invalidateAndCancel()
     }
 
-    private func scheduleReconnect() {
+    /// Back in the foreground: iOS may have dropped the connection while the app was
+    /// suspended without the task noticing yet. Reconnect at once if it is down or waiting,
+    /// rather than sitting out a backoff of up to 15 seconds.
+    func reconnectNow() {
         lock.lock()
         guard !stopped else { lock.unlock(); return }
-        state = .reconnecting
-        let delay = self.delay
-        self.delay = min(self.delay * 2, 15)
-        let task = self.task
+        if let task {
+            let token = UUID()
+            pingToken = token
+            lock.unlock()
+            task.sendPing { [weak self] error in
+                guard let self, self.takePing(token) else { return }
+                if error != nil { self.scheduleReconnect(from: task, after: 0) }
+            }
+            // A connection left half open by suspension may never answer the ping at all.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                guard let self, self.takePing(token) else { return }
+                self.scheduleReconnect(from: task, after: 0)
+            }
+            return
+        }
+        generation += 1
+        delay = 1
         lock.unlock()
+        connect()
+    }
+
+    /// Reconnects after `failed` drops, with backoff. Only the live task can trigger this.
+    private func scheduleReconnect(from failed: URLSessionWebSocketTask, after override: TimeInterval? = nil) {
+        lock.lock()
+        guard !stopped, failed === task else { lock.unlock(); return }
+        task = nil
+        state = .reconnecting
+        generation += 1
+        let generation = self.generation
+        let wait = override ?? delay
+        delay = min(delay * 2, 15)
+        lock.unlock()
+        failed.cancel(with: .normalClosure, reason: nil)
         onState?(.reconnecting)
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
             guard let self else { return }
             self.lock.lock()
-            let stopped = self.stopped
+            let current = !self.stopped && self.generation == generation
             self.lock.unlock()
-            if !stopped {
-                task?.cancel(with: .normalClosure, reason: nil)
-                self.connect()
-            }
+            if current { self.connect() }
         }
     }
 
     /// Runs receive on a background queue: `URLSessionWebSocketTask.receive` may invoke its
     /// completion synchronously before returning in some states, and receive() is entered
     /// while `connect()` is on the main actor. A reentrant lock there deadlocks the main thread.
-    private func receive() {
-        lock.lock()
-        let task = self.task
-        lock.unlock()
-        let queue = DispatchQueue(label: "com.kidsseeghosts.comfy-studio.socket", qos: .userInitiated)
+    /// Each task has its own loop, which ends when that task is no longer the live one.
+    private func receive(on task: URLSessionWebSocketTask) {
         queue.async { [weak self] in
             guard let self else { return }
-            task?.receive { [weak self] result in
+            task.receive { [weak self] result in
                 guard let self else { return }
                 switch result {
                 case .failure(let error):
                     NSLog("ComfySocket: receive failed: %@", error.localizedDescription)
-                    self.scheduleReconnect()
+                    let status = (task.response as? HTTPURLResponse)?.statusCode
+                    if status == 401 || status == 403 {
+                        self.deny(task)
+                    } else {
+                        self.scheduleReconnect(from: task)
+                    }
                 case .success(let message):
+                    guard self.isLive(task) else { return }
                     switch message {
                     case .string(let text):
                         if let event = Self.parseEvent(text) {
-                            self.handle(event)
+                            self.handle(event, from: task)
                         }
                     case .data(let data):
                         if let frame = Self.parseBinary(data) {
@@ -121,16 +160,37 @@ final class ComfySocket: NSObject, URLSessionWebSocketDelegate, @unchecked Senda
                     @unknown default:
                         break
                     }
-                    self.lock.lock()
-                    let stopped = self.stopped
-                    self.lock.unlock()
-                    if !stopped { self.receive() }
+                    if self.isLive(task) { self.receive(on: task) }
                 }
             }
         }
     }
 
-    private func handle(_ event: ComfyEvent) {
+    /// True for whichever of the pong and the timeout comes first, false for the other.
+    private func takePing(_ token: UUID) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard pingToken == token else { return false }
+        pingToken = nil
+        return true
+    }
+
+    private func isLive(_ task: URLSessionWebSocketTask) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return !stopped && task === self.task
+    }
+
+    private func deny(_ task: URLSessionWebSocketTask) {
+        lock.lock()
+        guard !stopped, task === self.task else { lock.unlock(); return }
+        stopped = true
+        state = .denied
+        lock.unlock()
+        onState?(.denied)
+    }
+
+    private func handle(_ event: ComfyEvent, from task: URLSessionWebSocketTask) {
         if event.type == "connection" {
             switch event.data["state"]?.stringValue {
             case "connected":
@@ -140,11 +200,7 @@ final class ComfySocket: NSObject, URLSessionWebSocketDelegate, @unchecked Senda
                 lock.unlock()
                 onState?(.connected)
             case "denied":
-                lock.lock()
-                stopped = true
-                state = .denied
-                lock.unlock()
-                onState?(.denied)
+                deny(task)
                 return
             default:
                 onState?(.reconnecting)
@@ -199,6 +255,7 @@ extension ComfySocket {
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol proto: String?) {
         NSLog("ComfySocket: opened, protocol: %@", proto ?? "none")
         lock.lock()
+        guard !stopped, webSocketTask === task else { lock.unlock(); return }
         delay = 1
         state = .connected
         lock.unlock()
@@ -207,6 +264,6 @@ extension ComfySocket {
 
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
         NSLog("ComfySocket: closed with code %d", closeCode.rawValue)
-        scheduleReconnect()
+        scheduleReconnect(from: webSocketTask)
     }
 }
