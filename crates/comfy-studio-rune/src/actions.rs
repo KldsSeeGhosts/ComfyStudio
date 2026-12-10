@@ -3,7 +3,7 @@ use comfy_core::{
     capabilities::*,
     types::*,
     workflows::{
-        GraphEdge, GraphNodePosition, bypass_nodes, controls_for, graph_layout, negative_prompt_text,
+        GraphEdge, GraphNodePosition, bypass_nodes, controls_for, graph_layout,
         prompt_text,
         starter_workflow,
     },
@@ -120,8 +120,8 @@ impl StudioApp {
         self.mark_projects_changed()
     }
     pub fn pick_workflow(&mut self, id: &str) {
-        // Brief 4.4: every Create switch keeps a non-empty draft prompt and Avoid.
-        // The graph editor and empty drafts keep the old replace behaviour.
+        // Brief 4.4: every Create switch keeps a non-empty draft prompt and Avoid. With
+        // nothing typed, the target's own prompt as loaded comes in.
         let keep = !self.prompt_edit.text.trim().is_empty()
             || !self.negative_edit.text.trim().is_empty();
         self.pick_workflow_inner(id, keep);
@@ -138,26 +138,13 @@ impl StudioApp {
             (self.prompt_edit.focus, self.prompt_edit.anchor),
             (self.negative_edit.focus, self.negative_edit.anchor),
         );
-        // Capture the kept draft and the target workflow's own texts before switching.
-        let (pos, neg, own) = if keep {
-            self.sync_prompt_edits_to_workflow();
-            let own = self.workflows.iter().find(|w| w.id == id).map(|w| {
-                (
-                    prompt_text(&w.prompt),
-                    negative_prompt_text(&w.prompt)
-                        .map(|(_, _, t)| t)
-                        .unwrap_or_default(),
-                    negative_prompt_text(&w.prompt).is_some(),
-                )
-            });
-            (
-                self.prompt_edit.text.clone(),
-                self.negative_edit.text.clone(),
-                own,
-            )
-        } else {
-            (String::new(), String::new(), None)
-        };
+        // Capture the draft before switching. The target's own texts come from its stored
+        // template (as loaded), never from its draft, so a cleared or replaced prompt on
+        // one visit never costs the workflow its head.
+        self.sync_prompt_edits_to_workflow();
+        let (pos, neg) = (self.prompt_edit.text.clone(), self.negative_edit.text.clone());
+        let known = self.known_heads();
+        let own = self.prompt_template(id);
         let mut armed = false;
         if actions.contains(&self.action) {
             self.action_workflows.insert(self.action, id.into());
@@ -190,52 +177,57 @@ impl StudioApp {
         } else {
             self.select_workflow(id);
         }
-        // Restore the kept draft (never over an armed action's own draft handling).
-        // An intentionally empty prompt or Avoid stays empty: the target workflow's
-        // own text must not replace it. Caret and anchor survive the replace.
-        if keep && !armed && self.active_workflow_id == id {
+        // Restore the kept draft (never over an armed action's own draft handling). The
+        // subject carries over; the head (trigger and quality tags) is the target
+        // workflow's own, so each model keeps the tags it was set up with. A cleared
+        // prompt gets the head alone; with nothing typed at all (no prompt, no Avoid) the
+        // workflow's own prompt as loaded comes in. Caret and anchor survive the replace.
+        if !armed && self.active_workflow_id == id {
+            let Some(own) = own else { return };
+            use comfy_core::prompt_head::{carry_caret, carry_prompt, split_head_known};
             let (pf, pa) = caret_pos;
             let (nf, na) = caret_neg;
-            // The subject carries over; the head (trigger and quality tags) is the target
-            // workflow's own, so each model keeps the tags it was set up with.
-            let own_text = own.as_ref().map(|(p, _, _)| p.as_str()).unwrap_or_default();
-            let carried = comfy_core::prompt_head::carry_prompt(&pos, own_text);
+            let carried = if keep { carry_prompt(&pos, &own.head, &known) } else { own.positive.clone() };
             self.prompt_edit.replace_text(&carried);
-            self.prompt_edit.focus = comfy_core::prompt_head::carry_caret(&pos, &carried, pf);
-            self.prompt_edit.anchor = comfy_core::prompt_head::carry_caret(&pos, &carried, pa);
-            if let Some((own_pos, own_neg, has_neg)) = own {
-                if has_neg {
-                    if !neg.trim().is_empty() {
-                        self.negative_edit.replace_text(&neg);
-                    } else if let Some(aside) = self.aside_negative.take()
-                        && !aside.trim().is_empty()
-                    {
-                        self.negative_edit.replace_text(&aside);
-                    } else {
-                        self.negative_edit.replace_text(&neg);
-                    }
-                    if self.negative_edit.text == neg {
-                        self.negative_edit.focus = nf.min(self.negative_edit.text.len());
-                        self.negative_edit.anchor = na.min(self.negative_edit.text.len());
-                    }
-                } else if !neg.trim().is_empty() {
-                    self.aside_negative = Some(neg.clone());
+            self.prompt_edit.focus = carry_caret(&pos, &carried, pf, &known);
+            self.prompt_edit.anchor = carry_caret(&pos, &carried, pa, &known);
+            if !keep {
+                // Nothing typed: the workflow's own Avoid.
+                if own.has_negative {
+                    self.negative_edit.replace_text(&own.negative);
                 }
-                // Only a different subject is worth a word: flipping back and forth
-                // between workflows that already hold this subject stays quiet.
-                let subject = |p: &str| comfy_core::prompt_head::split_head(p).1.to_string();
-                if subject(&own_pos) != subject(&carried) {
-                    self.workflow_prompt_restore =
-                        Some((id.to_string(), own_pos, own_neg));
-                    self.push_toast(
-                        NoticeTone::Info,
-                        "Kept your prompt",
-                        Some((
-                            "Use the workflow's prompt".into(),
-                            crate::state::NoticeAction::UseWorkflowPrompt,
-                        )),
-                    );
+            } else if own.has_negative {
+                // An intentionally empty Avoid stays empty.
+                if !neg.trim().is_empty() {
+                    self.negative_edit.replace_text(&neg);
+                } else if let Some(aside) = self.aside_negative.take()
+                    && !aside.trim().is_empty()
+                {
+                    self.negative_edit.replace_text(&aside);
+                } else {
+                    self.negative_edit.replace_text(&neg);
                 }
+                if self.negative_edit.text == neg {
+                    self.negative_edit.focus = nf.min(self.negative_edit.text.len());
+                    self.negative_edit.anchor = na.min(self.negative_edit.text.len());
+                }
+            } else if !neg.trim().is_empty() {
+                self.aside_negative = Some(neg.clone());
+            }
+            // Only a different subject is worth a word: flipping back and forth between
+            // workflows that already hold this subject stays quiet.
+            let subject = |p: &str| split_head_known(p, &known).1.to_string();
+            if keep && subject(&own.positive) != subject(&carried) {
+                self.workflow_prompt_restore =
+                    Some((id.to_string(), own.positive.clone(), own.negative.clone()));
+                self.push_toast(
+                    NoticeTone::Info,
+                    "Kept your prompt",
+                    Some((
+                        "Use the workflow's prompt".into(),
+                        crate::state::NoticeAction::UseWorkflowPrompt,
+                    )),
+                );
             }
             self.sync_prompt_edits_to_workflow();
         }

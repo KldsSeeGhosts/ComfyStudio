@@ -232,6 +232,29 @@ const MAX_VISIBLE_TOASTS: usize = 4;
 /// How many workflows the quick switcher by the prompt shows.
 pub const QUICK_WORKFLOWS: usize = 5;
 
+/// A workflow's own prompt and Avoid as loaded, before any edit (see `prompt_templates`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PromptTemplate {
+    pub positive: String,
+    pub negative: String,
+    pub has_negative: bool,
+    /// The positive prompt's head, read with `prompt_head::template_head`.
+    pub head: String,
+}
+
+impl PromptTemplate {
+    pub fn of(prompt: &Prompt) -> Self {
+        let positive = prompt_text(prompt);
+        let neg = negative_prompt_text(prompt);
+        Self {
+            head: comfy_core::prompt_head::template_head(&positive).to_string(),
+            positive,
+            has_negative: neg.is_some(),
+            negative: neg.map(|(_, _, t)| t).unwrap_or_default(),
+        }
+    }
+}
+
 fn toast_ttl_secs(tone: NoticeTone, has_action: bool) -> f64 {
     match tone {
         NoticeTone::Error => {
@@ -619,6 +642,10 @@ pub struct StudioApp {
     pub sampler_restores: HashMap<String, Vec<SamplerValueRestore>>,
     /// A workflow's own prompt a kept-prompt switch set aside, for its toast (4.4).
     pub workflow_prompt_restore: Option<(String, String, String)>,
+    /// Each workflow's own prompt and Avoid as loaded (the server copy for server
+    /// workflows), by id. Never written by typing: switches build the prompt from the
+    /// target's stored head, and "Use the workflow's prompt" restores from here.
+    pub prompt_templates: HashMap<String, PromptTemplate>,
     pub follow_latest: bool,
     pub viewer_info_open: bool,
 
@@ -1170,6 +1197,7 @@ impl StudioApp {
             undo_size: None,
             sampler_restores: HashMap::new(),
             workflow_prompt_restore: None,
+            prompt_templates: HashMap::new(),
             follow_latest: true,
             viewer_info_open: settings.viewer_info_open,
 
@@ -1608,10 +1636,38 @@ impl StudioApp {
         crate::viewer::prefetch_neighbours(self);
     }
 
+    /// Keep a workflow's current prompt as its template unless one is stored already.
+    pub fn remember_template(&mut self, id: &str) {
+        if self.prompt_templates.contains_key(id) {
+            return;
+        }
+        if let Some(wf) = self.workflows.iter().find(|w| w.id == id) {
+            self.prompt_templates.insert(id.to_string(), PromptTemplate::of(&wf.prompt));
+        }
+    }
+
+    /// A workflow's stored template (its current prompt when none is stored yet).
+    pub fn prompt_template(&self, id: &str) -> Option<PromptTemplate> {
+        self.prompt_templates.get(id).cloned().or_else(|| {
+            self.workflows.iter().find(|w| w.id == id).map(|w| PromptTemplate::of(&w.prompt))
+        })
+    }
+
+    /// Every workflow's own head, for reading which part of a draft is head text.
+    pub fn known_heads(&self) -> comfy_core::prompt_head::KnownHeads {
+        let heads: Vec<String> = self
+            .workflows
+            .iter()
+            .filter_map(|w| self.prompt_template(&w.id).map(|t| t.head))
+            .collect();
+        comfy_core::prompt_head::KnownHeads::new(heads.iter().map(String::as_str))
+    }
+
     pub fn select_workflow(&mut self, workflow_id: &str) {
         if self.active_workflow_id != workflow_id {
             self.change_source_intent();
         }
+        self.remember_template(workflow_id);
         let Some(wf) = self.workflows.iter().find(|w| w.id == workflow_id) else {
             return;
         };
@@ -1678,6 +1734,8 @@ impl StudioApp {
         let pos_text = self.prompt_edit.text.clone();
         let neg_text = self.negative_edit.text.clone();
         let id = self.active_workflow_id.clone();
+        // The first write keeps the loaded text as the workflow's template.
+        self.remember_template(&id);
         let Some(wf) = self.workflows.iter_mut().find(|w| w.id == id) else {
             return;
         };
@@ -3054,12 +3112,10 @@ impl StudioApp {
                 }
             }
             NoticeAction::UseWorkflowPrompt => {
-                if let Some((id, pos, neg)) = self.workflow_prompt_restore.take()
+                if let Some((id, _, _)) = self.workflow_prompt_restore.take()
                     && self.active_workflow_id == id
                 {
-                    self.prompt_edit.replace_text(&pos);
-                    self.negative_edit.replace_text(&neg);
-                    self.sync_prompt_edits_to_workflow();
+                    self.use_workflow_prompt();
                 }
             }
         }
@@ -3442,6 +3498,9 @@ impl StudioApp {
                 .server_file
                 .as_ref()
                 .expect("fetched workflow has a path");
+            // The server copy is the workflow's template, even when local edits stay.
+            let id = existing.get(path).map_or(fresh.id.clone(), |old| old.id.clone());
+            self.prompt_templates.insert(id, PromptTemplate::of(&fresh.prompt));
             if let Some(old) = existing.remove(path) {
                 if has_local_edits(&old)
                     || (old.server_revision == fresh.server_revision
@@ -3763,6 +3822,18 @@ impl StudioApp {
         self.negative_edit.replace_text(&neg);
         self.sync_prompt_edits_to_workflow();
         self.preferences_dirty = true;
+    }
+
+    /// Put the active workflow's own prompt and Avoid, as loaded, back in the fields.
+    pub fn use_workflow_prompt(&mut self) {
+        let id = self.active_workflow_id.clone();
+        if let Some(tpl) = self.prompt_template(&id) {
+            self.prompt_edit.replace_text(&tpl.positive);
+            if tpl.has_negative {
+                self.negative_edit.replace_text(&tpl.negative);
+            }
+            self.sync_prompt_edits_to_workflow();
+        }
     }
 
     /// Switch the prompt bar to another workflow or model and keep what you typed.
@@ -6759,11 +6830,62 @@ mod tests {
         assert_eq!(app.prompt_edit.text, "a lighthouse in fog");
     }
 
-    /// Gives a workflow its own head and subject, as a saved workflow on a server has.
+    /// Gives a workflow its own head and subject, as a saved workflow on a server has: the
+    /// text is both its prompt and its stored template.
     fn own_prompt(app: &mut StudioApp, id: &str, text: &str) {
         app.select_workflow(id);
         app.prompt_edit.replace_text(text);
         app.sync_prompt_edits_to_workflow();
+        let wf = app.workflows.iter().find(|w| w.id == id).unwrap();
+        app.prompt_templates.insert(id.into(), PromptTemplate::of(&wf.prompt));
+    }
+
+    const ANIMA_OWN: &str = "masterpiece, best quality, safe, makima, red hair, office";
+    const KREA_OWN: &str = "manga_sketch, full color illustration, vibrant colors, a castle";
+
+    #[test]
+    fn a_cleared_prompt_never_costs_the_target_its_head() {
+        let mut app = StudioApp::init();
+        own_prompt(&mut app, "starter-krea2-create", KREA_OWN);
+        own_prompt(&mut app, "starter-anima", ANIMA_OWN);
+        // Clear the prompt on Anima (Avoid still typed), switch to Krea 2.
+        app.prompt_edit.replace_text("");
+        app.negative_edit.replace_text("lowres");
+        app.pick_workflow("starter-krea2-create");
+        assert_eq!(app.prompt_edit.text, "manga_sketch, full color illustration, vibrant colors");
+        // Type a subject and go back: Anima's head returns.
+        app.prompt_edit.replace_text("manga_sketch, full color illustration, vibrant colors, a lighthouse");
+        app.pick_workflow("starter-anima");
+        assert_eq!(app.prompt_edit.text, "masterpiece, best quality, safe, a lighthouse");
+        // And Krea 2 still has its head on the next visit.
+        app.pick_workflow("starter-krea2-create");
+        assert_eq!(app.prompt_edit.text, "manga_sketch, full color illustration, vibrant colors, a lighthouse");
+        // With nothing typed at all, the workflow's own prompt as loaded comes in.
+        app.prompt_edit.replace_text("");
+        app.negative_edit.replace_text("");
+        app.pick_workflow("starter-anima");
+        assert_eq!(app.prompt_edit.text, ANIMA_OWN);
+    }
+
+    #[test]
+    fn a_replaced_prompt_keeps_the_workflows_own_tags_and_can_be_restored() {
+        let mut app = StudioApp::init();
+        own_prompt(&mut app, "starter-krea2-create", KREA_OWN);
+        own_prompt(&mut app, "starter-anima", ANIMA_OWN);
+        // Replace Anima's prompt outright, switch away and back.
+        app.prompt_edit.replace_text("a lighthouse");
+        app.pick_workflow("starter-krea2-create");
+        assert_eq!(app.prompt_edit.text, "manga_sketch, full color illustration, vibrant colors, a lighthouse");
+        app.pick_workflow("starter-anima");
+        assert_eq!(app.prompt_edit.text, "masterpiece, best quality, safe, a lighthouse");
+        // "Use the workflow's prompt" brings back the original, not the draft.
+        assert!(app.workflow_prompt_restore.is_some());
+        app.run_toast_action(NoticeAction::UseWorkflowPrompt);
+        assert_eq!(app.prompt_edit.text, ANIMA_OWN);
+        assert_eq!(prompt_text(&app.active_workflow().unwrap().prompt), ANIMA_OWN);
+        // The template itself never moved.
+        assert_eq!(app.prompt_templates["starter-anima"].positive, ANIMA_OWN);
+        assert_eq!(app.prompt_templates["starter-krea2-create"].positive, KREA_OWN);
     }
 
     #[test]

@@ -476,30 +476,47 @@ final class AcceptanceRegressionTests: XCTestCase {
 
 /// Switching workflows keeps the subject and swaps the head tags, as on the desktop.
 final class PromptHeadTests: XCTestCase {
-    private let anima = "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe, "
-    private let krea = "manga_sketch, full color illustration, vibrant colors, "
-    private let janima = "@sl0p, masterpiece, best quality, score_7, safe, "
-
-    func testHeadIsTheLeadingTriggerAndQualityTags() {
-        let split = PromptHead.split(anima + "makima, 1girl, red hair")
-        XCTAssertEqual(split.head, "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe")
-        XCTAssertEqual(split.subject, "makima, 1girl, red hair")
-        XCTAssertEqual(PromptHead.split(krea + "a woman in a suit").subject, "a woman in a suit")
-        XCTAssertEqual(PromptHead.split("purple retro anime style, full color illustration, Makima").subject, "Makima")
-        XCTAssertEqual(PromptHead.split("(Masterpiece:1.2), Best Quality, makima").subject, "makima")
-        XCTAssertEqual(PromptHead.split("makima, masterpiece").head, "")
-        XCTAssertEqual(PromptHead.split("masterpiece, safe, ").head, "masterpiece, safe")
+    /// The case table the desktop tests read too, from the source tree (simulator runs can
+    /// read it in place).
+    private func cases() throws -> [String: Any] {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("crates/comfy-core/testdata/prompt_head_cases.json")
+        let data = try Data(contentsOf: url)
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
     }
 
-    func testSwitchingCarriesTheSubjectToEachWorkflowsHead() {
-        let draft = anima + "makima, 1girl"
-        let onKrea = PromptHead.carry(draft, target: krea + "placeholder")
-        XCTAssertEqual(onKrea, "manga_sketch, full color illustration, vibrant colors, makima, 1girl")
-        let onJanima = PromptHead.carry(onKrea, target: janima)
-        XCTAssertEqual(onJanima, "@sl0p, masterpiece, best quality, score_7, safe, makima, 1girl")
-        XCTAssertEqual(PromptHead.carry(onJanima, target: anima), draft)
-        XCTAssertEqual(PromptHead.carry("makima", target: "a castle"), "makima")
-        XCTAssertEqual(PromptHead.carry("", target: anima), "")
+    private func known(_ c: [String: Any]) -> Set<String> {
+        PromptHead.knownTags((c["known"] as? [String]) ?? [])
+    }
+
+    func testTheSharedCaseTablePasses() throws {
+        let table = try cases()
+        var n = 0
+        for c in try XCTUnwrap(table["split"] as? [[String: Any]]) {
+            let text = try XCTUnwrap(c["text"] as? String)
+            let split = PromptHead.split(text, known: known(c))
+            XCTAssertEqual(split.head, c["head"] as? String, "head of \(text.debugDescription)")
+            XCTAssertEqual(split.subject, c["subject"] as? String, "subject of \(text.debugDescription)")
+            n += 1
+        }
+        for c in try XCTUnwrap(table["template"] as? [[String: Any]]) {
+            let text = try XCTUnwrap(c["text"] as? String)
+            XCTAssertEqual(PromptHead.templateHead(text), c["head"] as? String, "template \(text.debugDescription)")
+            n += 1
+        }
+        for c in try XCTUnwrap(table["carry"] as? [[String: Any]]) {
+            let draft = try XCTUnwrap(c["draft"] as? String)
+            let got = PromptHead.carry(draft, targetHead: try XCTUnwrap(c["target_head"] as? String), known: known(c))
+            XCTAssertEqual(got, c["result"] as? String, "carry \(draft.debugDescription)")
+            n += 1
+        }
+        for c in try XCTUnwrap(table["is_head_tag"] as? [[String: Any]]) {
+            let tag = try XCTUnwrap(c["tag"] as? String)
+            XCTAssertEqual(PromptHead.isHeadTag(tag), c["head"] as? Bool, "tag \(tag.debugDescription)")
+            n += 1
+        }
+        XCTAssertGreaterThanOrEqual(n, 30)
     }
 
     func testDitherThresholdsMatchTheBayerMatrix() {

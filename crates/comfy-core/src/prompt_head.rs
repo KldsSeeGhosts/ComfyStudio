@@ -3,8 +3,20 @@
 //! person wrote after it. Switching workflows keeps the subject and swaps the head, so a
 //! subject written for one model runs on another with that model's own tags.
 //!
-//! The head is the leading run of tags that read as head tags. Nothing is translated:
-//! the subject carries over as written.
+//! Two rules read a head:
+//! - A workflow's own stored prompt (its template, as loaded from the server) is read with
+//!   [`template_head`]. Besides the fixed quality and rating tags it accepts style triggers
+//!   (tags ending in " style" and the known Krea 2 triggers), because a template's head is
+//!   the workflow author's text, never the person's.
+//! - A draft is read with [`split_head_known`]: only the fixed quality and rating tags and
+//!   tags that appear in some workflow's own head count. A tag the person wrote, such as
+//!   "watercolor style", is never taken for a head unless a workflow opens with it.
+//!
+//! Tags split only at top-level commas. A weighted group such as "(masterpiece, red
+//! hair:1.2)" is one tag, and it is head text only when every tag inside it is. Nothing is
+//! translated: the subject carries over as written.
+
+use std::collections::HashSet;
 
 /// Quality, aesthetic and rating tags that open Danbooru style prompts.
 const HEAD_TAGS: &[&str] = &[
@@ -37,15 +49,55 @@ const HEAD_TAGS: &[&str] = &[
     "explicit",
     "nsfw",
     "sfw",
-    // Style triggers the Krea 2 manga workflows open with.
-    "manga_sketch",
-    "full color illustration",
-    "vibrant colors",
 ];
 
-/// The tag with any prompt weight removed: "(masterpiece:1.2)" reads as "masterpiece".
+/// Style triggers a workflow's own prompt may open with. Read only in templates.
+const TEMPLATE_TRIGGERS: &[&str] = &["manga_sketch", "full color illustration", "vibrant colors"];
+
+/// The text split at top-level commas, each piece with its comma (if any). Commas inside
+/// (), [] or {} and escaped characters (`\(`) don't split.
+fn pieces(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 0;
+    let mut escaped = false;
+    for (i, c) in text.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match c {
+            '\\' => escaped = true,
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = (depth - 1).max(0),
+            ',' if depth == 0 => {
+                out.push(&text[start..=i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if start < text.len() {
+        out.push(&text[start..]);
+    }
+    out
+}
+
+/// The tag with outer brackets and a prompt weight removed, lowercased:
+/// "(Masterpiece:1.2)" reads as "masterpiece". A group keeps its inner commas.
 fn bare(tag: &str) -> String {
-    let t = tag.trim().trim_matches(|c| matches!(c, '(' | ')' | '[' | ']' | '{' | '}'));
+    let mut t = tag.trim();
+    // Strip matching outer brackets only, so "a (b) c" keeps its own.
+    loop {
+        let stripped = ["()", "[]", "{}"].iter().find_map(|p| {
+            let (o, c) = (p.chars().next().unwrap(), p.chars().nth(1).unwrap());
+            t.strip_prefix(o).map(|r| r.strip_suffix(c).unwrap_or(r))
+        });
+        match stripped {
+            Some(s) => t = s.trim(),
+            None => break,
+        }
+    }
     let t = match t.rsplit_once(':') {
         Some((name, weight)) if weight.trim().parse::<f32>().is_ok() => name,
         _ => t,
@@ -53,33 +105,78 @@ fn bare(tag: &str) -> String {
     t.trim().to_lowercase()
 }
 
-/// Whether one comma separated tag belongs to a workflow's head.
-pub fn is_head_tag(tag: &str) -> bool {
-    let t = bare(tag);
-    if t.is_empty() {
-        return false;
+/// Head tags read from workflows' own prompts, used when reading a draft's head.
+#[derive(Clone, Debug, Default)]
+pub struct KnownHeads {
+    tags: HashSet<String>,
+}
+
+impl KnownHeads {
+    /// The tags of each head given (heads as [`template_head`] returns them).
+    pub fn new<'a>(heads: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut tags = HashSet::new();
+        for head in heads {
+            for piece in pieces(head) {
+                let tag = bare(piece.strip_suffix(',').unwrap_or(piece));
+                if !tag.is_empty() {
+                    tags.insert(tag);
+                }
+            }
+        }
+        Self { tags }
     }
-    if t.starts_with('@') || t.starts_with("score_") || t.starts_with("rating:") || t.starts_with("rating_") || t.starts_with("source_") {
-        return true;
+
+    pub fn contains(&self, tag: &str) -> bool {
+        self.tags.contains(&bare(tag))
     }
-    // Style triggers such as "purple retro anime style".
-    if t.ends_with(" style") {
+}
+
+/// Whether a bare tag is one of the fixed head tags or forms.
+fn fixed_head_tag(t: &str) -> bool {
+    if t.starts_with('@')
+        || t.starts_with("score_")
+        || t.starts_with("rating:")
+        || t.starts_with("rating_")
+        || t.starts_with("source_")
+    {
         return true;
     }
     if let Some(year) = t.strip_prefix("year ") {
         return year.len() == 4 && year.chars().all(|c| c.is_ascii_digit());
     }
-    HEAD_TAGS.contains(&t.as_str())
+    HEAD_TAGS.contains(&t)
 }
 
-/// Byte offset where the head ends and the subject begins. The head takes its trailing
-/// comma and spaces with it, so `text[..end]` is the head as written.
-pub fn head_end(text: &str) -> usize {
+/// Whether one top-level tag belongs to a head. `extra` accepts tags beyond the fixed list.
+fn head_tag_with(tag: &str, extra: &dyn Fn(&str) -> bool) -> bool {
+    let t = bare(tag);
+    if t.is_empty() {
+        return false;
+    }
+    if fixed_head_tag(&t) || extra(&t) {
+        return true;
+    }
+    // A weighted group is head text only when every tag inside it is.
+    let inner = pieces(&t);
+    inner.len() > 1
+        && inner.iter().all(|p| {
+            let p = bare(p.strip_suffix(',').unwrap_or(p));
+            !p.is_empty() && (fixed_head_tag(&p) || extra(&p))
+        })
+}
+
+/// Whether one comma separated tag is a fixed head tag (quality, rating, score, source,
+/// year or an `@` trigger).
+pub fn is_head_tag(tag: &str) -> bool {
+    head_tag_with(tag, &|_| false)
+}
+
+fn head_end_with(text: &str, is_head: &dyn Fn(&str) -> bool) -> usize {
     let mut end = 0;
     let mut at = 0;
-    for piece in text.split_inclusive(',') {
+    for piece in pieces(text) {
         let tag = piece.strip_suffix(',').unwrap_or(piece);
-        if !is_head_tag(tag) {
+        if !is_head(tag) {
             break;
         }
         at += piece.len();
@@ -94,11 +191,38 @@ pub fn head_end(text: &str) -> usize {
     end
 }
 
-/// The head (trimmed, without its trailing comma) and the subject (trimmed).
-pub fn split_head(text: &str) -> (&str, &str) {
-    let end = head_end(text);
-    let head = text[..end].trim_end().trim_end_matches(',').trim_end();
+/// Byte offset where a draft's head ends: the leading run of fixed head tags and tags from
+/// `known`. The head takes its trailing comma and whitespace with it.
+pub fn head_end_known(text: &str, known: &KnownHeads) -> usize {
+    head_end_with(text, &|tag| head_tag_with(tag, &|t| known.tags.contains(t)))
+}
+
+/// [`head_end_known`] with no workflow heads known.
+pub fn head_end(text: &str) -> usize {
+    head_end_known(text, &KnownHeads::default())
+}
+
+fn split_at(text: &str, end: usize) -> (&str, &str) {
+    let head = text[..end].trim_end_matches(|c: char| c == ',' || c.is_whitespace()).trim();
     (head, text[end..].trim())
+}
+
+/// A draft's head (trimmed, without its trailing comma) and subject (trimmed).
+pub fn split_head_known<'a>(text: &'a str, known: &KnownHeads) -> (&'a str, &'a str) {
+    split_at(text, head_end_known(text, known))
+}
+
+/// [`split_head_known`] with no workflow heads known.
+pub fn split_head(text: &str) -> (&str, &str) {
+    split_head_known(text, &KnownHeads::default())
+}
+
+/// The head of a workflow's own stored prompt: fixed head tags plus style triggers.
+pub fn template_head(prompt: &str) -> &str {
+    let end = head_end_with(prompt, &|tag| {
+        head_tag_with(tag, &|t| t.ends_with(" style") || TEMPLATE_TRIGGERS.contains(&t))
+    });
+    split_at(prompt, end).0
 }
 
 /// Join a head and a subject the way prompts are written: "head, subject".
@@ -110,24 +234,22 @@ pub fn join_head(head: &str, subject: &str) -> String {
     }
 }
 
-/// What the prompt should read after switching from a draft to a workflow whose own prompt
-/// is `target`: the target's head, then the draft's subject. An empty draft stays empty.
-pub fn carry_prompt(draft: &str, target: &str) -> String {
-    if draft.trim().is_empty() {
-        return draft.to_string();
-    }
-    let (_, subject) = split_head(draft);
-    let (head, _) = split_head(target);
-    join_head(head, subject)
+/// What the prompt reads after switching from `draft` to a workflow whose own head is
+/// `target_head` (from [`template_head`] of its stored prompt): that head, then the draft's
+/// subject. An empty draft gets the head alone. `known` should hold every workflow's head,
+/// so the old workflow's head is recognised and dropped.
+pub fn carry_prompt(draft: &str, target_head: &str, known: &KnownHeads) -> String {
+    let (_, subject) = split_head_known(draft, known);
+    join_head(target_head, subject)
 }
 
 /// Where a caret at byte `caret` in `draft` lands in [`carry_prompt`]'s result `carried`:
 /// inside the subject it keeps its place relative to the subject, inside the old head it
 /// goes to the start of the subject.
-pub fn carry_caret(draft: &str, carried: &str, caret: usize) -> usize {
+pub fn carry_caret(draft: &str, carried: &str, caret: usize, known: &KnownHeads) -> usize {
     let caret = caret.min(draft.len());
-    let old_start = draft.len() - draft[head_end(draft)..].trim_start().len();
-    let new_start = carried.len() - carried[head_end(carried)..].trim_start().len();
+    let old_start = draft.len() - draft[head_end_known(draft, known)..].trim_start().len();
+    let new_start = carried.len() - carried[head_end_known(carried, known)..].trim_start().len();
     let into = caret.saturating_sub(old_start);
     let pos = (new_start + into).min(carried.len());
     // Never split a character.
@@ -137,81 +259,88 @@ pub fn carry_caret(draft: &str, carried: &str, caret: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
 
-    const ANIMA: &str = "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe, ";
-    const KREA: &str = "manga_sketch, full color illustration, vibrant colors, ";
-    const JANIMA: &str = "@sl0p, masterpiece, best quality, score_7, safe, ";
+    /// The case table the iPhone tests read too (`ios/Tests`).
+    const CASES: &str = include_str!("../testdata/prompt_head_cases.json");
+
+    fn strings(v: &Value) -> Vec<&str> {
+        v.as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default()
+    }
 
     #[test]
-    fn the_head_is_the_leading_trigger_and_quality_tags() {
-        let p = format!("{ANIMA}makima, 1girl, red hair, office");
-        assert_eq!(
-            split_head(&p),
-            ("masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe", "makima, 1girl, red hair, office")
-        );
-        assert_eq!(split_head(&format!("{KREA}a woman in a suit")).1, "a woman in a suit");
-        assert_eq!(
-            split_head("purple retro anime style, full color illustration, Makima, red hair"),
-            ("purple retro anime style, full color illustration", "Makima, red hair")
-        );
-        assert_eq!(split_head(&format!("{JANIMA}makima")).0, "@sl0p, masterpiece, best quality, score_7, safe");
-        // Weights and case don't hide a head tag.
-        assert_eq!(split_head("(Masterpiece:1.2), Best Quality, makima").1, "makima");
-        // A subject tag stops the head, even when head tags follow it.
-        assert_eq!(split_head("makima, masterpiece").0, "");
-        assert_eq!(split_head("no head here"), ("", "no head here"));
-        assert_eq!(split_head(""), ("", ""));
-        assert_eq!(split_head("masterpiece, safe"), ("masterpiece, safe", ""));
-        assert_eq!(split_head("masterpiece, safe, "), ("masterpiece, safe", ""));
+    fn the_shared_case_table_passes() {
+        let cases: Value = serde_json::from_str(CASES).unwrap();
+        let mut n = 0;
+        for case in cases["split"].as_array().unwrap() {
+            let known = KnownHeads::new(strings(&case["known"]));
+            let text = case["text"].as_str().unwrap();
+            let (head, subject) = split_head_known(text, &known);
+            assert_eq!(head, case["head"].as_str().unwrap(), "head of {text:?}");
+            assert_eq!(subject, case["subject"].as_str().unwrap(), "subject of {text:?}");
+            n += 1;
+        }
+        for case in cases["template"].as_array().unwrap() {
+            let text = case["text"].as_str().unwrap();
+            assert_eq!(template_head(text), case["head"].as_str().unwrap(), "template {text:?}");
+            n += 1;
+        }
+        for case in cases["carry"].as_array().unwrap() {
+            let known = KnownHeads::new(strings(&case["known"]));
+            let draft = case["draft"].as_str().unwrap();
+            let got = carry_prompt(draft, case["target_head"].as_str().unwrap(), &known);
+            assert_eq!(got, case["result"].as_str().unwrap(), "carry {draft:?}");
+            n += 1;
+        }
+        for case in cases["is_head_tag"].as_array().unwrap() {
+            let tag = case["tag"].as_str().unwrap();
+            assert_eq!(is_head_tag(tag), case["head"].as_bool().unwrap(), "tag {tag:?}");
+            n += 1;
+        }
+        assert!(n >= 30, "{n} cases");
+    }
+
+    const ANIMA: &str = "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe";
+    const KREA: &str = "manga_sketch, full color illustration, vibrant colors";
+    const JANIMA: &str = "@sl0p, masterpiece, best quality, score_7, safe";
+
+    fn known() -> KnownHeads {
+        KnownHeads::new([ANIMA, KREA, JANIMA])
     }
 
     #[test]
     fn switching_keeps_the_subject_and_takes_the_new_heads_tags() {
-        let draft = format!("{ANIMA}makima, 1girl, red hair");
-        let on_krea = carry_prompt(&draft, &format!("{KREA}a placeholder subject"));
+        let k = known();
+        let draft = format!("{ANIMA}, makima, 1girl, red hair");
+        let on_krea = carry_prompt(&draft, KREA, &k);
         assert_eq!(on_krea, "manga_sketch, full color illustration, vibrant colors, makima, 1girl, red hair");
-        let on_janima = carry_prompt(&on_krea, JANIMA);
+        let on_janima = carry_prompt(&on_krea, JANIMA, &k);
         assert_eq!(on_janima, "@sl0p, masterpiece, best quality, score_7, safe, makima, 1girl, red hair");
-        // And back to where it started.
-        assert_eq!(carry_prompt(&on_janima, ANIMA), draft);
+        assert_eq!(carry_prompt(&on_janima, ANIMA, &k), draft);
     }
 
     #[test]
-    fn heads_come_and_go_with_the_workflow() {
-        // A workflow with no head of its own drops the old one.
-        assert_eq!(carry_prompt(&format!("{ANIMA}makima"), "a castle"), "makima");
-        // A draft with no head gains the target's.
-        assert_eq!(carry_prompt("makima", ANIMA), format!("{ANIMA}makima"));
-        // An empty draft stays empty, a head only draft becomes the new head.
-        assert_eq!(carry_prompt("", ANIMA), "");
-        assert_eq!(carry_prompt("  ", ANIMA), "  ");
-        assert_eq!(carry_prompt("masterpiece, safe", KREA), "manga_sketch, full color illustration, vibrant colors");
-        // Nothing is translated, the subject is kept word for word.
-        assert_eq!(carry_prompt("Makima,  (red hair:1.1)", ""), "Makima,  (red hair:1.1)");
+    fn a_weighted_group_is_never_cut() {
+        let k = known();
+        let draft = "(masterpiece, red hair:1.2), lighthouse";
+        assert_eq!(carry_prompt(draft, KREA, &k), format!("{KREA}, (masterpiece, red hair:1.2), lighthouse"));
+        // A group of head tags only is head text.
+        assert_eq!(carry_prompt("(masterpiece, best quality:1.2), lighthouse", KREA, &k), format!("{KREA}, lighthouse"));
     }
 
     #[test]
     fn the_caret_keeps_its_place_in_the_subject() {
-        let draft = format!("{ANIMA}makima, 1girl");
-        let carried = carry_prompt(&draft, KREA);
+        let k = known();
+        let draft = format!("{ANIMA}, makima, 1girl");
+        let carried = carry_prompt(&draft, KREA, &k);
         let in_subject = draft.find("1girl").unwrap();
-        assert_eq!(carry_caret(&draft, &carried, in_subject), carried.find("1girl").unwrap());
-        assert_eq!(carry_caret(&draft, &carried, draft.len()), carried.len());
+        assert_eq!(carry_caret(&draft, &carried, in_subject, &k), carried.find("1girl").unwrap());
+        assert_eq!(carry_caret(&draft, &carried, draft.len(), &k), carried.len());
         // In the old head it moves to where the subject starts.
-        assert_eq!(carry_caret(&draft, &carried, 3), carried.find("makima").unwrap());
+        assert_eq!(carry_caret(&draft, &carried, 3, &k), carried.find("makima").unwrap());
         // Multibyte subjects never split a character.
         let d = "safe, 日本";
-        let c = carry_prompt(d, "");
-        assert!(c.is_char_boundary(carry_caret(d, &c, d.len())));
-    }
-
-    #[test]
-    fn head_tags_are_recognised() {
-        for tag in ["score_9", "score_7_up", "rating:general", "source_anime", "year 2024", "@sl0p", " safe "] {
-            assert!(is_head_tag(tag), "{tag}");
-        }
-        for tag in ["1girl", "makima", "year twenty", "a safe place", ""] {
-            assert!(!is_head_tag(tag), "{tag}");
-        }
+        let c = carry_prompt(d, "", &k);
+        assert!(c.is_char_boundary(carry_caret(d, &c, d.len(), &k)));
     }
 }
