@@ -29,8 +29,12 @@ pub fn build_studio_app_mode(
     let panel_here = has_feed
         && !s.viewer_fullscreen
         && crate::panel::panel_open(s, panel_host);
-    let winw = rune::memo::window_layout_with("studio-panel", |[_, _, w, _]| w).unwrap_or(1440.0);
-    let panel_w = crate::panel::panel_width(crate::panel::content_width(s, winw));
+    // The root rect is the content width itself (inside the rail or Mac
+    // sidebar), measured from the element that carries this key. Reading a
+    // key no element has would pin the fallback width forever.
+    let content_w =
+        rune::memo::window_layout_with("studio-app-mode", |[_, _, w, _]| w).unwrap_or(1440.0);
+    let panel_w = crate::panel::panel_width(content_w);
     // While the prompt bar floats over the full screen viewer, the page keeps an empty
     // slot, so the bar flies up into the viewer and back down when it closes.
     let composer_card = if crate::viewer::prompt_in_viewer(s) || panel_here || s.inspecting_single() {

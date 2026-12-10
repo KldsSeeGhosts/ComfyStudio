@@ -140,8 +140,36 @@ pub fn all_shortcuts() -> &'static [ShortcutDef] {
         },
         ShortcutDef {
             id: "tune-drawer",
-            label: "Tune drawer",
+            label: "All controls",
             chord: "mod+e",
+            group: "Studio",
+        },
+        ShortcutDef {
+            id: "panel-toggle",
+            label: "Show or hide the Create panel",
+            chord: "mod+.",
+            group: "Studio",
+        },
+        ShortcutDef {
+            id: "focus-prompt",
+            label: "Write a prompt in the panel",
+            chord: "/",
+            group: "Studio",
+        },
+        ShortcutDef {
+            id: "inspect",
+            label: "Inspection, picture only",
+            chord: "h",
+            group: "Studio",
+        },
+        ShortcutDef {
+            id: "window-full-screen",
+            label: "Window full screen",
+            chord: if cfg!(target_os = "macos") {
+                "ctrl+mod+f"
+            } else {
+                "f11"
+            },
             group: "Studio",
         },
         ShortcutDef {
@@ -226,6 +254,13 @@ pub fn format_chord(chord: &str) -> String {
     let mut out = String::new();
     for part in chord.split('+') {
         let piece = match part {
+            "ctrl" => {
+                if cfg!(target_os = "macos") {
+                    "\u{2303}"
+                } else {
+                    "Ctrl+"
+                }
+            }
             "mod" => {
                 if cfg!(target_os = "macos") {
                     "\u{2318}"

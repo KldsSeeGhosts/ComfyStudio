@@ -677,14 +677,15 @@ pub fn build_workflows_page(s: &StudioApp, t: &StudioTheme) -> El {
                 t,
                 move |s: &mut StudioApp| {
                     s.pick_workflow(&id_app);
-                    s.workspace_mode = WorkspaceMode::App;
+                    s.leave_graph_mode();
                     s.page = Page::Studio;
                 },
             ))
             .child(
                 ui::icon_button(&icons::GRAPH, "Edit in graph", false, false, t, move |s: &mut StudioApp| {
+                    s.sync_prompt_edits_to_workflow();
                     s.select_workflow(&id_graph);
-                    s.workspace_mode = WorkspaceMode::Graph;
+                    s.enter_graph_mode();
                     s.page = Page::Studio;
                 })
                 .key(format!("wf-graph-{}", wf.id)),

@@ -56,17 +56,20 @@ pub const ENTRIES: &[Entry] = &[
     entry("show-server", Some("View"), "Server", Some("mod+5"), |s, _| show_page(s, Page::Server)),
     after_line(entry("toggle-graph", Some("View"), "Show or hide graph", Some("mod+g"), |s, _| {
         s.page = Page::Studio;
-        s.workspace_mode = match s.workspace_mode {
-            WorkspaceMode::App => WorkspaceMode::Graph,
-            WorkspaceMode::Graph => WorkspaceMode::App,
-        };
+        match s.workspace_mode {
+            WorkspaceMode::App => s.enter_graph_mode(),
+            WorkspaceMode::Graph => s.leave_graph_mode(),
+        }
     })),
     entry("single-view", Some("View"), "One picture or the feed", Some("mod+shift+g"), |s, _| {
         s.page = Page::Studio;
         s.single_view = !s.single_view;
     }),
-    entry("full-screen-viewer", Some("View"), "Full screen viewer", Some("mod+shift+f"), |s, tx| {
+    entry("full-screen-viewer", Some("View"), "Open viewer", Some("mod+shift+f"), |s, tx| {
         viewer::open_fullscreen_viewer(s, tx)
+    }),
+    entry("enter-full-screen", Some("View"), "Enter full screen", Some("ctrl+mod+f"), |_, tx| {
+        tx.toggle_full_screen()
     }),
     after_line(entry("toggle-sidebar", Some("View"), "Show or hide sidebar", Some("ctrl+mod+s"), |s, _| {
         s.mac_sidebar_hidden = !s.mac_sidebar_hidden

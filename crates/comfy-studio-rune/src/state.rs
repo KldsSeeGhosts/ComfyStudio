@@ -82,7 +82,7 @@ pub struct EnvironmentSnapshot {
     pub active: bool,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct QueuedJob {
     pub prompt_id: String,
     pub workflow_name: String,
@@ -94,6 +94,31 @@ pub struct QueuedJob {
     pub parent: Option<String>,
     pub project: String,
     pub prompt: Prompt,
+    /// The draft choices this run was submitted with, so the run row can name
+    /// what changed for the next run (brief 4.2). A submitted job is a snapshot.
+    pub quality: comfy_core::models::Quality,
+    pub batch_runs: u32,
+    pub finish: comfy_core::finish::Finish,
+    pub source: Option<String>,
+}
+
+impl Default for QueuedJob {
+    fn default() -> Self {
+        Self {
+            prompt_id: String::new(),
+            workflow_name: String::new(),
+            summary: String::new(),
+            state: JobState::Queued,
+            action: ActionKind::Create,
+            parent: None,
+            project: String::new(),
+            prompt: Prompt::default(),
+            quality: comfy_core::models::Quality::Final,
+            batch_runs: 1,
+            finish: comfy_core::finish::Finish::Off,
+            source: None,
+        }
+    }
 }
 
 impl QueuedJob {
@@ -355,8 +380,11 @@ pub enum WorkerMessage {
         image: Image,
         /// The picture's own size, when it's shown from a smaller copy.
         full: Option<[u32; 2]>,
-        _permit: tokio::sync::OwnedSemaphorePermit,
+        _permit: Option<tokio::sync::OwnedSemaphorePermit>,
     },
+    /// An offline stills-cache load found nothing usable. Clears the in-flight
+    /// mark without counting a failed fetch against the take.
+    StillMissed(String),
     ServiceStatus {
         request: u64,
         result: Result<String, String>,
@@ -545,9 +573,6 @@ pub struct StudioApp {
     /// A workflow's own prompt a kept-prompt switch set aside, for its toast (4.4).
     pub workflow_prompt_restore: Option<(String, String, String)>,
     pub follow_latest: bool,
-    /// The prompt bar floats over the full screen viewer, so a new picture can be
-    /// queued without leaving it. It stays where it was left between openings.
-    pub viewer_prompt_open: bool,
     pub viewer_info_open: bool,
 
     // Bounded decoded image cache + live preview handle
@@ -644,11 +669,15 @@ pub struct StudioApp {
     pub prompt_history_index: Option<usize>,
     prompt_history_draft: Option<String>,
     pub asset_fetch_limit: usize,
-    fetching_assets: HashSet<String>,
+    pub(crate) fetching_assets: HashSet<String>,
     /// Test seam (brief section 10.3): replaces the network fetch for stills, so cold
     /// stepping measures decode plus prefetch with no server and no loopback mock.
     #[cfg(test)]
     pub fetch_override: Option<std::rc::Rc<dyn Fn(&comfy_core::types::Asset) -> Result<Vec<u8>, String>>>,
+    /// Test seam: delivery delay for `fetch_override`, so a cold fetch stays in
+    /// flight (Loading) for a real interval instead of landing instantly.
+    #[cfg(test)]
+    pub fetch_delay: Duration,
     pub reference_image_uploading: bool,
     pub local_log_lines: Vec<String>,
 
@@ -1070,7 +1099,6 @@ impl StudioApp {
             undo_size: None,
             workflow_prompt_restore: None,
             follow_latest: true,
-            viewer_prompt_open: false,
             viewer_info_open: settings.viewer_info_open,
 
             image_cache: None,
@@ -1161,6 +1189,8 @@ impl StudioApp {
             fetching_assets: HashSet::new(),
             #[cfg(test)]
             fetch_override: None,
+            #[cfg(test)]
+            fetch_delay: Duration::ZERO,
             reference_image_uploading: false,
             local_log_lines: Vec::new(),
 
@@ -1594,6 +1624,36 @@ impl StudioApp {
         }
     }
 
+    /// Enter the graph editor: commit the token-free draft into the graph first,
+    /// so the graph shows what the prompt fields hold, with no per-keystroke sync.
+    pub fn enter_graph_mode(&mut self) {
+        if self.workspace_mode == WorkspaceMode::Graph {
+            return;
+        }
+        self.sync_prompt_edits_to_workflow();
+        self.workspace_mode = WorkspaceMode::Graph;
+    }
+
+    /// Return from the graph editor to the prompt. The fields cannot take typing
+    /// while the graph is up, so prompt text changed in the graph wins on return.
+    pub fn leave_graph_mode(&mut self) {
+        if self.workspace_mode == WorkspaceMode::Graph
+            && let Some(wf) = self.active_workflow().cloned()
+        {
+            let pos = prompt_text(&wf.prompt);
+            let neg = negative_prompt_text(&wf.prompt)
+                .map(|(_, _, t)| t)
+                .unwrap_or_default();
+            if pos != self.prompt_edit.text {
+                self.prompt_edit.replace_text(&pos);
+            }
+            if neg != self.negative_edit.text {
+                self.negative_edit.replace_text(&neg);
+            }
+        }
+        self.workspace_mode = WorkspaceMode::App;
+    }
+
     /// The draft prompt as the next run would submit it: edits applied, source bound,
     /// finish and quality chosen. Read-only, for the run-row diff (brief 4.2).
     pub fn draft_prompt(&self) -> Option<comfy_core::types::Workflow> {
@@ -1636,21 +1696,30 @@ impl StudioApp {
     /// What changed between a submitted job and the draft (brief 4.2), memoised on
     /// the job and the draft revision so a frame never recomputes it.
     pub fn draft_diff_vs(&self, job: &QueuedJob) -> Vec<DraftField> {
+        let draft_finish = self
+            .active_workflow()
+            .map(|w| self.finish_for(w))
+            .unwrap_or_default();
         let key = format!(
-            "{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{:?}|{}|{:?}",
             job.prompt_id,
             self.draft_revision,
             self.active_workflow_id,
             self.quality.label(),
             self.seed_mode as u8,
-            self.action.label()
+            self.action.label(),
+            self.batch_runs,
+            draft_finish,
+            self.source.as_deref().unwrap_or(""),
+            job.quality,
         );
         if let Some((k, fields)) = self.draft_diff_cache.borrow().as_ref()
             && *k == key
         {
             return fields.clone();
         }
-        let mut fields = match self.draft_prompt() {
+        let draft_wf = self.draft_prompt();
+        let mut fields = match &draft_wf {
             Some(wf) => draft_diff(&job.prompt, &wf.prompt),
             None => Vec::new(),
         };
@@ -1663,6 +1732,44 @@ impl StudioApp {
             && !fields.contains(&DraftField::Workflow)
         {
             fields.push(DraftField::Workflow);
+        }
+        if job.quality != self.quality && !fields.contains(&DraftField::Quality) {
+            fields.push(DraftField::Quality);
+        }
+        if job.batch_runs != self.batch_runs.max(1) && !fields.contains(&DraftField::Images) {
+            fields.push(DraftField::Images);
+        }
+        // A changed finish or source changes the submitted graph without naming a
+        // field of its own, so it counts as Settings.
+        if (draft_finish != job.finish
+            || self.action != job.action
+            || self.source != job.source)
+            && !fields.contains(&DraftField::Settings)
+        {
+            fields.push(DraftField::Settings);
+        }
+        // Quality changes the step count, which on its own must not also read as a
+        // Settings change.
+        if fields.contains(&DraftField::Quality) && fields.contains(&DraftField::Settings)
+            && draft_finish == job.finish
+            && self.action == job.action
+            && self.source == job.source
+            && let Some(wf) = &draft_wf
+        {
+            fn param_at<'a>(ps: &'a [TakeParam], k: &str) -> &'a str {
+                ps.iter()
+                    .find(|(n, _)| n == k)
+                    .map(|(_, v)| v.as_str())
+                    .unwrap_or("")
+            }
+            let rp = prompt_params(&job.prompt);
+            let dp = prompt_params(&wf.prompt);
+            let only_steps = ["CFG", "Guidance", "Sampler", "Scheduler"]
+                .iter()
+                .all(|k| param_at(&rp, k) == param_at(&dp, k));
+            if only_steps {
+                fields.retain(|f| *f != DraftField::Settings);
+            }
         }
         fields.sort();
         fields.dedup();
@@ -1854,6 +1961,11 @@ impl StudioApp {
         if on && self.run_disabled().is_some() {
             return;
         }
+        if on != self.auto_queue {
+            // A finish from a previous on-period must not cap the typing pause
+            // of the next one.
+            self.auto_finished_at = -1.0;
+        }
         self.auto_queue = on;
         if on && self.queue.is_empty() {
             self.generate(now);
@@ -1890,6 +2002,7 @@ impl StudioApp {
     fn end_generate_forever(&mut self, why: &str) {
         if self.auto_queue {
             self.auto_queue = false;
+            self.auto_finished_at = -1.0;
             self.push_toast(NoticeTone::Info, format!("Generate forever stopped: {why}"), None);
         }
     }
@@ -1928,10 +2041,11 @@ impl StudioApp {
             copy.source = WorkflowSource::Result;
             let id = copy.id.clone();
             self.workflows.push(copy);
+            self.sync_prompt_edits_to_workflow();
             self.select_workflow(&id);
         }
         self.open_chip = None;
-        self.workspace_mode = WorkspaceMode::Graph;
+        self.enter_graph_mode();
     }
 
     /// Make the take again: the same workflow, model and settings it was made with, and a
@@ -1960,6 +2074,7 @@ impl StudioApp {
             1,
             self.clock,
             comfy_core::models::Quality::Final,
+            comfy_core::finish::Finish::Off,
             project,
         );
     }
@@ -2025,7 +2140,7 @@ impl StudioApp {
             wf.prompt = prompt;
         }
         let quality = self.quality;
-        self.submit_job(wf, action, parent, seed_mode, count, now, quality, None)
+        self.submit_job(wf, action, parent, seed_mode, count, now, quality, finish, None)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2038,6 +2153,7 @@ impl StudioApp {
         count: u32,
         now: f64,
         quality: comfy_core::models::Quality,
+        finish: comfy_core::finish::Finish,
         project: Option<String>,
     ) {
         let family = self.capabilities(&wf).family;
@@ -2096,6 +2212,10 @@ impl StudioApp {
                     parent: parent.clone(),
                     project: project.clone(),
                     prompt: final_prompt,
+                    quality,
+                    batch_runs: count,
+                    finish,
+                    source: parent.clone(),
                 });
                 if start_now {
                     self.run_phase = ActiveRunPhase::Running {
@@ -2143,6 +2263,10 @@ impl StudioApp {
                     parent: parent.clone(),
                     project: project.clone(),
                     prompt: final_prompt,
+                    quality,
+                    batch_runs: count,
+                    finish,
+                    source: parent.clone(),
                 });
                 let pid_err = prompt_id.clone();
                 let epoch = self.connection_gen;
@@ -2818,12 +2942,9 @@ impl StudioApp {
         }
         if self.viewer_fullscreen {
             // Esc order (brief 3.3): popovers, pickers, inspection, then the viewer.
-            // The panel is not dismissed by Esc; the legacy prompt pill still is.
-            if self.viewer_prompt_open {
-                self.viewer_prompt_open = false;
-            } else {
-                self.close_viewer();
-            }
+            // The docked panel is not dismissed by Esc; a focused prompt field
+            // blurs first through its own key handler.
+            self.close_viewer();
             return true;
         }
         self.gallery_detail_id.take().is_some()
@@ -2847,7 +2968,8 @@ impl StudioApp {
     pub fn tune_drawer_is_visible(&self) -> bool {
         self.tune_drawer_open
             && self.can_open_tune_drawer()
-            && (!self.viewer_fullscreen || self.viewer_prompt_open)
+            && (!self.viewer_fullscreen
+                || !crate::panel::panel_open(self, crate::viewer::Host::Viewer))
     }
 
     /// Close the detail view and stop any clip it was playing.
@@ -2858,7 +2980,6 @@ impl StudioApp {
             self.open_select = None;
             self.generate_menu_open = false;
         }
-        self.viewer_prompt_open = false;
         self.viewer_fullscreen = false;
         self.inspect = false;
         self.stop_playback();
@@ -2911,7 +3032,9 @@ impl StudioApp {
         }
         self.arm_action(action, id, allow_run);
         if self.source.as_deref() == Some(id) && self.action == action {
-            self.viewer_prompt_open = true;
+            self.panel_viewer = true;
+            self.panel_details = false;
+            self.save_settings();
         }
     }
 
@@ -3039,7 +3162,9 @@ impl StudioApp {
         self.page = Page::Studio;
         self.workspace_mode = WorkspaceMode::App;
         if self.viewer_fullscreen {
-            self.viewer_prompt_open = true;
+            self.panel_viewer = true;
+            self.panel_details = false;
+            self.save_settings();
         }
         self.focus_composer = true;
         self.push_toast(NoticeTone::Success, "Reused the prompt.", None);
@@ -3082,6 +3207,11 @@ impl StudioApp {
         sync: ServerWorkflowSync,
         can_choose_initial_workflow: bool,
     ) {
+        // Token-free typing keeps the draft only in the text fields. Commit it to
+        // the active workflow's graph first, so the unsaved-edits check below sees
+        // it and a newer server revision cannot replace the workflow under the
+        // draft. This writes no graph revision, so typing stays cheap.
+        self.sync_prompt_edits_to_workflow();
         let server = &self.profile.url;
         let mut existing = HashMap::new();
         let mut local = Vec::new();
@@ -3601,7 +3731,8 @@ impl StudioApp {
             SeedMode::Fixed,
             1,
             self.clock,
-            comfy_core::models::Quality::Final,
+            job.quality,
+            job.finish,
             Some(job.project.clone()),
         );
     }
@@ -3638,6 +3769,99 @@ impl StudioApp {
     }
 
     /// Fetch one result's asset on demand instead of capping at the first 12.
+    /// Load a still's cached display copy off the UI thread and post it back.
+    /// Returns false when no runtime is available to spawn on.
+    fn spawn_still_disk_load(&mut self, res: &GenerationResult) -> bool {
+        let (Some(rt), Some(sender), Some(waker), Some(cache)) = (
+            self.tokio_rt.clone(),
+            self.tx.clone(),
+            self.waker.clone(),
+            self.image_cache.clone(),
+        ) else {
+            return false;
+        };
+        if !self.fetching_assets.insert(res.id.clone()) {
+            return true;
+        }
+        let key = crate::media::still_key(&self.profile.url, &res.asset);
+        let evict_key = key.clone();
+        let rid = res.id.clone();
+        let epoch = self.connection_gen;
+        rt.spawn(async move {
+            let loaded = tokio::task::spawn_blocking(move || {
+                let bytes = crate::media::load_still_disk(&key)?;
+                match crate::media::load_display(&cache, bytes) {
+                    Ok((image, full, _png)) => Some((image, full)),
+                    Err(_) => {
+                        crate::media::evict_still_disk(&evict_key);
+                        None
+                    }
+                }
+            })
+            .await;
+            let msg = match loaded {
+                Ok(Some((image, full))) => WorkerMessage::AssetReady {
+                    result_id: rid,
+                    image,
+                    full,
+                    _permit: None,
+                },
+                _ => WorkerMessage::StillMissed(rid),
+            };
+            let _ = sender.send(WorkerMessage::Scoped(epoch, Box::new(msg)));
+            waker();
+        });
+        true
+    }
+
+    /// Test seam: deliver `fetch_override` bytes after a real delay on the
+    /// runtime, so cold stepping sees a fetch genuinely in flight.
+    #[cfg(test)]
+    fn spawn_override_fetch(
+        &mut self,
+        res: &GenerationResult,
+        bytes: Result<Vec<u8>, String>,
+        delay: Duration,
+    ) -> bool {
+        let (Some(rt), Some(sender), Some(waker), Some(cache)) = (
+            self.tokio_rt.clone(),
+            self.tx.clone(),
+            self.waker.clone(),
+            self.image_cache.clone(),
+        ) else {
+            return false;
+        };
+        if !self.fetching_assets.insert(res.id.clone()) {
+            return true;
+        }
+        let rid = res.id.clone();
+        let epoch = self.connection_gen;
+        rt.spawn(async move {
+            tokio::time::sleep(delay).await;
+            let msg = match bytes {
+                Ok(bytes) => {
+                    let decoded =
+                        tokio::task::spawn_blocking(move || crate::media::load_display(&cache, bytes))
+                            .await;
+                    match decoded {
+                        Ok(Ok((image, full, _png))) => WorkerMessage::AssetReady {
+                            result_id: rid,
+                            image,
+                            full,
+                            _permit: None,
+                        },
+                        Ok(Err(e)) => WorkerMessage::AssetFailed(rid, e),
+                        Err(e) => WorkerMessage::AssetFailed(rid, e.to_string()),
+                    }
+                }
+                Err(e) => WorkerMessage::AssetFailed(rid, e),
+            };
+            let _ = sender.send(WorkerMessage::Scoped(epoch, Box::new(msg)));
+            waker();
+        });
+        true
+    }
+
     pub fn ensure_result_asset_loaded(&mut self, result_id: &str) {
         if self.result_images.contains_key(result_id) {
             self.image_recency.retain(|x| x != result_id);
@@ -3662,9 +3886,13 @@ impl StudioApp {
             }
             return;
         }
-        // Offline, the disk cache is the picture (brief 7): no fetch can start, so a
-        // cached still shows instead of the Offline well.
+        // Offline, the disk cache is the picture (brief 7): no network fetch can
+        // start, so a cached still shows instead of the Offline well. The read
+        // and decode run off the UI thread like the online path.
         if self.connection != ConnectionState::Connected {
+            if self.spawn_still_disk_load(&res) {
+                return;
+            }
             let key = crate::media::still_key(&self.profile.url, &res.asset);
             if let Some(bytes) = crate::media::load_still_disk(&key)
                 && let Some(cache) = self.image_cache.clone()
@@ -3677,6 +3905,15 @@ impl StudioApp {
         }
         #[cfg(test)]
         if let Some(fetch) = self.fetch_override.clone() {
+            if self.fetch_delay > Duration::ZERO {
+                // The hook runs now; delivery waits the delay out on the
+                // runtime, so the take stays in flight instead of landing
+                // inside this call. Without a runtime, the sync seam below runs.
+                let bytes = fetch(&res.asset);
+                if self.spawn_override_fetch(&res, bytes, self.fetch_delay) {
+                    return;
+                }
+            }
             match fetch(&res.asset) {
                 Ok(bytes) => {
                     if let Some(cache) = self.image_cache.clone()
@@ -4184,7 +4421,9 @@ impl StudioApp {
                 let result = async {
                     let cache = cache.ok_or("Image cache is unavailable.")?;
                     // Disk first (brief 7): a still cached on a previous run or while
-                    // online loads without a fetch; a fresh fetch refills the cache.
+                    // online loads without a fetch; a fresh fetch refills the cache
+                    // with a bounded, re-encoded display copy. A cached copy that
+                    // no longer decodes is evicted and the server is asked again.
                     let key = crate::media::still_key(&s, &asset);
                     let disk_key = key.clone();
                     let cached = tokio::task::spawn_blocking(move || {
@@ -4192,22 +4431,47 @@ impl StudioApp {
                     })
                     .await
                     .unwrap_or(None);
-                    let bytes = match cached {
-                        Some(bytes) => bytes,
-                        None => {
-                            let bytes = c.fetch_asset(&s, &asset, &tid).await?;
-                            let store_key = key.clone();
-                            let stored = bytes.clone();
-                            let _ = tokio::task::spawn_blocking(move || {
-                                crate::media::store_still_disk(&store_key, &stored)
-                            })
-                            .await;
-                            bytes
+                    let mut decoded: Option<Result<(Image, Option<[u32; 2]>), String>> = None;
+                    if let Some(bytes) = cached {
+                        let cache_hit = cache.clone();
+                        let hit = tokio::task::spawn_blocking(move || {
+                            crate::media::load_display(&cache_hit, bytes)
+                        })
+                        .await
+                        .map_err(|e| e.to_string())?;
+                        match hit {
+                            Ok((image, full, _png)) => decoded = Some(Ok((image, full))),
+                            Err(_) => {
+                                let evict_key = key.clone();
+                                let _ = tokio::task::spawn_blocking(move || {
+                                    crate::media::evict_still_disk(&evict_key)
+                                })
+                                .await;
+                            }
                         }
-                    };
-                    tokio::task::spawn_blocking(move || crate::media::load_still(&cache, bytes))
-                    .await
-                    .map_err(|e| e.to_string())?
+                    }
+                    if let Some(done) = decoded {
+                        done
+                    } else {
+                        let bytes = c.fetch_asset(&s, &asset, &tid).await?;
+                        let store_key = key.clone();
+                        tokio::task::spawn_blocking(move || {
+                        // One decode serves the screen and the bounded display
+                        // copy that goes to disk; bytes the image decoder cannot
+                        // read still show through the cache loader, unstored.
+                        match crate::media::load_display(&cache, bytes.clone()) {
+                            Ok((image, full, png)) => {
+                                if !png.is_empty() {
+                                    let _ = crate::media::store_still_disk(&store_key, &png);
+                                }
+                                Ok((image, full))
+                            }
+                            Err(_) => crate::media::load_still(&cache, bytes),
+                        }
+                        })
+                        .await
+                        .map_err(|e| e.to_string())?
+                    }
                 }
                 .await;
                 let msg = match result {
@@ -4215,7 +4479,7 @@ impl StudioApp {
                         result_id: rid,
                         image,
                         full,
-                        _permit: permit,
+                        _permit: Some(permit),
                     },
                     Err(e) => WorkerMessage::AssetFailed(rid, e),
                 };
@@ -4572,6 +4836,9 @@ impl StudioApp {
                 WorkerMessage::SourcePrepared(id, result) => self.source_prepared(id, result),
                 WorkerMessage::Scoped(_, _) => {}
                 WorkerMessage::StatsRefreshed(stats) => self.stats = Some(stats),
+                WorkerMessage::StillMissed(id) => {
+                    self.fetching_assets.remove(&id);
+                }
                 WorkerMessage::AssetFailed(id, error) => {
                     self.fetching_assets.remove(&id);
                     if !error.contains("404") {
@@ -5736,7 +6003,7 @@ mod tests {
         app.projects[0].compare = app.results.iter().take(2).map(|r| r.id.clone()).collect();
         crate::compare::open(&mut app);
         app.viewer_fullscreen = true;
-        app.viewer_prompt_open = true;
+        app.panel_viewer = false;
         app.palette_open = true;
         app.settings_open = true;
         app.save_dialog_open = true;
@@ -5769,9 +6036,7 @@ mod tests {
         assert!(app.dismiss_top_overlay());
         assert!(!app.sidebar.is_open() && app.tune_drawer_open);
         assert!(app.dismiss_top_overlay());
-        assert!(!app.tune_drawer_open && app.viewer_prompt_open);
-        assert!(app.dismiss_top_overlay());
-        assert!(!app.viewer_prompt_open && app.viewer_fullscreen);
+        assert!(!app.tune_drawer_open && app.viewer_fullscreen);
         assert!(app.dismiss_top_overlay());
         assert!(!app.viewer_fullscreen && app.gallery_detail_id.is_some());
         assert!(app.dismiss_top_overlay());
@@ -6947,6 +7212,120 @@ mod tests {
             prompt_text(&app.active_workflow().unwrap().prompt),
             "local edit"
         );
+    }
+
+    #[test]
+    fn token_free_draft_survives_a_newer_server_revision() {
+        let mut app = StudioApp::init();
+        app.demo_mode = false;
+        let server = "http://127.0.0.1:8188";
+        app.profile.url = server.into();
+        let mut wf = starter_workflow();
+        wf.id = "srv-draft".into();
+        wf.name = "Drafty".into();
+        wf.source = WorkflowSource::Server;
+        wf.pinned.clear();
+        wf.server = Some(server.into());
+        wf.server_file = Some("workflows/Drafty.json".into());
+        wf.synced_hash = hash_workflow_state(&wf).ok();
+        app.reconcile_server_workflows(
+            ServerWorkflowSync {
+                workflows: vec![wf.clone()],
+                complete_dirs: HashSet::from([WORKFLOW_DIR]),
+                ..Default::default()
+            },
+            true,
+        );
+        // Select it directly: auto-select depends on saved settings the test
+        // must not inherit.
+        app.select_workflow("srv-draft");
+        assert_eq!(app.active_workflow_id, "srv-draft");
+
+        // Typed token-free: the texts live only in the fields, never synced.
+        app.prompt_edit.replace_text("typed but not synced");
+        app.negative_edit.replace_text("avoid typed too");
+        let mut fresh = wf.clone();
+        fresh.id = "fresh-uuid".into();
+        fresh.server_revision = Some("rev-2".into());
+        fresh.prompt = with_input(&fresh.prompt, "2", "text", json!("server words"));
+        fresh.synced_hash = hash_workflow_state(&fresh).ok();
+        app.reconcile_server_workflows(
+            ServerWorkflowSync {
+                workflows: vec![fresh],
+                complete_dirs: HashSet::from([WORKFLOW_DIR]),
+                ..Default::default()
+            },
+            false,
+        );
+        assert_eq!(app.active_workflow_id, "srv-draft", "the draft keeps its workflow");
+        assert_eq!(app.prompt_edit.text, "typed but not synced");
+        assert_eq!(app.negative_edit.text, "avoid typed too");
+        assert_eq!(
+            prompt_text(&app.active_workflow().unwrap().prompt),
+            "typed but not synced"
+        );
+
+        // Avoid-only change, prompt back at the workflow text.
+        app.prompt_edit.replace_text(prompt_text(&wf.prompt));
+        app.negative_edit.replace_text("only avoid changed");
+        let mut fresh = wf.clone();
+        fresh.id = "fresh-uuid-2".into();
+        fresh.server_revision = Some("rev-3".into());
+        fresh.prompt = with_input(&fresh.prompt, "2", "text", json!("server words 3"));
+        fresh.synced_hash = hash_workflow_state(&fresh).ok();
+        app.reconcile_server_workflows(
+            ServerWorkflowSync {
+                workflows: vec![fresh],
+                complete_dirs: HashSet::from([WORKFLOW_DIR]),
+                ..Default::default()
+            },
+            false,
+        );
+        assert_eq!(app.active_workflow_id, "srv-draft");
+        assert_eq!(app.negative_edit.text, "only avoid changed");
+        assert_eq!(app.prompt_edit.text, prompt_text(&wf.prompt));
+
+        // An intentionally empty draft is still a local edit.
+        app.prompt_edit.replace_text("");
+        app.negative_edit.replace_text("");
+        let mut fresh = wf.clone();
+        fresh.id = "fresh-uuid-3".into();
+        fresh.server_revision = Some("rev-4".into());
+        fresh.synced_hash = hash_workflow_state(&fresh).ok();
+        app.reconcile_server_workflows(
+            ServerWorkflowSync {
+                workflows: vec![fresh],
+                complete_dirs: HashSet::from([WORKFLOW_DIR]),
+                ..Default::default()
+            },
+            false,
+        );
+        assert_eq!(app.active_workflow_id, "srv-draft");
+        assert_eq!(app.prompt_edit.text, "", "empty draft survives the newer revision");
+    }
+
+    #[test]
+    fn avoid_only_and_empty_drafts_survive_workflow_switches() {
+        let mut app = StudioApp::init();
+        app.prompt_edit.replace_text("");
+        app.negative_edit.replace_text("no hands");
+        app.switch_workflow_keeping_prompt("starter-anima");
+        assert_eq!(app.prompt_edit.text, "", "an empty prompt is not replaced");
+        assert_eq!(app.negative_edit.text, "no hands");
+
+        app.negative_edit.replace_text("");
+        app.switch_workflow_keeping_prompt("starter-anima-dit");
+        assert_eq!(app.prompt_edit.text, "");
+        assert_eq!(app.negative_edit.text, "");
+
+        // The caret survives a kept-prompt switch.
+        app.prompt_edit.replace_text("0123456789ABCDEF");
+        app.prompt_edit.focus = 5;
+        app.prompt_edit.anchor = 5;
+        app.switch_workflow_keeping_prompt("starter-anima");
+        assert_eq!(app.prompt_edit.text, "0123456789ABCDEF");
+        assert_eq!(app.prompt_edit.focus, 5);
+        assert_eq!(app.prompt_edit.anchor, 5);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 use crate::icons;
-use crate::state::{Page, SaveMode, StudioApp, WorkspaceMode};
+use crate::state::{Page, SaveMode, StudioApp};
 use crate::theme::{AppearanceMode, StudioTheme, Type};
 use crate::ui::{self, ButtonSize, ButtonVariant};
 use crate::updates::{self, Platform, UpdateStatus};
@@ -28,7 +28,7 @@ pub fn mount_dialogs(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) {
                 "mod+1".to_string(),
                 Box::new(|s| {
                     s.page = Page::Studio;
-                    s.workspace_mode = WorkspaceMode::App;
+                    s.leave_graph_mode();
                 }),
             ),
             (
@@ -37,7 +37,7 @@ pub fn mount_dialogs(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) {
                 "mod+g".to_string(),
                 Box::new(|s| {
                     s.page = Page::Studio;
-                    s.workspace_mode = WorkspaceMode::Graph;
+                    s.enter_graph_mode();
                 }),
             ),
             (
@@ -104,7 +104,7 @@ pub fn mount_dialogs(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) {
                 String::new(),
                 Box::new(move |s: &mut StudioApp| {
                     s.page = Page::Studio;
-                    s.workspace_mode = WorkspaceMode::App;
+                    s.leave_graph_mode();
                     s.switch_workflow_keeping_prompt(&id);
                 }),
             ));

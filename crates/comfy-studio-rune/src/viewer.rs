@@ -42,19 +42,11 @@ pub fn open_fullscreen_viewer(s: &mut StudioApp, tx: &mut Tx) {
     }
 }
 
-/// Shows or hides the prompt bar over the full screen viewer. Opening it puts the
-/// caret in the prompt; closing it hands the keys back to the viewer.
-pub fn toggle_viewer_prompt(s: &mut StudioApp, tx: &mut Tx) {
-    // The / button and key toggle the docked panel on Make (brief 3.3). Closing it
-    // also closes the popovers and drawer that lived inside it.
-    if crate::panel::panel_open(s, Host::Viewer) {
-        s.panel_viewer = false;
-        s.save_settings();
-        s.open_chip = None;
-        s.open_select = None;
-        s.tune_drawer_open = false;
-        tx.blur();
-    } else if s.can_open_tune_drawer() {
+/// Open (or keep open) the docked panel on Make with the caret in the prompt.
+/// This is what `/` and the prompt button do in the viewer: they never close
+/// the panel and never bring back the old floating prompt pill over the picture.
+pub fn show_prompt_panel(s: &mut StudioApp, tx: &mut Tx) {
+    if s.can_open_tune_drawer() {
         s.panel_viewer = true;
         s.panel_details = false;
         s.save_settings();
@@ -63,13 +55,12 @@ pub fn toggle_viewer_prompt(s: &mut StudioApp, tx: &mut Tx) {
     tx.animated();
 }
 
-/// Whether the prompt bar is showing inside the full screen viewer rather than on the page.
+/// Whether the prompt is showing inside the full screen viewer rather than on
+/// the page: only ever in the docked panel now.
 pub fn prompt_in_viewer(s: &StudioApp) -> bool {
-    // The prompt lives in the viewer panel now; the legacy pill field stays for
-    // the panel-closed case so old callers keep one meaning.
     s.viewer_fullscreen
         && s.can_open_tune_drawer()
-        && (s.viewer_prompt_open || crate::panel::panel_open(s, Host::Viewer))
+        && crate::panel::panel_open(s, Host::Viewer)
 }
 
 /// Prefetch the selected take's immediate neighbours (brief H4, depth 1: a 4096
@@ -262,8 +253,18 @@ pub fn stage_state(s: &StudioApp, _host: Host) -> StageState {
     if s.missing_files.contains(&r.id) {
         return StageState::Missing;
     }
-    if r.animated || sh.img.is_some() {
+    if sh.img.is_some() {
         return StageState::Ready;
+    }
+    // A clip is Ready only when there is art to show: its file, a poster, or a
+    // demo frame. An animated take with none of those is never Ready.
+    if r.animated
+        && (s.clip_paths.contains_key(&r.id) || s.demo_frames.contains_key(&r.id))
+    {
+        return StageState::Ready;
+    }
+    if s.fetching_assets.contains(&r.id) {
+        return StageState::Loading;
     }
     if s.connection == comfy_core::types::ConnectionState::Connecting {
         return StageState::Connecting;
@@ -436,7 +437,11 @@ pub fn build_stage_picture(s: &StudioApp, t: &StudioTheme, host: Host) -> El {
                 } => Some((*step, *max_steps)),
                 _ => None,
             };
-            if let Some(r) = sh.res.filter(|r| r.animated && !sh.live) {
+            if let Some(r) = sh.res.filter(|r| {
+                r.animated
+                    && !sh.live
+                    && (s.clip_paths.contains_key(&r.id) || s.demo_frames.contains_key(&r.id))
+            }) {
                 crate::compare::media(s, r, t, SurfaceFit::Fit)
                     .matched(format!("art-{}", r.id))
                     .key(art_key)
@@ -722,7 +727,18 @@ pub fn build_stage_picture(s: &StudioApp, t: &StudioTheme, host: Host) -> El {
             ),
     };
 
-    el().key(state.key()).label(label).w_full().h_full().center().child(inner)
+    let mut wrap = el()
+        .key(state.key())
+        .label(label)
+        .w_full()
+        .h_full()
+        .center()
+        .child(inner);
+    if host == Host::Single {
+        // Double-clicking the stage picture opens the viewer, as on a feed tile.
+        wrap = wrap.on_double_press_tx(open_fullscreen_viewer);
+    }
+    wrap
 }
 
 /// Toggle unobstructed inspection (brief 3.5). First time per session, say how to leave.
@@ -749,19 +765,27 @@ pub fn build_single_stage(s: &StudioApp, t: &StudioTheme) -> El {
     let sh = shown(s);
     let aspect = shown_aspect(&sh).unwrap_or(1.0);
     let total = sh.visible.len();
-    // Compact geometry (brief 8.1): side padding drops from 56 to 16 when the stage
-    // gets narrow, and the 196 px composer clearance goes once the panel is docked.
+    // Compact geometry (brief 3.2): side padding follows the content width C.
+    // The 196 px composer clearance exists only while the floating prompt bar
+    // is actually shown; the docked panel and inspection reclaim it.
     let panel_docked = !s.viewer_fullscreen && crate::panel::panel_open(s, Host::Single);
-    let winw = memo::window_layout_with("single-stage", |[_, _, w, _]| w).unwrap_or(1440.0);
-    let content_w = crate::panel::content_width(s, winw);
-    let stage_w = content_w
-        - if panel_docked {
-            crate::panel::panel_width(content_w)
-        } else {
-            0.0
-        };
-    let side_pad = if stage_w >= 760.0 { 56.0 } else { 16.0 };
-    let chev_pin = if stage_w >= 760.0 { 16.0 } else { 12.0 };
+    // Content width C is the studio root rect itself (inside the rail or Mac
+    // sidebar), the same read the panel width uses, so the two never disagree.
+    let content_w =
+        memo::window_layout_with("studio-app-mode", |[_, _, w, _]| w).unwrap_or(1440.0);
+    let (pad_top, pad_bottom) = if s.inspect {
+        (16.0, 16.0)
+    } else if panel_docked {
+        (56.0, 24.0)
+    } else {
+        (64.0, 196.0)
+    };
+    let side_pad = if !s.inspect && content_w >= 760.0 {
+        56.0
+    } else {
+        16.0
+    };
+    let chev_pin = if content_w >= 760.0 { 16.0 } else { 12.0 };
     let mut stage = col()
         .key("single-stage")
         .w_full()
@@ -769,39 +793,45 @@ pub fn build_single_stage(s: &StudioApp, t: &StudioTheme) -> El {
         .min_h(0.0)
         .center()
         .px(side_pad)
-        .pt(if panel_docked { 56.0 } else { 64.0 })
-        // The floating prompt bar needs clearance; the docked panel does not.
-        .pb(if panel_docked { 24.0 } else { 196.0 });
+        .pt(pad_top)
+        .pb(pad_bottom);
 
     let _ = aspect;
     stage = stage.child(build_stage_picture(s, t, Host::Single));
 
     // Glass media-pill chevrons beside the picture (brief 3.4), over its edges when
-    // the stage is narrow. Disabled at the ends.
+    // the stage is narrow, centred on the picture itself. Disabled at the ends.
     let chevron = |glyph: &'static Icon, tip: &'static str, disabled: bool, delta: isize| {
-        el().size(40.0, 40.0)
+        let base = el()
+            .role("button")
+            .label(tip)
+            .size(40.0, 40.0)
             .radius(20.0)
             .fill(t.p.glass)
             .center()
-            .child(
-                ui::icon_button(glyph, tip, false, disabled, t, move |s: &mut StudioApp| {
-                    step_fullscreen_result(s, delta)
-                })
-                .hover(t.p.glass_hover),
-            )
+            .child(icon(glyph, 18.0).color(t.p.glass_ink));
+        if disabled {
+            base.opacity(0.0).disabled(true).a11y_hidden()
+        } else {
+            base.help(tip.to_string())
+                .cursor(rune::Cursor::Pointer)
+                .hover(t.p.glass_hover)
+                .focus_ring(2.0, 2.0, t.p.accent_text)
+                .on_press(move |s: &mut StudioApp| step_fullscreen_result(s, delta))
+        }
     };
     let prev_disabled = sh.selected_idx.is_none_or(|i| i == 0);
     let next_disabled = sh.selected_idx.is_none_or(|i| i + 1 >= total);
     if total > 1 && !s.inspect {
         stage = stage
             .child(
-                el().pin(Some(chev_pin), Some(0.0), None, Some(140.0))
+                el().pin(Some(chev_pin), Some(pad_top), None, Some(pad_bottom))
                     .center_y()
                     .key("single-prev")
                     .child(chevron(&icons::CHEVRON_LEFT, "Newer picture", prev_disabled, -1)),
             )
             .child(
-                el().pin(None, Some(0.0), Some(chev_pin), Some(140.0))
+                el().pin(None, Some(pad_top), Some(chev_pin), Some(pad_bottom))
                     .center_y()
                     .key("single-next")
                     .child(chevron(&icons::CHEVRON_RIGHT, "Older picture", next_disabled, 1)),
@@ -1093,11 +1123,10 @@ pub fn mount_fullscreen_viewer(
         tx.animated();
     });
 
-    // The docked panel replaces the prompt pill here (brief 3.3); the old drawer
-    // and info column stay only for the panel-closed and Gallery cases.
+    // The docked panel is the only prompt home in the viewer (brief 3.3); the
+    // old drawer and info column stay only for the panel-closed and Gallery cases.
     let prompt_open = panel_v;
-    let pill_open = s.viewer_prompt_open && !panel_v;
-    let tune_open = s.tune_drawer_open && pill_open;
+    let tune_open = s.tune_drawer_open && !panel_v;
     let mut tools = row().gap(4.0).center_y();
     if !panel_v {
         tools = tools.child(
@@ -1120,18 +1149,14 @@ pub fn mount_fullscreen_viewer(
         tools = tools.child(
             ui::icon_button(
                 &icons::COMPOSE,
-                if prompt_open {
-                    "Hide the prompt (/)"
-                } else {
-                    "Write a prompt (/)"
-                },
+                "Write a prompt (/)",
                 prompt_open && !s.panel_details,
                 false,
                 t,
                 |_: &mut StudioApp| {},
             )
             .key("fullscreen-prompt-toggle")
-            .on_press_tx(toggle_viewer_prompt),
+            .on_press_tx(show_prompt_panel),
         );
     }
     // Window full screen (brief 7): a different thing from this viewer, with its own
@@ -1180,21 +1205,21 @@ pub fn mount_fullscreen_viewer(
                    key: &'static str,
                    disabled: bool,
                    delta: isize| {
-        let base = t
-            .floating(el())
+        let base = el()
             .key(key)
             .role("button")
             .label(tip)
             .size(40.0, 40.0)
             .radius(20.0)
+            .fill(t.p.glass)
             .center()
-            .child(icon(glyph, 18.0).color(t.p.ink));
+            .child(icon(glyph, 18.0).color(t.p.glass_ink));
         if disabled {
             base.opacity(0.0).disabled(true).a11y_hidden()
         } else {
             base.help(tip.to_string())
                 .cursor(rune::Cursor::Pointer)
-                .hover(t.p.hover)
+                .hover(t.p.glass_hover)
                 .focus_ring(2.0, 2.0, t.p.accent_text)
                 .on_press(move |s: &mut StudioApp| step_fullscreen_result(s, delta))
         }
@@ -1301,22 +1326,9 @@ pub fn mount_fullscreen_viewer(
         );
     }
 
-    // The legacy prompt pill stays only when the panel is closed in this viewer.
+    // No floating prompt pill in the viewer: the docked panel is the only
+    // prompt home here, so `/` can never resurrect an overlapping composer.
     let mut layer_popups: Vec<El> = Vec::new();
-    if pill_open && !s.inspect {
-        let (card, popups) = crate::composer::build_composer(s, t);
-        if let Some(p) = popups {
-            layer_popups.push(p);
-        }
-        stage = stage.child(
-            row().w_full().center().child(
-                el().w_full()
-                    .max_w(760.0)
-                    .on_press(|_: &mut StudioApp| {})
-                    .child(card.matched("prompt-bar")),
-            ),
-        );
-    }
     if panel_v
         && let Some(p) = crate::composer::build_panel_popovers(s, t)
     {
@@ -1611,7 +1623,9 @@ pub(crate) fn build_info_column_pub(s: &StudioApp, t: &StudioTheme, r: &Generati
                         s.reuse_result_all(&reuse);
                         s.page = crate::state::Page::Studio;
                         s.workspace_mode = crate::state::WorkspaceMode::App;
-                        s.viewer_prompt_open = true;
+                        s.panel_viewer = true;
+                        s.panel_details = false;
+                        s.save_settings();
                         s.focus_composer = true;
                     },
                 )

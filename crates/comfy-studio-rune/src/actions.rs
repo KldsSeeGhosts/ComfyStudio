@@ -76,6 +76,12 @@ impl StudioApp {
         }
     }
     pub fn remove_local_take(&mut self, id: &str) {
+        // A locally removed or confirmed-deleted take must not keep showing from
+        // the stills disk cache on a later visit.
+        if let Some(r) = self.results.iter().find(|r| r.id == id) {
+            let key = crate::media::still_key(&self.profile.url, &r.asset);
+            crate::media::evict_still_disk(&key);
+        }
         if let Some(r) = self.results.iter().find(|r| r.id == id)
             && let Some(p) = self
                 .projects
@@ -127,6 +133,11 @@ impl StudioApp {
         };
         let actions = self.allowed_actions(w);
         self.preferences_dirty = true;
+        // Caret and anchor before the switch resets them.
+        let (caret_pos, caret_neg) = (
+            (self.prompt_edit.focus, self.prompt_edit.anchor),
+            (self.negative_edit.focus, self.negative_edit.anchor),
+        );
         // Capture the kept draft and the target workflow's own texts before switching.
         let (pos, neg, own) = if keep {
             self.sync_prompt_edits_to_workflow();
@@ -180,8 +191,14 @@ impl StudioApp {
             self.select_workflow(id);
         }
         // Restore the kept draft (never over an armed action's own draft handling).
-        if keep && !armed && self.active_workflow_id == id && !pos.trim().is_empty() {
+        // An intentionally empty prompt or Avoid stays empty: the target workflow's
+        // own text must not replace it. Caret and anchor survive the replace.
+        if keep && !armed && self.active_workflow_id == id {
+            let (pf, pa) = caret_pos;
+            let (nf, na) = caret_neg;
             self.prompt_edit.replace_text(&pos);
+            self.prompt_edit.focus = pf.min(self.prompt_edit.text.len());
+            self.prompt_edit.anchor = pa.min(self.prompt_edit.text.len());
             if let Some((own_pos, own_neg, has_neg)) = own {
                 if has_neg {
                     if !neg.trim().is_empty() {
@@ -190,6 +207,12 @@ impl StudioApp {
                         && !aside.trim().is_empty()
                     {
                         self.negative_edit.replace_text(&aside);
+                    } else {
+                        self.negative_edit.replace_text(&neg);
+                    }
+                    if self.negative_edit.text == neg {
+                        self.negative_edit.focus = nf.min(self.negative_edit.text.len());
+                        self.negative_edit.anchor = na.min(self.negative_edit.text.len());
                     }
                 } else if !neg.trim().is_empty() {
                     self.aside_negative = Some(neg.clone());

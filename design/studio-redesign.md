@@ -1491,6 +1491,10 @@ bar moves to the bottom when the first run is queued.
 
 ## 7. Compare in the project, and the detail view
 
+The detail view now docks the Create panel beside the picture (Make and Details
+in one panel, brief `create-workspace-2026-12-09` in the design folder); this
+section still covers the compare tray and the shared detail behavior above it.
+
 Files: new `compare.rs` (tray and view), `viewer.rs` (detail), `comfy-core/src/capabilities.rs`
 (`take_params`, `diff_tokens`). The Gallery's `compare_pane`, `compare_open` and
 `compare_pair` are removed; the Gallery uses the same tray and view.

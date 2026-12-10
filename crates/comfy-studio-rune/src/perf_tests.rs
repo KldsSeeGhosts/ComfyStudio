@@ -220,15 +220,21 @@ fn cache_1x1(s: &mut StudioApp, ids: &[String]) {
     }
 }
 
-/// B1: single host, panel state as-is, picture cached, 120 idle frames.
+/// B1: single host, panel open, picture cached, 120 idle frames. The brief
+/// gates both the absolute 4 ms and baseline plus 10%: the baseline p95 below
+/// is the recorded median (design/create-workspace-perf.md, same Mac, same
+/// 661-take fixture code on the fixture-only commit).
 #[test]
 #[cfg_attr(debug_assertions, ignore = "release timing only (brief 10.3)")]
 fn library_661_idle_frame() {
     let mut s = library_661();
+    s.panel_single = true;
+    s.auto_queue = false;
     cache_1x1(&mut s, &["take-000".into()]);
     let mut rt = Runtime::new(s, crate::view, (1440., 900.), Env::new(true, 1.));
     rt.poll = Some(crate::poll);
     rt.frame(0.);
+    let builds_before = crate::panel::panel_build_count();
     let mut samples = Vec::new();
     for i in 0..120 {
         let start = Instant::now();
@@ -236,17 +242,28 @@ fn library_661_idle_frame() {
         samples.push(start.elapsed());
     }
     report("B1 library_661_idle_frame", &mut samples);
+    eprintln!(
+        "B1 panel builds over 120 idle frames: {}",
+        crate::panel::panel_build_count() - builds_before
+    );
     let (_, p95) = pct(&mut samples.clone());
     assert!(p95.as_millis() <= 4, "B1 p95 {p95:?} over 4 ms");
+    let baseline_p95 = std::time::Duration::from_micros(16_300) / 1000;
+    assert!(
+        p95 <= baseline_p95 * 11 / 10,
+        "B1 p95 {p95:?} worse than baseline {baseline_p95:?} plus 10%"
+    );
 }
 
-/// B2: a running job, a fresh 1024 preview frame each frame. Panel rebuilds are
-/// counted through the draft revision counter the panel memo keys on (H6): a preview
-/// frame alone must not bump it.
+/// B2: a running job, a fresh 1024x1024 preview frame each frame. Panel
+/// rebuilds are counted directly (H6): a preview frame alone must not
+/// rebuild the panel.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "release timing only (brief 10.3)")]
 fn library_661_live_frames() {
     let mut s = library_661();
+    s.panel_single = true;
+    s.auto_queue = false;
     cache_1x1(&mut s, &["take-000".into()]);
     s.live_preview = true;
     s.queue.push(crate::state::QueuedJob {
@@ -270,9 +287,17 @@ fn library_661_live_frames() {
     let mut rt = Runtime::new(s, crate::view, (1440., 900.), Env::new(true, 1.));
     rt.poll = Some(crate::poll);
     rt.frame(0.);
+    // Warm up past first layout and the matched flight, so first-build costs
+    // are not counted as preview-frame rebuilds.
+    rt.state.live_preview_image = Some(cache.rgba(1024, 1024, vec![3u8; 1024 * 1024 * 4]));
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    let builds_before = crate::panel::panel_build_count();
     let mut samples = Vec::new();
     for i in 0..120 {
-        rt.state.live_preview_image = Some(cache.rgba(64, 64, vec![i as u8; 64 * 64 * 4]));
+        rt.state.live_preview_image =
+            Some(cache.rgba(1024, 1024, vec![(i % 251) as u8; 1024 * 1024 * 4]));
         let start = Instant::now();
         rt.frame(0.016 + i as f64 * 0.0001);
         samples.push(start.elapsed());
@@ -280,10 +305,9 @@ fn library_661_live_frames() {
     report("B2 library_661_live_frames", &mut samples);
     let (_, p95) = pct(&mut samples.clone());
     assert!(p95.as_millis() <= 6, "B2 p95 {p95:?} over 6 ms");
-    eprintln!(
-        "B2 panel rebuild counter (draft_revision delta): {}",
-        rt.state.draft_revision
-    );
+    let rebuilds = crate::panel::panel_build_count() - builds_before;
+    eprintln!("B2 panel rebuilds over 120 live frames: {rebuilds}");
+    assert_eq!(rebuilds, 0, "a preview frame rebuilt the panel (H6)");
 }
 
 /// B3: type 200 characters one frame each; controls Rc must stay identical (H1).
@@ -340,39 +364,112 @@ fn library_661_stepping_cached() {
     assert!(p95.as_millis() <= 4, "B4 p95 {p95:?} over 4 ms");
 }
 
-/// B5 (state level): cold stepping through the fetch seam. Each step selects the next
-/// take; neighbours prefetched by the previous select are already decoded, so the
-/// share reaching ready without a fetch is the prefetch hit rate.
+/// B5: cold stepping with a real asynchronous 150 ms fetch. Each step presses
+/// Right and frames forward in 1/60 virtual steps (real time paces along, so
+/// the fetch task can land), recording the actual stage state per frame: key
+/// to `stage-ready`, and whether Loading ever showed. Neighbours prefetched
+/// by the previous select should mostly land before the next step.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "release timing only (brief 10.3)")]
 fn library_661_stepping_cold() {
+    use crate::viewer::{Host, StageState, stage_state};
+    use rune::{Key, KeyEvent, Mods};
+    use std::time::Duration as StdDuration;
     let mut s = library_661();
+    s.single_view = true;
+    s.follow_latest = false;
     let cache = Arc::new(rune::ImageCache::new(Arc::new(|| {})));
     s.image_cache = Some(cache);
     let pngs = fixture_pngs();
     let small = pngs[0].1.clone();
     s.fetch_override = Some(Rc::new(move |_asset| Ok(small.clone())));
+    s.fetch_delay = StdDuration::from_millis(150);
     s.connection = ConnectionState::Connected;
-    let mut samples = Vec::new();
-    let mut hits = 0usize;
-    let mut t = 0.0f64;
-    for i in 1..51usize {
-        let id = format!("take-{i:03}");
-        let start = Instant::now();
-        let was_cached = s.result_images.contains_key(&id);
-        crate::viewer::step_fullscreen_result(&mut s, 1);
-        s.clock = t;
-        t += 0.2;
-        if was_cached {
-            hits += 1;
+    let (tx, rx) = std::sync::mpsc::channel();
+    s.tx = Some(tx);
+    s.rx = Some(rx);
+    s.waker = Some(Arc::new(|| {}));
+    s.tokio_rt = Some(Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("test runtime"),
+    ));
+    let mut rt = Runtime::new(s, crate::view, (1440., 900.), Env::new(true, 1.));
+    rt.on_key = Some(crate::on_key);
+    rt.poll = Some(crate::poll);
+    rt.frame(0.);
+
+    // Settle on take-000 first (its fetch and its neighbours' prefetches start).
+    rt.update(|s, _| s.select_result("take-000"));
+    assert!(
+        rt.state.fetching_assets.contains("take-000"),
+        "the delayed fetch is genuinely in flight, not synchronous"
+    );
+    let mut settled = false;
+    for _ in 0..600 {
+        rt.frame(1.0 / 60.0);
+        std::thread::sleep(StdDuration::from_millis(2));
+        if stage_state(&rt.state, Host::Single) == StageState::Ready {
+            settled = true;
+            break;
         }
-        samples.push(start.elapsed());
-        s.ensure_result_asset_loaded(&id);
+    }
+    assert!(settled, "take-000 never reached ready");
+
+    let mut samples: Vec<std::time::Duration> = Vec::new();
+    let mut never_loading = 0usize;
+    for i in 1..=50usize {
+        let id = format!("take-{i:03}");
+        rt.key(KeyEvent {
+            key: Key::Right,
+            mods: Mods::default(),
+        });
+        let mut saw_loading = false;
+        let mut ready_ms: Option<f64> = None;
+        for k in 1..=30u32 {
+            rt.frame(1.0 / 60.0);
+            if k == 1 {
+                assert_eq!(
+                    rt.state.selected_result_id.as_deref(),
+                    Some(id.as_str()),
+                    "step {i} selected the expected take"
+                );
+            }
+            // Pace real time with virtual time so the 150 ms task can land
+            // inside its 220 ms window.
+            std::thread::sleep(StdDuration::from_millis(17));
+            match stage_state(&rt.state, Host::Single) {
+                StageState::Loading => saw_loading = true,
+                StageState::Ready => {
+                    ready_ms = Some(f64::from(k) * 1000.0 / 60.0);
+                    break;
+                }
+                other => panic!("step {i} showed unexpected stage {other:?}"),
+            }
+        }
+        let ready_ms = ready_ms.unwrap_or_else(|| panic!("step {i} never reached ready"));
+        if !saw_loading {
+            never_loading += 1;
+        }
+        samples.push(StdDuration::from_millis(ready_ms.round() as u64));
+        // Steps land 200 ms apart: frame out the rest of this step's window.
+        let used = (ready_ms / 1000.0 * 60.0).round() as u32;
+        let rest = 12u32.saturating_sub(used);
+        for _ in 0..rest {
+            rt.frame(1.0 / 60.0);
+            std::thread::sleep(StdDuration::from_millis(17));
+        }
     }
     report("B5 library_661_stepping_cold", &mut samples);
-    eprintln!("B5 prefetch hits: {hits}/50");
+    eprintln!("B5 steps that never showed Loading: {never_loading}/50");
     let (_, p95) = pct(&mut samples.clone());
-    assert!(p95.as_millis() <= 220, "B5 p95 {p95:?} over 220 ms");
+    assert!(p95.as_millis() <= 220, "B5 key-to-ready p95 {p95:?} over 220 ms");
+    assert!(
+        never_loading * 100 / 50 >= 80,
+        "B5 only {never_loading}/50 steps avoided Loading (brief wants 80%)"
+    );
 }
 
 /// B6: still decode cost per size. Report only (sets prefetch depth).
@@ -410,9 +507,20 @@ fn library_661_cache_churn() {
         s.result_images.len()
     );
     assert!(s.result_images.len() <= 48, "cache kept {}", s.result_images.len());
+    let resident: u64 = s
+        .result_images
+        .values()
+        .map(|img| img.size().map_or(0, |[w, h]| u64::from(w) * u64::from(h) * 16 / 3))
+        .sum();
+    eprintln!("B7 resident bytes: {resident}");
+    assert!(resident <= 192 * 1024 * 1024, "resident {resident} over 192 MB");
     assert!(
         s.result_images.contains_key("take-000"),
         "pinned selected take was evicted"
+    );
+    assert!(
+        s.result_images.contains_key("take-001"),
+        "pinned neighbour of the selected take was evicted"
     );
     assert!(total.as_millis() < 200, "B7 total {total:?} over 200 ms");
 }
@@ -439,6 +547,21 @@ fn stage_states_matrix() {
     cache_1x1(&mut s, &["take-200".into()]);
     assert_eq!(stage_state(&s, Host::Single), StageState::Ready);
     s.result_images.clear();
+    // An animated take with no clip file and no poster is never Ready:
+    // connected it is Loading, fetching it is Loading, offline it is Offline.
+    s.selected_result_id = Some("take-000".into());
+    assert!(s.take("take-000").unwrap().animated, "fixture take-000 is a clip");
+    assert_eq!(stage_state(&s, Host::Single), StageState::Loading);
+    s.fetching_assets.insert("take-000".into());
+    assert_eq!(stage_state(&s, Host::Single), StageState::Loading);
+    s.fetching_assets.clear();
+    s.clip_paths
+        .insert("take-000".into(), std::path::PathBuf::from("take-000.mp4"));
+    assert_eq!(stage_state(&s, Host::Single), StageState::Ready);
+    s.clip_paths.clear();
+    s.connection = comfy_core::types::ConnectionState::Disconnected;
+    assert_eq!(stage_state(&s, Host::Single), StageState::Offline);
+    s.connection = ConnectionState::Connected;
     // Missing file beats the rest.
     s.selected_result_id = Some("take-100".into());
     assert_eq!(stage_state(&s, Host::Single), StageState::Missing);
@@ -524,6 +647,22 @@ fn keys_follow_the_panel() {
     assert!(rt.find("chip-model").is_some(), "panel model row");
     assert!(rt.find("generate-button").is_some(), "panel footer");
 
+    // The panel field still takes pointer focus. Let the matched flight from
+    // the floating composer settle first, or the flying card takes the press.
+    for _ in 0..12 {
+        rt.frame(0.05);
+    }
+    let (px, py) = rt.find("positive-prompt-field").unwrap();
+    rt.update(|s, _| s.prompt_edit.focused = false);
+    rt.frame(0.05);
+    let (px, py) = rt.find("positive-prompt-field").unwrap();
+    rt.pointer_move(px, py);
+    rt.pointer_down(px, py);
+    rt.frame(0.05);
+    rt.pointer_up(px, py);
+    rt.frame(0.05);
+    assert!(rt.state.prompt_edit.focused, "panel field takes pointer focus");
+
     // Type in the panel, close the panel: the text is where the composer finds it.
     let rev = rt.state.draft_revision;
     rt.update(|s, _| {
@@ -536,6 +675,30 @@ fn keys_follow_the_panel() {
     rt.frame(0.048);
     assert_eq!(rt.state.prompt_edit.text, "words typed in the panel");
     assert!(rt.find("positive-prompt-field").is_some(), "composer again");
+
+    // Caret and text survive panel toggles, a workflow switch and a resize.
+    rt.update(|s, _| {
+        s.prompt_edit.focus = 10;
+        s.prompt_edit.anchor = 10;
+    });
+    rt.update(|s, _| s.panel_feed = true);
+    rt.frame(0.056);
+    assert_eq!((rt.state.prompt_edit.focus, rt.state.prompt_edit.anchor), (10, 10));
+    rt.set_viewport((920.0, 640.0), 1.0);
+    rt.frame(0.064);
+    assert_eq!(
+        (rt.state.prompt_edit.focus, rt.state.prompt_edit.anchor),
+        (10, 10),
+        "caret survives resize"
+    );
+    rt.set_viewport((1440.0, 900.0), 1.0);
+    rt.update(|s, _| s.switch_workflow_keeping_prompt("starter-anima"));
+    assert_eq!(rt.state.prompt_edit.text, "words typed in the panel");
+    assert_eq!(
+        (rt.state.prompt_edit.focus, rt.state.prompt_edit.anchor),
+        (10, 10),
+        "caret survives workflow switch"
+    );
 
     // Switching workflow and model keeps the draft text (brief 4.4 and 5).
     let mut s2 = StudioApp::init();
@@ -599,4 +762,28 @@ fn auto_typing_pause_and_cap() {
     rt.frame(104.0);
     assert_eq!(rt.state.queue.len(), 1, "cap starts the run despite typing");
     assert!(rt.state.auto_queue, "Auto stays on after a normal start");
+
+    // Turning Auto off and on clears the old finish, so its 4 s cap cannot
+    // skip the typing pause of the new on-period.
+    rt.update(|s, _| {
+        s.queue.clear();
+        s.auto_queue = true;
+        s.auto_finished_at = 200.0;
+        s.last_draft_edit_at = 209.9;
+        s.clock = 210.0;
+    });
+    assert_eq!(rt.state.auto_due(), Some(204.0), "the stale cap would fire at once");
+    rt.update(|s, _| s.set_generate_forever(false, 210.0));
+    assert_eq!(rt.state.auto_finished_at, -1.0, "turning off clears the finish");
+    rt.update(|s, _| {
+        s.queue.push(crate::state::QueuedJob {
+            prompt_id: "hold".into(),
+            ..Default::default()
+        });
+        s.set_generate_forever(true, 210.0);
+    });
+    assert!(rt.state.auto_queue, "Auto back on");
+    assert_eq!(rt.state.auto_finished_at, -1.0, "turning on clears the old finish");
+    rt.update(|s, _| s.queue.clear());
+    assert_eq!(rt.state.auto_due(), Some(210.0), "no stale cap after re-enabling");
 }

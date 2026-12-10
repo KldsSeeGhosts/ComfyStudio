@@ -9,8 +9,12 @@ use std::{
 };
 const LIMIT: u64 = 2 * 1024 * 1024 * 1024;
 /// Stills disk cache bound (brief 7): decoded pictures are cheap to refetch online,
-/// but a restart or an offline session would show empty wells without them.
+/// but a restart or an offline session would show empty wells without them. Only
+/// bounded, re-encoded display PNGs (no source metadata) are stored, in a new
+/// versioned directory, so raw server bytes never land on disk as pictures.
 pub const STILLS_LIMIT: u64 = 512 * 1024 * 1024;
+/// One display copy may not exceed this, whatever the source picture was.
+pub const MAX_STILL_BYTES: u64 = 64 * 1024 * 1024;
 static WRITES: Mutex<()> = Mutex::new(());
 
 fn cache_dir() -> Option<PathBuf> {
@@ -55,7 +59,7 @@ pub fn still_key(server: &str, asset: &comfy_core::types::Asset) -> String {
 }
 
 pub fn still_path(key: &str) -> Option<PathBuf> {
-    Some(cache_dir()?.join("stills").join(format!("{key}.png")))
+    Some(cache_dir()?.join("stills-v2").join(format!("{key}.png")))
 }
 
 pub fn load_still_disk(key: &str) -> Option<Vec<u8>> {
@@ -66,10 +70,28 @@ pub fn load_still_disk(key: &str) -> Option<Vec<u8>> {
 }
 
 pub fn store_still_disk(key: &str, bytes: &[u8]) -> io::Result<()> {
+    if bytes.len() as u64 > MAX_STILL_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Still exceeds the display cache limit",
+        ));
+    }
     let path = still_path(key).ok_or_else(|| {
         io::Error::new(io::ErrorKind::NotFound, "No cache directory")
     })?;
     store_with_limit(&path, bytes, STILLS_LIMIT)
+}
+
+/// Drop one cached display copy, for a confirmed deletion, a local removal, or a
+/// copy that no longer decodes.
+pub fn evict_still_disk(key: &str) {
+    if let Some(path) = still_path(key) {
+        evict_path(&path);
+    }
+}
+
+fn evict_path(path: &Path) {
+    let _ = fs::remove_file(path);
 }
 pub fn hit(path: &Path) -> bool {
     fs::OpenOptions::new()
@@ -482,9 +504,9 @@ pub fn load_still(
     }
 }
 
-/// The smaller copy of a picture over `SHOWN_PIXELS`, as width, height, RGBA and its
-/// own size. `None` for one that fits, or one this can't read (the cache says why).
-fn shrink(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>, [u32; 2])> {
+/// Decode a picture to the RGBA copy shown on screen: over `SHOWN_PIXELS` it is
+/// scaled down first. Width, height, RGBA and the picture's own size.
+fn decode_display_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>, [u32; 2])> {
     let reader = || {
         let mut r = image::ImageReader::new(io::Cursor::new(bytes))
             .with_guessed_format()
@@ -497,10 +519,58 @@ fn shrink(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>, [u32; 2])> {
         Some(r)
     };
     let (w, h) = reader()?.into_dimensions().ok()?;
-    let (nw, nh) = shown_size(w, h)?;
     let picture = reader()?.decode().ok()?.into_rgba8();
-    let small = image::imageops::resize(&picture, nw, nh, image::imageops::FilterType::Triangle);
-    Some((nw, nh, small.into_raw(), [w, h]))
+    let full = [w, h];
+    match shown_size(w, h) {
+        Some((nw, nh)) => {
+            let small = image::imageops::resize(
+                &picture,
+                nw,
+                nh,
+                image::imageops::FilterType::Triangle,
+            );
+            Some((nw, nh, small.into_raw(), full))
+        }
+        None => Some((w, h, picture.into_raw(), full)),
+    }
+}
+
+/// The smaller copy of a picture over `SHOWN_PIXELS`, as width, height, RGBA and its
+/// own size. `None` for one that fits, or one this can't read (the cache says why).
+fn shrink(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>, [u32; 2])> {
+    let (w, h, rgba, full) = decode_display_rgba(bytes)?;
+    let pixels = u64::from(full[0]) * u64::from(full[1]);
+    (pixels > SHOWN_PIXELS).then_some((w, h, rgba, full))
+}
+
+fn encode_display_png(w: u32, h: u32, rgba: &[u8]) -> Option<Vec<u8>> {
+    let img = image::RgbaImage::from_raw(w, h, rgba.to_vec())?;
+    let mut out = Vec::new();
+    img.write_to(&mut io::Cursor::new(&mut out), image::ImageFormat::Png)
+        .ok()?;
+    (out.len() as u64 <= MAX_STILL_BYTES).then_some(out)
+}
+
+/// The bounded display PNG for a picture: decoded, shown at most at
+/// `SHOWN_PIXELS`, and re-encoded, so no source metadata survives. `None` when
+/// the picture cannot be read or the copy would pass the size bound.
+pub fn display_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    let (w, h, rgba, _full) = decode_display_rgba(bytes)?;
+    encode_display_png(w, h, &rgba)
+}
+
+/// Decode a still for the screen and return its bounded display PNG beside it,
+/// from the same decode. The PNG is empty when it would pass the size bound.
+pub fn load_display(
+    cache: &rune::ImageCache,
+    bytes: Vec<u8>,
+) -> Result<(rune::Image, Option<[u32; 2]>, Vec<u8>), String> {
+    let (w, h, rgba, full) =
+        decode_display_rgba(&bytes).ok_or_else(|| "Not a picture".to_string())?;
+    let png = encode_display_png(w, h, &rgba).unwrap_or_default();
+    let image = cache.rgba(w, h, rgba);
+    image.wait().map_err(|e| e.0.clone())?;
+    Ok((image, Some(full), png))
 }
 
 /// The size a `w` by `h` picture is shown at, when it's over `SHOWN_PIXELS`.
@@ -536,5 +606,73 @@ mod still_tests {
         assert_eq!(full, [3200, 3200]);
         assert_eq!(rgba.len(), (w * h * 4) as usize);
         assert!(shrink(b"not a picture").is_none());
+    }
+
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffffu32;
+        for &b in data {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 {
+                    (crc >> 1) ^ 0xedb8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+
+    #[test]
+    fn display_png_drops_metadata_and_bounds_the_copy() {
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(3200, 3200, image::Rgba([9, 8, 7, 255]))
+            .write_to(&mut io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        // A tEXt chunk after IHDR stands in for source metadata.
+        let text: &[u8] = b"Comment\0secret prompt words";
+        let mut chunk = Vec::new();
+        chunk.extend_from_slice(&(text.len() as u32).to_be_bytes());
+        chunk.extend_from_slice(b"tEXt");
+        chunk.extend_from_slice(text);
+        let crc = crc32(&chunk[4..]);
+        chunk.extend_from_slice(&crc.to_be_bytes());
+        let ihdr_end = 8 + 25;
+        png.splice(ihdr_end..ihdr_end, chunk);
+        assert!(png.windows(4).any(|w| w == b"tEXt"), "fixture carries metadata");
+
+        let copy = display_png(&png).expect("a bounded display copy");
+        assert!((copy.len() as u64) <= MAX_STILL_BYTES);
+        assert!(!copy.windows(4).any(|w| w == b"tEXt"), "metadata re-encoded away");
+        assert!(!copy.windows(6).any(|w| w == b"secret"), "metadata text gone");
+        let (w, h) = image::ImageReader::new(io::Cursor::new(&copy))
+            .with_guessed_format()
+            .unwrap()
+            .into_dimensions()
+            .unwrap();
+        assert!(u64::from(w) * u64::from(h) <= SHOWN_PIXELS, "copy is shown size");
+        assert_eq!((w, h), shown_size(3200, 3200).unwrap());
+    }
+
+    #[test]
+    fn oversized_stills_are_never_stored() {
+        let big = vec![0u8; (MAX_STILL_BYTES + 1) as usize];
+        assert!(store_still_disk("anything", &big).is_err());
+    }
+
+    #[test]
+    fn eviction_removes_the_cached_file_and_stills_use_the_v2_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("stills-v2").join("key.png");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, b"png").unwrap();
+        evict_path(&file);
+        assert!(!file.exists());
+        if let Some(p) = still_path("somekey") {
+            assert_eq!(
+                p.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()),
+                Some("stills-v2".into())
+            );
+        }
     }
 }

@@ -22,7 +22,8 @@ Run from the repo root.
   `studio-compare`, `studio-tray`, `studio-detail`, `studio-actions-light`, `icon-sheet`,
   `studio-rail`, `studio-rail-light`, `node-graph`, `gallery`, `manager`, `server`,
   `studio-panel`, `studio-panel-light`, `studio-panel-details`, `studio-viewer-panel`,
-  `studio-viewer-loading`, `studio-feed-panel`, `studio-inspect`, `studio-compact`,
+  `studio-viewer-loading`, `studio-offline`, `studio-stage-failed`, `studio-model-picker`,
+  `studio-feed-panel`, `studio-inspect`, `studio-compact`,
   `studio-minimum`, `studio-minimum-light`, `studio-viewer-minimum` (the last three plus
   `studio-compact` are captured at `--size 920x640`).
 - Windows installer: build the release exe, copy it to

@@ -12,7 +12,7 @@ use crate::ui;
 use crate::viewer::Host;
 use comfy_core::capabilities::DraftField;
 use comfy_core::types::{ActionKind, SeedMode};
-use rune::{Cursor, El, Key, ScrollSpec, Tx, col, el, icon, row, scene_clock, spacer, text};
+use rune::{Cursor, El, Key, ScrollSpec, Tx, col, el, icon, memo, row, scene_clock, spacer, text};
 
 /// Panel width by content width (brief 3.2): 360, then 320, then 300. Nothing
 /// collapses below 300, so the stage keeps at least about 370 px at the minimum.
@@ -24,20 +24,6 @@ pub fn panel_width(content_width: f32) -> f32 {
     } else {
         300.0
     }
-}
-
-/// Content width inside the rail or Mac sidebar, from the window width.
-pub fn content_width(s: &StudioApp, window_width: f32) -> f32 {
-    let chrome = if crate::platform::mac() {
-        if s.mac_sidebar_hidden {
-            0.0
-        } else {
-            216.0
-        }
-    } else {
-        72.0
-    };
-    (window_width - chrome).max(0.0)
 }
 
 pub fn panel_open(s: &StudioApp, host: Host) -> bool {
@@ -60,64 +46,124 @@ pub fn toggle_panel(s: &mut StudioApp, host: Host) {
     s.save_settings();
 }
 
-/// The panel. Brief H6 asked for a memo keyed on draft revision, run step and
-/// connection; at the pinned Rune rev a memoised subtree does not take pointer
-/// focus (measured: clicks on the prompt field never focused it), so the panel
-/// rebuilds per frame and B2 watches the frame cost instead. Chip popovers and
-/// select menus the body mounts go to `layer`.
+/// How many times the panel body actually built. B2 watches this: a live
+/// preview frame alone must not rebuild the panel.
+static PANEL_BUILDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn panel_build_count() -> u64 {
+    PANEL_BUILDS.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// The whole-panel memo version: everything the body reads, hashed cheaply.
+/// A live preview frame changes none of it, so preview frames rebuild
+/// nothing (B2). Typing changes the text hashes and rebuilds, as it should.
+fn panel_version(s: &StudioApp, width: f32) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    width.to_bits().hash(&mut h);
+    s.draft_revision.hash(&mut h);
+    s.graph_revision.hash(&mut h);
+    s.panel_details.hash(&mut h);
+    s.panel_controls_open.hash(&mut h);
+    for edit in [&s.prompt_edit, &s.negative_edit] {
+        edit.text.hash(&mut h);
+        edit.focus.hash(&mut h);
+        edit.anchor.hash(&mut h);
+        edit.focused.hash(&mut h);
+    }
+    s.show_negative.hash(&mut h);
+    s.tags_dismissed.hash(&mut h);
+    s.tags.len().hash(&mut h);
+    s.live_preview.hash(&mut h);
+    s.auto_queue.hash(&mut h);
+    s.auto_due().is_some_and(|due| due > s.clock).hash(&mut h);
+    match &s.run_phase {
+        ActiveRunPhase::Running {
+            prompt_id,
+            step,
+            max_steps,
+            ..
+        } => {
+            prompt_id.hash(&mut h);
+            step.hash(&mut h);
+            max_steps.hash(&mut h);
+        }
+        ActiveRunPhase::Failed { .. } => 1u8.hash(&mut h),
+        ActiveRunPhase::Idle => 0u8.hash(&mut h),
+        ActiveRunPhase::Done { .. } => 2u8.hash(&mut h),
+        ActiveRunPhase::Stopped => 3u8.hash(&mut h),
+    }
+    for job in &s.queue {
+        job.prompt_id.hash(&mut h);
+        job.workflow_name.hash(&mut h);
+    }
+    s.queue.len().hash(&mut h);
+    format!("{:?}", s.connection).hash(&mut h);
+    s.active_workflow_id.hash(&mut h);
+    s.action.label().hash(&mut h);
+    s.source.as_deref().hash(&mut h);
+    s.quality.label().hash(&mut h);
+    (s.seed_mode as u8).hash(&mut h);
+    s.batch_runs.hash(&mut h);
+    s.profile.url.hash(&mut h);
+    if let Some(wf) = s.active_workflow() {
+        // The chosen finish raw; whether it still applies follows graph and
+        // definition changes, which bump graph_revision on their own.
+        s.finishes.get(&wf.id).copied().hash(&mut h);
+        let loras = wf
+            .prompt
+            .values()
+            .filter(|n| n.inputs.contains_key("lora_name"))
+            .count();
+        loras.hash(&mut h);
+    }
+    s.open_chip.as_deref().hash(&mut h);
+    s.open_select.as_deref().hash(&mut h);
+    s.controls_filter.focused.hash(&mut h);
+    s.selected_result_id.as_deref().hash(&mut h);
+    // The Details body reads the shown take; Make does not, and computing it
+    // scans the take index, so only pay for it on that tab.
+    if s.panel_details {
+        crate::viewer::shown(s)
+            .res
+            .map(|r| r.id.clone())
+            .hash(&mut h);
+    }
+    if let Some(sel) = s.selected_result_id.as_deref() {
+        s.favorites.contains(sel).hash(&mut h);
+        s.tray().iter().any(|id| id == sel).hash(&mut h);
+    }
+    h.finish()
+}
+
+/// The panel (brief H6), memoised whole. Chip popovers ride in `layer` from
+/// their own builders; select menus the body mounts also go to `layer`, and
+/// an open select is part of the version, so a memo hit never drops a menu
+/// that is showing. The text edits are in the version, so a reused prompt
+/// field keeps its handlers, caret and focus.
 pub fn build_create_panel(
     s: &StudioApp,
     t: &StudioTheme,
     width: f32,
     layer: &mut Vec<El>,
 ) -> El {
-    build_panel_body(s, t, width, layer)
+    memo("create-panel", panel_version(s, width), || {
+        count_build();
+        build_panel_body(s, t, width, layer)
+    })
 }
 
-fn build_panel_body(s: &StudioApp, t: &StudioTheme, width: f32, layer: &mut Vec<El>) -> El {
-    let mut panel = col()
-        .key("create-panel")
-        .w(width)
-        .h_full()
-        .min_h(0.0)
-        .fill(t.p.raised);
-    let segmented = ui::segmented(
-        &["Make", "Details"],
-        if s.panel_details { 1 } else { 0 },
-        t,
-        |s: &mut StudioApp, idx: usize| s.panel_details = idx == 1,
-    )
-    .key("panel-segmented");
-    panel = panel.child(el().w_full().padding(16.0).child(segmented));
+fn count_build() {
+    PANEL_BUILDS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
 
-    if s.panel_details {
-        let body = match crate::viewer::shown(s).res {
-            Some(r) => crate::viewer::build_info_column_pub(s, t, r, width),
-            None => col()
-                .padding(16.0)
-                .child(
-                    text("No take selected")
-                        .font(Type::BODY)
-                        .color(t.p.muted),
-                ),
-        };
-        return panel.child(el().grow(1.0).min_h(0.0).child(body));
-    }
-
-    let mut scroll = col()
-        .grow(1.0)
-        .min_h(0.0)
-        .px(16.0)
-        .gap(20.0)
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        });
+fn build_panel_head(s: &StudioApp, t: &StudioTheme, width: f32) -> El {
+    let mut head = col().w_full().gap(20.0);
     if let Some(run_row) = build_run_row(s, t, width) {
-        scroll = scroll.child(run_row);
+        head = head.child(run_row);
     }
     if let Some(src) = s.source.as_ref().and_then(|id| s.take(id)) {
-        let src_id = src.id.clone();
-        scroll = scroll.child(
+        head = head.child(
             row()
                 .key("panel-source")
                 .w_full()
@@ -146,25 +192,71 @@ fn build_panel_body(s: &StudioApp, t: &StudioTheme, width: f32, layer: &mut Vec<
                     .key("source-detach"),
                 ),
         );
-        let _ = src_id;
     }
+    head
+}
+
+fn build_panel_tail(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) -> El {
+    col()
+        .w_full()
+        .gap(20.0)
+        .child(build_workflow_model_rows(s, t))
+        .child(build_size_section(s, t))
+        .child(build_settings_grid(s, t))
+        .child(
+            col()
+                .key("chip-loras")
+                .w_full()
+                .gap(8.0)
+                .child(text("LoRAs").font(Type::SECTION).color(t.p.faint))
+                .child(composer::settings_loras(s, t)),
+        )
+        .child(build_all_controls(s, t, layer))
+}
+
+fn build_panel_body(s: &StudioApp, t: &StudioTheme, width: f32, layer: &mut Vec<El>) -> El {
+    let mut panel = col()
+        .key("create-panel")
+        .w(width)
+        .h_full()
+        .min_h(0.0)
+        .fill(t.p.raised);
+    let segmented = ui::segmented(
+        &["Make", "Details"],
+        if s.panel_details { 1 } else { 0 },
+        t,
+        |s: &mut StudioApp, idx: usize| s.panel_details = idx == 1,
+    )
+    .key("panel-segmented");
+    panel = panel.child(el().w_full().padding(16.0).child(segmented));
+
+    if s.panel_details {
+        // Not memoised: the info column's root key is looked up by callers,
+        // and a memo stamp would replace it.
+        let body = match crate::viewer::shown(s).res {
+            Some(r) => crate::viewer::build_info_column_pub(s, t, r, width),
+            None => col()
+                .padding(16.0)
+                .child(
+                    text("No take selected")
+                        .font(Type::BODY)
+                        .color(t.p.muted),
+                ),
+        };
+        return panel.child(el().grow(1.0).min_h(0.0).child(body));
+    }
+
+    let mut scroll = col()
+        .grow(1.0)
+        .min_h(0.0)
+        .px(16.0)
+        .gap(20.0)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        });
+    scroll = scroll.child(build_panel_head(s, t, width));
     scroll = scroll.child(build_prompt_section(s, t));
-    scroll = scroll.child(build_workflow_model_rows(s, t));
-    scroll = scroll.child(build_size_section(s, t));
-    scroll = scroll.child(build_settings_grid(s, t));
-    scroll = scroll.child(
-        col()
-            .key("chip-loras")
-            .w_full()
-            .gap(8.0)
-            .child(
-                text("LoRAs")
-                    .font(Type::SECTION)
-                    .color(t.p.faint),
-            )
-            .child(composer::settings_loras(s, t)),
-    );
-    scroll = scroll.child(build_all_controls(s, t, layer));
+    scroll = scroll.child(build_panel_tail(s, t, layer));
     panel = panel.child(scroll);
 
     // Fixed footer with a fade above it (brief 3.3): no line, tone only.
@@ -189,10 +281,10 @@ fn diff_value(s: &StudioApp, job: &crate::state::QueuedJob, field: DraftField) -
         return (job.workflow_name.clone(), draft);
     }
     if field == DraftField::Quality {
-        return ("Full".into(), s.quality.label().into());
+        return (job.quality.label().into(), s.quality.label().into());
     }
     if field == DraftField::Images {
-        return ("1".into(), s.batch_runs.to_string());
+        return (job.batch_runs.to_string(), s.batch_runs.max(1).to_string());
     }
     let get = |prompt: &comfy_core::types::Prompt, key: &str| {
         comfy_core::capabilities::prompt_params(prompt)
@@ -245,6 +337,15 @@ fn build_run_row(s: &StudioApp, t: &StudioTheme, width: f32) -> Option<El> {
         } else {
             0.0
         };
+        // The run row card has 12 px padding inside the panel's 16 px, so its
+        // controls are sized against the width actually left for them. Stop
+        // and the waiting count stay inside that width at every panel size.
+        let inner_w = (width - 56.0).max(60.0);
+        let step_text = if max > 0 {
+            format!("{step} / {max}")
+        } else {
+            "Developing".into()
+        };
         let mut line1 = row().w_full().center_y().gap(8.0);
         let mut dot = el().size(6.0, 6.0).radius(3.0).fill(t.p.live);
         if !s.reduced_motion.get() {
@@ -253,16 +354,25 @@ fn build_run_row(s: &StudioApp, t: &StudioTheme, width: f32) -> Option<El> {
         line1 = line1
             .child(dot)
             .child(text("Running").font(Type::LABEL).color(t.p.ink))
-            .child(
-                text(if max > 0 {
-                    format!("{step} / {max}")
-                } else {
-                    "Developing".into()
-                })
-                .font(Type::NUM)
-                .color(t.p.muted),
-            );
+            .child(text(step_text.clone()).font(Type::NUM).color(t.p.muted));
         if s.queue.len() > 1 {
+            let waiting_full = format!("+{} waiting", s.queue.len() - 1);
+            // Dot, gap, word, step and Stop at conservative text widths; the
+            // short count takes over when the full words would push Stop out.
+            let est = 6.0
+                + 8.0
+                + 56.0
+                + 8.0
+                + step_text.chars().count() as f32 * 8.0
+                + 8.0
+                + waiting_full.chars().count() as f32 * 7.0
+                + 8.0
+                + 28.0;
+            let waiting_text = if est <= inner_w {
+                waiting_full
+            } else {
+                format!("+{}", s.queue.len() - 1)
+            };
             line1 = line1.child(
                 row()
                     .key("panel-waiting")
@@ -270,11 +380,7 @@ fn build_run_row(s: &StudioApp, t: &StudioTheme, width: f32) -> Option<El> {
                     .label(format!("{} waiting", s.queue.len() - 1))
                     .cursor(Cursor::Pointer)
                     .on_press(|s: &mut StudioApp| s.queue_popover_open = true)
-                    .child(
-                        text(format!("+{} waiting", s.queue.len() - 1))
-                            .font(Type::SMALL)
-                            .color(t.p.muted),
-                    ),
+                    .child(text(waiting_text).font(Type::SMALL).color(t.p.muted)),
             );
         }
         let stop_id = prompt_id.clone();
@@ -292,9 +398,7 @@ fn build_run_row(s: &StudioApp, t: &StudioTheme, width: f32) -> Option<El> {
                 .key("panel-stop")
                 .size(28.0, 28.0),
             );
-        col_inner = col_inner
-            .child(line1)
-            .child(ui::progress(frac, (width - 32.0).max(40.0), t));
+        col_inner = col_inner.child(line1).child(ui::progress(frac, inner_w, t));
 
         let diff = s.draft_diff_vs(job);
         if s.auto_queue || !diff.is_empty() {
@@ -316,16 +420,27 @@ fn build_run_row(s: &StudioApp, t: &StudioTheme, width: f32) -> Option<El> {
                     text("Next run").font(Type::SMALL).color(t.p.muted),
                 );
             }
+            // Badges collapse to a "+N" count past what the inner width can
+            // hold, so the prefix and every badge stay inside the card.
+            let prefix_w = if s.auto_queue { 142.0 } else { 66.0 };
+            let mut budget = (inner_w - prefix_w).max(0.0);
+            let mut shown = 0usize;
             for field in diff.iter().take(4) {
+                let badge_w = field.label().chars().count() as f32 * 7.5 + 24.0;
+                if badge_w > budget {
+                    break;
+                }
+                budget -= badge_w;
+                shown += 1;
                 let (run_v, draft_v) = diff_value(s, job, *field);
                 line3 = line3.child(
                     ui::badge(field.label(), ui::BadgeTone::Neutral, t)
                         .help(format!("Running: {run_v}. Next: {draft_v}.")),
                 );
             }
-            if diff.len() > 4 {
+            if diff.len() > shown {
                 line3 = line3.child(
-                    text(format!("+{}", diff.len() - 4))
+                    text(format!("+{}", diff.len() - shown))
                         .font(Type::SMALL)
                         .color(t.p.muted),
                 );
@@ -512,7 +627,7 @@ fn panel_row_button(
 ) -> El {
     let _ = s;
     let mut inner = row().center_y().gap(6.0).child(
-        text(value)
+        text(value.clone())
             .font(Type::LABEL)
             .color(value_color)
             .truncate()
@@ -524,7 +639,7 @@ fn panel_row_button(
     if let Some(trail) = trailing {
         inner = inner.child(text(trail).font(Type::SMALL).color(t.p.faint));
     }
-    inner = inner.child(icon(&icons::CHEVRON_DOWN, 12.0).color(t.p.faint));
+    inner = inner.child(icon(&icons::CHEVRON_DOWN, 12.0).color(t.p.muted));
     row()
         .w_full()
         .h(32.0)
@@ -535,8 +650,8 @@ fn panel_row_button(
             el()
                 .key(key)
                 .role("button")
-                .label(label.to_string())
-                .help(format!("Pick {label}").to_lowercase())
+                .label(format!("{label}: {value}"))
+                .help(format!("Pick a {}", label.to_lowercase()))
                 .grow(1.0)
                 .min_w(0.0)
                 .h_full()

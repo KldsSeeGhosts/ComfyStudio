@@ -130,7 +130,7 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
             .child(main_body)
     };
 
-    let topbar = build_topbar(s, &t, cx.chrome_insets(), &mut layer);
+    let topbar = build_topbar(s, &t, cx.chrome_insets(), cx.is_full_screen(), &mut layer);
     let base = if platform::mac() {
         // A Mac window: the sidebar runs the full height with the traffic lights in its top
         // band, and the toolbar and page sit beside it. In a see-through window the root
@@ -305,13 +305,16 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
         tx.toggle_full_screen();
         return true;
     }
-    // Ctrl+. toggles the panel in the current host and puts the caret in the prompt.
-    if matches!(&ev.key, Key::Text(t) if t == ".")
-        && !ev.mods.shift
+    // Mod+. toggles the panel in the current host and puts the caret in the
+    // prompt when opening. Native Command+. on macOS arrives as
+    // `Key::Command`, which `is_command` matches; Ctrl+. works everywhere.
+    // It also works while the prompt has focus.
+    if !ev.mods.shift
         && !ev.mods.alt
-        && !s.typing()
         && !s.transient_open()
-        && (ev.mods.ctrl || ev.mods.cmd)
+        && (ev.is_command('.')
+            || (matches!(&ev.key, Key::Text(t) if t == ".")
+                && (ev.mods.ctrl || ev.mods.cmd)))
     {
         if s.viewer_fullscreen {
             if s.can_open_tune_drawer() {
@@ -344,7 +347,7 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let plain = !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt;
     if s.viewer_fullscreen && !typing && !transient_open {
         if matches!(&ev.key, Key::Text(k) if k == "/") && plain && s.can_open_tune_drawer() {
-            viewer::toggle_viewer_prompt(s, tx);
+            viewer::show_prompt_panel(s, tx);
             return true;
         }
         if matches!(&ev.key, Key::Text(k) if k.eq_ignore_ascii_case("p")) && plain {
@@ -356,8 +359,14 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         if matches!(&ev.key, Key::Text(k) if k.eq_ignore_ascii_case("i")) && plain {
-            if crate::panel::panel_open(s, viewer::Host::Viewer) {
-                s.panel_details = !s.panel_details;
+            if s.can_open_tune_drawer() {
+                // I opens the docked panel on Details when it is closed.
+                if !crate::panel::panel_open(s, viewer::Host::Viewer) {
+                    s.panel_viewer = true;
+                    s.panel_details = true;
+                } else {
+                    s.panel_details = !s.panel_details;
+                }
                 s.save_settings();
             } else {
                 s.viewer_info_open = !s.viewer_info_open;
@@ -381,6 +390,27 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
             tx.animated();
             return true;
         }
+    }
+    // `/` on the stage always docks the panel on Make with the caret in the
+    // prompt, in Single and Feed as in the viewer. It never closes the panel.
+    if !s.viewer_fullscreen
+        && s.page == Page::Studio
+        && s.workspace_mode == WorkspaceMode::App
+        && plain
+        && !typing
+        && !transient_open
+        && matches!(&ev.key, Key::Text(k) if k == "/")
+        && s.can_open_tune_drawer()
+    {
+        if s.single_view {
+            s.panel_single = true;
+        } else {
+            s.panel_feed = true;
+        }
+        s.panel_details = false;
+        s.save_settings();
+        s.focus_composer = true;
+        return true;
     }
     if !transient_open
         && !typing
@@ -464,26 +494,39 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.panel_controls_open = true;
             s.save_settings();
             tx.scroll_into_view("settings-all-controls");
-        } else if s.can_open_tune_drawer() && (!s.viewer_fullscreen || s.viewer_prompt_open) {
+        } else if s.can_open_tune_drawer()
+            && (!s.viewer_fullscreen
+                || !crate::panel::panel_open(s, viewer::Host::Viewer))
+        {
             s.tune_drawer_open = !s.tune_drawer_open;
             s.inspector.set_open(false);
         }
         return true;
     }
-    // Ctrl+[ and Ctrl+] step workflows, Ctrl+Shift+[ and Ctrl+Shift+] model files.
-    // Typing fields keep their keys (checked above through `typing`).
+    // Mod+[ and Mod+] step workflows, Mod+Shift+[ and Mod+Shift+] model files.
+    // Native Command brackets on macOS arrive as `Key::Command`; Ctrl brackets
+    // arrive as text with the Ctrl flag. Typing fields keep their keys.
+    let bracket = match &ev.key {
+        Key::Text(t) if ev.mods.ctrl || ev.mods.cmd => match t.as_str() {
+            "[" => Some((false, false)),
+            "]" => Some((true, false)),
+            "{" => Some((false, true)),
+            "}" => Some((true, true)),
+            _ => None,
+        },
+        _ if ev.is_command('[') => Some((false, ev.mods.shift)),
+        _ if ev.is_command(']') => Some((true, ev.mods.shift)),
+        _ => None,
+    };
     if s.page == Page::Studio
         && s.workspace_mode == WorkspaceMode::App
         && !typing
         && !transient_open
-        && ev.mods.ctrl
-        && !ev.mods.cmd
         && !ev.mods.alt
-        && matches!(&ev.key, Key::Text(t) if t == "[" || t == "]" || t == "{" || t == "}")
+        && let Some((forward, shift)) = bracket
     {
-        let forward = matches!(&ev.key, Key::Text(t) if t == "]" || t == "}");
         let delta = if forward { 1 } else { -1 };
-        if ev.mods.shift {
+        if shift {
             s.cycle_model_quick(delta);
         } else {
             s.cycle_workflow_quick(delta);
@@ -604,10 +647,10 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if ev.is_command('g') {
         s.page = Page::Studio;
-        s.workspace_mode = match s.workspace_mode {
-            WorkspaceMode::App => WorkspaceMode::Graph,
-            WorkspaceMode::Graph => WorkspaceMode::App,
-        };
+        match s.workspace_mode {
+            WorkspaceMode::App => s.enter_graph_mode(),
+            WorkspaceMode::Graph => s.leave_graph_mode(),
+        }
         return true;
     }
     if composer::run_keys(s, ev) {
@@ -637,6 +680,37 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 // Deterministic scenes for headless agent inspection (`--scene <name> --snap <out.png>`)
+/// Drop every kind of art for one take, so a scene can show the state a take
+/// with nothing loaded is actually in (offline, failed, fetching).
+fn scene_clear_take_art(s: &mut StudioApp, id: &str) {
+    // Enter the demo workspace first: it otherwise enters on the first poll,
+    // after the scene setup, and would render every take's art back.
+    if s.demo_mode {
+        s.enter_demo();
+    }
+    // Clear the whole group, siblings included: the stage can borrow a
+    // sibling's frame, which would announce Ready for this fixture.
+    let root = s
+        .take(id)
+        .and_then(|r| r.parent.clone())
+        .unwrap_or_else(|| id.to_string());
+    let ids: Vec<String> = s
+        .results
+        .iter()
+        .filter(|r| r.id == root || r.parent.as_deref() == Some(root.as_str()))
+        .map(|r| r.id.clone())
+        .collect();
+    for gid in &ids {
+        s.result_images.remove(gid);
+        s.demo_art.remove(gid);
+        s.demo_frames.remove(gid);
+        s.clip_paths.remove(gid);
+    }
+    // The demo player would regenerate the group's frames on the next poll.
+    s.demo_group.clear();
+    s.playing_demo = None;
+}
+
 fn scene_studio_live(s: &mut StudioApp) {
     s.appearance = AppearanceMode::Dark;
     s.select_workflow("starter-anima");
@@ -867,18 +941,47 @@ const SCENES: &[(&str, fn(&mut StudioApp))] = &[
         s.panel_details = false
     }),
     ("studio-viewer-loading", |s| {
+        // A take whose fetch is genuinely in flight: no art anywhere, the
+        // in-flight mark the fetch path sets, and the panel docked beside it.
         scene_studio_fullscreen(s);
         s.queue.clear();
         s.run_phase = ActiveRunPhase::Idle;
-        s.demo_mode = false;
         s.connection = comfy_core::types::ConnectionState::Connected;
         s.follow_latest = false;
         if let Some(id) = s.results.first().map(|r| r.id.clone()) {
-            s.result_images.remove(&id);
+            scene_clear_take_art(s, &id);
+            s.fetching_assets.insert(id.clone());
             s.selected_result_id = Some(id);
         }
         s.panel_viewer = true;
         s.panel_details = false
+    }),
+    ("studio-offline", |s| {
+        // 661-take shape at demo scale: disconnected, selected take uncached.
+        scene_studio_live(s);
+        s.queue.clear();
+        s.run_phase = ActiveRunPhase::Idle;
+        s.single_view = true;
+        s.demo_mode = false;
+        s.connection = comfy_core::types::ConnectionState::Disconnected;
+        s.follow_latest = false;
+        if let Some(id) = s.results.first().map(|r| r.id.clone()) {
+            scene_clear_take_art(s, &id);
+            s.selected_result_id = Some(id);
+        }
+    }),
+    ("studio-stage-failed", |s| {
+        scene_studio_live(s);
+        s.queue.clear();
+        s.run_phase = ActiveRunPhase::Idle;
+        s.single_view = true;
+        s.connection = comfy_core::types::ConnectionState::Connected;
+        s.follow_latest = false;
+        if let Some(id) = s.results.first().map(|r| r.id.clone()) {
+            scene_clear_take_art(s, &id);
+            s.asset_retry.insert(id.clone(), (5, s.clock + 30.0));
+            s.selected_result_id = Some(id);
+        }
     }),
     ("studio-feed-panel", |s| {
         scene_studio_live(s);
@@ -918,12 +1021,20 @@ const SCENES: &[(&str, fn(&mut StudioApp))] = &[
     ("studio-fullscreen", scene_studio_fullscreen),
     ("studio-fullscreen-prompt", |s| {
         scene_studio_fullscreen(s);
-        s.viewer_prompt_open = true
+        s.panel_viewer = true;
+        s.panel_details = false
     }),
     ("studio-fullscreen-tune", |s| {
         scene_studio_fullscreen(s);
-        s.viewer_prompt_open = true;
-        s.tune_drawer_open = true
+        s.panel_viewer = true;
+        s.panel_details = false;
+        s.panel_controls_open = true
+    }),
+    ("studio-model-picker", |s| {
+        scene_studio_live(s);
+        s.single_view = true;
+        s.open_chip = Some("model-only".into());
+        s.chip_anchor = Some("chip-model".into())
     }),
     ("studio-empty", scene_studio_empty),
     ("studio-tune", scene_studio_tune),
@@ -1009,6 +1120,21 @@ fn setup(s: &mut StudioApp, waker: rune::Waker) {
         // The capture can render its only frame before the cache decodes the demo art.
         for image in s.result_images.values() {
             let _ = image.wait();
+        }
+        // Scene functions run before setup, and setup renders the demo art.
+        // The loading and failed fixtures clear that art again here so the
+        // captured frame shows the state they name.
+        let scene = std::env::args_os()
+            .skip_while(|a| a != "--scene")
+            .nth(1)
+            .map(|a| a.to_string_lossy().into_owned());
+        if matches!(
+            scene.as_deref(),
+            Some("studio-viewer-loading" | "studio-stage-failed" | "studio-offline")
+        ) && let Some(id) = s.results.first().map(|r| r.id.clone())
+        {
+            scene_clear_take_art(s, &id);
+            s.selected_result_id = Some(id);
         }
     }
 }
@@ -1933,13 +2059,15 @@ mod tests {
             }
         };
         press(&mut rt, Key::Text("f".into()), Mods::default());
-        // The panel opens with the viewer; / closes it, then opens it on Make with
-        // the caret in the prompt.
-        press(&mut rt, Key::Text("/".into()), Mods::default());
-        assert!(!rt.state.panel_viewer);
+        // The panel opens with the viewer; / keeps it on Make with the caret in
+        // the prompt. It never toggles closed and never shows the old pill.
         press(&mut rt, Key::Text("/".into()), Mods::default());
         assert!(rt.state.panel_viewer && !rt.state.panel_details);
         assert!(rt.state.prompt_edit.focused);
+        assert!(rt.find("create-panel").is_some());
+        press(&mut rt, Key::Text("/".into()), Mods::default());
+        assert!(rt.state.panel_viewer && !rt.state.panel_details);
+        assert!(rt.find("create-panel").is_some());
         // Ctrl+E opens All controls inside the panel; Generate stays clear of it.
         press(
             &mut rt,
@@ -1976,6 +2104,106 @@ mod tests {
     }
 
     #[test]
+    fn panel_keys_toggle_with_the_prompt_focused_and_i_opens_details() {
+        let mut rt = test_runtime();
+        let press = |rt: &mut Runtime<StudioApp>, key, mods| {
+            rt.key(KeyEvent { key, mods });
+            for _ in 0..30 {
+                rt.frame(1.0 / 60.0);
+            }
+        };
+        rt.update(|s, _| {
+            s.single_view = true;
+            s.panel_single = true;
+            s.focus_composer = true;
+            s.tags.clear();
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.prompt_edit.focused);
+        // Mod+. with the prompt focused closes, then reopens with the caret back.
+        press(
+            &mut rt,
+            Key::Command('.'),
+            Mods {
+                cmd: true,
+                ..Default::default()
+            },
+        );
+        assert!(!rt.state.panel_single, "mod+. closes with the prompt focused");
+        press(
+            &mut rt,
+            Key::Command('.'),
+            Mods {
+                cmd: true,
+                ..Default::default()
+            },
+        );
+        assert!(rt.state.panel_single && rt.state.prompt_edit.focused);
+        // In the viewer, I opens the docked panel on Details when it is
+        // closed, and toggles back to Make when it is open there.
+        press(&mut rt, Key::Escape, Mods::default());
+        press(&mut rt, Key::Text("f".into()), Mods::default());
+        assert!(rt.state.viewer_fullscreen);
+        rt.update(|s, _| s.panel_viewer = false);
+        press(&mut rt, Key::Text("i".into()), Mods::default());
+        assert!(rt.state.panel_viewer && rt.state.panel_details);
+        press(&mut rt, Key::Text("i".into()), Mods::default());
+        assert!(rt.state.panel_viewer && !rt.state.panel_details);
+    }
+
+    #[test]
+    fn double_click_in_single_opens_the_viewer() {
+        let mut rt = test_runtime();
+        rt.update(|s, _| s.single_view = true);
+        rt.frame(1.0 / 60.0);
+        let (x, y) = rt.find("single-artwork").unwrap();
+        for _ in 0..2 {
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(rt.state.viewer_fullscreen, "double-click opens the viewer");
+    }
+
+    #[test]
+    fn minimum_window_keeps_picture_and_run_controls_inside() {
+        let mut rt = test_runtime();
+        rt.set_viewport((920.0, 640.0), 1.0);
+        rt.update(|s, _| {
+            scene_studio_live(s);
+            s.single_view = true;
+            s.auto_queue = true;
+            s.mac_sidebar_hidden = false;
+            s.panel_single = true;
+            s.panel_details = false;
+            s.prompt_edit.replace_text("changed for the next run");
+            s.quality = comfy_core::models::Quality::Draft;
+            s.batch_runs = 4;
+        });
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        let panel = rt.presented("create-panel").unwrap().0;
+        let expect_w = if cfg!(target_os = "macos") { 300.0 } else { 320.0 };
+        assert_eq!(panel[2], expect_w, "panel width at minimum: {panel:?}");
+        let art = rt.presented("single-artwork").unwrap().0;
+        assert!(art[2] >= 370.0, "picture narrower than 370: {art:?}");
+        let stop = rt.presented("panel-stop").unwrap().0;
+        assert!(
+            stop[0] >= panel[0] && stop[0] + stop[2] <= panel[0] + panel[2],
+            "Stop outside the panel: {stop:?} in {panel:?}"
+        );
+        let prev = rt.presented("panel-previews").unwrap().0;
+        assert!(prev[0] + prev[2] <= 920.0, "previews outside the window: {prev:?}");
+        let next = rt.presented("panel-next").unwrap().0;
+        assert!(
+            next[0] + next[2] <= panel[0] + panel[2],
+            "diff badges overflow the panel: {next:?} in {panel:?}"
+        );
+    }
+
+    #[test]
     fn compare_use_returns_to_the_viewer_prompt() {
         let mut rt = test_runtime();
         rt.update(|s, _| {
@@ -1994,7 +2222,7 @@ mod tests {
         rt.frame(0.6);
         assert!(rt.state.compare_view.is_none());
         assert!(rt.state.viewer_fullscreen);
-        assert!(rt.state.viewer_prompt_open);
+        assert!(rt.state.panel_viewer && !rt.state.panel_details);
         assert_eq!(rt.state.prompt_edit.text, prompt);
     }
 

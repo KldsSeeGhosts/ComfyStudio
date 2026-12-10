@@ -25,6 +25,7 @@ pub fn build_topbar(
     s: &StudioApp,
     t: &StudioTheme,
     chrome: ChromeInsets,
+    is_full_screen: bool,
     layer: &mut Vec<El>,
 ) -> El {
     let p = &t.p;
@@ -291,6 +292,22 @@ pub fn build_topbar(
         );
     }
     trailing_content = trailing_content.child(build_activity_capsule(s, t, layer));
+    // Windows full screen is borderless with the title strip still drawn: the
+    // three caption buttons give way to this one exit button (brief 7).
+    if is_full_screen && !mac {
+        trailing_content = trailing_content.child(
+            ui::icon_button(
+                &icons::MINIMIZE,
+                "Exit full screen",
+                false,
+                false,
+                t,
+                |_: &mut StudioApp| {},
+            )
+            .key("window-exit-full-screen")
+            .on_press_tx(|_: &mut StudioApp, tx: &mut rune::Tx| tx.toggle_full_screen()),
+        );
+    }
 
     let mut leading = row()
         .grow(1.0)
@@ -373,10 +390,10 @@ fn build_mode_switch(s: &StudioApp, t: &StudioTheme, _compact: bool) -> El {
         usize::from(s.workspace_mode == WorkspaceMode::Graph),
         t,
         |s: &mut StudioApp, i| {
-            s.workspace_mode = if i == 0 {
-                WorkspaceMode::App
+            if i == 0 {
+                s.leave_graph_mode();
             } else {
-                WorkspaceMode::Graph
+                s.enter_graph_mode();
             }
         },
     )
