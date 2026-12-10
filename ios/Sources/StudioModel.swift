@@ -68,6 +68,13 @@ final class StudioModel {
     private var storedAvoidDraft: String?
     /// Only the newest workflow load may apply its file; older completions never win.
     private var workflowLoadRevision = 0
+    /// The workflow a switch is loading, shown on its tab until it lands or is cancelled.
+    private(set) var pendingWorkflowName: String?
+    private var workflowSwitchTask: Task<Void, Never>?
+    /// The switcher's pinned workflows, in their order, kept on this device.
+    var quickPins: [String] = UserDefaults.standard.stringArray(forKey: "quickPins") ?? [] {
+        didSet { UserDefaults.standard.set(quickPins, forKey: "quickPins") }
+    }
     /// The loaded workflow's own Prompt and Avoid, for "Use the workflow's prompt".
     private(set) var workflowDefaultPromptText: String?
     /// Each workflow's own head (from its server copy), by workflow name, this session.
@@ -407,10 +414,96 @@ final class StudioModel {
         return status == 404 ? .missing : .failed(status.map { "Server error \($0)" } ?? "Timed out")
     }
 
+    // MARK: Workflow switching
+
+    /// Switch from the tab row: the tab shows it is loading until the file lands. A second
+    /// switch replaces the first; the active tab cancels it.
+    func switchWorkflow(to name: String) {
+        guard client != nil, name != workflowName || pendingWorkflowName != nil else { return }
+        if name == workflowName {
+            cancelWorkflowSwitch()
+            return
+        }
+        workflowSwitchTask?.cancel()
+        pendingWorkflowName = name
+        workflowSwitchTask = Task { [weak self] in
+            await self?.loadWorkflow(name: name)
+        }
+    }
+
+    /// Drop a switch still in flight: its file, when it arrives, is not applied.
+    func cancelWorkflowSwitch() {
+        guard pendingWorkflowName != nil else { return }
+        workflowLoadRevision += 1
+        workflowSwitchTask?.cancel()
+        workflowSwitchTask = nil
+        pendingWorkflowName = nil
+    }
+
+    /// The switcher's order: pinned workflows first in their own order, then the rest by name.
+    var quickOrder: [String] {
+        let pinned = quickPins.filter { workflowList.contains($0) }
+        return pinned + workflowList.filter { !pinned.contains($0) }
+    }
+
+    func toggleQuickPin(_ name: String) {
+        if let at = quickPins.firstIndex(of: name) {
+            quickPins.remove(at: at)
+        } else {
+            quickPins.append(name)
+        }
+    }
+
+    func moveQuickPin(_ name: String, by delta: Int) {
+        guard let at = quickPins.firstIndex(of: name) else { return }
+        let to = at + delta
+        guard quickPins.indices.contains(to) else { return }
+        quickPins.swapAt(at, to)
+    }
+
+    // MARK: LoRAs
+
+    /// Whether the loaded workflow's LoRA node is on (not in the bypass list).
+    func loraIsOn(_ nodeId: String) -> Bool {
+        !(workflow?.bypassed.contains(nodeId) ?? false)
+    }
+
+    /// Turn a LoRA on or off for the next run; queued runs keep their own prompt. Nothing
+    /// is saved. A LoRA with a known trigger takes it out of the prompt's head when it goes
+    /// off and puts it back when it comes on (desktop `toggle_lora`).
+    func setLora(nodeId: String, on: Bool) {
+        guard workflow != nil, loraIsOn(nodeId) != on else { return }
+        var bypassed = workflow?.bypassed ?? []
+        if on {
+            bypassed.removeAll { $0 == nodeId }
+        } else {
+            bypassed.append(nodeId)
+        }
+        workflow?.bypassed = bypassed
+        draftRevision += 1
+        let file = controls.first { $0.nodeId == nodeId && $0.key == "lora_name" }?.value.stringValue ?? ""
+        guard let trigger = PromptHead.loraTrigger(file),
+              let control = ComposerPrompt.main(controls),
+              let text = control.value.stringValue else { return }
+        let shared = controls.contains {
+            $0.key == "lora_name" && $0.nodeId != nodeId && loraIsOn($0.nodeId)
+                && PromptHead.loraTrigger($0.value.stringValue ?? "") == trigger
+        }
+        if !on && shared { return }
+        let known = PromptHead.knownTags(knownWorkflowHeads.values)
+        let next = on
+            ? PromptHead.addHeadTag(text, tag: trigger, known: known)
+            : PromptHead.removeHeadTag(text, tag: trigger, known: known)
+        if next != text { setValue(control: control, value: .string(next)) }
+    }
+
     func loadWorkflow(name: String) async {
         guard let client, !name.isEmpty else { return }
         workflowLoadRevision += 1
         let token = workflowLoadRevision
+        defer {
+            if workflowLoadRevision == token, pendingWorkflowName == name { pendingWorkflowName = nil }
+        }
         let startRevision = draftRevision
         let capturedPrompt = promptText
         let capturedNegative = controls.contains { $0.label == "Negative prompt" } ? negativeText : (storedAvoidDraft ?? "")

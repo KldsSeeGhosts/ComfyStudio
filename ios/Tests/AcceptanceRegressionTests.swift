@@ -516,7 +516,96 @@ final class PromptHeadTests: XCTestCase {
             XCTAssertEqual(PromptHead.isHeadTag(tag), c["head"] as? Bool, "tag \(tag.debugDescription)")
             n += 1
         }
-        XCTAssertGreaterThanOrEqual(n, 30)
+        for c in try XCTUnwrap(table["head_tag"] as? [[String: Any]]) {
+            let text = try XCTUnwrap(c["text"] as? String)
+            let tag = try XCTUnwrap(c["tag"] as? String)
+            XCTAssertEqual(PromptHead.removeHeadTag(text, tag: tag, known: known(c)), c["remove"] as? String, "remove from \(text.debugDescription)")
+            XCTAssertEqual(PromptHead.addHeadTag(text, tag: tag, known: known(c)), c["add"] as? String, "add to \(text.debugDescription)")
+            n += 1
+        }
+        for c in try XCTUnwrap(table["lora_trigger"] as? [[String: Any]]) {
+            let file = try XCTUnwrap(c["file"] as? String)
+            XCTAssertEqual(PromptHead.loraTrigger(file), c["trigger"] as? String, "trigger of \(file)")
+            n += 1
+        }
+        XCTAssertGreaterThanOrEqual(n, 40)
+    }
+
+    func testQuickLabelsShortenTheRealNames() {
+        let names = [
+            "10Eros Max Beta 7 - Two Pass", "Anima Aesthetic v1.1 - Beach",
+            "JANIMA Anima - BunnySlop HiRes", "JANIMA Anima - Clean HiRes",
+            "Krea2 Sick Ollie - Manga Sketch", "One Obsession Anima v5 Turbo - Beach",
+        ]
+        XCTAssertEqual(
+            names.map { PromptHead.quickLabel($0, among: names) },
+            ["10Eros Max Beta 7", "Anima Aesthetic v1.1", "BunnySlop HiRes", "Clean HiRes",
+             "Krea2 Sick Ollie", "One Obsession Anima v5 Turbo"])
+        XCTAssertEqual(PromptHead.quickLabel("SDXL", among: names), "SDXL")
+    }
+
+    func testTheTabRowShowsWholeTabsAndKeepsTheActiveOne() {
+        let widths: [CGFloat] = [120, 100, 140, 160, 110]
+        XCTAssertEqual(TabFitLayout.visible(widths: widths, limit: 600, spacing: 2, active: 0), [0, 1, 2, 3])
+        XCTAssertEqual(TabFitLayout.visible(widths: widths, limit: 300, spacing: 2, active: 1), [0, 1])
+        // The active tab past the edge takes the last place that fits.
+        XCTAssertEqual(TabFitLayout.visible(widths: widths, limit: 300, spacing: 2, active: 4), [0, 4])
+        XCTAssertEqual(TabFitLayout.visible(widths: widths, limit: 1000, spacing: 2, active: nil), [0, 1, 2, 3, 4])
+    }
+
+    @MainActor
+    func testALoraSwitchTakesItsTriggerAndPinsOrderTheRow() throws {
+        let model = StudioModel()
+        let prompt: Prompt = [
+            "1": PromptNode(classType: "CheckpointLoaderSimple", inputs: ["ckpt_name": .string("anima.safetensors")]),
+            "8": PromptNode(classType: "LoraLoader", inputs: [
+                "model": .array([.string("1"), .number(0)]), "clip": .array([.string("1"), .number(1)]),
+                "lora_name": .string("BunnySlop_anima_v1.safetensors"),
+                "strength_model": .number(0.8), "strength_clip": .number(0.8),
+            ]),
+            "2": PromptNode(classType: "CLIPTextEncode", inputs: [
+                "text": .string("@sl0p, masterpiece, best quality, makima"),
+                "clip": .array([.string("8"), .number(1)]),
+            ]),
+        ]
+        model.workflow = Workflow(
+            id: "test", name: "JANIMA Anima - BunnySlop HiRes", prompt: prompt,
+            pinned: [], bypassed: [], updated: Date(timeIntervalSince1970: 0), serverFile: nil)
+        model.controls = PromptTransform.controlsFor(prompt, definitions: [:])
+        let main = try XCTUnwrap(ComposerPrompt.main(model.controls))
+        model.setLora(nodeId: "8", on: false)
+        XCTAssertFalse(model.loraIsOn("8"))
+        XCTAssertEqual(model.control(id: main.id)?.value.stringValue, "masterpiece, best quality, makima")
+        model.setLora(nodeId: "8", on: true)
+        XCTAssertTrue(model.loraIsOn("8"))
+        XCTAssertEqual(model.control(id: main.id)?.value.stringValue, "@sl0p, masterpiece, best quality, makima")
+
+        model.quickPins = []
+        model.workflowList = ["A", "B", "C"]
+        model.toggleQuickPin("C")
+        model.toggleQuickPin("B")
+        XCTAssertEqual(model.quickOrder, ["C", "B", "A"])
+        model.moveQuickPin("B", by: -1)
+        XCTAssertEqual(model.quickOrder, ["B", "C", "A"])
+        model.toggleQuickPin("B")
+        XCTAssertEqual(model.quickOrder, ["C", "A", "B"])
+        model.quickPins = []
+    }
+
+    /// A tap on the active tab cancels a switch still loading, and its file never applies.
+    @MainActor
+    func testTheActiveTabCancelsAPendingSwitch() async throws {
+        let model = StudioModel()
+        model.client = try ComfyClient(server: "http://127.0.0.1:9")
+        model.workflowList = ["A", "B"]
+        model.workflowName = "A"
+        model.switchWorkflow(to: "B")
+        XCTAssertEqual(model.pendingWorkflowName, "B")
+        model.switchWorkflow(to: "A")
+        XCTAssertNil(model.pendingWorkflowName)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(model.workflowName, "A")
+        XCTAssertNil(model.pendingWorkflowName)
     }
 
     func testDitherThresholdsMatchTheBayerMatrix() {

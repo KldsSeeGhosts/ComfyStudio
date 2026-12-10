@@ -39,9 +39,7 @@ struct LoraCard: View {
 
     private var nodeId: String { nameControl.nodeId }
 
-    private var isOn: Bool {
-        !(model.workflow?.bypassed.contains(nodeId) ?? false)
-    }
+    private var isOn: Bool { model.loraIsOn(nodeId) }
 
     /// The strength controls on this LoRA's node, in Model, Text encoder order.
     private var strengths: [Control] {
@@ -86,19 +84,12 @@ struct LoraCard: View {
         .sensoryFeedback(.selection, trigger: isOn)
     }
 
-    /// The off value is the workflow's `bypassed` list, not a zero strength.
+    /// The off value is the workflow's `bypassed` list, not a zero strength. A known
+    /// trigger follows the switch in the prompt's head (`StudioModel.setLora`).
     private var enabled: Binding<Bool> {
         Binding(
             get: { isOn },
-            set: { on in
-                var bypassed = model.workflow?.bypassed ?? []
-                if on {
-                    bypassed.removeAll { $0 == nodeId }
-                } else if !bypassed.contains(nodeId) {
-                    bypassed.append(nodeId)
-                }
-                model.workflow?.bypassed = bypassed
-            }
+            set: { on in model.setLora(nodeId: nodeId, on: on) }
         )
     }
 

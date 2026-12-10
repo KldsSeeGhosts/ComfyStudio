@@ -384,5 +384,83 @@
    "tag": "🌸",
    "head": false
   }
+ ],
+ "head_tag": [
+  {
+   "text": "@sl0p, masterpiece, best quality, makima",
+   "tag": "@sl0p",
+   "remove": "masterpiece, best quality, makima",
+   "add": "@sl0p, masterpiece, best quality, makima"
+  },
+  {
+   "text": "masterpiece, best quality, makima",
+   "tag": "@sl0p",
+   "remove": "masterpiece, best quality, makima",
+   "add": "@sl0p, masterpiece, best quality, makima"
+  },
+  {
+   "text": "masterpiece, @sl0p, makima",
+   "tag": "@sl0p",
+   "remove": "masterpiece, makima",
+   "add": "masterpiece, @sl0p, makima"
+  },
+  {
+   "text": "masterpiece, @sl0p",
+   "tag": "@sl0p",
+   "remove": "masterpiece",
+   "add": "masterpiece, @sl0p"
+  },
+  {
+   "text": "@sl0p",
+   "tag": "@sl0p",
+   "remove": "",
+   "add": "@sl0p"
+  },
+  {
+   "text": "",
+   "tag": "@sl0p",
+   "remove": "",
+   "add": "@sl0p"
+  },
+  {
+   "text": "makima, @sl0p",
+   "tag": "@sl0p",
+   "remove": "makima, @sl0p",
+   "add": "@sl0p, makima, @sl0p"
+  },
+  {
+   "text": "@sl0p, masterpiece, highres, absurdres, newest, best quality, score_7, safe, 1girl, 🌸 beach",
+   "tag": "@sl0p",
+   "remove": "masterpiece, highres, absurdres, newest, best quality, score_7, safe, 1girl, 🌸 beach",
+   "add": "@sl0p, masterpiece, highres, absurdres, newest, best quality, score_7, safe, 1girl, 🌸 beach",
+   "known": [
+    "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe",
+    "@sl0p, masterpiece, highres, absurdres, newest, best quality, score_7, safe"
+   ]
+  },
+  {
+   "text": "@sl0p,\nmasterpiece,\nmakima",
+   "tag": "@sl0p",
+   "remove": "masterpiece,\nmakima",
+   "add": "@sl0p,\nmasterpiece,\nmakima"
+  }
+ ],
+ "lora_trigger": [
+  {
+   "file": "loras/BunnySlop_anima_v1.safetensors",
+   "trigger": "@sl0p"
+  },
+  {
+   "file": "bunnyslop.safetensors",
+   "trigger": "@sl0p"
+  },
+  {
+   "file": "anima\\BUNNYSLOP-v2.safetensors",
+   "trigger": "@sl0p"
+  },
+  {
+   "file": "detail_tweaker.safetensors",
+   "trigger": null
+  }
  ]
 }

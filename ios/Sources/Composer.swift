@@ -14,6 +14,7 @@ struct Composer: View {
 
     @Environment(\.colorSchemeContrast) private var contrast
     @State private var editing = false
+    @State private var loraSheet = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -37,6 +38,19 @@ struct Composer: View {
         .shadow(color: Palette.shadow, radius: 20, y: 10)
         .animation(.easeOut(duration: Motion.fast), value: editing)
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        .sheet(isPresented: $loraSheet) {
+            LoraSheet(model: model)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
+    }
+
+    /// The editor stops growing on a whole line, so a long prompt never shows half a line
+    /// at rest; while it scrolls, the last few points fade instead of cutting a line.
+    private var promptLimit: CGFloat {
+        let pitch = UIFont.preferredFont(forTextStyle: .body).lineHeight + 2
+        let lines = max(1, ((promptMaxHeight + 2) / pitch).rounded(.down))
+        return lines * pitch - 2
     }
 
     private var border: Color {
@@ -56,13 +70,21 @@ struct Composer: View {
                 ),
                 negative: false,
                 minHeight: promptMinHeight,
-                maxHeight: promptMaxHeight,
+                maxHeight: promptLimit,
                 placeholder: "Describe an image",
                 onEditingChanged: { editing = $0 },
                 fieldKey: "prompt"
             )
             .id("composer-prompt")
             .padding(.horizontal, 2)
+            .padding(.bottom, 4)
+            .mask {
+                VStack(spacing: 0) {
+                    Rectangle()
+                    LinearGradient(colors: [.black, .black.opacity(0)], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 8)
+                }
+            }
         } else {
             Text(model.workflow == nil ? "Choose a workflow to start" : "This workflow has no prompt")
                 .font(.body)
@@ -93,6 +115,9 @@ struct Composer: View {
                 .accessibilityHint("Prompt, avoid, workflow, model and sampling")
             }
             countMenu
+            if !ControlGrouping.loras(model.controls).isEmpty {
+                loraButton
+            }
             Spacer(minLength: 4)
             if model.isRunning {
                 StopButtonView(model: model)
@@ -100,6 +125,7 @@ struct Composer: View {
             }
             AutoButtonView(model: model)
             GenerateButtonView(model: model, dismissesKeyboard: onTune != nil)
+                .layoutPriority(1)
         }
         .animation(Motion.snappy, value: model.isRunning)
     }
@@ -115,6 +141,47 @@ struct Composer: View {
             .contentShape(.rect)
     }
 
+    /// The workflow's LoRAs at a glance, one tap from their switches: one LoRA by name and
+    /// strength (or Off), several by how many are on.
+    private var loraButton: some View {
+        let loras = ControlGrouping.loras(model.controls)
+        let on = loras.filter { model.loraIsOn($0.id) }
+        let single = loras.count == 1 ? loras.first : nil
+        let name = single.map { LoraCard.displayName($0.name.value.stringValue ?? "LoRA").replacingOccurrences(of: "_", with: " ") } ?? "LoRAs"
+        let value: String = {
+            if let single {
+                guard model.loraIsOn(single.id) else { return "Off" }
+                return ControlNumber.format(single.strengths.first?.value.numberValue ?? 1, step: 0.05)
+            }
+            return "\(on.count)/\(loras.count)"
+        }()
+        let dot = Circle()
+            .fill(on.isEmpty ? Palette.text3 : Palette.accentText)
+            .frame(width: 7, height: 7)
+        return Button { loraSheet = true } label: {
+            ViewThatFits(in: .horizontal) {
+                chipLabel {
+                    dot
+                    Text(name).lineLimit(1).frame(maxWidth: 110, alignment: .leading)
+                    Text(value).monospacedDigit().foregroundStyle(on.isEmpty ? Palette.text3 : Palette.text1)
+                }
+                chipLabel {
+                    dot
+                    Text("LoRA")
+                    Text(value).monospacedDigit()
+                }
+                chipLabel { dot; Text("LoRA") }
+                chipLabel { dot; Image(systemName: "square.stack.3d.up") }
+            }
+        }
+        .buttonStyle(.plain)
+        // Shrinks before Generate gives up its label.
+        .layoutPriority(-1)
+        .animation(Motion.snappy, value: on.count)
+        .accessibilityLabel("LoRAs, \(on.count) of \(loras.count) on")
+        .accessibilityHint("Switch LoRAs for the next run")
+    }
+
     /// How many runs one Generate queues.
     private var countMenu: some View {
         RunCountMenu(model: model)
@@ -124,53 +191,196 @@ struct Composer: View {
 
 // MARK: - Workflow switcher (desktop `composer::quick_switcher`)
 
-/// The server's workflows as one row of quiet tabs above the prompt. A tap switches and keeps
-/// the prompt's subject with the new workflow's own trigger and quality tags; a run already
-/// queued keeps its own prompt.
+/// The server's workflows as one row of quiet tabs above the prompt, pinned ones first. A tap
+/// switches and keeps the prompt's subject with the new workflow's own trigger and quality
+/// tags; a run already queued keeps its own prompt. Long names shorten to their variant or
+/// base (`PromptHead.quickLabel`). While a switch loads, its tab shows a spinner and the
+/// active tab cancels it. The row stays inside the card, scrolls by whole tabs and fades at
+/// its edges; the trailing menu pins and orders workflows.
 struct WorkflowSwitcher: View {
     @Bindable var model: StudioModel
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    ForEach(model.workflowList, id: \.self) { name in
-                        let active = model.workflowName == name
-                        Button {
-                            guard !active else { return }
-                            Task { await model.loadWorkflow(name: name) }
-                        } label: {
-                            Text(name)
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(active ? Palette.accentText : Palette.text2)
-                                .lineLimit(1)
-                                .padding(.horizontal, 12)
-                                .frame(minHeight: 32)
-                                .background(active ? Palette.accentWash : Color.clear, in: .capsule)
-                                .contentShape(.capsule)
-                        }
-                        .buttonStyle(.plain)
-                        .id(name)
-                        .accessibilityAddTraits(active ? [.isSelected] : [])
-                        .accessibilityHint(active ? "" : "Keeps your prompt")
+        let order = model.quickOrder
+        let activeName = model.pendingWorkflowName ?? model.workflowName
+        HStack(spacing: 2) {
+            TabFitLayout(activeIndex: order.firstIndex(of: activeName)) {
+                ForEach(order, id: \.self) { name in
+                    tab(name)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .clipped()
+            moreMenu
+        }
+        .padding(.horizontal, -6)
+        .animation(Motion.snappy, value: model.pendingWorkflowName)
+        .animation(Motion.snappy, value: model.workflowName)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Workflows")
+    }
+
+    private func tab(_ name: String) -> some View {
+        let active = model.workflowName == name
+        let loading = model.pendingWorkflowName == name
+        let label = PromptHead.quickLabel(name, among: model.workflowList)
+        return Button {
+            model.switchWorkflow(to: name)
+        } label: {
+            HStack(spacing: 6) {
+                if loading {
+                    ProgressView().controlSize(.mini).tint(Palette.accentText)
+                        .transition(.scale.combined(with: .opacity))
+                }
+                Text(label)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: 170)
+            }
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(active || loading ? Palette.accentText : Palette.text2)
+            .padding(.horizontal, 12)
+            .frame(minHeight: 44)
+            .background {
+                Capsule()
+                    .fill(active ? Palette.accentWash : Color.clear)
+                    .frame(height: 34)
+            }
+            .overlay {
+                if loading {
+                    Capsule().strokeBorder(Palette.accentText.opacity(0.5), lineWidth: 1).frame(height: 34)
+                }
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .id(name)
+        .accessibilityLabel(name)
+        .accessibilityValue(loading ? "Loading" : "")
+        .accessibilityAddTraits(active ? [.isSelected] : [])
+        .accessibilityHint(active && model.pendingWorkflowName != nil ? "Cancels the switch" : (active ? "" : "Keeps your prompt"))
+    }
+
+    /// Every workflow, with pins and their order; a tap on a name switches.
+    private var moreMenu: some View {
+        Menu {
+            if let pending = model.pendingWorkflowName {
+                Button(role: .cancel) { model.cancelWorkflowSwitch() } label: {
+                    Label("Stop loading \(PromptHead.quickLabel(pending, among: model.workflowList))", systemImage: "xmark")
+                }
+            }
+            Section {
+                ForEach(model.quickOrder, id: \.self) { name in
+                    Button { model.switchWorkflow(to: name) } label: {
+                        Label(name, systemImage: model.workflowName == name ? "checkmark" : (model.quickPins.contains(name) ? "pin.fill" : "circle"))
                     }
                 }
             }
-            // Tabs fade out at the card's edges rather than stop on a line.
-            .mask {
-                HStack(spacing: 0) {
-                    LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing).frame(width: 14)
-                    Rectangle()
-                    LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing).frame(width: 14)
+            Menu {
+                ForEach(model.quickOrder, id: \.self) { name in
+                    let pinned = model.quickPins.contains(name)
+                    Menu {
+                        Button { model.toggleQuickPin(name) } label: {
+                            Label(pinned ? "Unpin" : "Pin to the front", systemImage: pinned ? "pin.slash" : "pin")
+                        }
+                        if pinned {
+                            Button { model.moveQuickPin(name, by: -1) } label: { Label("Move left", systemImage: "arrow.left") }
+                                .disabled(model.quickPins.first == name)
+                            Button { model.moveQuickPin(name, by: 1) } label: { Label("Move right", systemImage: "arrow.right") }
+                                .disabled(model.quickPins.last == name)
+                        }
+                    } label: {
+                        Label(name, systemImage: pinned ? "pin.fill" : "pin")
+                    }
+                }
+            } label: {
+                Label("Pin and order", systemImage: "pin")
+            }
+        } label: {
+            Image(systemName: "chevron.down")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Palette.text2)
+                .frame(width: 44, height: 44)
+                .contentShape(.rect)
+        }
+        .accessibilityLabel("All workflows")
+        .accessibilityHint("Switch, pin and order workflows")
+    }
+}
+
+/// Lays tabs in a row and shows only the ones that fit whole; the rest wait in the menu.
+/// When the active tab would not fit, it takes the last place that does, so it always shows.
+struct TabFitLayout: Layout {
+    var activeIndex: Int?
+    var spacing: CGFloat = 2
+
+    /// Which tabs show, in the order they draw, for these widths in `limit` points.
+    static func visible(widths: [CGFloat], limit: CGFloat, spacing: CGFloat, active: Int?) -> [Int] {
+        func fit(_ indices: [Int], _ budget: CGFloat) -> [Int] {
+            var used: CGFloat = 0
+            var out: [Int] = []
+            for i in indices {
+                let next = used + (out.isEmpty ? 0 : spacing) + widths[i]
+                if next > budget { break }
+                used = next
+                out.append(i)
+            }
+            return out
+        }
+        let all = Array(widths.indices)
+        let shown = fit(all, limit)
+        guard let active, widths.indices.contains(active), !shown.contains(active) else { return shown }
+        let rest = fit(all.filter { $0 != active }, limit - widths[active] - spacing)
+        return rest + [active]
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        let natural = sizes.reduce(0) { $0 + $1.width } + spacing * CGFloat(max(sizes.count - 1, 0))
+        return CGSize(width: proposal.width ?? natural, height: sizes.map(\.height).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        let shown = Self.visible(widths: sizes.map(\.width), limit: bounds.width, spacing: spacing, active: activeIndex)
+        var x = bounds.minX
+        for i in shown {
+            subviews[i].place(at: CGPoint(x: x, y: bounds.midY), anchor: .leading, proposal: ProposedViewSize(sizes[i]))
+            x += sizes[i].width + spacing
+        }
+        // The rest sit outside the clipped row.
+        for i in subviews.indices where !shown.contains(i) {
+            subviews[i].place(at: CGPoint(x: bounds.maxX + 10_000, y: bounds.midY), anchor: .leading, proposal: ProposedViewSize(sizes[i]))
+        }
+    }
+}
+
+/// The loaded workflow's LoRAs in one sheet: each with its switch and strength.
+struct LoraSheet: View {
+    @Bindable var model: StudioModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Switches apply to the next run. Runs already queued keep theirs.")
+                        .font(.footnote)
+                        .foregroundStyle(Palette.text3)
+                    ForEach(ControlGrouping.loras(model.controls)) { lora in
+                        LoraCard(model: model, nameControl: lora.name)
+                    }
+                }
+                .padding(16)
+            }
+            .navigationTitle("LoRAs")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
                 }
             }
-            .onAppear { proxy.scrollTo(model.workflowName, anchor: .center) }
-            .onChange(of: model.workflowName) { _, name in
-                withAnimation(Motion.snappy) { proxy.scrollTo(name, anchor: .center) }
-            }
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Workflows")
     }
 }
 
