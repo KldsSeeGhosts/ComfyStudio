@@ -100,11 +100,11 @@ First run opens Server with a blank address. Enter your ComfyUI URL and choose C
 No server is contacted before that. Credentials in URLs are rejected. Tailscale must be
 connected separately.
 
-Service controls need an SSH destination and the systemd user service name, for example
-`myserver` and `comfyui.service`. The client uses your existing SSH configuration and
-keys, requires a previously trusted host key, and never stores a password. On Windows,
-the host `local` with a full path to a `.bat` or `.cmd` launcher controls a ComfyUI on
-the same PC.
+For Linux service controls, enter the SSH destination and systemd user service name,
+for example `myserver` and `comfyui.service`. The client uses your existing SSH
+configuration, keys and trusted host key. For native Windows, use `windows-comfyui`
+after installing the [Windows lifecycle controller](docs/windows-comfyui-lifecycle.md).
+On Windows, `local` with a full path to a `.bat` or `.cmd` also supports a local launcher.
 
 ## Saving and deleting
 

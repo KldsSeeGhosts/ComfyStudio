@@ -792,11 +792,7 @@ fn server_card(s: &StudioApp, t: &StudioTheme) -> El {
         }
     };
 
-    let can_start_service = !s.demo_mode
-        && !s.is_starting()
-        && s.connection == ConnectionState::Disconnected
-        && !s.profile_ssh_edit.text.trim().is_empty()
-        && !s.profile_service_edit.text.trim().is_empty();
+    let can_start_service = s.can_start_service();
 
     let mut title_row = row().w_full().center_y().gap(8.0).child(
         text(server_title)
@@ -869,10 +865,7 @@ fn build_activity_capsule(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) -
     let k = &t.kit;
     let offline = !s.demo_mode && s.connection == ConnectionState::Disconnected;
     let starting = s.is_starting();
-    let can_start = offline
-        && !starting
-        && !s.profile_ssh_edit.text.trim().is_empty()
-        && !s.profile_service_edit.text.trim().is_empty();
+    let can_start = s.can_start_service();
 
     let (status_label, dot_color, show_text) = match &s.run_phase {
         ActiveRunPhase::Running {

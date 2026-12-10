@@ -2,6 +2,7 @@ use crate::icons;
 use crate::state::{EnvironmentSnapshot, ManagerSection, StudioApp, WorkerMessage};
 use crate::theme::{StudioTheme, Type};
 use crate::ui;
+use comfy_core::client::{WINDOWS_COMFYUI_SERVICE, is_managed_windows_service};
 use comfy_core::types::{ConnectionState, ServiceState};
 use rune::{Color, Cursor, El, ScrollSpec, col, el, icon, row, spacer, text};
 use rune_kit::TextInput;
@@ -9,6 +10,8 @@ use serde_json::Value;
 
 pub fn build_server_page(s: &StudioApp, t: &StudioTheme) -> El {
     let k = &t.kit;
+    let windows = is_managed_windows_service(&s.profile_service_edit.text);
+    let service_busy = s.windows_service_busy();
     let (conn_label, conn_tone) = if s.demo_mode {
         ("Demo", ui::BadgeTone::Warn)
     } else {
@@ -26,6 +29,7 @@ pub fn build_server_page(s: &StudioApp, t: &StudioTheme) -> El {
         ServiceState::Activating => ("Starting", ui::BadgeTone::Warn),
         ServiceState::Deactivating => ("Stopping", ui::BadgeTone::Warn),
         ServiceState::Failed => ("Failed", ui::BadgeTone::Danger),
+        ServiceState::Error if windows => ("Action failed", ui::BadgeTone::Danger),
         ServiceState::Error => ("Unreachable", ui::BadgeTone::Danger),
         ServiceState::Unset | ServiceState::Unknown => ("Unchecked", ui::BadgeTone::Neutral),
     };
@@ -134,7 +138,7 @@ pub fn build_server_page(s: &StudioApp, t: &StudioTheme) -> El {
                         k,
                         t,
                         "Service",
-                        "comfyui.service or path to .bat",
+                        &format!("comfyui.service, {WINDOWS_COMFYUI_SERVICE}, or .bat path"),
                         &s.profile_service_edit,
                         |s| &mut s.profile_service_edit,
                     ))
@@ -177,9 +181,14 @@ pub fn build_server_page(s: &StudioApp, t: &StudioTheme) -> El {
                             .child(ui::badge(svc_label, svc_tone, t)),
                     )
                     .child(
-                        text("Start, restart, or stop the remote systemd unit or local launcher.")
-                            .font(Type::SMALL)
-                            .color(t.p.muted),
+                        text(if windows {
+                            "Windows controller. Stop and Restart require an empty queue."
+                        } else {
+                            "Use a systemd unit, a local launcher, or windows-comfyui for a managed Windows host."
+                        })
+                        .font(Type::SMALL)
+                        .color(t.p.muted)
+                        .wrap(),
                     )
                     .child(
                         row()
@@ -189,7 +198,7 @@ pub fn build_server_page(s: &StudioApp, t: &StudioTheme) -> El {
                                 "Start",
                                 ui::ButtonVariant::Primary,
                                 ui::ButtonSize::Sm,
-                                false,
+                                service_busy,
                                 t,
                                 |s: &mut StudioApp| s.trigger_service_action("start"),
                             ))
@@ -197,7 +206,7 @@ pub fn build_server_page(s: &StudioApp, t: &StudioTheme) -> El {
                                 "Restart",
                                 ui::ButtonVariant::Secondary,
                                 ui::ButtonSize::Sm,
-                                false,
+                                service_busy,
                                 t,
                                 |s: &mut StudioApp| s.trigger_service_action("restart"),
                             ))
@@ -205,11 +214,32 @@ pub fn build_server_page(s: &StudioApp, t: &StudioTheme) -> El {
                                 "Stop",
                                 ui::ButtonVariant::Danger,
                                 ui::ButtonSize::Sm,
-                                false,
+                                service_busy,
                                 t,
                                 |s: &mut StudioApp| s.trigger_service_action("stop"),
                             )),
-                    ),
+                    )
+                    .child(
+                        row().w_full().child(
+                            ui::button(
+                                "Check status",
+                                ui::ButtonVariant::Secondary,
+                                ui::ButtonSize::Sm,
+                                service_busy,
+                                t,
+                                |s: &mut StudioApp| s.trigger_service_action("status"),
+                            )
+                            .key("server-service-status-btn"),
+                        ),
+                    )
+                    .child(if let Some(message) = &s.service_message {
+                        text(message.clone())
+                            .font(Type::SMALL)
+                            .color(t.p.danger)
+                            .wrap()
+                    } else {
+                        el()
+                    }),
             ),
         )
         .child(

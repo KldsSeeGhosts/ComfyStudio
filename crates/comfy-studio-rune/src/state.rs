@@ -4,7 +4,8 @@ use crate::theme::AppearanceMode;
 use comfy_core::capabilities::*;
 use comfy_core::client::{
     ComfyClient, HELPER_DELETE_ROUTE, ServiceOutcome, TAG_CSV_ROUTE, check_port,
-    read_local_launcher_log_tail, server_service, server_url, spawn_socket_listener,
+    is_managed_windows_service, read_local_launcher_log_tail, server_service, server_url,
+    spawn_socket_listener,
 };
 use comfy_core::demo::{
     DEMO_SERVER, demo_definitions, demo_results, demo_stats, demo_tags, procedural_artwork_rgba,
@@ -721,6 +722,7 @@ pub struct StudioApp {
     /// Restart open it, so an offline server is tried once and then left alone.
     pub retry_until: Option<f64>,
     service_request: u64,
+    windows_service_action: Option<&'static str>,
     pub connection_gen: u64,
     pub(crate) settings_path_override: Option<PathBuf>,
     /// False for headless `--scene` renders: they use demo fixtures and never
@@ -1234,6 +1236,7 @@ impl StudioApp {
             reconnect_at: None,
             retry_until: None,
             service_request: 0,
+            windows_service_action: None,
             connection_gen: 1,
             settings_path_override: None,
             persist_settings: true,
@@ -1385,6 +1388,7 @@ impl StudioApp {
         self.reconnect_at = None;
         self.retry_until = None;
         self.service_request += 1;
+        self.windows_service_action = None;
         self.connection = ConnectionState::Connected;
         self.port_open = Some(true);
         self.service_state = ServiceState::Active;
@@ -1433,6 +1437,7 @@ impl StudioApp {
     /// Drop server-scoped results, queue, workflows and metadata so switching servers
     /// cannot leak stale data or route mutations to the wrong host.
     fn clear_server_state(&mut self) {
+        self.reset_service_control();
         self.demo_pending.clear();
         self.workflow_sync_active = false;
         self.workflow_sync_baseline = None;
@@ -1480,10 +1485,7 @@ impl StudioApp {
         self.server_logs.clear();
         self.helper_installed = false;
         self.port_open = None;
-        self.service_state = ServiceState::Unset;
-        self.service_message = None;
         self.delete_confirm_id = None;
-        self.service_confirm_action = None;
 
         self.workflows
             .retain(|w| w.server.is_none() && w.source != WorkflowSource::Server);
@@ -2491,6 +2493,9 @@ impl StudioApp {
         };
 
         let url_changed = self.profile.url != normalized_url;
+        if self.profile.ssh != raw_ssh || self.profile.service != raw_service {
+            self.reset_service_control();
+        }
         self.profile.name = raw_name.clone();
         self.profile.url = normalized_url.clone();
         self.profile.ssh = raw_ssh.clone();
@@ -2739,13 +2744,16 @@ impl StudioApp {
 
     /// Start or Restart was pressed and the app is waiting for ComfyUI to answer.
     pub fn is_starting(&self) -> bool {
-        self.retry_until.is_some() && self.connection != ConnectionState::Connected
+        (self.retry_until.is_some()
+            || matches!(self.windows_service_action, Some("start" | "restart")))
+            && self.connection != ConnectionState::Connected
     }
 
     /// Whether a service control is set up, so the one offline verb can be Start.
     pub fn can_start_service(&self) -> bool {
         !self.demo_mode
             && !self.is_starting()
+            && !self.windows_service_busy()
             && self.connection == ConnectionState::Disconnected
             && !self.profile_ssh_edit.text.trim().is_empty()
             && !self.profile_service_edit.text.trim().is_empty()
@@ -2788,7 +2796,13 @@ impl StudioApp {
     }
 
     pub fn trigger_service_action(&mut self, action: &'static str) {
-        if matches!(action, "stop" | "restart") && !self.queue.is_empty() {
+        if self.windows_service_busy() {
+            return;
+        }
+        if matches!(action, "stop" | "restart")
+            && !self.queue.is_empty()
+            && (self.demo_mode || !is_managed_windows_service(&self.profile_service_edit.text))
+        {
             self.service_confirm_action = Some(action);
             return;
         }
@@ -2818,6 +2832,16 @@ impl StudioApp {
         };
         let ssh = self.profile_ssh_edit.text.trim().to_string();
         let unit = self.profile_service_edit.text.trim().to_string();
+        let windows = is_managed_windows_service(&unit);
+        if windows {
+            if !self.service_profile_edits_match() {
+                self.service_failed(
+                    "Select Connect to save this Windows ComfyUI profile first.".into(),
+                );
+                return;
+            }
+            self.windows_service_action = Some(action);
+        }
         self.service_request += 1;
         let request = self.service_request;
         self.service_message = None;
@@ -2826,11 +2850,11 @@ impl StudioApp {
             "stop" => ServiceState::Deactivating,
             _ => ServiceState::Unknown,
         };
-        // ComfyUI takes a while to load its nodes and models: keep trying to connect for two
-        // minutes after Start or Restart, and stop trying after Stop.
-        let now = self.clock;
-        match action {
-            "start" | "restart" => {
+        // Windows checks readiness on the host. Legacy launchers still rely on HTTP
+        // retries while ComfyUI loads its nodes and models.
+        match (action, windows) {
+            ("start" | "restart", false) => {
+                let now = self.clock;
                 self.retry_until = Some(now + STARTUP_WINDOW.as_secs_f64());
                 self.reconnect_at = Some(now + 3.0);
                 if self.connection != ConnectionState::Connected {
@@ -2838,7 +2862,10 @@ impl StudioApp {
                     self.status_banner = Some("Waiting for ComfyUI to start...".into());
                 }
             }
-            "stop" => {
+            ("start" | "restart", true) if self.connection != ConnectionState::Connected => {
+                self.status_banner = Some("Waiting for ComfyUI to start...".into());
+            }
+            ("stop", _) => {
                 self.retry_until = None;
                 self.reconnect_at = None;
             }
@@ -2864,6 +2891,26 @@ impl StudioApp {
             let _ = tx.send(message);
             waker();
         });
+    }
+
+    pub fn windows_service_busy(&self) -> bool {
+        self.windows_service_action.is_some()
+    }
+
+    fn service_profile_edits_match(&self) -> bool {
+        self.profile_ssh_edit.text.trim() == self.profile.ssh
+            && self.profile_service_edit.text.trim() == self.profile.service
+            && server_url(&self.profile_url_edit.text)
+                .is_ok_and(|url| url.as_str().trim_end_matches('/') == self.profile.url)
+    }
+
+    fn reset_service_control(&mut self) {
+        self.service_request += 1;
+        self.windows_service_action = None;
+        self.retry_until = None;
+        self.service_state = ServiceState::Unset;
+        self.service_message = None;
+        self.service_confirm_action = None;
     }
 
     fn service_failed(&mut self, error: String) {
@@ -5025,7 +5072,9 @@ impl StudioApp {
                     {
                         self.service_state = ServiceState::Active;
                     }
-                    self.service_message = None;
+                    if !is_managed_windows_service(&self.profile.service) {
+                        self.service_message = None;
+                    }
                     self.status_banner = None;
                     self.stats = Some(stats);
                     if !definitions.is_empty() {
@@ -5263,6 +5312,7 @@ impl StudioApp {
                 WorkerMessage::ServiceStatus { request, result }
                     if request == self.service_request =>
                 {
+                    let windows_action = self.windows_service_action.take();
                     match result {
                         Ok(state_str) => {
                             self.service_state = match state_str.as_str() {
@@ -5273,6 +5323,26 @@ impl StudioApp {
                                 _ => ServiceState::Unknown,
                             };
                             self.service_message = None;
+                            match (windows_action, state_str.as_str()) {
+                                (Some("start" | "restart"), "active")
+                                    if self.service_profile_edits_match() =>
+                                {
+                                    self.connect_live_server();
+                                }
+                                (Some("stop"), "inactive") => {
+                                    self.connection_gen =
+                                        self.connection_gen.wrapping_add(1).max(1);
+                                    if let Some(old) = self.socket_task.take() {
+                                        old.abort();
+                                    }
+                                    self.workflow_sync_active = false;
+                                    self.workflow_sync_baseline = None;
+                                    self.connection = ConnectionState::Disconnected;
+                                    self.end_generate_forever("ComfyUI was stopped.");
+                                    self.status_banner = Some("ComfyUI stopped.".into());
+                                }
+                                _ => {}
+                            }
                         }
                         Err(err) => self.service_failed(err),
                     }
@@ -7052,6 +7122,50 @@ mod tests {
 
         app.confirm_service_action();
         assert!(app.service_confirm_action.is_none());
+        assert_eq!(app.service_state, ServiceState::Inactive);
+    }
+
+    #[test]
+    fn windows_service_reports_host_queue_refusal_and_ignores_stale_stop() {
+        let mut app = StudioApp::init();
+        let (tx, rx) = mpsc::channel();
+        app.demo_mode = false;
+        app.last_demo_mode = false;
+        app.profile.service = comfy_core::client::WINDOWS_COMFYUI_SERVICE.into();
+        app.profile_service_edit.replace_text(&app.profile.service);
+        app.connection = ConnectionState::Connected;
+        app.rx = Some(rx);
+        app.service_request = 1;
+        app.windows_service_action = Some("stop");
+        let refusal = "Stop refused: ComfyUI has 0 running and 1 queued jobs.";
+        tx.send(WorkerMessage::ServiceStatus {
+            request: 1,
+            result: Err(refusal.into()),
+        })
+        .unwrap();
+        let mut rune_tx = rune::Tx::default();
+        app.poll(1.0, &mut rune_tx);
+        assert_eq!(app.service_message.as_deref(), Some(refusal));
+        assert_eq!(app.connection, ConnectionState::Connected);
+        assert!(!app.windows_service_busy());
+
+        app.reset_service_control();
+        tx.send(WorkerMessage::ServiceStatus {
+            request: 1,
+            result: Ok("inactive".into()),
+        })
+        .unwrap();
+        app.poll(2.0, &mut rune_tx);
+        assert_eq!(app.connection, ConnectionState::Connected);
+
+        app.windows_service_action = Some("stop");
+        tx.send(WorkerMessage::ServiceStatus {
+            request: app.service_request,
+            result: Ok("inactive".into()),
+        })
+        .unwrap();
+        app.poll(3.0, &mut rune_tx);
+        assert_eq!(app.connection, ConnectionState::Disconnected);
         assert_eq!(app.service_state, ServiceState::Inactive);
     }
 

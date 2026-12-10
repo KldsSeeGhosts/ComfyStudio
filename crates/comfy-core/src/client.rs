@@ -345,6 +345,44 @@ pub fn service_ssh_args<'a>(target: &'a str, command: &'a str) -> [&'a str; 8] {
     ]
 }
 
+pub const WINDOWS_COMFYUI_SERVICE: &str = "windows-comfyui";
+const WINDOWS_CONTROLLER: &str = r"C:\ProgramData\ComfyStudio\comfyui-control.cmd";
+const WINDOWS_SERVICE_PROTOCOL: &str = "comfy-studio-windows-v1 ";
+
+pub fn is_managed_windows_service(service: &str) -> bool {
+    service.trim().eq_ignore_ascii_case(WINDOWS_COMFYUI_SERVICE)
+}
+
+fn windows_service_args(action: &str) -> Option<[&str; 4]> {
+    match action {
+        "status" | "start" | "stop" | "restart" => Some(["/d", "/c", WINDOWS_CONTROLLER, action]),
+        _ => None,
+    }
+}
+
+fn windows_service_state(success: bool, stdout: &str, stderr: &str) -> Result<String, String> {
+    if success {
+        if let Some(state) = stdout.trim().strip_prefix(WINDOWS_SERVICE_PROTOCOL)
+            && matches!(state, "active" | "inactive" | "activating")
+        {
+            return Ok(state.into());
+        }
+        return Err("The Windows ComfyUI controller returned an unexpected response.".into());
+    }
+    if let Some(message) = stderr
+        .lines()
+        .find_map(|line| line.strip_prefix(WINDOWS_SERVICE_PROTOCOL))
+    {
+        return Err(message.into());
+    }
+    let detail = if stderr.is_empty() { stdout } else { stderr };
+    Err(format!(
+        "Could not run the Windows ComfyUI controller at {WINDOWS_CONTROLLER}. {detail}"
+    )
+    .trim_end()
+    .to_owned())
+}
+
 pub enum ServiceOutcome {
     State(String),
     Launched(LocalLaunch),
@@ -374,25 +412,49 @@ pub async fn server_service(
     service: &str,
     action: &str,
 ) -> Result<ServiceOutcome, String> {
-    if ssh.trim().eq_ignore_ascii_case("local") {
+    let local = ssh.trim().eq_ignore_ascii_case("local");
+    let windows = is_managed_windows_service(service);
+    if local && !windows {
         return local_service(service, action).await;
     }
     let target = ssh_target(ssh).ok_or("Enter an SSH host such as myserver or user@myserver.")?;
-    let unit =
-        service_unit(service).ok_or("Enter a systemd service name such as comfyui.service.")?;
-    let command = service_command(action, unit).ok_or("This service action is not supported.")?;
-    let mut child = tokio::process::Command::new("ssh");
+    let (mut child, program) = if windows {
+        let args = windows_service_args(action).ok_or("This service action is not supported.")?;
+        if local {
+            if !cfg!(windows) {
+                return Err(
+                    "Local Windows ComfyUI control requires Windows. Enter an SSH host.".into(),
+                );
+            }
+            let mut cmd = tokio::process::Command::new("cmd.exe");
+            cmd.args(args);
+            #[cfg(windows)]
+            cmd.creation_flags(0x0800_0000);
+            (cmd, "cmd.exe")
+        } else {
+            let command = format!("cmd.exe {}", args.join(" "));
+            let mut cmd = tokio::process::Command::new("ssh");
+            cmd.args(service_ssh_args(target, &command));
+            (cmd, "ssh")
+        }
+    } else {
+        let unit =
+            service_unit(service).ok_or("Enter a systemd service name such as comfyui.service.")?;
+        let command = service_command(action, unit).ok_or("This service action is not supported.")?;
+        let mut cmd = tokio::process::Command::new("ssh");
+        cmd.args(service_ssh_args(target, &command));
+        (cmd, "ssh")
+    };
     child
-        .args(service_ssh_args(target, &command))
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
     let output = tokio::time::timeout(Duration::from_secs(120), child.output())
         .await
         .map_err(|_| "The server did not answer in time.".to_string())?
-        .map_err(|_| "Could not run ssh on this machine.".to_string())?;
+        .map_err(|_| format!("Could not run {program} on this machine."))?;
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    if output.status.code() == Some(255) {
+    if !local && output.status.code() == Some(255) {
         return Err(if stderr.contains("Host key verification failed") {
             format!(
                 "SSH could not verify {target}'s host key. Connect once with ssh {target} in Terminal and check the key. The studio will not bypass it."
@@ -406,6 +468,10 @@ pub async fn server_service(
                 .trim()
                 .to_string()
         });
+    }
+    if windows {
+        return windows_service_state(output.status.success(), &stdout, &stderr)
+            .map(ServiceOutcome::State);
     }
     if action == "status" && !stdout.is_empty() {
         return Ok(ServiceOutcome::State(
@@ -1013,6 +1079,40 @@ mod tests {
         );
     }
     use super::*;
+
+    #[test]
+    fn windows_lifecycle_uses_fixed_commands_and_reports_controller_errors() {
+        assert!(is_managed_windows_service(" Windows-ComfyUI "));
+        assert!(!is_managed_windows_service("comfyui.service"));
+        for action in ["status", "start", "stop", "restart"] {
+            assert_eq!(
+                windows_service_args(action).unwrap(),
+                [
+                    "/d",
+                    "/c",
+                    r"C:\ProgramData\ComfyStudio\comfyui-control.cmd",
+                    action,
+                ],
+            );
+        }
+        assert!(windows_service_args("stop & whoami").is_none());
+        assert_eq!(
+            windows_service_state(true, "comfy-studio-windows-v1 active\r\n", "").unwrap(),
+            "active"
+        );
+        assert!(windows_service_state(true, "active", "").is_err());
+        let message = "Stop refused: ComfyUI has 0 running and 1 queued jobs.";
+        assert_eq!(
+            windows_service_state(false, "", &format!("{WINDOWS_SERVICE_PROTOCOL}{message}"))
+                .unwrap_err(),
+            message
+        );
+        assert!(
+            windows_service_state(false, "", "The system cannot find the path specified.")
+                .unwrap_err()
+                .contains(WINDOWS_CONTROLLER)
+        );
+    }
 
     #[cfg(windows)]
     #[tokio::test]
