@@ -536,6 +536,37 @@ fn keys_follow_the_panel() {
     rt.frame(0.048);
     assert_eq!(rt.state.prompt_edit.text, "words typed in the panel");
     assert!(rt.find("positive-prompt-field").is_some(), "composer again");
+
+    // Switching workflow and model keeps the draft text (brief 4.4 and 5).
+    let mut s2 = StudioApp::init();
+    s2.prompt_edit.replace_text("keep this draft");
+    s2.switch_workflow_keeping_prompt("starter-anima");
+    assert_eq!(s2.prompt_edit.text, "keep this draft");
+    assert!(
+        s2.toasts.iter().any(|t| t.message == "Kept your prompt"),
+        "kept-prompt toast offers the workflow prompt"
+    );
+    let model_before = s2
+        .active_workflow()
+        .and_then(|w| {
+            s2.controls(w)
+                .iter()
+                .find(|c| matches!(c.key.as_str(), "ckpt_name" | "unet_name" | "model_name"))
+                .and_then(|c| c.value.as_str().map(str::to_string))
+        })
+        .unwrap_or_default();
+    s2.cycle_model_quick(1);
+    let model_after = s2
+        .active_workflow()
+        .and_then(|w| {
+            s2.controls(w)
+                .iter()
+                .find(|c| matches!(c.key.as_str(), "ckpt_name" | "unet_name" | "model_name"))
+                .and_then(|c| c.value.as_str().map(str::to_string))
+        })
+        .unwrap_or_default();
+    assert_ne!(model_before, model_after, "quick switch changed the model");
+    assert_eq!(s2.prompt_edit.text, "keep this draft", "draft survives model switch");
 }
 
 /// B10: Auto waits 1 s after the last edit, at most 4 s after the finish (brief 4.3).
