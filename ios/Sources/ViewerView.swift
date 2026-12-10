@@ -14,6 +14,54 @@ enum ViewerPaging {
         guard let currentId, let index = ids.firstIndex(of: currentId) else { return 0 }
         return index
     }
+
+    /// The only pages alive at once: the selected page and at most one neighbour on
+    /// either side. Cold entry into a 200-take history therefore starts at most three
+    /// original fetches, never one per take.
+    static func liveIndices(selectedIndex: Int, count: Int) -> [Int] {
+        guard count > 0 else { return [] }
+        let selected = min(max(selectedIndex, 0), count - 1)
+        return (max(0, selected - 1)...min(count - 1, selected + 1)).map { $0 }
+    }
+
+    static func liveIds(selectedId: String?, ids: [String]) -> [String] {
+        liveIndices(selectedIndex: index(of: selectedId, in: ids), count: ids.count).map { ids[$0] }
+    }
+
+    /// Selection after the page list changes. An older take stays selected when the
+    /// live slot appears or a newer take lands, unless following the newest, in
+    /// which case a running view jumps to the live page. A vanished selection
+    /// (deleted take, or the live slot leaving) lands on the newest remaining page.
+    static func repairedSelection(
+        selectedId: String?, ids: [String], isRunning: Bool, following: Bool, liveId: String
+    ) -> String? {
+        guard let selectedId, ids.contains(selectedId) else { return ids.first }
+        if isRunning && following && selectedId != liveId { return liveId }
+        return selectedId
+    }
+
+    /// Where a drag settles: one page over when the finger crossed the threshold,
+    /// clamped to the first and last pages, otherwise back to the current page.
+    static func settleIndex(currentIndex: Int, translation: CGFloat, width: CGFloat, count: Int) -> Int {
+        guard count > 0, width > 0 else { return 0 }
+        let clamped = min(max(currentIndex, 0), count - 1)
+        let threshold = width * 0.22
+        if translation < -threshold { return min(clamped + 1, count - 1) }
+        if translation > threshold { return max(clamped - 1, 0) }
+        return clamped
+    }
+
+    /// Finger translation shown while dragging. Movement toward a page that does not
+    /// exist shows nothing, and the shown offset never exceeds one page.
+    static func clampedDragTranslation(
+        _ translation: CGFloat, currentIndex: Int, count: Int, width: CGFloat
+    ) -> CGFloat {
+        guard width > 0, count > 0 else { return 0 }
+        let bounded = min(max(translation, -width), width)
+        if currentIndex <= 0 { return min(bounded, 0) }
+        if currentIndex >= count - 1 { return max(bounded, 0) }
+        return bounded
+    }
 }
 
 struct ViewerView: View {
@@ -65,6 +113,11 @@ struct ViewerView: View {
     @State private var editing = false
     @State private var editFraction: CGFloat = 0.55
     @State private var keyboardVisible = false
+    /// Live finger translation while paging, as gesture state so it always returns
+    /// to zero when the drag ends or is cancelled (the zoom scroll view can win a
+    /// pan) instead of stranding the pages between whole pages. Pages follow it
+    /// one to one, then settle on the selection change.
+    @GestureState private var dragTranslation: CGFloat = 0
 
     private var pages: [ResultItem] { model.results.filter { $0.media == "image" } }
     private var isLivePage: Bool { currentId == StudioModel.livePageId }
@@ -164,11 +217,14 @@ struct ViewerView: View {
 
     /// Selection repair for page-list changes (see the pagingIds onChange).
     private func repairPaging(_ ids: [String]) {
-        let selected = currentId
-        if let selected, !ids.contains(selected) {
-            currentId = ids.first
-        } else if model.isRunning, following, selected != StudioModel.livePageId {
-            withAnimation(pageAnimation) { currentId = StudioModel.livePageId }
+        let repaired = ViewerPaging.repairedSelection(
+            selectedId: currentId, ids: ids, isRunning: model.isRunning,
+            following: following, liveId: StudioModel.livePageId)
+        guard repaired != currentId else { return }
+        if currentId != nil, ids.contains(currentId ?? "") {
+            withAnimation(pageAnimation) { currentId = repaired }
+        } else {
+            currentId = repaired
         }
     }
 
@@ -184,59 +240,80 @@ struct ViewerView: View {
         ViewerPaging.visibleIds(isRunning: model.isRunning, pageIds: pages.map(\.id), liveId: StudioModel.livePageId)
     }
 
-    /// Offset paging by whole pages. The offset is always an exact multiple of the page
-    /// width, so the live page appearing or leaving re-aligns to the same whole take
-    /// instead of landing between pages. Animation keys on the selection only, so an
+    /// Offset paging by whole pages, with only the selected page and its immediate
+    /// neighbours alive. Each live page sits at its whole-page offset from the
+    /// selection, derived from its index in the full id list, so the live slot
+    /// appearing or leaving re-aligns to the same whole take instead of landing
+    /// between pages. Page identity is the take id, so a page keeps its loaded
+    /// state while the window slides. Animation keys on the selection only, so an
     /// insertion that preserves the older take does not slide.
     private var pager: some View {
         GeometryReader { proxy in
             let ids = pagingIds
             let index = ViewerPaging.index(of: currentId, in: ids)
-            let row = HStack(spacing: 0) {
-                if model.isRunning {
-                    LivePageView(model: model, onToggleChrome: toggleChrome)
-                        .frame(width: proxy.size.width, height: proxy.size.height)
-                }
-                ForEach(pages) { result in
-                    ViewerPage(
-                        model: model,
-                        result: result,
-                        isCurrent: result.id == current?.id,
-                        zoomed: $zoomed,
-                        onToggleChrome: toggleChrome,
-                        onImage: { preview = $0 },
-                        onRemovedHistory: { moveAfterRemoval(of: result.id) }
-                    )
-                    .frame(width: proxy.size.width, height: proxy.size.height)
+            let liveIds = ViewerPaging.liveIds(selectedId: currentId, ids: ids)
+            let drag = ViewerPaging.clampedDragTranslation(
+                dragTranslation, currentIndex: index, count: ids.count, width: proxy.size.width)
+            let stack = ZStack(alignment: .topLeading) {
+                Color.black
+                ForEach(liveIds, id: \.self) { pageId in
+                    if let pageIndex = ids.firstIndex(of: pageId) {
+                        pageView(pageId: pageId)
+                            .frame(width: proxy.size.width, height: proxy.size.height)
+                            .offset(x: CGFloat(pageIndex - index) * proxy.size.width + drag)
+                    }
                 }
             }
-            .offset(x: -CGFloat(index) * proxy.size.width)
             .animation(pageAnimation, value: currentId)
             Group {
                 if zoomed {
-                    row
+                    stack
                 } else {
-                    row.gesture(pagingDrag(width: proxy.size.width, ids: ids, currentIndex: index))
+                    stack.gesture(pagingDrag(width: proxy.size.width, ids: ids, currentIndex: index))
                 }
             }
-            .frame(width: proxy.size.width, height: proxy.size.height, alignment: .leading)
+            .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
         }
         .clipped()
         .background(.black)
     }
 
+    @ViewBuilder
+    private func pageView(pageId: String) -> some View {
+        if pageId == StudioModel.livePageId {
+            LivePageView(model: model, onToggleChrome: toggleChrome)
+        } else if let result = pages.first(where: { $0.id == pageId }) {
+            ViewerPage(
+                model: model,
+                result: result,
+                isCurrent: pageId == currentId,
+                zoomed: $zoomed,
+                onToggleChrome: toggleChrome,
+                onImage: { image in
+                    // Only the selected page may become the share/save preview. An
+                    // offscreen neighbour finishing its load must never replace it.
+                    guard currentId == result.id else { return }
+                    preview = image
+                },
+                onRemovedHistory: { moveAfterRemoval(of: result.id) }
+            )
+        }
+    }
+
     private func pagingDrag(width: CGFloat, ids: [String], currentIndex: Int) -> some Gesture {
         DragGesture(minimumDistance: 12)
+            .updating($dragTranslation) { value, state, _ in
+                state = value.translation.width
+            }
             .onEnded { value in
-                let threshold = width * 0.22
-                var next = currentIndex
-                if value.translation.width < -threshold {
-                    next = min(currentIndex + 1, ids.count - 1)
-                } else if value.translation.width > threshold {
-                    next = max(currentIndex - 1, 0)
+                let next = ViewerPaging.settleIndex(
+                    currentIndex: currentIndex, translation: value.translation.width,
+                    width: width, count: ids.count)
+                withAnimation(pageAnimation) {
+                    if ids.indices.contains(next), next != currentIndex {
+                        currentId = ids[next]
+                    }
                 }
-                guard ids.indices.contains(next), next != currentIndex else { return }
-                withAnimation(pageAnimation) { currentId = ids[next] }
             }
     }
 
@@ -252,10 +329,13 @@ struct ViewerView: View {
                 editFraction = 0.55
                 editing = true
             } label: {
-                Label("Edit", systemImage: "slider.horizontal.3")
+                // Pencil, not the sliders Reuse run settings uses: this opens the
+                // editor panel for this picture in place; reuse copies settings
+                // into the composer and leaves the viewer.
+                Label("Edit", systemImage: "square.and.pencil")
             }
-            .accessibilityLabel("Edit")
-            .accessibilityHint("Prompt, avoid, model and sampling. The picture stays above the editor.")
+            .accessibilityLabel("Edit prompt and settings")
+            .accessibilityHint("Opens the editor panel for this picture. Prompt, avoid, model and sampling. The picture stays above the editor.")
 
             if isLivePage, model.isRunning {
                 Button {
@@ -469,7 +549,7 @@ private struct ViewerPage: View {
                 stateView
             }
         }
-        .task(id: "\(result.id)-\(attempt)-\(model.retryToken(for: result.id))") { await loadThumbnail() }
+        .task(id: "\(result.id)-\(isCurrent)-\(attempt)-\(model.retryToken(for: result.id))") { await loadThumbnail() }
         .task(id: "\(isCurrent)-\(attempt)") { await loadFull() }
     }
 
@@ -541,10 +621,16 @@ private struct ViewerPage: View {
     }
 
     private func loadThumbnail() async {
-        guard thumbnail == nil else { return }
+        if let thumbnail {
+            // Relaunched when this page becomes current: offer the cached paint as
+            // the preview again, since becoming current cleared it.
+            if isCurrent, !Task.isCancelled { onImage(thumbnail) }
+            return
+        }
         if let image = await model.thumbnail(for: result, maxPixel: 480) {
+            guard !Task.isCancelled else { return }
             thumbnail = image
-            onImage(image)
+            if isCurrent { onImage(image) }
         } else if full == nil, !Task.isCancelled, model.connection == .connected, model.assetFailure(for: result.id) == nil {
             // The bytes arrived but did not decode; fetch failures are recorded on the model.
             // A cancelled load (page churn) publishes nothing.
@@ -553,16 +639,19 @@ private struct ViewerPage: View {
     }
 
     /// Only the page on screen pays for the full-size decode; leaving drops it again.
+    /// The bytes come through the model's coalesced fetch, so the thumbnail task
+    /// starting at the same moment cannot send a second request for this original.
     private func loadFull() async {
         guard isCurrent else {
             full = nil
             return
         }
-        guard full == nil, let data = await model.originalData(for: result) else { return }
+        guard full == nil, !Task.isCancelled,
+              let data = await model.originalData(for: result), !Task.isCancelled else { return }
         let image = await Task.detached(priority: .userInitiated) {
             ImageDecoding.downsample(data, maxPixel: 4096)
         }.value
-        guard let image, isCurrent else { return }
+        guard let image, isCurrent, !Task.isCancelled else { return }
         full = image
         onImage(image)
     }

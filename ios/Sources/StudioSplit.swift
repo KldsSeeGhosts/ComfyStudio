@@ -119,7 +119,10 @@ struct RunRow: View {
     var body: some View {
         if (model.isRunning || model.autoWaitingForTyping) && (!compact || showsCompactLine) {
             VStack(alignment: .leading, spacing: 6) {
-                if !compact {
+                // Header and progress bar belong to the live run only. While Auto
+                // waits for typing no run is live, and the finished run's step
+                // count would sit there stale above the waiting line.
+                if !compact && model.isRunning {
                 HStack(spacing: 6) {
                     LiveDot(color: Palette.accentSoft)
                     Text(model.isRunning ? "Running" : "Next run")

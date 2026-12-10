@@ -1,5 +1,81 @@
+import Foundation
 import XCTest
 @testable import ComfyStudio
+
+/// Shared state for the delayed /prompt stub below.
+private final class StubPromptStore: @unchecked Sendable {
+    static let shared = StubPromptStore()
+    private let lock = NSLock()
+    private var storedPromptId: String?
+    private var storedDelay: TimeInterval = 1
+    private var storedStatus = 200
+
+    var promptId: String? { lock.lock(); defer { lock.unlock() }; return storedPromptId }
+    var delay: TimeInterval { lock.lock(); defer { lock.unlock() }; return storedDelay }
+    var statusCode: Int { lock.lock(); defer { lock.unlock() }; return storedStatus }
+
+    func reset(delay: TimeInterval, statusCode: Int) {
+        lock.lock(); defer { lock.unlock() }
+        storedPromptId = nil; storedDelay = delay; storedStatus = statusCode
+    }
+
+    func record(_ promptId: String?) {
+        lock.lock(); defer { lock.unlock() }
+        storedPromptId = promptId
+    }
+}
+
+private enum StubSyncError: Error { case timeout }
+
+/// Holds the /prompt response so a test can deliver execution_start first.
+private final class StubPromptURLProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.path == "/prompt" && request.httpMethod == "POST"
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let store = StubPromptStore.shared
+        // URLSession may deliver the body as a stream rather than httpBody.
+        var body = request.httpBody
+        if body == nil, let stream = request.httpBodyStream {
+            stream.open()
+            var data = Data()
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            while stream.hasBytesAvailable {
+                let count = stream.read(&buffer, maxLength: buffer.count)
+                if count <= 0 { break }
+                data.append(buffer, count: count)
+            }
+            stream.close()
+            body = data
+        }
+        if let body,
+           let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+           let promptId = object["prompt_id"] as? String {
+            store.record(promptId)
+        } else {
+            store.record("unparsed-\(body?.count ?? -1)")
+        }
+        Thread.sleep(forTimeInterval: store.delay)
+        guard let url = request.url,
+              let response = HTTPURLResponse(
+                url: url, statusCode: store.statusCode, httpVersion: nil,
+                headerFields: ["Content-Type": "application/json"]) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        let payload = store.statusCode == 200
+            ? #"{"prompt_id":"stub","number":1,"node_errors":{}}"#
+            : #"{"error":{"message":"boom"},"node_errors":{}}"#
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(payload.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
 
 /// Regression coverage for the confirmed acceptance blockers: workflow-switch keeping,
 /// Auto eligibility across the typing pause, cancelled asset fetches, and viewer paging.
@@ -128,5 +204,204 @@ final class AcceptanceRegressionTests: XCTestCase {
         XCTAssertEqual(after[ViewerPaging.index(of: "live", in: after)], "run-1")
         XCTAssertEqual(ViewerPaging.index(of: nil, in: after), 0)
         XCTAssertEqual(ViewerPaging.index(of: "older", in: after), 1)
+    }
+
+    // MARK: Bounded live page set (selected ± 1, never the whole history)
+
+    func testLiveWindowAtEdgesAndMiddle() {
+        XCTAssertEqual(ViewerPaging.liveIndices(selectedIndex: 0, count: 200), [0, 1])
+        XCTAssertEqual(ViewerPaging.liveIndices(selectedIndex: 100, count: 200), [99, 100, 101])
+        XCTAssertEqual(ViewerPaging.liveIndices(selectedIndex: 199, count: 200), [198, 199])
+        XCTAssertEqual(ViewerPaging.liveIndices(selectedIndex: 0, count: 1), [0])
+        XCTAssertEqual(ViewerPaging.liveIndices(selectedIndex: 0, count: 0), [])
+        // Out-of-range selections clamp to the nearest real page.
+        XCTAssertEqual(ViewerPaging.liveIndices(selectedIndex: -3, count: 5), [0, 1])
+        XCTAssertEqual(ViewerPaging.liveIndices(selectedIndex: 99, count: 5), [3, 4])
+    }
+
+    func testLiveWindowNeverExceedsThreeOverFullHistory() {
+        let ids = (0..<200).map { "take-\($0)" }
+        for selected in ids {
+            let window = ViewerPaging.liveIds(selectedId: selected, ids: ids)
+            XCTAssertLessThanOrEqual(window.count, 3)
+            XCTAssertTrue(window.contains(selected))
+        }
+        XCTAssertEqual(ViewerPaging.liveIds(selectedId: nil, ids: ids), ["take-0", "take-1"])
+        XCTAssertEqual(ViewerPaging.liveIds(selectedId: "take-5", ids: []), [])
+    }
+
+    func testLiveWindowFollowsTakeWhenLiveSlotAppears() {
+        let pageIds = ["newest", "older", "oldest"]
+        let running = ViewerPaging.visibleIds(isRunning: true, pageIds: pageIds, liveId: "live")
+        // Older take selected: the same three takes stay alive, live slot is outside.
+        XCTAssertEqual(ViewerPaging.liveIds(selectedId: "older", ids: running), ["newest", "older", "oldest"])
+        // Newest selected: live page joins as the preceding neighbour.
+        XCTAssertEqual(ViewerPaging.liveIds(selectedId: "newest", ids: running), ["live", "newest", "older"])
+        // Live page selected: it and the newest take are alive.
+        XCTAssertEqual(ViewerPaging.liveIds(selectedId: "live", ids: running), ["live", "newest"])
+    }
+
+    // MARK: Selection as live and history change
+
+    func testRepairedSelectionKeepsOlderTakeWhenLiveAppears() {
+        let ids = ViewerPaging.visibleIds(isRunning: true, pageIds: ["newest", "older"], liveId: "live")
+        XCTAssertEqual(
+            ViewerPaging.repairedSelection(selectedId: "older", ids: ids, isRunning: true, following: false, liveId: "live"),
+            "older")
+        // Following the newest: a starting run takes the viewer to the live page.
+        XCTAssertEqual(
+            ViewerPaging.repairedSelection(selectedId: "newest", ids: ids, isRunning: true, following: true, liveId: "live"),
+            "live")
+        // Already on the live page stays there.
+        XCTAssertEqual(
+            ViewerPaging.repairedSelection(selectedId: "live", ids: ids, isRunning: true, following: true, liveId: "live"),
+            "live")
+    }
+
+    func testRepairedSelectionWhenSelectedVanishes() {
+        // Live slot leaves while it is selected: land on the newest take.
+        XCTAssertEqual(
+            ViewerPaging.repairedSelection(selectedId: "live", ids: ["newest", "older"], isRunning: false, following: true, liveId: "live"),
+            "newest")
+        // Selected take deleted from history: land on the newest remaining take.
+        XCTAssertEqual(
+            ViewerPaging.repairedSelection(selectedId: "older", ids: ["newest", "oldest"], isRunning: false, following: false, liveId: "live"),
+            "newest")
+        // No selection yet, or no pages left.
+        XCTAssertEqual(
+            ViewerPaging.repairedSelection(selectedId: nil, ids: ["newest"], isRunning: false, following: false, liveId: "live"),
+            "newest")
+        XCTAssertNil(
+            ViewerPaging.repairedSelection(selectedId: "newest", ids: [], isRunning: false, following: false, liveId: "live"))
+        // A newer take landing does not move an older selection that is not following.
+        XCTAssertEqual(
+            ViewerPaging.repairedSelection(selectedId: "older", ids: ["brand-new", "newest", "older"], isRunning: false, following: false, liveId: "live"),
+            "older")
+    }
+
+    // MARK: Drag settle and finger tracking bounds
+
+    func testSettleIndexCrossesThresholdByOnePage() {
+        let width: CGFloat = 400
+        let threshold = width * 0.22
+        XCTAssertEqual(ViewerPaging.settleIndex(currentIndex: 5, translation: -threshold - 1, width: width, count: 10), 6)
+        XCTAssertEqual(ViewerPaging.settleIndex(currentIndex: 5, translation: threshold + 1, width: width, count: 10), 4)
+        XCTAssertEqual(ViewerPaging.settleIndex(currentIndex: 5, translation: -threshold + 1, width: width, count: 10), 5)
+        XCTAssertEqual(ViewerPaging.settleIndex(currentIndex: 5, translation: 0, width: width, count: 10), 5)
+    }
+
+    func testSettleIndexClampsAtBothEnds() {
+        let width: CGFloat = 400
+        XCTAssertEqual(ViewerPaging.settleIndex(currentIndex: 0, translation: width, width: width, count: 10), 0)
+        XCTAssertEqual(ViewerPaging.settleIndex(currentIndex: 9, translation: -width, width: width, count: 10), 9)
+        XCTAssertEqual(ViewerPaging.settleIndex(currentIndex: 0, translation: -width, width: width, count: 0), 0)
+        XCTAssertEqual(ViewerPaging.settleIndex(currentIndex: 0, translation: -width, width: 0, count: 10), 0)
+    }
+
+    func testClampedDragTranslationNeverShowsMissingPage() {
+        let width: CGFloat = 400
+        // First page: dragging right (toward a previous page) shows nothing.
+        XCTAssertEqual(ViewerPaging.clampedDragTranslation(120, currentIndex: 0, count: 10, width: width), 0)
+        XCTAssertEqual(ViewerPaging.clampedDragTranslation(-120, currentIndex: 0, count: 10, width: width), -120)
+        // Last page: dragging left shows nothing.
+        XCTAssertEqual(ViewerPaging.clampedDragTranslation(-120, currentIndex: 9, count: 10, width: width), 0)
+        XCTAssertEqual(ViewerPaging.clampedDragTranslation(120, currentIndex: 9, count: 10, width: width), 120)
+        // Middle: full finger movement, capped at one page.
+        XCTAssertEqual(ViewerPaging.clampedDragTranslation(900, currentIndex: 5, count: 10, width: width), width)
+        XCTAssertEqual(ViewerPaging.clampedDragTranslation(-900, currentIndex: 5, count: 10, width: width), -width)
+        XCTAssertEqual(ViewerPaging.clampedDragTranslation(50, currentIndex: 5, count: 0, width: width), 0)
+    }
+
+    // MARK: Snapshot registration before the submit await (early execution_start)
+
+    private func stubPrompt() -> Prompt {
+        [
+            "1": PromptNode(classType: "CheckpointLoaderSimple", inputs: ["ckpt_name": .string("fixture.safetensors")]),
+            "3": PromptNode(classType: "CLIPTextEncode", inputs: ["text": .string("alpine lake"), "clip": .array([.string("1"), .number(1)])]),
+            "6": PromptNode(classType: "CLIPTextEncode", inputs: ["text": .string("blurry"), "clip": .array([.string("1"), .number(1)])]),
+            "4": PromptNode(classType: "EmptyLatentImage", inputs: ["width": .number(512), "height": .number(512), "batch_size": .number(1)]),
+            "5": PromptNode(classType: "KSampler", inputs: [
+                "seed": .number(42), "steps": .number(20), "cfg": .number(7),
+                "positive": .array([.string("3"), .number(0)]),
+                "negative": .array([.string("6"), .number(0)]),
+            ]),
+        ]
+    }
+
+    @MainActor
+    private func stubModel(slotBusy: Bool, status: Int, delay: TimeInterval) throws -> (StudioModel, Prompt) {
+        StubPromptStore.shared.reset(delay: delay, statusCode: status)
+        let configuration = URLSessionConfiguration.default
+        configuration.protocolClasses = [StubPromptURLProtocol.self]
+        configuration.urlCache = nil
+        let client = try ComfyClient(
+            server: "http://127.0.0.1:9", session: URLSession(configuration: configuration))
+        let model = StudioModel()
+        var settings = Settings.default
+        settings.notifyWhenDone = false
+        model.settings = settings
+        let prompt = stubPrompt()
+        model.workflow = Workflow(
+            id: "test", name: "Text to image", prompt: prompt,
+            pinned: [], bypassed: [], updated: Date(timeIntervalSince1970: 0), serverFile: nil)
+        model.client = client
+        model.connection = .connected
+        model.runCount = 1
+        if slotBusy {
+            model.queue = ComfyQueue(
+                queueRunning: [QueueItem(number: 1, promptId: "running-1", prompt: [:], extra: [:])],
+                queuePending: [])
+        }
+        return (model, prompt)
+    }
+
+    @MainActor
+    private func waitForStubPromptId() async throws -> String {
+        for _ in 0..<100 {
+            if let promptId = StubPromptStore.shared.promptId { return promptId }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        throw StubSyncError.timeout
+    }
+
+    /// execution_start reaches the model while the HTTP submit is still in flight.
+    /// The snapshot registered before the await promotes, and stays active when
+    /// the submit then succeeds.
+    @MainActor
+    func testEarlyExecutionStartPromotesPendingSnapshot() async throws {
+        let (model, prompt) = try stubModel(slotBusy: true, status: 200, delay: 1.0)
+        let generate = Task { await model.generate() }
+        let promptId = try await waitForStubPromptId()
+        model.handle(ComfyEvent(type: "execution_start", data: ["prompt_id": .string(promptId)]))
+        await generate.value
+        XCTAssertEqual(model.activeSnapshotPromptId, promptId)
+        XCTAssertEqual(model.runningSnapshotPrompt, prompt)
+        XCTAssertNil(model.pendingSnapshots[promptId])
+    }
+
+    /// Same early start, then the HTTP submit fails: the promoted active snapshot
+    /// describes the executing job and must not be clobbered by the discard.
+    @MainActor
+    func testFailedSubmitDoesNotClobberPromotedSnapshot() async throws {
+        let (model, prompt) = try stubModel(slotBusy: true, status: 500, delay: 1.0)
+        let generate = Task { await model.generate() }
+        let promptId = try await waitForStubPromptId()
+        model.handle(ComfyEvent(type: "execution_start", data: ["prompt_id": .string(promptId)]))
+        await generate.value
+        XCTAssertEqual(model.runState, .failed)
+        XCTAssertEqual(model.activeSnapshotPromptId, promptId)
+        XCTAssertEqual(model.runningSnapshotPrompt, prompt)
+        XCTAssertNil(model.pendingSnapshots[promptId])
+    }
+
+    /// Idle slot claims the active snapshot up front; a failed submit still
+    /// clears it so no stale run row survives.
+    @MainActor
+    func testClaimedActiveSnapshotClearedOnSubmitFailure() async throws {
+        let (model, _) = try stubModel(slotBusy: false, status: 500, delay: 0.2)
+        await model.generate()
+        XCTAssertEqual(model.runState, .failed)
+        XCTAssertNil(model.activeSnapshotPromptId)
+        XCTAssertTrue(model.pendingSnapshots.isEmpty)
     }
 }

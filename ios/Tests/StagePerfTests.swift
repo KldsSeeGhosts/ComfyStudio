@@ -1,5 +1,17 @@
+import SwiftUI
+import UIKit
 import XCTest
 @testable import ComfyStudio
+
+/// Hosts the real StageView for the layout measure below.
+private struct HostedStageFixture: View {
+    var model: StudioModel
+    @Namespace private var zoom
+
+    var body: some View {
+        StageView(model: model, zoom: zoom, narrow: true, onOpenNewest: {}, onOpen: { _ in })
+    }
+}
 
 /// Fixture checks for the redesign (brief 10.3, iOS): the stage state mapping over a
 /// 661-item result fixture, and the draft diff that ignores a random seed.
@@ -172,5 +184,44 @@ final class StagePerfTests: XCTestCase {
             }
             XCTAssertGreaterThan(checksum, 0)
         }
+    }
+
+    /// Hosted StageView render/layout over a 661-result model. Unlike the two
+    /// model-only measures above, this lays out and draws the real SwiftUI stage
+    /// in a window at phone size. Scope is honest: StageView caps its grid at 60
+    /// images, so the pass cost is the capped stage (header, hero, visible lazy
+    /// grid tiles) over a 661-item history, not 661 live tiles. Tiles need no
+    /// server here: with no client their thumbnail loads return at once.
+    @MainActor
+    func testPerfHostedStageView661Layout() {
+        let model = StudioModel()
+        model.results = (0..<661).map { i in
+            ResultItem(
+                id: "take-\(i)", promptId: "run-\(i)", nodeId: "9",
+                asset: Asset(filename: "take-\(i).png", subfolder: "", type: "output"),
+                title: "Take \(i)", workflow: "Text to image", created: Date(timeIntervalSince1970: Double(i)),
+                duration: nil, media: "image", byStudio: true, prompt: [:])
+        }
+        XCTAssertEqual(model.results.count, 661)
+        model.connection = .connected
+        let hosting = UIHostingController(rootView: HostedStageFixture(model: model))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = hosting
+        window.makeKeyAndVisible()
+        hosting.view.frame = window.bounds
+        hosting.view.setNeedsLayout()
+        hosting.view.layoutIfNeeded()
+        XCTAssertFalse(hosting.view.subviews.isEmpty)
+        measure(metrics: [XCTClockMetric(), XCTMemoryMetric()]) {
+            MainActor.assumeIsolated {
+                // Alternate the width so every pass performs a fresh layout.
+                let width: CGFloat = hosting.view.bounds.width == 390 ? 394 : 390
+                hosting.view.frame = CGRect(x: 0, y: 0, width: width, height: 844)
+                hosting.view.setNeedsLayout()
+                hosting.view.layoutIfNeeded()
+                _ = hosting.view.drawHierarchy(in: hosting.view.bounds, afterScreenUpdates: false)
+            }
+        }
+        window.isHidden = true
     }
 }

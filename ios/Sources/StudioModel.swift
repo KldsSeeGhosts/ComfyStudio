@@ -44,8 +44,8 @@ final class StudioModel {
     private var runSnapshotRevision = 0
     /// Prompt id owning the active snapshot, and snapshots of runs queued behind it.
     /// A queued run's snapshot promotes only when that job actually starts.
-    private var activeSnapshotPromptId: String?
-    private var pendingSnapshots: [String: (prompt: Prompt, workflow: String)] = [:]
+    private(set) var activeSnapshotPromptId: String?
+    private(set) var pendingSnapshots: [String: (prompt: Prompt, workflow: String)] = [:]
     /// Bumped by every draft edit (prompt, Avoid, controls, workflow, reuse).
     private(set) var draftRevision = 0
     private var diffCacheKey = ""
@@ -74,6 +74,10 @@ final class StudioModel {
     }
 
     private(set) var assetFailures: [String: AssetFailure] = [:]
+    /// One in-flight original fetch per result, shared by every concurrent caller
+    /// (viewer thumbnail and full image, hero, gallery, save). The token identifies
+    /// the current fetch so a finisher never clears a newer fetch's entry.
+    private var originalFetches: [String: (token: UUID, task: Task<Data?, Never>)] = [:]
     private var retryTokens: [String: Int] = [:]
     /// Results removed from local history ("File missing" state). The server file is untouched;
     /// a refresh filters these out so the removal sticks.
@@ -103,7 +107,8 @@ final class StudioModel {
     let notifier = RunNotifier()
     /// Prompt ids this device submitted, so notifications only cover its own runs.
     private var submittedPromptIds: Set<String> = []
-    private var client: ComfyClient?
+    /// Internal (not private) so tests can inject a stub-session client.
+    var client: ComfyClient?
     private var socket: ComfySocket?
     private var socketState: ComfySocket.ConnectionState?
     private var recoveryTask: Task<Void, Never>?
@@ -497,7 +502,8 @@ final class StudioModel {
 
     // MARK: Events (mirrors handler in src/useStudio.ts)
 
-    private func handle(_ event: ComfyEvent) {
+    /// Internal (not private) so tests can deliver an early execution_start.
+    func handle(_ event: ComfyEvent) {
         switch event.type {
         case "status", "execution_start", "execution_success", "execution_error", "execution_interrupted":
             queueRevision += 1
@@ -687,29 +693,43 @@ final class StudioModel {
                 runningSnapshotWorkflow = snapshot.workflow
                 activeSnapshotPromptId = promptId
                 runSnapshotRevision += 1
+            } else {
+                // Register before the awaited submit: an execution_start racing
+                // ahead of the HTTP response must find this snapshot to promote.
+                pendingSnapshots[promptId] = snapshot
             }
             let extra: [String: JSONValue] = [
                 "studio_workflow": .string(workflow.name),
                 "create_time": .number(Date().timeIntervalSince1970 * 1000),
                 "preview_method": .string(settings.livePreview ? settings.previewMethod.rawValue : PreviewMethod.none.rawValue),
             ]
+            // Drops this run's snapshot when its submit fails or is cancelled.
+            // A snapshot an early execution_start already promoted into the active
+            // slot stays: it describes the job now executing until that job ends.
+            func discardSnapshot() {
+                if claimsActive, activeSnapshotPromptId == promptId {
+                    activeSnapshotPromptId = nil
+                }
+                pendingSnapshots.removeValue(forKey: promptId)
+            }
             do {
                 _ = try await client.submit(SubmittedPrompt(
                     prompt: prompt, clientId: clientId,
                     promptId: promptId, extraData: extra
                 ))
-                guard !Task.isCancelled, self.client === client else { return }
+                guard !Task.isCancelled, self.client === client else {
+                    discardSnapshot()
+                    return
+                }
                 // Stop and clear queue arrived while this submit was in flight.
                 if batchCancelled {
-                    if activeSnapshotPromptId == promptId { activeSnapshotPromptId = nil }
+                    discardSnapshot()
                     try? await client.deleteQueued(promptId: promptId)
                 } else {
                     submittedPromptIds.insert(promptId)
-                    if !claimsActive { pendingSnapshots[promptId] = snapshot }
                 }
             } catch {
-                if activeSnapshotPromptId == promptId { activeSnapshotPromptId = nil }
-                pendingSnapshots.removeValue(forKey: promptId)
+                discardSnapshot()
                 guard !Task.isCancelled, self.client === client else { return }
                 runState = .failed
                 // Otherwise every reconnect and return to the app would submit again.
@@ -780,24 +800,44 @@ final class StudioModel {
     }
 
     /// The original file bytes, used for full-size viewing, Save to Photos and Share.
-    /// A failed fetch is recorded by kind (missing file vs other failure) for the stage
-    /// states; a later success clears it. A missing client (offline) records nothing.
+    /// Concurrent callers for the same result share one fetch, so the viewer's
+    /// thumbnail and full-image tasks starting together send one request, not two.
+    /// A waiter cancelled by page churn gets nil and publishes nothing; the shared
+    /// fetch still fills the cache for the others. Real HTTP failures publish once
+    /// by kind (missing file vs other failure) for the stage states; a later
+    /// success clears them. A missing client (offline) records nothing.
     func originalData(for result: ResultItem) async -> Data? {
         if let cached = ResultImageCache.shared.data(for: result.id) { return cached }
-        guard let client else { return nil }
-        do {
-            let data = try await client.fetchAsset(result.asset)
-            if !Task.isCancelled { assetFailures[result.id] = nil }
-            ResultImageCache.shared.store(data, for: result.id)
-            return data
-        } catch {
-            // Page churn cancels fetches; a cancelled fetch publishes no failure at all.
-            if let failure = Self.assetFailure(forError: error, isCancelled: Task.isCancelled),
-               self.client === client {
-                assetFailures[result.id] = failure
-            }
-            return nil
+        if let shared = originalFetches[result.id] {
+            let data = await shared.task.value
+            return Task.isCancelled ? nil : data
         }
+        guard let client else { return nil }
+        let resultId = result.id
+        let asset = result.asset
+        let token = UUID()
+        let task = Task<Data?, Never> { [weak self] in
+            guard let self else { return nil }
+            do {
+                let data = try await client.fetchAsset(asset)
+                ResultImageCache.shared.store(data, for: resultId)
+                if self.client === client { self.assetFailures[resultId] = nil }
+                return data
+            } catch {
+                // The shared fetch itself is never cancelled by a waiter leaving, so
+                // a real failure here is a missing file or a server error, worth
+                // publishing. Cancellation-shaped errors still publish nothing.
+                if let failure = Self.assetFailure(forError: error, isCancelled: false),
+                   self.client === client {
+                    self.assetFailures[resultId] = failure
+                }
+                return nil
+            }
+        }
+        originalFetches[resultId] = (token, task)
+        let data = await task.value
+        if originalFetches[resultId]?.token == token { originalFetches[resultId] = nil }
+        return Task.isCancelled ? nil : data
     }
 
     func assetFailure(for resultId: String) -> AssetFailure? { assetFailures[resultId] }
