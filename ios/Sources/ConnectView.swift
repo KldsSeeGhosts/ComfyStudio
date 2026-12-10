@@ -163,7 +163,7 @@ struct ConnectView: View {
                             Text("Connect to your studio")
                                 .font(.displayL)
                                 .foregroundStyle(Palette.text1)
-                            Text("Enter the address of your ComfyUI server. Over Tailscale it looks like 100.64.0.1:8188.")
+                            Text("Enter the address of your ComfyUI server. Over Tailscale it looks like 100.x.y.z:8188.")
                                 .font(.body)
                                 .foregroundStyle(Palette.text2)
                         }

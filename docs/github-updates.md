@@ -60,7 +60,8 @@ The manifests are unchanged schema 1, written by the same publisher script, so
 0). The workflow keeps its file name, `rune-release.yml`, because `run_number` counts per
 workflow file. It was at 38 on 2026-12-10, so the next build is above the hand-made
 build 5 with no offset. If the file is ever renamed, set `BUILD_NUMBER_OFFSET` to the last
-published number. Re-running a run reuses its number, and the publish job refuses a
+published number. A new repository restarts `run_number` at 1, so moving the source to
+one needs `BUILD_NUMBER_OFFSET` of 38 or more. Re-running a run reuses its number, and the publish job refuses a
 number that is not above the latest `build-*` release. Pull request runs build
 unnumbered apps.
 

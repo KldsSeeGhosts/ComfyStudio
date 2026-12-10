@@ -220,7 +220,7 @@ App
 
 **Layout (top to bottom, in a scroll view, margins 20):**
 
-1. Hero: `sparkle` symbol 40pt in `text1`, 24pt gap, Display L "Connect to your studio", 8pt gap, `.body` `text2`: "Enter the address of your ComfyUI server. Over Tailscale it looks like 100.64.0.1:8188." Hero is omitted in the sheet variant (nav title "Servers" in the SF sheet-title style instead).
+1. Hero: `sparkle` symbol 40pt in `text1`, 24pt gap, Display L "Connect to your studio", 8pt gap, `.body` `text2`: "Enter the address of your ComfyUI server. Over Tailscale it looks like 100.x.y.z:8188." Hero is omitted in the sheet variant (nav title "Servers" in the SF sheet-title style instead).
 2. **Address card** (`raised`, radius 16, padding 16, 0.5pt `separator` inside edge; Increase Contrast: 1pt `separatorStrong`):
    - Field "Server address", placeholder `100.x.x.x:8188`, `TextField` with `.keyboardType(.URL)`, `.textInputAutocapitalization(.never)`, `.autocorrectionDisabled()`, `.textContentType(.URL)`, `.submitLabel(.go)`, value in `.monospaced()`. Row has a `server.rack` leading glyph (`text3`) and a trailing clear (`xmark.circle.fill`, `text4`) when non-empty.
    - Normalization on submit: no scheme becomes `http://`; no port becomes `:8188`; the field is rewritten so the user sees what is tested. A `https://` URL is accepted as typed.
