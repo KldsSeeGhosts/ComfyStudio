@@ -52,8 +52,10 @@ struct Composer: View {
                 minHeight: promptMinHeight,
                 maxHeight: promptMaxHeight,
                 placeholder: "Describe an image",
-                onEditingChanged: { editing = $0 }
+                onEditingChanged: { editing = $0 },
+                fieldKey: "prompt"
             )
+            .id("composer-prompt")
             .padding(.horizontal, 2)
         } else {
             Text(model.workflow == nil ? "Choose a workflow to start" : "This workflow has no prompt")

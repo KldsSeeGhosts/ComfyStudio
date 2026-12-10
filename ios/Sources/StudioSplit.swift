@@ -61,8 +61,18 @@ struct EditSections: View {
             RunRow(model: model)
             if let control = ComposerPrompt.main(model.controls) {
                 VStack(alignment: .leading, spacing: 8) {
-                    SectionLabel(text: "Prompt")
-                        .padding(.leading, 4)
+                    HStack(spacing: 8) {
+                        SectionLabel(text: "Prompt")
+                        Spacer(minLength: 8)
+                        if model.workflowPromptDiffersFromDefault {
+                            Button("Use workflow's prompt") { model.restoreWorkflowDefaultPrompt() }
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(Palette.accentText)
+                                .frame(minHeight: 44)
+                                .accessibilityHint("Replaces the draft prompt and avoid with this workflow's own text")
+                        }
+                    }
+                    .padding(.leading, 4)
                     PromptEditor(
                         text: Binding(
                             get: { model.control(id: control.id)?.value.stringValue ?? "" },
@@ -71,8 +81,10 @@ struct EditSections: View {
                         negative: false,
                         minHeight: 44,
                         maxHeight: 160,
-                        placeholder: "Describe an image"
+                        placeholder: "Describe an image",
+                        fieldKey: "prompt"
                     )
+                    .id("edit-prompt")
                     .padding(14)
                     .background(Palette.raised, in: .rect(cornerRadius: 12, style: .continuous))
                     .overlay {
@@ -254,15 +266,17 @@ struct MonitoringStrip: View {
                         .font(.subheadline.monospacedDigit())
                         .foregroundStyle(Palette.text3)
                 }
-                GeometryReader { proxy in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Palette.fill3)
-                        Capsule().fill(Palette.accentSoft)
-                            .frame(width: proxy.size.width * min(max(model.progress, 0), 1))
-                            .animation(Motion.linear, value: model.progress)
+                if model.isRunning {
+                    GeometryReader { proxy in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Palette.fill3)
+                            Capsule().fill(Palette.accentSoft)
+                                .frame(width: proxy.size.width * min(max(model.progress, 0), 1))
+                                .animation(Motion.linear, value: model.progress)
+                        }
                     }
+                    .frame(height: 3)
                 }
-                .frame(height: 3)
             }
             Spacer(minLength: 8)
             if model.isRunning {
@@ -298,6 +312,101 @@ struct MonitoringStrip: View {
         guard model.latestImage == nil, let newestId,
               let result = model.results.first(where: { $0.id == newestId }) else { return }
         thumbnail = await model.thumbnail(for: result, maxPixel: 120)
+    }
+}
+
+// MARK: - Compact Edit panel (in layout, under the picture)
+
+/// The Edit sheet as an in-layout panel: the picture above refits to the space this panel
+/// does not take, instead of hiding under a sheet. The grabber drags between the 0.55
+/// detent, large (monitoring strip pinned, picture gone), and closed. With the keyboard
+/// up the strip pins under the grabber and the form scrolls clear of the tag accessory
+/// and the action bar, which sit flush above the keyboard in that order.
+struct EditPanelContent: View {
+    @Bindable var model: StudioModel
+    @Binding var fraction: CGFloat
+    @Binding var keyboardVisible: Bool
+    var containerHeight: CGFloat
+    var onClose: () -> Void
+
+    @State private var dragStart: CGFloat?
+
+    private var showsStrip: Bool {
+        (fraction >= 0.85 || keyboardVisible)
+            && (model.isRunning || model.latestImage != nil
+                || model.results.contains { $0.media == "image" })
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            grabber
+            if showsStrip {
+                MonitoringStrip(model: model) {
+                    withAnimation(Motion.snappy) { fraction = 0.55 }
+                    dismissKeyboard()
+                }
+                .transition(.opacity)
+            }
+            ScrollView {
+                EditSections(model: model)
+                    .padding(.top, 8)
+                    // Clear of the tag strip (44) and the caret line while the keyboard is up.
+                    .padding(.bottom, keyboardVisible ? 76 : 24)
+            }
+            .scrollIndicators(.hidden)
+            .scrollDismissesKeyboard(.interactively)
+            .background(Palette.ground)
+        }
+        .background(Palette.ground)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            EditActionBar(model: model, dismissesKeyboardOnGenerate: true)
+        }
+        .animation(Motion.snappy, value: showsStrip)
+    }
+
+    private var grabber: some View {
+        HStack(spacing: 8) {
+            Spacer(minLength: 44)
+            Capsule()
+                .fill(Palette.text3)
+                .frame(width: 38, height: 5)
+            Spacer(minLength: 8)
+            Button("Done", action: onClose)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Palette.text1)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(.rect)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 44)
+        .contentShape(.rect)
+        .gesture(
+            DragGesture(minimumDistance: 6)
+                .onChanged { value in
+                    let start = dragStart ?? { dragStart = fraction; return fraction }()
+                    let delta = containerHeight > 0 ? -value.translation.height / containerHeight : 0
+                    fraction = min(max(start + delta, 0.30), 0.95)
+                }
+                .onEnded { _ in
+                    dragStart = nil
+                    withAnimation(Motion.snappy) {
+                        if fraction < 0.40 {
+                            onClose()
+                        } else if fraction < 0.72 {
+                            fraction = 0.55
+                        } else {
+                            fraction = 0.92
+                        }
+                    }
+                }
+        )
+        .accessibilityLabel("Edit panel")
+        .accessibilityHint("Drag down to close, up for the large editor")
+        .accessibilityActions {
+            Button("Compact") { withAnimation(Motion.snappy) { fraction = 0.55 } }
+            Button("Large") { withAnimation(Motion.snappy) { fraction = 0.92 } }
+            Button("Close") { onClose() }
+        }
     }
 }
 

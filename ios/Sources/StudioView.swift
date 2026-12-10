@@ -7,6 +7,8 @@ struct StudioView: View {
     @Namespace private var zoom
     @State private var viewerResultId: String?
     @State private var editOpen = false
+    @State private var editFraction: CGFloat = 0.55
+    @State private var keyboardVisible = false
     /// The space Studio has, ignoring the keyboard, so typing never flips the layout.
     @State private var size: CGSize = .zero
 
@@ -43,8 +45,11 @@ struct StudioView: View {
             .navigationDestination(item: $viewerResultId) { id in
                 ViewerView(model: model, resultId: id, zoom: zoom)
             }
-            .sheet(isPresented: $editOpen) {
-                EditSheet(model: model)
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+                withAnimation(Motion.snappy) { keyboardVisible = true }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+                withAnimation(Motion.snappy) { keyboardVisible = false }
             }
             // One tap when your run or batch is done, none per image in Auto; a buzz if it fails.
             .sensoryFeedback(.success, trigger: model.finishedRuns) { _, _ in
@@ -61,16 +66,55 @@ struct StudioView: View {
     // MARK: Narrow: one column (iPhone, iPhone Duo folded)
 
     /// The stage fills the screen and the composer floats at the bottom, in thumb reach.
+    /// With Edit open the picture refits above the panel in the remaining height, whole
+    /// and interactive, with its progress; the panel is in layout, never over the picture.
     private var stacked: some View {
-        StageView(model: model, zoom: zoom, narrow: true, onOpenNewest: openViewer, onOpen: { viewerResultId = $0 })
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                Composer(model: model, onTune: { editOpen = true })
-                    .padding(.horizontal, 10)
-                    .padding(.bottom, 8)
-                    .padding(.top, 4)
-                    .background { ComposerFade() }
+        GeometryReader { proxy in
+            if editOpen {
+                let remaining = proxy.size.height
+                let topHeight = (keyboardVisible || editFraction >= 0.85) ? 0 : remaining * (1 - editFraction)
+                VStack(spacing: 0) {
+                    if topHeight > 0 {
+                        compactHero(width: proxy.size.width, height: topHeight)
+                    }
+                    EditPanelContent(
+                        model: model, fraction: $editFraction, keyboardVisible: $keyboardVisible,
+                        containerHeight: remaining
+                    ) { editOpen = false }
+                    .frame(height: remaining - topHeight)
+                }
+                .animation(Motion.snappy, value: editFraction)
+                .animation(Motion.snappy, value: keyboardVisible)
+            } else {
+                StageView(model: model, zoom: zoom, narrow: true, onOpenNewest: openViewer, onOpen: { viewerResultId = $0 })
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        Composer(model: model, onTune: {
+                            editFraction = 0.55
+                            editOpen = true
+                        })
+                            .padding(.horizontal, 10)
+                            .padding(.bottom, 8)
+                            .padding(.top, 4)
+                            .background { ComposerFade() }
+                    }
             }
-            .transition(.opacity)
+        }
+        .transition(.opacity)
+    }
+
+    /// Status, then the whole picture fitted into what the panel leaves above it.
+    private func compactHero(width: CGFloat, height: CGFloat) -> some View {
+        VStack(spacing: 10) {
+            StageHeader(model: model, imageCount: model.results.filter { $0.media == "image" }.count)
+                .padding(.horizontal, 12)
+            HeroTile(model: model, zoom: zoom, newestId: nil, onOpen: openViewer)
+                .frame(width: max(width - 24, 100), height: max(height - 44, 80))
+                .padding(.horizontal, 12)
+            Spacer(minLength: 0)
+        }
+        .padding(.top, 6)
+        .padding(.bottom, 10)
+        .frame(height: height)
     }
 
     // MARK: Wide: two panes (iPhone Duo unfolded, iPad, iPhone landscape)
@@ -124,68 +168,6 @@ struct StudioView: View {
         }
         .accessibilityLabel("Workflow")
         .accessibilityValue(model.workflowName)
-    }
-}
-
-// MARK: - Edit sheet (narrow)
-
-/// Run row, Prompt, Avoid, Workflow, Model and sampling as a sheet over the stage.
-/// At the 0.55 detent the hero stays visible above the sheet, shrunk to the remaining
-/// height, with its step pill and live line: edit while monitoring (brief 9.1). At the
-/// large detent, or with the keyboard up, a 64 pt monitoring strip takes its place under
-/// the grabber. Generate, Auto and Stop ride in a bottom safe-area inset above the
-/// keyboard; tag suggestions sit in the prompt editors' accessory strip above that.
-struct EditSheet: View {
-    @Bindable var model: StudioModel
-    @Environment(\.dismiss) private var dismiss
-    @State private var detent: PresentationDetent = .fraction(0.55)
-    @State private var keyboardVisible = false
-
-    var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                if showsMonitoringStrip {
-                    MonitoringStrip(model: model) {
-                        withAnimation { detent = .fraction(0.55) }
-                    }
-                    .transition(.opacity)
-                }
-                ScrollView {
-                    EditSections(model: model)
-                        .padding(.top, 8)
-                        .padding(.bottom, 24)
-                }
-                .scrollIndicators(.hidden)
-                .scrollDismissesKeyboard(.interactively)
-                .background(Palette.ground)
-            }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                EditActionBar(model: model, dismissesKeyboardOnGenerate: true)
-            }
-            .navigationTitle("Edit")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                }
-            }
-        }
-        .environment(model)
-        .presentationDetents([.fraction(0.55), .large], selection: $detent)
-        .presentationBackground(Palette.ground)
-        .presentationDragIndicator(.visible)
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-            keyboardVisible = true
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            keyboardVisible = false
-        }
-    }
-
-    private var showsMonitoringStrip: Bool {
-        (detent == .large || keyboardVisible)
-            && (model.isRunning || model.latestImage != nil
-                || model.results.contains { $0.media == "image" })
     }
 }
 

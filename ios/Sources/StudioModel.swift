@@ -419,10 +419,11 @@ final class StudioModel {
         let newHasNegative = newControls.contains { $0.label == "Negative prompt" }
         let livePrompt = promptText
         let liveNegative = controls.contains { $0.label == "Negative prompt" } ? negativeText : (storedAvoidDraft ?? "")
+        let editedDuringFlight = draftRevision != startRevision
         let decision = Self.workflowKeepDecision(
             capturedPrompt: capturedPrompt, capturedNegative: capturedNegative,
             livePrompt: livePrompt, liveNegative: liveNegative,
-            editedDuringFlight: draftRevision != startRevision,
+            editedDuringFlight: editedDuringFlight,
             newHasNegative: newHasNegative
         )
         self.workflow = workflow
@@ -442,10 +443,11 @@ final class StudioModel {
             }
         }
         if let store = decision.avoidToStore { storedAvoidDraft = store }
-        // Refocus the field that had focus when the switch started, when it still exists.
-        if capturedFocusedField == "prompt" {
+        // Refocus the field that has focus, when it still exists in the new workflow.
+        let focusField = editedDuringFlight ? focusedPromptField : capturedFocusedField
+        if focusField == "prompt" {
             pendingPromptFocusRestore = "prompt"
-        } else if capturedFocusedField == "avoid", newHasNegative {
+        } else if focusField == "avoid", newHasNegative {
             pendingPromptFocusRestore = "avoid"
         } else {
             pendingPromptFocusRestore = nil

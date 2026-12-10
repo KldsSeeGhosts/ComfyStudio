@@ -79,8 +79,10 @@ struct TuneSections: View {
                         text: binding(for: control),
                         negative: control.label == "Negative prompt",
                         minHeight: 44,
-                        maxHeight: 160
+                        maxHeight: 160,
+                        fieldKey: control.label == "Negative prompt" ? "avoid" : "prompt-\(control.label)"
                     )
+                    .id("edit-field-\(control.label)")
                     .padding(14)
                     .background(Palette.raised, in: .rect(cornerRadius: 12, style: .continuous))
                     .overlay {
