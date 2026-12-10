@@ -3008,3 +3008,64 @@ fn connect_failed_401_and_disconnected_workflow_sync_commit_ui() {
         "finishing workflow sync while disconnected must commit the cleared sync indicator"
     );
 }
+
+#[test]
+fn visible_workflow_take_cover_is_pinned_across_rest_trim() {
+    let mut s = library_661();
+    let cache = Arc::new(rune::ImageCache::new(Arc::new(|| {})));
+    s.image_cache = Some(cache.clone());
+    let img = cache.rgba(256, 256, vec![9u8; 256 * 256 * 4]);
+    let _ = img.wait();
+
+    // Pick a starter workflow shown at the top of the Workflows page and assign a real
+    // (non-demo) take as its cover.
+    let starter = s
+        .workflows
+        .iter()
+        .find(|w| w.source == comfy_core::types::WorkflowSource::Starter)
+        .expect("starter workflow")
+        .id
+        .clone();
+    let cover_id = "take-005".to_string();
+    s.workflow_covers.insert(starter, cover_id.clone());
+
+    // Cache enough takes so rest trimming evicts unpinned images, with the cover oldest.
+    s.cache_image(cover_id.clone(), img.clone());
+    for i in 10..42 {
+        s.cache_image(format!("take-{i:03}"), img.clone());
+    }
+    s.selected_result_id = Some("take-010".into());
+    s.page = crate::state::Page::Workflows;
+
+    let mut rt = Runtime::new(s, crate::view, (1280., 640.), Env::new(true, 1.));
+    rt.frame(0.0);
+    rt.frame(0.016);
+
+    assert!(
+        rt.state.visible_images.contains(&cover_id),
+        "visible take-backed workflow cover must be tracked in visible_images"
+    );
+    let dropped = rt.state.trim_offscreen_media(false);
+    assert!(dropped > 0);
+    assert!(
+        rt.state.result_images.contains_key(&cover_id),
+        "rest trimming must not evict a visible workflow cover"
+    );
+
+    // Scrolling the workflow card out of the viewport unpins its cover.
+    let (x, y) = rt.find("workflows-scroll").expect("workflows scroll viewport");
+    rt.pointer_move(x, y);
+    for _ in 0..8 {
+        rt.wheel(x, y, -600.0);
+        for _ in 0..10 {
+            rt.frame(0.05);
+        }
+        if !rt.state.visible_images.contains(&cover_id) {
+            break;
+        }
+    }
+    assert!(
+        !rt.state.visible_images.contains(&cover_id),
+        "scrolling a workflow cover off-screen must remove it from visible_images"
+    );
+}
