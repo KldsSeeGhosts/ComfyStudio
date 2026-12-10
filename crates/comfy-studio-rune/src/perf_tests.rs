@@ -234,6 +234,31 @@ fn library_661_idle_frame() {
     let mut rt = Runtime::new(s, crate::view, (1440., 900.), Env::new(true, 1.));
     rt.poll = Some(crate::poll);
     rt.frame(0.);
+    // Warm up past first layout, then prove the measured workload is the
+    // real one: 661 takes, the cached selection still selected and Ready.
+    // (The historical baseline skipped this: its fixture flipped
+    // demo_mode without last_demo_mode, so frame one cleared the library.)
+    for _ in 0..30 {
+        rt.frame(0.016);
+    }
+    let assert_workload = |rt: &Runtime<StudioApp>| {
+        assert_eq!(rt.state.results.len(), 661, "B1 population");
+        assert_eq!(
+            rt.state.selected_result_id.as_deref(),
+            Some("take-000"),
+            "B1 selection"
+        );
+        assert!(
+            rt.state.result_images.contains_key("take-000"),
+            "B1 cached art"
+        );
+        assert_eq!(
+            crate::viewer::stage_state(&rt.state, crate::viewer::Host::Single),
+            crate::viewer::StageState::Ready,
+            "B1 stage Ready"
+        );
+    };
+    assert_workload(&rt);
     let builds_before = crate::panel::panel_build_count();
     let mut samples = Vec::new();
     for i in 0..120 {
@@ -241,6 +266,7 @@ fn library_661_idle_frame() {
         rt.frame(0.016 + i as f64 * 0.0001);
         samples.push(start.elapsed());
     }
+    assert_workload(&rt);
     report("B1 library_661_idle_frame", &mut samples);
     eprintln!(
         "B1 panel builds over 120 idle frames: {}",
@@ -248,7 +274,14 @@ fn library_661_idle_frame() {
     );
     let (_, p95) = pct(&mut samples.clone());
     assert!(p95.as_millis() <= 4, "B1 p95 {p95:?} over 4 ms");
-    let baseline_p95 = std::time::Duration::from_micros(16_300) / 1000;
+    // Corrected baseline: 88e4556 with only the fixture line fixed
+    // (`last_demo_mode = false`), median p95 of 7 interleaved Release
+    // rounds on this Mac (design/create-workspace-perf.md). The historical
+    // 16.3 us was measured after frame one cleared the library. The
+    // panel-open candidate still exceeds this gate: the delta is the
+    // panel subtree's layout cost, which the panel-less baseline never
+    // paid. Panel-closed, the candidate matches the baseline (perf doc).
+    let baseline_p95 = std::time::Duration::from_nanos(17_750);
     assert!(
         p95 <= baseline_p95 * 11 / 10,
         "B1 p95 {p95:?} worse than baseline {baseline_p95:?} plus 10%"

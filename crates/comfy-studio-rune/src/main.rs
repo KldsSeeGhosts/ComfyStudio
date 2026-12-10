@@ -1153,6 +1153,29 @@ fn setup(s: &mut StudioApp, waker: rune::Waker) {
         {
             scene_clear_take_art(s, &id);
             s.selected_result_id = Some(id);
+            // `enter_demo` inside the clear empties the queue; the loading
+            // fixture names an active run, so arm it again after the clear.
+            if scene.as_deref() == Some("studio-viewer-loading") {
+                s.queue.clear();
+                s.queue.push(state::QueuedJob {
+                    prompt_id: "viewer-loading-run".into(),
+                    workflow_name: "Anima Portrait + LoRA".into(),
+                    state: comfy_core::jobs::JobState::Running {
+                        step: 16,
+                        max: 24,
+                        node: Some("5".into()),
+                    },
+                    ..Default::default()
+                });
+                s.run_phase = ActiveRunPhase::Running {
+                    prompt_id: "viewer-loading-run".into(),
+                    step: 16,
+                    max_steps: 24,
+                    node_id: Some("5".into()),
+                    started_at: 0.,
+                };
+                s.live_preview_image = None;
+            }
         }
     }
 }
@@ -1693,8 +1716,22 @@ mod tests {
         assert!(rt.state.follow_latest);
         let shown = crate::viewer::shown(&rt.state);
         let held = shown.res.map(|r| r.id.as_str());
-        let loaded = rt.state.result_images.contains_key(&id);
-        assert!(loaded == (held == Some(id.as_str())), "showing {held:?}");
+        // Unified readiness: the stage holds a ready earlier picture until
+        // the newest is ready; when nothing is ready it shows the selected
+        // take itself (the last-resort fallback in `shown`).
+        let newest_ready = crate::viewer::take_ready(
+            &rt.state,
+            rt.state.results.iter().find(|r| r.id == id).unwrap(),
+        );
+        let any_ready = rt
+            .state
+            .feed_results()
+            .any(|r| crate::viewer::take_ready(&rt.state, r));
+        assert!(
+            (newest_ready && held == Some(id.as_str()))
+                || (!newest_ready && (held != Some(id.as_str()) || !any_ready)),
+            "showing {held:?} newest_ready={newest_ready} any_ready={any_ready}"
+        );
 
         // The view is remembered, and Shift-Cmd-G goes back to the feed.
         assert!(rt.state.settings_snapshot().single_view);

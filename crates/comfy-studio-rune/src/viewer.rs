@@ -236,8 +236,14 @@ impl StageState {
 
 /// Decide what the stage shows. Offline never reads as loading: with no client no
 /// fetch can start, so an uncached picture offline is Offline, full stop.
-pub fn stage_state(s: &StudioApp, _host: Host) -> StageState {
+pub fn stage_state(s: &StudioApp, host: Host) -> StageState {
     let sh = shown(s);
+    stage_state_for(s, host, &sh)
+}
+
+/// [`stage_state`] over a [`Shown`] the caller already computed, so one
+/// frame does not collect the visible takes twice.
+fn stage_state_for(s: &StudioApp, _host: Host, sh: &Shown<'_>) -> StageState {
     if sh.live {
         return StageState::Developing;
     }
@@ -356,7 +362,16 @@ fn stage_a11y_label(_s: &StudioApp, state: StageState, sh: &Shown<'_>) -> String
 /// carries the state key; the picture inside keeps its historic artwork key.
 pub fn build_stage_picture(s: &StudioApp, t: &StudioTheme, host: Host) -> El {
     let sh = shown(s);
-    let state = stage_state(s, host);
+    build_stage_picture_with(s, t, host, &sh)
+}
+
+fn build_stage_picture_with(
+    s: &StudioApp,
+    t: &StudioTheme,
+    host: Host,
+    sh: &Shown<'_>,
+) -> El {
+    let state = stage_state_for(s, host, sh);
     let aspect = shown_aspect(&sh).unwrap_or(1.0);
     let art_key = if host == Host::Viewer {
         "fullscreen-artwork"
@@ -810,7 +825,7 @@ pub fn build_single_stage(s: &StudioApp, t: &StudioTheme) -> El {
         .pb(pad_bottom);
 
     let _ = aspect;
-    stage = stage.child(build_stage_picture(s, t, Host::Single));
+    stage = stage.child(build_stage_picture_with(s, t, Host::Single, &sh));
 
     // Glass media-pill chevrons beside the picture (brief 3.4), over its edges when
     // the stage is narrow, centred on the picture itself. Disabled at the ends.

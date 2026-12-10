@@ -46,22 +46,24 @@ pub fn toggle_panel(s: &mut StudioApp, host: Host) {
     s.save_settings();
 }
 
-/// How many times the panel body actually built. B2 watches this: a live
-/// preview frame alone must not rebuild the panel.
-static PANEL_BUILDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// How many times the panel body actually built, on this thread. B2
+/// watches this: a live preview frame alone must not rebuild the panel.
+/// Thread-local so parallel tests cannot pollute each other's counts;
+/// the app builds panels on its main thread.
+thread_local! {
+    static PANEL_BUILDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static PANEL_OVERLAY_BUILDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
 
 pub fn panel_build_count() -> u64 {
-    PANEL_BUILDS.load(std::sync::atomic::Ordering::SeqCst)
+    PANEL_BUILDS.with(|c| c.get())
 }
 
 /// How many times the open All-controls Select menu (the volatile overlay
 /// split out of the memo) built. Counted separately so overlay work is
 /// visible beside the body count, never hidden inside it.
-static PANEL_OVERLAY_BUILDS: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
-
 pub fn panel_overlay_build_count() -> u64 {
-    PANEL_OVERLAY_BUILDS.load(std::sync::atomic::Ordering::SeqCst)
+    PANEL_OVERLAY_BUILDS.with(|c| c.get())
 }
 
 /// The whole-panel memo version: everything the body reads, hashed cheaply.
@@ -70,13 +72,57 @@ pub fn panel_overlay_build_count() -> u64 {
 /// Anything the body draws from belongs here: theme, filter and numeric
 /// edits, tag highlight, section toggles, the run phase in full. A field
 /// left out is served stale from the cache until something else moves.
+/// A small FxHash-style mixer for the memo version. This runs on every
+/// frame, hit or miss, so it stays cheaper than SipHash; it only has to
+/// change when something the body reads changes.
+struct FastHash(u64);
+
+impl std::hash::Hasher for FastHash {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        const SEED: u64 = 0x517c_c1b7_2722_0a95;
+        let mut chunks = bytes.chunks_exact(8);
+        for c in &mut chunks {
+            let v = u64::from_le_bytes(c.try_into().unwrap());
+            self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(SEED);
+        }
+        let rem = chunks.remainder();
+        if !rem.is_empty() {
+            let mut buf = [0u8; 8];
+            buf[..rem.len()].copy_from_slice(rem);
+            let v = u64::from_le_bytes(buf) ^ (rem.len() as u64);
+            self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(SEED);
+        }
+    }
+
+    fn write_u8(&mut self, n: u8) {
+        self.write_u64(u64::from(n));
+    }
+
+    fn write_u32(&mut self, n: u32) {
+        self.write_u64(u64::from(n));
+    }
+
+    fn write_u64(&mut self, n: u64) {
+        const SEED: u64 = 0x517c_c1b7_2722_0a95;
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(SEED);
+    }
+
+    fn write_usize(&mut self, n: usize) {
+        self.write_u64(n as u64);
+    }
+}
+
 fn panel_version(s: &StudioApp, width: f32, t: &StudioTheme) -> u64 {
     use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut h = FastHash(0);
     width.to_bits().hash(&mut h);
     // The body paints with the theme; a light/dark flip must rebuild it.
     t.dark.hash(&mut h);
-    format!("{:?}", (t.p.accent, t.p.canvas, t.p.raised, t.p.ink)).hash(&mut h);
+    (t.p.accent, t.p.canvas, t.p.raised, t.p.ink).hash(&mut h);
     s.draft_revision.hash(&mut h);
     s.graph_revision.hash(&mut h);
     s.panel_details.hash(&mut h);
@@ -110,7 +156,7 @@ fn panel_version(s: &StudioApp, width: f32, t: &StudioTheme) -> u64 {
     s.tags.len().hash(&mut h);
     s.live_preview.hash(&mut h);
     s.auto_queue.hash(&mut h);
-    s.auto_due().is_some_and(|due| due > s.clock).hash(&mut h);
+    (s.auto_queue && s.auto_due().is_some_and(|due| due > s.clock)).hash(&mut h);
     match &s.run_phase {
         ActiveRunPhase::Running {
             prompt_id,
@@ -150,7 +196,7 @@ fn panel_version(s: &StudioApp, width: f32, t: &StudioTheme) -> u64 {
         }
     }
     s.queue.len().hash(&mut h);
-    format!("{:?}", s.connection).hash(&mut h);
+    (s.connection as u8).hash(&mut h);
     s.active_workflow_id.hash(&mut h);
     s.action.label().hash(&mut h);
     s.source.as_deref().hash(&mut h);
@@ -164,7 +210,7 @@ fn panel_version(s: &StudioApp, width: f32, t: &StudioTheme) -> u64 {
     s.section_sampling_open.hash(&mut h);
     s.section_pinned_open.hash(&mut h);
     s.section_all_open.hash(&mut h);
-    format!("{:?}", s.output_mode).hash(&mut h);
+    (s.output_mode as u8).hash(&mut h);
     s.reduced_motion.get().hash(&mut h);
     if let Some(wf) = s.active_workflow() {
         // The chosen finish raw; whether it still applies follows graph and
@@ -217,13 +263,13 @@ pub fn build_create_panel(
         && s.panel_controls_open
         && crate::controls::tune_open_menu(s, t, layer)
     {
-        PANEL_OVERLAY_BUILDS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        PANEL_OVERLAY_BUILDS.with(|c| c.set(c.get() + 1));
     }
     body
 }
 
 fn count_build() {
-    PANEL_BUILDS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    PANEL_BUILDS.with(|c| c.set(c.get() + 1));
 }
 
 fn build_panel_head(s: &StudioApp, t: &StudioTheme, width: f32) -> El {
