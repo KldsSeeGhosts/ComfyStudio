@@ -210,7 +210,8 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
     }
     mount_dialogs(s, &t, &mut layer);
 
-    if !s.toasts.is_empty() {
+    let update_prompt = dialogs::update_prompt(s, &t);
+    if update_prompt.is_some() || !s.toasts.is_empty() {
         let items: Vec<ToastItem> = s
             .toasts
             .iter()
@@ -238,10 +239,14 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
                 }),
             })
             .collect();
+        let mut corner = col().gap(8.0).items_end();
+        if let Some(prompt) = update_prompt {
+            corner = corner.child(prompt);
+        }
         layer.push(
             rune::el()
                 .pin(None, None, Some(16.0), Some(16.0))
-                .child(ui::toast_stack(
+                .child(corner.child(ui::toast_stack(
                     &items,
                     &t,
                     |s: &mut StudioApp, id| s.dismiss_toast(id),
@@ -257,7 +262,7 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
                         };
                         s.run_toast_action(mapped);
                     },
-                )),
+                ))),
         );
     }
 
@@ -1063,6 +1068,16 @@ const SCENES: &[(&str, fn(&mut StudioApp))] = &[
         s.quality = comfy_core::models::Quality::Draft
     }),
     ("studio-settings", scene_studio_settings),
+    ("settings-updates", |s| {
+        scene_studio_live(s);
+        s.settings_open = true;
+        s.update_last_checked = Some(updates::unix_now() - 25 * 60);
+        s.update_status = updates::UpdateStatus::scene_ready(updates::installed_build().max(45) + 1);
+    }),
+    ("studio-update-ready", |s| {
+        scene_studio_live(s);
+        s.update_status = updates::UpdateStatus::scene_ready(updates::installed_build().max(45) + 1);
+    }),
     ("node-graph", scene_node_graph),
     ("gallery", scene_gallery),
     ("gallery-empty", |s| {
@@ -1134,6 +1149,8 @@ fn scene_vary(s: &mut StudioApp) {
 
 fn setup(s: &mut StudioApp, waker: rune::Waker) {
     s.setup_runtime(waker);
+    // Headless scenes never reach the network.
+    s.auto_update_checks = !std::env::args_os().any(|arg| arg == "--scene");
     if std::env::args_os().any(|arg| arg == "--scene") {
         // The capture can render its only frame before the cache decodes the demo art.
         for image in s.result_images.values() {

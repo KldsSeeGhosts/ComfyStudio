@@ -132,9 +132,10 @@ pub struct AppSettings {
     pub workflow_covers: std::collections::BTreeMap<String, String>,
     /// How each workflow's Create runs end (upscaled or not), by workflow id.
     pub finishes: std::collections::BTreeMap<String, comfy_core::finish::Finish>,
-    pub update_folder: Option<PathBuf>,
-    /// None in files saved before the GitHub source existed.
-    pub update_source: Option<crate::updates::UpdateSource>,
+    /// Unix seconds of the last desktop update check that reached the release feed. Files
+    /// from builds with a release folder setting load with it dropped: updates come from
+    /// GitHub releases only.
+    pub update_last_checked: Option<i64>,
     // Create panel visibility per host (brief 3.3), appended so older files parse.
     #[serde(default = "default_true")]
     pub panel_single: bool,
@@ -178,8 +179,7 @@ impl Default for AppSettings {
             quality: Default::default(),
             workflow_covers: Default::default(),
             finishes: Default::default(),
-            update_folder: None,
-            update_source: None,
+            update_last_checked: None,
             panel_single: true,
             panel_feed: false,
             panel_viewer: true,
@@ -382,8 +382,7 @@ mod tests {
         s.profile.url = "http://10.0.0.2:8188".into();
         s.profile.ssh = "gpu-box".into();
         s.profile.service = "comfyui.service".into();
-        s.update_folder = Some(dir.join("Release share"));
-        s.update_source = Some(crate::updates::UpdateSource::Folder);
+        s.update_last_checked = Some(1_797_000_000);
 
         s.save_to_path(&path).expect("save settings");
         let loaded = AppSettings::load_from_path(&path);
@@ -395,8 +394,7 @@ mod tests {
         assert!(partial.demo_mode);
         assert_eq!(partial.appearance, AppearanceMode::System);
         assert_eq!(partial.profile.url, DEFAULT_SERVER_URL);
-        assert_eq!(partial.update_folder, None);
-        assert_eq!(partial.update_source, None);
+        assert_eq!(partial.update_last_checked, None);
 
         // Corrupt JSON falls back to the last good copy and is moved aside, so a
         // save can't overwrite it.
@@ -471,5 +469,24 @@ mod tests {
         assert!(legacy.server_profiles.is_empty());
         assert_eq!(legacy.active_profile, 0);
         assert!(legacy.prompt_history.is_empty());
+    }
+
+    #[test]
+    fn settings_with_a_release_folder_move_to_github_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        // Builds up to 43 saved the folder and the chosen source.
+        std::fs::write(
+            &path,
+            r#"{"demo_mode":true,"update_folder":"/Volumes/Share/Comfy releases","update_source":"folder"}"#,
+        )
+        .unwrap();
+        let loaded = AppSettings::load_from_path(&path);
+        assert!(loaded.demo_mode, "the rest of the file still loads");
+        assert_eq!(loaded.update_last_checked, None);
+        loaded.save_to_path(&path).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains("update_folder") && !saved.contains("update_source"));
+        assert!(saved.contains("update_last_checked"));
     }
 }

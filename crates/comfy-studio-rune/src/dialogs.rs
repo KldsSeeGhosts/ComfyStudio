@@ -2,7 +2,7 @@ use crate::icons;
 use crate::state::{Page, SaveMode, StudioApp};
 use crate::theme::{AppearanceMode, StudioTheme, Type};
 use crate::ui::{self, ButtonSize, ButtonVariant};
-use crate::updates::{self, Platform, UpdateSource, UpdateStatus};
+use crate::updates::{self, Platform};
 use comfy_core::tags::TagStyle;
 use comfy_core::types::PreviewMethod;
 use rune::{Color, Cursor, El, col, el, icon, row, scene_clock, spacer, text};
@@ -655,124 +655,144 @@ pub fn mount_dialogs(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) {
 fn desktop_updates(s: &StudioApp, t: &StudioTheme) -> El {
     let installed = updates::installed_build();
     let status = &s.update_status;
-    let busy = status.busy();
-    let source = s.update_source;
-    let has_folder = s.update_folder.is_some();
-    let source_picker = ui::segmented(
-        &["GitHub releases", "Release folder"],
-        match source {
-            UpdateSource::Github => 0,
-            UpdateSource::Folder => 1,
-        },
-        t,
-        |s: &mut StudioApp, idx| {
-            s.set_update_source(if idx == 1 {
-                UpdateSource::Folder
-            } else {
-                UpdateSource::Github
-            })
-        },
-    );
-    let mut actions = row().gap(6.0);
-    if source == UpdateSource::Folder {
-        actions = actions.child(
-            ui::button(
-                "Choose folder…",
-                ButtonVariant::Secondary,
-                ButtonSize::Sm,
-                busy,
-                t,
-                StudioApp::pick_update_folder,
-            )
-            .key("updates-choose-folder"),
-        );
-        if has_folder {
-            actions = actions.child(
-                ui::button(
-                    "Clear folder",
-                    ButtonVariant::Ghost,
-                    ButtonSize::Sm,
-                    busy,
-                    t,
-                    |s: &mut StudioApp| s.set_update_folder(None),
-                )
-                .key("updates-clear-folder"),
-            );
-        }
-    }
-    actions = actions.child(
-        ui::button(
-            "Check for updates",
-            ButtonVariant::Secondary,
-            ButtonSize::Sm,
-            busy || !s.update_check_ready(),
-            t,
-            StudioApp::check_for_updates,
-        )
-        .key("updates-check"),
-    );
-    if matches!(status, UpdateStatus::Checked(release) | UpdateStatus::Opening(release)
-        if release.newer_than(installed))
-    {
-        actions = actions.child(
-            ui::button(
-                "Open installer",
-                ButtonVariant::Primary,
-                ButtonSize::Sm,
-                busy,
-                t,
-                StudioApp::open_update,
-            )
-            .key("updates-open"),
-        );
-    }
-
+    let version = if installed == 0 {
+        format!("Version {}", updates::VERSION)
+    } else {
+        format!("Version {} (build {installed})", updates::VERSION)
+    };
+    let unavailable = s.updates_unavailable_reason();
+    let message = unavailable.map_or_else(|| status.message(), String::from);
     let mut section = col()
         .key("desktop-updates")
         .w_full()
         .gap(6.0)
         .child(ui::section_label("Desktop updates", t))
         .child(
-            text(if installed == 0 {
-                format!("Installed: {} (unnumbered)", updates::VERSION)
-            } else {
-                format!("Installed: {} (build {installed})", updates::VERSION)
-            })
-            .font(Type::SMALL)
-            .color(t.p.ink),
-        );
-    if let Some(release) = status.release() {
-        section = section.child(
-            text(format!("Offered: {}", release.identity()))
-                .font(Type::SMALL)
-                .color(t.p.ink),
-        );
-    }
-    section = section.child(source_picker);
-    let location = match (source, &s.update_folder) {
-        (UpdateSource::Github, _) => Some(format!("github.com/{}", updates::UPDATE_REPO)),
-        (UpdateSource::Folder, Some(folder)) => Some(folder.display().to_string()),
-        (UpdateSource::Folder, None) => None,
-    };
-    if let Some(location) = location {
-        section = section.child(
-            text(location)
-                .key("updates-location")
+            row()
+                .w_full()
+                .center_y()
+                .gap(8.0)
+                .child(
+                    text(version)
+                        .key("updates-version")
+                        .font(Type::LABEL)
+                        .color(t.p.ink),
+                )
+                .child(spacer())
+                .child(
+                    text(updates::last_checked_label(
+                        s.update_last_checked,
+                        &chrono::Local::now(),
+                    ))
+                    .key("updates-last-checked")
+                    .font(Type::SMALL)
+                    .color(t.p.muted),
+                ),
+        )
+        .child(
+            text(message)
+                .key("updates-status")
                 .w_full()
                 .font(Type::SMALL)
                 .color(t.p.muted)
-                .truncate_middle(),
+                .wrap()
+                .max_lines(2),
+        );
+    let mut actions = row().gap(6.0).pt(4.0);
+    if unavailable.is_none() {
+        actions = actions.child(
+            ui::button(
+                "Check for updates",
+                ButtonVariant::Secondary,
+                ButtonSize::Sm,
+                !status.can_check(),
+                t,
+                StudioApp::check_for_updates,
+            )
+            .key("updates-check"),
         );
     }
-    section.child(actions).child(
-        text(status.message(source, has_folder))
-            .key("updates-status")
-            .w_full()
-            .font(Type::SMALL)
-            .color(t.p.muted)
-            .wrap()
-            .max_lines(3),
-    )
+    if status.ready().is_some() {
+        actions = actions.child(
+            ui::button(
+                "Restart to update",
+                ButtonVariant::Primary,
+                ButtonSize::Sm,
+                false,
+                t,
+                StudioApp::install_update,
+            )
+            .key("updates-restart"),
+        );
+    }
+    section = section.child(actions);
+    section
+}
+
+/// The corner prompt for a downloaded, verified update: "Build 46 is ready", with
+/// Restart to update and Later. It stays until one is pressed.
+pub fn update_prompt(s: &StudioApp, t: &StudioTheme) -> Option<El> {
+    let (build, installing) = s.update_prompt()?;
+    let p = &t.p;
+    let title = if installing {
+        format!("Installing build {build}…")
+    } else {
+        format!("Build {build} is ready")
+    };
+    let mut card = col()
+        .key("update-ready")
+        .role("status")
+        .label(title.clone())
+        .w(300.0)
+        .padding(12.0)
+        .gap(10.0)
+        .radius(StudioTheme::R_MD)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(10.0)
+                .child(
+                    row()
+                        .size(28.0, 28.0)
+                        .center()
+                        .radius(14.0)
+                        .fill(p.accent_bg)
+                        .child(icon(&icons::ARROW_UP, 15.0).color(p.accent_text)),
+                )
+                .child(text(title).font(Type::LABEL).color(p.ink)),
+        );
+    if !installing {
+        card = card.child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .child(spacer())
+                .child(
+                    ui::button(
+                        "Later",
+                        ButtonVariant::Ghost,
+                        ButtonSize::Sm,
+                        false,
+                        t,
+                        StudioApp::dismiss_update_prompt,
+                    )
+                    .key("update-later"),
+                )
+                .child(
+                    ui::button(
+                        "Restart to update",
+                        ButtonVariant::Primary,
+                        ButtonSize::Sm,
+                        false,
+                        t,
+                        StudioApp::install_update,
+                    )
+                    .key("update-restart"),
+                ),
+        );
+    }
+    Some(t.floating(card))
 }
 
 fn mount_framed_dialog(

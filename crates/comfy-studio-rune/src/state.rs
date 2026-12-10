@@ -333,7 +333,7 @@ fn format_error_message(raw: &str) -> String {
 }
 
 pub enum WorkerMessage {
-    UpdateFinished(Result<crate::updates::UpdateStatus, String>),
+    Update(crate::updates::UpdateEvent),
     /// An image dropped, pasted or picked, uploaded and ready to add as a take.
     ImageImported(
         Box<Result<crate::imports::Imported, String>>,
@@ -671,9 +671,18 @@ pub struct StudioApp {
     pub palette_open: bool,
     pub palette_search: TextEdit,
     pub settings_open: bool,
-    pub update_folder: Option<PathBuf>,
-    pub update_source: crate::updates::UpdateSource,
     pub update_status: crate::updates::UpdateStatus,
+    /// When background update checks run. Armed by the real app only.
+    pub update_schedule: crate::updates::AutoCheck,
+    pub auto_update_checks: bool,
+    /// Unix seconds of the last check that reached the release feed.
+    pub update_last_checked: Option<i64>,
+    /// The ready build whose corner prompt the user put off with Later.
+    pub update_prompt_dismissed: Option<u32>,
+    /// The "move to Applications" explanation showed this session.
+    pub update_explained: bool,
+    /// The first check of the session removed what an earlier update left.
+    pub update_cleaned_up: bool,
     pub save_dialog_open: bool,
     pub save_name_edit: TextEdit,
     pub status_banner: Option<String>,
@@ -1198,12 +1207,13 @@ impl StudioApp {
             palette_open: false,
             palette_search: TextEdit::new(""),
             settings_open: false,
-            update_folder: settings.update_folder.clone(),
-            update_source: crate::updates::UpdateSource::resolve(
-                settings.update_source,
-                settings.update_folder.is_some(),
-            ),
             update_status: Default::default(),
+            update_schedule: Default::default(),
+            auto_update_checks: false,
+            update_last_checked: settings.update_last_checked,
+            update_prompt_dismissed: None,
+            update_explained: false,
+            update_cleaned_up: false,
             save_dialog_open: false,
             save_name_edit: TextEdit::new("SDXL Studio recipe"),
             status_banner: None,
@@ -1352,8 +1362,7 @@ impl StudioApp {
             server_profiles: self.server_profiles.clone(),
             active_profile: self.active_profile,
             prompt_history: self.prompt_history.clone(),
-            update_folder: self.update_folder.clone(),
-            update_source: Some(self.update_source),
+            update_last_checked: self.update_last_checked,
             panel_single: self.panel_single,
             panel_feed: self.panel_feed,
             panel_viewer: self.panel_viewer,
@@ -4979,6 +4988,7 @@ impl StudioApp {
         if !self.demo_group.is_empty() {
             self.update_demo_frames();
         }
+        self.poll_updates(now, tx);
 
         // Drain background worker messages
         while let Some(msg) = self.rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
@@ -4996,7 +5006,7 @@ impl StudioApp {
             }
             changed = true;
             match msg {
-                WorkerMessage::UpdateFinished(result) => self.update_status.finish(result),
+                WorkerMessage::Update(event) => self.apply_update_event(event, tx),
                 WorkerMessage::DemoPixels(id, frame, image) => {
                     self.demo_pending.remove(&(id.clone(), frame));
                     if self.demo_mode && self.demo_art.contains_key(&id) {
