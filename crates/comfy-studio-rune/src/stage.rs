@@ -711,7 +711,6 @@ fn build_queued_tile(s: &StudioApp, t: &StudioTheme, job: &QueuedJob, position: 
         .radius(StudioTheme::R_MD)
         .clip_rounded(StudioTheme::R_MD)
         .fill(t.p.raised)
-        .outline(1., 0., t.p.line)
         .center()
         .child({
             // Waiting runs breathe slowly, so the queue reads as alive, not stalled.

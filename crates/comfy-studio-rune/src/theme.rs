@@ -261,12 +261,35 @@ impl StudioTheme {
         }
     }
 
-    /// A floating surface: `card` fill, a 1 px hairline and the soft shadow. The caller sets
-    /// the radius (`R_MD` for popovers, `R_LG` for the composer).
+    /// The edge of a surface without a hairline. Dark: a faint lit top edge drawn inside
+    /// the surface. Light: a tight ambient shadow that lets white sit on the grey canvas.
+    pub fn edge(&self, el: El) -> El {
+        if self.dark {
+            el.box_shadow(Shadow {
+                x: 0.0,
+                y: 1.0,
+                blur: 0.0,
+                spread: 0.0,
+                color: self.p.ink.alpha(0.06),
+                inset: true,
+            })
+        } else {
+            el.box_shadow(Shadow {
+                x: 0.0,
+                y: 1.0,
+                blur: 3.0,
+                spread: 0.0,
+                color: self.p.shadow.alpha(0.07),
+                inset: false,
+            })
+        }
+    }
+
+    /// A floating surface: `floating` fill, the lit edge and the soft shadow, no hairline.
+    /// The caller sets the radius (`R_MD` for popovers, `R_LG` for the composer).
     pub fn floating(&self, el: El) -> El {
         // Popovers grow out of what opened them and fade, rather than blink in.
-        el.fill(self.p.floating)
-            .border(1.0, self.p.line)
+        self.edge(el.fill(self.p.floating))
             .box_shadow(self.soft_shadow())
             .transition(
                 rune::Transition::scale(0.96)
@@ -275,9 +298,8 @@ impl StudioTheme {
             )
     }
 
-    /// A quiet hairline outline for things that only inform (a keycap, a count, a status
-    /// chip): 1 px, no shadow.
+    /// A quiet edge for things that only inform (a keycap, a count, a status chip).
     pub fn outlined(&self, el: El) -> El {
-        el.border(1.0, self.p.line)
+        self.edge(el)
     }
 }

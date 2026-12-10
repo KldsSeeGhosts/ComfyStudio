@@ -521,10 +521,7 @@ pub fn segmented_options<S: 'static>(
                 .on_press(move |s: &mut S| cb(s, i))
         };
         if active {
-            seg = seg
-                .fill(t.p.floating)
-                .border(1., t.p.line)
-                .box_shadow(t.small_shadow())
+            seg = seg.fill(t.p.floating).box_shadow(t.small_shadow())
         }
         r = r.child(seg)
     }
@@ -560,14 +557,10 @@ pub fn stepper<S: 'static>(
         .child(icon_button(&icons::PLUS, "Increase", false, false, t, increment).size(28., 28.))
 }
 
-/// A plain card: `card` fill, a 1 px hairline and `R_MD` corners, no shadow. Float it with `t.floating` when it
-/// should lift.
+/// A plain card: `raised` fill, the theme's quiet edge and `R_MD` corners, no hairline. Float
+/// it with `t.floating` when it should lift.
 pub fn card_surface(t: &StudioTheme, child: El) -> El {
-    col()
-        .radius(StudioTheme::R_MD)
-        .fill(t.p.raised)
-        .border(1.0, t.p.line)
-        .child(child)
+    t.edge(col().radius(StudioTheme::R_MD).fill(t.p.raised)).child(child)
 }
 
 // Toast stack ----------------------------------------------------------------

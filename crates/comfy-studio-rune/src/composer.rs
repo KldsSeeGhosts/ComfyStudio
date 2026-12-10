@@ -50,9 +50,9 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
     let focused = s.prompt_edit.focused || s.negative_edit.focused;
     let mut popups: Vec<El> = Vec::new();
 
-    // One floating surface, `R_LG` corners. The hairline warms to coral only while a prompt
+    // One floating surface with large corners. An accent ring shows only while a prompt
     // field has focus; nothing else signals focus.
-    let mut deck = col()
+    let deck = col()
         .key("prompt-composer")
         .w_full()
         .max_w(780.0)
@@ -66,15 +66,14 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
         // as colour while the prompt stays legible. One blur per frame from here.
         .backdrop_blur(22.0)
         .fill(t.p.floating.alpha(0.8))
-        .border(
-            1.0,
-            if focused {
-                t.p.accent_text.alpha(0.6)
-            } else {
-                t.p.line
-            },
-        )
-        .box_shadow(t.large_shadow())
+        .box_shadow(t.large_shadow());
+    // No hairline at rest; while a prompt field has focus a soft accent ring shows it.
+    let deck = if focused {
+        deck.border(1.0, t.p.accent_text.alpha(0.5))
+    } else {
+        t.edge(deck)
+    };
+    let mut deck = deck
         .on_layout(|s: &mut StudioApp, r: [f32; 4]| s.composer_width = r[2]);
     let src = s.source.as_ref().and_then(|id| s.take(id));
     // With an image attached, one slim strip says what it's for: the picture, the four
@@ -2323,7 +2322,7 @@ pub(crate) fn quick_switcher(s: &StudioApp, t: &StudioTheme, stacked: bool) -> O
                 text(name)
                     .font(Type::LABEL)
                     .color(if active { t.p.accent_text } else { t.p.muted })
-                    .max_w(if compact { 96.0 } else { 150.0 })
+                    .max_w(if stacked { 124.0 } else if compact { 96.0 } else { 150.0 })
                     .truncate(),
             );
         tab = if active {

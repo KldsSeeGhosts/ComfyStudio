@@ -408,7 +408,6 @@ pub fn build_server_page(s: &StudioApp, t: &StudioTheme) -> El {
         .pb(14.0)
         .gap(12.0)
         .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.p.line)
         .child(text("Server").font(Type::TITLE).color(t.p.ink))
         .child(spacer())
         .child(
@@ -507,7 +506,6 @@ pub fn build_manager_page(s: &StudioApp, t: &StudioTheme) -> El {
             .pb(14.0)
             .gap(12.0)
             .center_y()
-            .border_sides([0.0, 0.0, 1.0, 0.0], t.p.line)
             .child(text("Models").font(Type::TITLE).color(t.p.ink))
             .child(spacer());
 
@@ -543,7 +541,6 @@ pub fn build_manager_page(s: &StudioApp, t: &StudioTheme) -> El {
         .pb(14.0)
         .gap(12.0)
         .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.p.line)
         .child(text("Models & manager").font(Type::TITLE).color(t.p.ink))
         .child(ui::badge("Demo", ui::BadgeTone::Warn, t))
         .child(spacer())
@@ -966,7 +963,6 @@ fn build_models_tab(s: &StudioApp, t: &StudioTheme) -> El {
                         .padding(6.0)
                         .radius(StudioTheme::R_MD)
                         .fill(t.p.raised)
-                        .border(1.0, t.p.line)
                         .child(files),
                 ),
         )
