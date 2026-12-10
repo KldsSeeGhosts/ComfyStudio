@@ -5152,40 +5152,41 @@ impl StudioApp {
                         }
                     }
                     if let Some(done) = decoded {
-                        done
+                        done.map(|(image, full)| (image, full, crate::media::DiskCopy::None))
                     } else {
                         let bytes = c.fetch_asset(&s, &asset, &tid).await?;
-                        let store_key = key.clone();
                         tokio::task::spawn_blocking(move || {
-                        // One decode serves the screen and the bounded display
-                        // copy that goes to disk; bytes the image decoder cannot
-                        // read still show through the cache loader, unstored.
-                        match crate::media::load_display(&cache, bytes.clone()) {
-                            Ok((image, full, png)) => {
-                                if !png.is_empty() {
-                                    let _ = crate::media::store_still_disk(&store_key, &png);
-                                }
-                                Ok((image, full))
-                            }
-                            Err(_) => crate::media::load_still(&cache, bytes),
-                        }
+                            crate::media::load_for_screen(&cache, bytes)
                         })
                         .await
                         .map_err(|e| e.to_string())?
                     }
                 }
                 .await;
-                let msg = match result {
-                    Ok((image, full)) => WorkerMessage::AssetReady {
-                        result_id: rid,
-                        image,
-                        full,
-                        _permit: Some(permit),
-                    },
-                    Err(e) => WorkerMessage::AssetFailed(rid, e),
+                let (msg, disk_persist) = match result {
+                    Ok((image, full, disk_copy)) => (
+                        WorkerMessage::AssetReady {
+                            result_id: rid,
+                            image,
+                            full,
+                            _permit: Some(permit),
+                        },
+                        Some((crate::media::still_key(&s, &asset), disk_copy)),
+                    ),
+                    Err(e) => (WorkerMessage::AssetFailed(rid, e), None),
                 };
                 let _ = snd.send(WorkerMessage::Scoped(epoch, Box::new(msg)));
                 wk();
+                // Re-encode and persist the metadata-free display copy after the UI
+                // already has the decoded image.
+                if let Some((store_key, disk_copy)) = disk_persist
+                    && !matches!(disk_copy, crate::media::DiskCopy::None)
+                {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        crate::media::persist_disk_copy(&store_key, disk_copy);
+                    })
+                    .await;
+                }
             });
         }
     }
