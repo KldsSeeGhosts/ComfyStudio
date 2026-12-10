@@ -542,6 +542,13 @@ struct GalleryTile: View {
                 Label("Use this prompt", systemImage: "text.insert")
             }
         }
+        if model.canReuseSettings(of: result) {
+            Button {
+                if model.reuseSettings(of: result) { reused += 1 }
+            } label: {
+                Label("Reuse run settings", systemImage: "slider.horizontal.3")
+            }
+        }
         Button {
             Task {
                 if let data = await model.originalData(for: result) { await photoSave.save(data) }

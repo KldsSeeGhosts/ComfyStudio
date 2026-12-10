@@ -7,8 +7,6 @@ struct SeedRow: View {
     @Bindable var model: StudioModel
     let control: Control
 
-    /// Largest seed Swift can hold exactly in a Double.
-    private static let maxSeed: Double = 9_007_199_254_740_991
     private static let maxRoll: UInt64 = 1 << 50
 
     @State private var editing = false
@@ -69,12 +67,8 @@ struct SeedRow: View {
         }
     }
 
-    private var seed: Double {
-        Swift.min(Swift.max(control.value.numberValue ?? 0, 0), Self.maxSeed)
-    }
-
     private var seedText: String {
-        String(format: "%.0f", seed)
+        String(control.value.unsignedValue ?? 0)
     }
 
     /// The lock marks the modes that reuse this seed.
@@ -92,7 +86,7 @@ struct SeedRow: View {
 
     private var diceButton: some View {
         Button {
-            model.setValue(control: control, value: .number(Double(UInt64.random(in: 0...Self.maxRoll))))
+            model.setValue(control: control, value: .unsignedNumber(UInt64.random(in: 0...Self.maxRoll)))
             rolls += 1
         } label: {
             Image(systemName: "dice")
@@ -107,11 +101,10 @@ struct SeedRow: View {
     }
 
     private func finish() {
-        if let parsed = Double(draft.trimmingCharacters(in: .whitespaces)) {
+        if let value = UInt64(draft.trimmingCharacters(in: .whitespaces)) {
             // Typing a seed by hand means it should be kept.
             if model.seedMode == .random { model.seedMode = .fixed }
-            let value = Swift.min(Swift.max(parsed.rounded(), 0), Self.maxSeed)
-            model.setValue(control: control, value: .number(value))
+            model.setValue(control: control, value: .unsignedNumber(value))
         }
         editing = false
     }

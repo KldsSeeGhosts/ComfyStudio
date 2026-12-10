@@ -11,6 +11,7 @@ final class PromptSuggestionState {
     var used: Set<String> = []
     var style: TagStyle = .spaces
     var token: TagIndex.TagToken?
+    var selectedIndex: Int?
 }
 
 /// The strip pinned above the keyboard: chips that insert a tag, and a dismiss button. It always
@@ -50,6 +51,9 @@ struct PromptSuggestionStrip: View {
                     transaction.disablesAnimations = true
                     withTransaction(transaction) { scrolledID = nil }
                 }
+                .onChange(of: state.selectedIndex) {
+                    if let index = state.selectedIndex { scrolledID = state.suggestions[safe: index]?.id }
+                }
             }
             dismissButton
         }
@@ -61,13 +65,16 @@ struct PromptSuggestionStrip: View {
     private var chipHeight: CGFloat { typeSize.isAccessibilitySize ? 44 : 36 }
 
     private func chip(_ suggestion: TagSuggestion) -> some View {
-        let used = state.used.contains(TagIndex.searchKey(suggestion.tag.name))
+        let used = state.used.contains(suggestion.tag.nameKey)
+            || suggestion.tag.aliasKeys.contains(where: state.used.contains)
+        let selected = state.selectedIndex.flatMap { state.suggestions[safe: $0] }?.id == suggestion.id
         return Button {
             onPick(suggestion)
         } label: {
             PromptSuggestionChip(
                 suggestion: suggestion,
                 used: used,
+                selected: selected,
                 style: state.style,
                 query: state.token?.query ?? "",
                 height: chipHeight
@@ -76,7 +83,8 @@ struct PromptSuggestionStrip: View {
         .buttonStyle(.plain)
         .id(suggestion.id)
         .accessibilityLabel(suggestion.tag.name)
-        .accessibilityValue("\(TagIndex.formatCount(suggestion.tag.count)) posts")
+        .accessibilityValue(used ? "Already in prompt" : "\(TagIndex.formatCount(suggestion.tag.count)) posts")
+        .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityHint("Inserts this tag.")
     }
 
@@ -98,6 +106,7 @@ struct PromptSuggestionStrip: View {
 struct PromptSuggestionChip: View {
     let suggestion: TagSuggestion
     let used: Bool
+    let selected: Bool
     let style: TagStyle
     let query: String
     let height: CGFloat
@@ -110,6 +119,11 @@ struct PromptSuggestionChip: View {
                 .accessibilityHidden(true)
             labelText
                 .foregroundStyle(used ? Palette.text3 : Palette.text1)
+            if let alias = suggestion.matchedAlias {
+                Text(TagIndex.label(alias, style: style))
+                    .font(.caption)
+                    .foregroundStyle(Palette.text3)
+            }
             if used {
                 Image(systemName: "checkmark")
                     .font(.caption2.weight(.semibold))
@@ -121,7 +135,8 @@ struct PromptSuggestionChip: View {
         }
         .padding(.horizontal, 12)
         .frame(height: height)
-        .background(Palette.fill2, in: .capsule)
+        .background(selected ? Palette.accentWash : Palette.fill2, in: .capsule)
+        .overlay { Capsule().strokeBorder(selected ? Palette.accentText : .clear, lineWidth: 1) }
         .contentShape(.capsule)
     }
 
@@ -141,8 +156,8 @@ struct PromptSuggestionChip: View {
         let text: Text
         if !key.isEmpty, nameKey.hasPrefix(key), key.count < name.count {
             let split = name.index(name.startIndex, offsetBy: key.count)
-            text = Text(String(name[name.startIndex..<split])).font(.subheadline.weight(.semibold))
-                + Text(String(name[split...])).font(.subheadline)
+            let prefix = Text(String(name[..<split])).fontWeight(.semibold)
+            text = Text("\(prefix)\(String(name[split...]))").font(.subheadline)
         } else {
             text = Text(name).font(.subheadline)
         }

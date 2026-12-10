@@ -17,9 +17,9 @@ struct HistoryView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if model.results.isEmpty {
+                if model.results.isEmpty && queueItems.isEmpty {
                     emptyState
-                } else if filtered.isEmpty {
+                } else if filtered.isEmpty && queueItems.isEmpty {
                     ContentUnavailableView.search
                 } else {
                     list
@@ -87,25 +87,35 @@ struct HistoryView: View {
                     }
                 }
             }
-            Section {
-                ForEach(filtered) { result in
-                    NavigationLink(value: result.id) {
-                        HistoryRow(model: model, result: result, zoom: zoom) { deleting = result }
-                    }
-                    .listRowBackground(Palette.raised)
-                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                        if model.canDelete(result) {
-                            Button("Delete", systemImage: "trash", role: .destructive) {
-                                deleting = result
+            if !filtered.isEmpty {
+                Section {
+                    ForEach(filtered) { result in
+                        Group {
+                            if result.media == "image" {
+                                NavigationLink(value: result.id) { row(result) }
+                            } else {
+                                row(result)
+                            }
+                        }
+                        .listRowBackground(Palette.raised)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            if model.canDelete(result) {
+                                Button("Delete", systemImage: "trash", role: .destructive) {
+                                    deleting = result
+                                }
                             }
                         }
                     }
+                } header: {
+                    SectionLabel(text: "Results", count: "\(filtered.count)")
                 }
-            } header: {
-                SectionLabel(text: "This session", count: "\(model.results.count)")
             }
         }
         .scrollContentBackground(.hidden)
+    }
+
+    private func row(_ result: ResultItem) -> some View {
+        HistoryRow(model: model, result: result, zoom: zoom) { deleting = result }
     }
 
     private var queueItems: [(number: Double, promptId: String, position: Int, running: Bool)] {
@@ -200,19 +210,21 @@ struct HistoryRow: View {
         .padding(.vertical, 4)
         .task(id: ThumbnailLoad(id: result.id, connected: model.connection == .connected)) {
             // Kept results can outlive a connection; one that failed offline loads on reconnect.
-            if image == nil { image = await model.thumbnail(for: result, maxPixel: 240) }
+            if image == nil, result.media == "image" { image = await model.thumbnail(for: result, maxPixel: 240) }
         }
         .contextMenu {
-            Button {
-                Task { await saveToPhotos() }
-            } label: {
-                Label("Save to Photos", systemImage: "square.and.arrow.down")
-            }
-            ShareLink(
-                item: SharedResultImage(server: model.serverURL, asset: result.asset),
-                preview: SharePreview(result.asset.filename, image: Image(uiImage: image ?? sharePlaceholderImage))
-            ) {
-                Label("Share", systemImage: "square.and.arrow.up")
+            if result.media == "image" {
+                Button {
+                    Task { await saveToPhotos() }
+                } label: {
+                    Label("Save to Photos", systemImage: "square.and.arrow.down")
+                }
+                ShareLink(
+                    item: SharedResultImage(server: model.serverURL, asset: result.asset),
+                    preview: SharePreview(result.asset.filename, image: Image(uiImage: image ?? sharePlaceholderImage))
+                ) {
+                    Label("Share", systemImage: "square.and.arrow.up")
+                }
             }
             if model.canDelete(result) {
                 Button(role: .destructive) {
@@ -232,6 +244,13 @@ struct HistoryRow: View {
                 Image(uiImage: image).resizable().aspectRatio(contentMode: .fill)
             } else {
                 Palette.fill2
+                    .overlay {
+                        if result.media != "image" {
+                            Image(systemName: result.media == "video" ? "film" : "waveform")
+                                .foregroundStyle(Palette.text3)
+                                .accessibilityHidden(true)
+                        }
+                    }
             }
         }
         .frame(width: 72, height: 72)

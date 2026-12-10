@@ -339,6 +339,7 @@ struct ResultItem: Identifiable, Equatable, Sendable {
     var duration: Double?
     var media: String
     var byStudio: Bool
+    var prompt: Prompt
     /// The server's queue number for the run, which breaks ties in `created`.
     var queueNumber: Double = 0
 

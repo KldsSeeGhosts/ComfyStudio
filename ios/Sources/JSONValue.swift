@@ -8,9 +8,12 @@ indirect enum JSONValue: Equatable, Hashable, Sendable {
     case null
     case bool(Bool)
     case number(Double)
+    case largeUnsigned(UInt64)
     case string(String)
     case array([JSONValue])
     case object([String: JSONValue])
+
+    private static let firstLargeUnsigned: UInt64 = 1 << 53
 }
 
 extension JSONValue: Codable {
@@ -18,7 +21,13 @@ extension JSONValue: Codable {
         let container = try decoder.singleValueContainer()
         if container.decodeNil() { self = .null }
         else if let value = try? container.decode(Bool.self) { self = .bool(value) }
-        else if let value = try? container.decode(Double.self) { self = .number(value) }
+        else if let value = try? container.decode(Double.self) {
+            if value >= Double(Self.firstLargeUnsigned), let integer = try? container.decode(UInt64.self) {
+                self = .largeUnsigned(integer)
+            } else {
+                self = .number(value)
+            }
+        }
         else if let value = try? container.decode(String.self) { self = .string(value) }
         else if let value = try? container.decode([JSONValue].self) { self = .array(value) }
         else if let value = try? container.decode([String: JSONValue].self) { self = .object(value) }
@@ -31,6 +40,7 @@ extension JSONValue: Codable {
         case .null: try container.encodeNil()
         case .bool(let value): try container.encode(value)
         case .number(let value): try container.encode(value)
+        case .largeUnsigned(let value): try container.encode(value)
         case .string(let value): try container.encode(value)
         case .array(let value): try container.encode(value)
         case .object(let value): try container.encode(value)
@@ -47,8 +57,24 @@ extension JSONValue {
     }
 
     var numberValue: Double? {
-        if case .number(let value) = self { return value }
-        return nil
+        switch self {
+        case .number(let value): return value
+        case .largeUnsigned(let value): return Double(value)
+        default: return nil
+        }
+    }
+
+    var unsignedValue: UInt64? {
+        switch self {
+        case .number(let value): return UInt64(exactly: value)
+        case .largeUnsigned(let value): return value
+        default: return nil
+        }
+    }
+
+    /// Small integers share the same representation as existing numeric controls.
+    static func unsignedNumber(_ value: UInt64) -> JSONValue {
+        value < Self.firstLargeUnsigned ? .number(Double(value)) : .largeUnsigned(value)
     }
 
     var boolValue: Bool? {
@@ -71,7 +97,7 @@ extension JSONValue {
         switch self {
         case .null: return "object"
         case .bool: return "boolean"
-        case .number: return "number"
+        case .number, .largeUnsigned: return "number"
         case .string: return "string"
         case .array, .object: return "object"
         }
@@ -105,6 +131,8 @@ enum CanonicalJSON {
             output += bool ? "true" : "false"
         case .number(let number):
             output += try jsonNumber(number)
+        case .largeUnsigned(let number):
+            output += String(number)
         case .string(let string):
             output += jsonEscaped(string)
         case .array(let items):
@@ -132,10 +160,8 @@ enum CanonicalJSON {
         if number.isNaN || number.isInfinite {
             throw ComfyError.workflow("Workflow data must contain only JSON values.")
         }
-        if number == number.rounded() && abs(number) < 1e21 {
-            let integer = Int64(exactly: number) ?? 0
-            return String(integer)
-        }
+        if let integer = Int64(exactly: number) { return String(integer) }
+        if let integer = UInt64(exactly: number) { return String(integer) }
         return String(number)
     }
 

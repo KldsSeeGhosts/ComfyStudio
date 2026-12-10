@@ -129,7 +129,7 @@ final class ComfyClient: Sendable {
         return try JSONDecoder().decode(Submission.self, from: value)
     }
 
-    /// Submit decodes the server's raw reply, including `node_errors`, without canonicalizing first.
+    /// Returns the server's raw reply for endpoints that need their own decoding.
     func rawRequest(_ path: String, method: String, body: Data?) async throws -> Data {
         guard let url = URL(string: path, relativeTo: server)?.absoluteURL else {
             throw ComfyError.transport("Invalid request path: \(path)")
@@ -267,8 +267,18 @@ final class ComfyClient: Sendable {
 
     func tagCsv() async throws -> String? {
         do {
-            let body = try await request("/autocomplete-plus/csv/danbooru/tags/base")
-            return body.objectValue?["message"]?.stringValue
+            let data = try await rawRequest("/autocomplete-plus/csv/danbooru/tags/base", method: "GET", body: nil)
+            guard data.count <= 8 * 1024 * 1024 else {
+                throw ComfyError.transport("The tag list is too large (8 MiB maximum).")
+            }
+            if let wrapped = try? JSONDecoder().decode(JSONValue.self, from: data),
+               let csv = wrapped.objectValue?["message"]?.stringValue {
+                return csv
+            }
+            guard let csv = String(data: data, encoding: .utf8) else {
+                throw ComfyError.transport("The tag list is not UTF-8 text.")
+            }
+            return csv
         } catch let error as ComfyError where error.httpStatus == 404 {
             return nil
         }

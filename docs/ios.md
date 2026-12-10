@@ -5,20 +5,20 @@ A native SwiftUI client for the same remote ComfyUI server as the desktop app. I
 ## What it does
 
 - Connect to a server, then pick a workflow from `workflows/` on the server.
-- Edit the prompt in the composer with Danbooru tag suggestions above the keyboard. Tune has Avoid; Model, with searchable model and LoRA lists and a card per LoRA with an on/off switch and strength sliders; and Sampling, with size and aspect ratio presets, steps, CFG, sampler, scheduler, a seed with Random, Fixed and +1 each run, and anything else under More.
+- Edit Prompt and Avoid with Danbooru tag suggestions above the keyboard. Tap a suggestion or use the arrow keys and Tab or Return on a hardware keyboard. Escape dismisses suggestions, then closes the keyboard. Settings shows when the tag list is unavailable and lets you retry. Tune also has Model with searchable model and LoRA lists, and Sampling with size presets, steps, CFG, sampler, scheduler and seed controls.
 - Studio follows the desktop app: a neutral canvas with one cobalt accent, the newest image or the live run as the hero, the session's other images in a grid beside and below it, and a floating composer with the prompt, Tune, the run count, Stop, Auto and Generate.
 - Generate 1 to 16 runs at once, stop the current run or clear the queue (touch and hold Stop, or the "N waiting" chip), or let Auto keep generating: turning it on with nothing running starts the first run, and it requeues whenever the queue empties. Stop, Stop and clear queue, or a failed run turn Auto off.
 - Live preview frames while a run is going, with the step count and a progress line on the hero, replaced by the finished image when it completes. Outside Studio the run shows in the tab bar accessory (iOS 26.1 and later).
-- History with thumbnails and a queue where each run can be cancelled. The viewer pages through results with pinch and double-tap zoom, Save to Photos and Share.
+- History shows the queue even before the first result. Search results by prompt or workflow. The image viewer supports paging, pinch and double-tap zoom, Save to Photos and Share. Open Compare from an image to put it beside another result or toggle between the two.
 - Results are ordered newest first and keep that order across refreshes (submit time, then the server's queue number, then the file name).
 - The viewer follows new images while the newest one is on screen, so Auto and batch runs play through in full screen. Paging back to an older image stops following until you page forward again, and a "1 new image" pill jumps back to the newest.
-- The viewer's prompt button and touch and hold on a Studio image both offer Use this prompt, which puts that image's prompt back in the composer. The Studio menu also has Save to Photos, Share and Delete.
+- The viewer's prompt button and a Studio image's touch-and-hold menu offer Use this prompt and Reuse run settings. Use this prompt copies Prompt and Avoid into the active workflow where those fields are available. Reuse run settings loads the recorded workflow and seed into an editable draft and turns Auto off. Generate runs the draft using the current output setting. The Studio menu also has Save to Photos, Share and Delete.
 - A local notification when a run this device queued finishes while the app is in the background (Settings, Notifications). See the limits below.
 - The server address and settings are kept on the device, and a saved server reconnects on launch.
 - Reconnecting keeps the gallery and the prompt you were writing; only a different server starts fresh. When the WebSocket drops or the app comes back from the background, Studio reconnects at once and reads the queue and history again, so a run that finished meanwhile no longer reads as running and Auto carries on. A server that can't be reached shows why, with Retry, and pulling down on Studio or History tries again. Coming back to the app retries too. The connection dot in the nav bar opens a menu with the server and Reconnect.
 - Delete generated files through the server helper node, only when `GET /comfy-studio/status` says it is installed.
 
-Not on iOS: starting, stopping or restarting ComfyUI over SSH (the phone has no `ssh`), saving workflows or recipes back to the server, and the graph view.
+Desktop also has local projects and result lineage, source-aware Vary, Edit, Upscale and Animate, a four-image Compare tray with a split view and settings differences, clip playback, workflow and recipe saving, a graph view, and ComfyUI service control over SSH.
 
 ## iPhone Duo, iPad and wide windows
 
@@ -29,7 +29,7 @@ Studio picks its layout from the space its window has (`StudioLayout` in `Studio
 
 Nothing uses `UIScreen.main`, orientation or size class checks, and no hinge API: Apple's page names none, and the hinge and point sizes on third-party sites are not in Apple's docs.
 
-Build with Xcode 27.1 or later (the iOS 27.1 SDK). Apps built with the iOS 26 SDK show letterboxed in the middle of the Duo's inner display, and the 27.0 SDK leaves the status bar strip. With the 27.1 SDK the system tab bar and toolbars move to a vertical bar below the status bar on the inner display; Studio's composer is its own view inside the safe area, so it stays put. The deployment target stays iOS 26.0.
+Build with Xcode 27.1 or later. Apps built with the iOS 26 SDK show letterboxed in the middle of the Duo's inner display, and the 27.0 SDK leaves the status bar strip. Starting with SDK 27.1, the system tab bar and toolbars move to a vertical bar below the status bar on the inner display. Studio's composer stays inside the safe area. The deployment target is iOS 26.0.
 
 Test in the iPhone Duo simulator in Xcode 27.1 (folded and unfolded), and in the resizable simulator dragged across 600pt.
 

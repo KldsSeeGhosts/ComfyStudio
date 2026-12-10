@@ -11,7 +11,9 @@ EXE_NAME="comfy-studio"
 VERSION="0.2.0"
 
 cd "$ROOT"
-cargo build --release --bin "$EXE_NAME"
+cargo build --release --locked --bin "$EXE_NAME"
+EXE_PATH="${CARGO_TARGET_DIR:-$ROOT/target}/release/$EXE_NAME"
+lipo -verify_arch arm64 "$EXE_PATH"
 
 mkdir -p "$OUT_DIR"
 STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/comfy-studio-dmg.XXXXXX")"
@@ -20,7 +22,7 @@ trap 'rm -rf "$STAGE_DIR"' EXIT
 APP_BUNDLE="$STAGE_DIR/$APP_NAME.app"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 
-cp "$ROOT/target/release/$EXE_NAME" "$APP_BUNDLE/Contents/MacOS/$EXE_NAME"
+cp "$EXE_PATH" "$APP_BUNDLE/Contents/MacOS/$EXE_NAME"
 chmod +x "$APP_BUNDLE/Contents/MacOS/$EXE_NAME"
 cp "$ROOT/crates/comfy-studio-rune/assets/icons/icon.icns" "$APP_BUNDLE/Contents/Resources/icon.icns"
 

@@ -2,6 +2,7 @@ use crate::icons;
 use crate::state::{Page, SaveMode, StudioApp, WorkspaceMode};
 use crate::theme::{AppearanceMode, StudioTheme, Type};
 use crate::ui::{self, ButtonSize, ButtonVariant};
+use crate::updates::{self, Platform, UpdateStatus};
 use comfy_core::tags::TagStyle;
 use comfy_core::types::PreviewMethod;
 use rune::{Color, Cursor, El, ScrollSpec, col, el, icon, row, scene_clock, spacer, text};
@@ -393,6 +394,11 @@ pub fn mount_dialogs(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) {
                     })),
             );
 
+        let body = if Platform::current().is_some() {
+            body.child(desktop_updates(s, t))
+        } else {
+            body
+        };
         mount_framed_dialog(
             "settings-sheet",
             "Studio preferences",
@@ -631,6 +637,102 @@ pub fn mount_dialogs(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) {
             layer,
         );
     }
+}
+
+fn desktop_updates(s: &StudioApp, t: &StudioTheme) -> El {
+    let installed = updates::installed_build();
+    let status = &s.update_status;
+    let busy = status.busy();
+    let has_folder = s.update_folder.is_some();
+    let choose = ui::button_tx(
+        "Choose folder…",
+        ButtonVariant::Secondary,
+        ButtonSize::Sm,
+        busy,
+        t,
+        StudioApp::pick_update_folder,
+    )
+    .key("updates-choose-folder");
+    let mut folder_actions = row().gap(6.0).child(choose);
+    if has_folder {
+        folder_actions = folder_actions.child(
+            ui::button(
+                "Clear folder",
+                ButtonVariant::Ghost,
+                ButtonSize::Sm,
+                busy,
+                t,
+                |s: &mut StudioApp| s.set_update_folder(None),
+            )
+            .key("updates-clear-folder"),
+        );
+    }
+    let mut actions = row().gap(6.0).child(
+        ui::button(
+            "Check for updates",
+            ButtonVariant::Secondary,
+            ButtonSize::Sm,
+            busy || !has_folder || installed == 0,
+            t,
+            StudioApp::check_for_updates,
+        )
+        .key("updates-check"),
+    );
+    if matches!(status, UpdateStatus::Checked(release) | UpdateStatus::Opening(release)
+        if release.newer_than(installed))
+    {
+        actions = actions.child(
+            ui::button(
+                "Open installer",
+                ButtonVariant::Primary,
+                ButtonSize::Sm,
+                busy,
+                t,
+                StudioApp::open_update,
+            )
+            .key("updates-open"),
+        );
+    }
+
+    let mut section = col()
+        .key("desktop-updates")
+        .w_full()
+        .gap(6.0)
+        .child(ui::section_label("Desktop updates", t))
+        .child(
+            text(if installed == 0 {
+                format!("Installed: {} (unnumbered)", updates::VERSION)
+            } else {
+                format!("Installed: {} (build {installed})", updates::VERSION)
+            })
+            .font(Type::SMALL)
+            .color(t.p.ink),
+        );
+    if let Some(release) = status.release() {
+        section = section.child(
+            text(format!("Offered: {}", release.identity()))
+                .font(Type::SMALL)
+                .color(t.p.ink),
+        );
+    }
+    if let Some(folder) = &s.update_folder {
+        section = section.child(
+            text(folder.display().to_string())
+                .w_full()
+                .font(Type::SMALL)
+                .color(t.p.muted)
+                .truncate_middle(),
+        );
+    }
+    section.child(folder_actions).child(actions).child(
+        text(status.message(has_folder))
+            .key("updates-status")
+            .w_full()
+            .font(Type::SMALL)
+            .color(t.p.muted)
+            .wrap()
+            .max_lines(3),
+    )
 }
 
 fn mount_framed_dialog(

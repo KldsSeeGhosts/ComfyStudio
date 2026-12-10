@@ -25,6 +25,9 @@ struct PromptEditor: View {
                 text: $text,
                 negative: negative,
                 model: model,
+                tagAvailability: model?.tagAvailability,
+                tagStyle: model?.settings.tagStyle,
+                tagsEnabled: model?.settings.tagSuggestions == true,
                 typeSize: typeSize,
                 suggestions: suggestions,
                 minHeight: minHeight,
@@ -47,6 +50,9 @@ private struct PromptTextView: UIViewRepresentable {
     @Binding var text: String
     var negative: Bool
     var model: StudioModel?
+    var tagAvailability: StudioModel.TagAvailability?
+    var tagStyle: TagStyle?
+    var tagsEnabled: Bool
     var typeSize: DynamicTypeSize
     var suggestions: PromptSuggestionState
     var minHeight: CGFloat?
@@ -58,8 +64,10 @@ private struct PromptTextView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> UITextView {
-        let view = UITextView()
+        let view = TagTextView()
         view.delegate = context.coordinator
+        view.completion = context.coordinator
+        view.accessibilityLabel = negative ? "Avoid" : "Prompt"
         view.backgroundColor = .clear
         view.isOpaque = false
         view.textContainerInset = .zero
@@ -79,6 +87,7 @@ private struct PromptTextView: UIViewRepresentable {
     func updateUIView(_ uiView: UITextView, context: Context) {
         context.coordinator.text = $text
         context.coordinator.onEditingChanged = onEditingChanged
+        context.coordinator.updateTags(enabled: tagsEnabled, availability: tagAvailability, style: tagStyle)
         context.coordinator.update(uiView, text: text, model: model, typeSize: typeSize)
     }
 
@@ -103,6 +112,40 @@ private struct PromptTextView: UIViewRepresentable {
     }
 }
 
+private final class TagTextView: UITextView {
+    weak var completion: PromptEditorCoordinator?
+
+    override var keyCommands: [UIKeyCommand]? {
+        let inputs = [UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow, "\t", "\r"]
+        let commands = (inputs + [UIKeyCommand.inputEscape]).map { input in
+            let action = input == UIKeyCommand.inputEscape ? #selector(escapeCompletion) : #selector(completeTag(_:))
+            let command = UIKeyCommand(input: input, modifierFlags: [], action: action)
+            command.wantsPriorityOverSystemBehavior = true
+            return command
+        }
+        return commands + (super.keyCommands ?? [])
+    }
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(completeTag(_:)) {
+            return isFirstResponder && completion?.hasSuggestions == true
+        }
+        if action == #selector(escapeCompletion) {
+            return isFirstResponder
+        }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    @objc private func completeTag(_ command: UIKeyCommand) {
+        guard let input = command.input else { return }
+        completion?.handleKey(input)
+    }
+
+    @objc private func escapeCompletion() {
+        completion?.dismissSuggestionsOrKeyboard()
+    }
+}
+
 // MARK: - Coordinator
 
 @MainActor
@@ -117,6 +160,11 @@ final class PromptEditorCoordinator: NSObject, UITextViewDelegate {
     private weak var textView: UITextView?
     private var model: StudioModel?
     private var searchTask: Task<Void, Never>?
+    private var tagAvailability: StudioModel.TagAvailability?
+    private var tagsEnabled = false
+    private var tagStyle: TagStyle?
+    private var searchedText: String?
+    private var dismissedText: String?
     private var appliedStyleKey: String?
     private var attributes: [NSAttributedString.Key: Any] = [:]
     private var accessory: UIHostingController<PromptSuggestionStrip>?
@@ -149,6 +197,14 @@ final class PromptEditorCoordinator: NSObject, UITextViewDelegate {
         view.inputAccessoryView = host.view
     }
 
+    func updateTags(enabled: Bool, availability: StudioModel.TagAvailability?, style: TagStyle?) {
+        guard tagsEnabled != enabled || tagAvailability != availability || tagStyle != style else { return }
+        tagsEnabled = enabled
+        tagAvailability = availability
+        tagStyle = style
+        scheduleSearch()
+    }
+
     func update(_ view: UITextView, text: String, model: StudioModel?, typeSize: DynamicTypeSize) {
         self.model = model
         applyStyle(to: view)
@@ -156,7 +212,7 @@ final class PromptEditorCoordinator: NSObject, UITextViewDelegate {
         if view.markedTextRange == nil, view.text != text {
             let selection = view.selectedRange
             view.attributedText = NSAttributedString(string: text, attributes: attributes)
-            if selection.location <= (text as NSString).length { view.selectedRange = selection }
+            if NSMaxRange(selection) <= (text as NSString).length { view.selectedRange = selection }
             view.typingAttributes = attributes
             scheduleSearch()
         }
@@ -179,7 +235,7 @@ final class PromptEditorCoordinator: NSObject, UITextViewDelegate {
         let selection = view.selectedRange
         if view.markedTextRange == nil {
             view.attributedText = NSAttributedString(string: plain, attributes: attributes)
-            if selection.location <= (plain as NSString).length { view.selectedRange = selection }
+            if NSMaxRange(selection) <= (plain as NSString).length { view.selectedRange = selection }
         }
         view.typingAttributes = attributes
     }
@@ -212,16 +268,21 @@ final class PromptEditorCoordinator: NSObject, UITextViewDelegate {
             textView.typingAttributes = attributes
         }
         let value = textView.text ?? ""
+        if value != dismissedText { dismissedText = nil }
         text.wrappedValue = value
         scheduleSearch()
     }
 
     func textViewDidBeginEditing(_ textView: UITextView) {
         onEditingChanged?(true)
+        scheduleSearch()
     }
 
     func textViewDidEndEditing(_ textView: UITextView) {
         onEditingChanged?(false)
+        searchTask?.cancel()
+        dismissedText = nil
+        clearSuggestions()
     }
 
     func textViewDidChangeSelection(_ textView: UITextView) {
@@ -242,44 +303,85 @@ final class PromptEditorCoordinator: NSObject, UITextViewDelegate {
 
     private func performSearch() async {
         guard let view = textView,
-              let model, model.settings.tagSuggestions, !model.tags.isEmpty,
+              let model, tagsEnabled, tagAvailability == .ready,
+              view.text != dismissedText,
               let token = currentToken(in: view)
         else {
-            suggestions.suggestions = []
-            suggestions.token = nil
+            clearSuggestions()
             return
         }
+        let plain = view.text ?? ""
         let tags = model.tags
-        let used = TagIndex.usedTags(view.text ?? "")
-        let results = await Task.detached { TagIndex.search(tags, query: token.query, limit: 12) }.value
-        guard !Task.isCancelled, currentToken(in: view) == token else { return }
-        suggestions.style = model.settings.tagStyle
-        suggestions.used = used
+        let search = Task.detached(priority: .userInitiated) { TagIndex.search(tags, query: token.query, limit: 12) }
+        let results = await withTaskCancellationHandler {
+            await search.value
+        } onCancel: {
+            search.cancel()
+        }
+        guard !Task.isCancelled, view.text == plain, currentToken(in: view) == token else { return }
+        searchedText = plain
+        suggestions.style = tagStyle ?? .spaces
+        suggestions.used = TagIndex.usedTags(plain, excluding: token)
         suggestions.token = token
+        suggestions.selectedIndex = nil
         suggestions.suggestions = results
         if !results.isEmpty { haptics.prepare() }
     }
 
     private func currentToken(in view: UITextView) -> TagIndex.TagToken? {
         let text = view.text ?? ""
-        guard let caret = PromptCaret.characterIndex(in: text, utf16Offset: view.selectedRange.location) else { return nil }
+        guard view.isFirstResponder, view.markedTextRange == nil, view.selectedRange.length == 0,
+              let caret = PromptCaret.characterIndex(in: text, utf16Offset: view.selectedRange.location) else { return nil }
         // Suggestions start at two typed characters.
         guard let token = TagIndex.tokenAt(text, caret: caret),
               token.query.trimmingCharacters(in: .whitespaces).count >= 2 else { return nil }
         return token
     }
 
+    var hasSuggestions: Bool {
+        guard let view = textView, let token = suggestions.token else { return false }
+        return tagsEnabled && tagAvailability == .ready && !suggestions.suggestions.isEmpty
+            && searchedText == view.text && currentToken(in: view) == token
+    }
+
+    func dismissSuggestionsOrKeyboard() {
+        if hasSuggestions {
+            searchTask?.cancel()
+            dismissedText = textView?.text
+            clearSuggestions()
+        } else {
+            textView?.resignFirstResponder()
+        }
+    }
+
+    func handleKey(_ input: String) {
+        guard hasSuggestions else { return }
+        let index = suggestions.selectedIndex ?? 0
+        let count = suggestions.suggestions.count
+        switch input {
+        case UIKeyCommand.inputUpArrow:
+            suggestions.selectedIndex = (index + count - 1) % count
+        case UIKeyCommand.inputDownArrow:
+            suggestions.selectedIndex = (index + 1) % count
+        case "\t", "\r":
+            pick(suggestions.suggestions[index])
+        default:
+            break
+        }
+    }
+
+    private func clearSuggestions() {
+        searchedText = nil
+        suggestions.suggestions = []
+        suggestions.token = nil
+        suggestions.selectedIndex = nil
+    }
+
     /// Inserts the tag at the caret, writes back through the binding and clears the strip.
     private func pick(_ suggestion: TagSuggestion) {
-        guard let view = textView, let stored = suggestions.token else { return }
-        guard let token = currentToken(in: view),
-              TagIndex.searchKey(token.query) == TagIndex.searchKey(stored.query)
-        else {
-            suggestions.suggestions = []
-            suggestions.token = nil
-            return
-        }
-        let style = model?.settings.tagStyle ?? .spaces
+        guard hasSuggestions, let view = textView, let token = suggestions.token,
+              suggestions.suggestions.contains(suggestion) else { return }
+        let style = tagStyle ?? .spaces
         let plain = view.text ?? ""
         let result = TagIndex.insert(plain, token: token, name: suggestion.tag.name, style: style)
         view.attributedText = NSAttributedString(string: result.text, attributes: attributes)
@@ -289,8 +391,7 @@ final class PromptEditorCoordinator: NSObject, UITextViewDelegate {
         view.typingAttributes = attributes
         view.scrollRangeToVisible(view.selectedRange)
         text.wrappedValue = result.text
-        suggestions.suggestions = []
-        suggestions.token = nil
+        clearSuggestions()
         haptics.selectionChanged()
     }
 }

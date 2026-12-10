@@ -46,6 +46,48 @@ On a Mac, `./scripts/package-macos-dmg.sh dist-installers` builds an ad-hoc sign
 `Comfy Studio.app` and `Comfy-Studio-macOS-arm64.dmg`. Developer ID signing and
 notarization are not configured.
 
+## Desktop updates from a folder
+
+On Apple silicon Macs and Windows x64, open Settings, then Desktop updates. Choose
+a trusted local folder or a share already mounted by the OS. The app remembers the
+folder. Checks run only when you click **Check for updates**. When the folder offers
+a newer build, click **Open installer**. The app copies the installer to a local
+temporary folder, verifies its size and SHA-256, and opens the DMG or Setup. Quit
+Comfy Studio before you finish installing. Use the usual Finder copy location or
+the Windows Setup directory page, which remembers your previous install path.
+
+Give each desktop release a positive, increasing `COMFY_STUDIO_BUILD_NUMBER` before
+building. Use the same number when publishing those installers. The app compares
+this number even when the display version stays the same. Use one increasing sequence
+across any release channels that users may switch between. For existing installations
+or unnumbered builds, install the first numbered package manually once before using
+Desktop updates. For example, install build 1 manually and publish build 2 as the
+first update.
+
+Build and publish on macOS with Python 3.8 or later:
+
+```bash
+export COMFY_STUDIO_BUILD_NUMBER=2
+./scripts/package-macos-dmg.sh dist-installers
+python3 scripts/publish-desktop-update.py /Volumes/Releases macos-arm64 \
+  dist-installers/Comfy-Studio-macOS-arm64.dmg --version 0.2.0
+```
+
+On Windows, set the number before running the Windows installer build above, then publish:
+
+```powershell
+$env:COMFY_STUDIO_BUILD_NUMBER = '2'
+# Run the Windows installer build above before publishing.
+py -3 scripts/publish-desktop-update.py 'R:\Comfy Studio' windows-x64 `
+  dist-installers\Comfy-Studio-Windows-x64-setup.exe --version 0.2.0
+```
+
+Pass the display version from the workspace `Cargo.toml`. The publisher copies the
+installer into the folder under a build-specific name and replaces its platform's
+manifest after the copy is complete. Both platforms can use the same folder. Keep
+write access limited to people you trust to publish installers. SHA-256 verifies
+the copy against the manifest in that folder and provides no publisher signature.
+
 ## Design
 
 `design/pixel-voyage-studio.md` is the current spec: a night harbour drawn in flat pixel

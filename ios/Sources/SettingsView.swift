@@ -118,6 +118,26 @@ struct SettingsView: View {
                         Text("Underscores").tag(TagStyle.underscores)
                     }
                     .pickerStyle(.segmented)
+                    if model.settings.tagSuggestions {
+                        switch model.tagAvailability {
+                        case .loading:
+                            Text("Loading Danbooru tags…")
+                                .font(.footnote)
+                                .foregroundStyle(Palette.text3)
+                        case .unavailable, .failed:
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(model.tagAvailability == .unavailable
+                                     ? "This server doesn't provide Danbooru tags."
+                                     : "Couldn't load Danbooru tags.")
+                                    .font(.footnote)
+                                    .foregroundStyle(Palette.text2)
+                                Button("Retry tags") { Task { await model.loadTags() } }
+                                    .tint(Palette.accentText)
+                            }
+                        case .idle, .ready:
+                            EmptyView()
+                        }
+                    }
                 } header: {
                     SectionLabel(text: "Prompt")
                 }

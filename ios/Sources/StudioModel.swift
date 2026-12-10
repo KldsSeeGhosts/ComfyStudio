@@ -41,7 +41,9 @@ final class StudioModel {
     var seedMode: PromptTransform.SeedMode = .random
 
     // Tags
-    var tags: [DanbooruTag] = []
+    enum TagAvailability { case idle, loading, ready, unavailable, failed }
+    private(set) var tags: [DanbooruTag] = []
+    private(set) var tagAvailability: TagAvailability = .idle
 
     // Navigation
     var selectedTab = 0
@@ -102,13 +104,22 @@ final class StudioModel {
 
     func connect() async {
         guard !serverURL.isEmpty, !connecting else { return }
+        let sameServer = loadedServer == serverURL
+        if sameServer, connection != .connected, let socket, let socketState {
+            // Retry should keep the socket's backoff alive if the server is still down.
+            if connection == .offline {
+                connection = .connecting
+                socketStateChanged(socketState, retry: true)
+            }
+            socket.reconnectNow()
+            return
+        }
         connecting = true
         connection = .connecting
         errorText = nil
         denied = false
         // The same server keeps the gallery and the prompt you were writing; only a new
         // server starts from nothing.
-        let sameServer = loadedServer == serverURL
         if !sameServer {
             runState = .idle
             results = []
@@ -117,6 +128,8 @@ final class StudioModel {
             controls = []
             latestImage = nil
         }
+        tags = []
+        tagAvailability = .idle
         // An old socket left running would keep reconnecting and deliver every event twice,
         // so Auto would queue two runs for each one that finished.
         stopSocket()
@@ -168,8 +181,8 @@ final class StudioModel {
         }
     }
 
-    private func socketStateChanged(_ state: ComfySocket.ConnectionState) {
-        guard socketState != state else { return }
+    private func socketStateChanged(_ state: ComfySocket.ConnectionState, retry: Bool = false) {
+        guard retry || socketState != state else { return }
         socketState = state
         recoveryTask?.cancel()
         switch state {
@@ -216,6 +229,7 @@ final class StudioModel {
                 refreshClock = Date()
                 connection = .connected
                 errorText = nil
+                if tagAvailability == .failed { Task { await loadTags() } }
                 finishInitialConnection()
                 await settleRunState(showNewest: true)
                 return
@@ -231,8 +245,12 @@ final class StudioModel {
 
     private func reportConnectionFailure(_ error: Error) {
         let comfyError = error as? ComfyError
-        goOffline(comfyError?.errorDescription ?? error.localizedDescription,
-                  denied: comfyError?.httpStatus == 401 || comfyError?.httpStatus == 403)
+        let status = comfyError?.httpStatus
+        var message = comfyError?.errorDescription ?? error.localizedDescription
+        if let status, message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            message = "ComfyUI returned HTTP \(status)."
+        }
+        goOffline(message, denied: status == 401 || status == 403)
     }
 
     private func goOffline(_ message: String, denied: Bool = false) {
@@ -262,6 +280,8 @@ final class StudioModel {
         client = nil
         connection = .offline
         stats = nil
+        tags = []
+        tagAvailability = .idle
     }
 
     /// `keepCurrent` leaves the loaded workflow alone, with its edited prompt and settings.
@@ -632,10 +652,21 @@ final class StudioModel {
     // MARK: Tags
 
     func loadTags() async {
-        guard settings.tagSuggestions, tags.isEmpty, let client else { return }
-        guard let csv = try? await client.tagCsv() else { return }
-        let parsed = await Task.detached { TagIndex.parse(csv: csv) }.value
-        tags = parsed
+        guard settings.tagSuggestions, tags.isEmpty, tagAvailability != .loading, let client else { return }
+        tagAvailability = .loading
+        do {
+            guard let csv = try await client.tagCsv() else {
+                if self.client === client { tagAvailability = .unavailable }
+                return
+            }
+            let parsed = await Task.detached { TagIndex.parse(csv: csv) }.value
+            guard self.client === client else { return }
+            tags = parsed
+            tagAvailability = parsed.isEmpty ? .failed : .ready
+        } catch {
+            guard self.client === client else { return }
+            tagAvailability = .failed
+        }
     }
 
     // MARK: Control editing
@@ -651,18 +682,45 @@ final class StudioModel {
         controls.first { $0.id == id }
     }
 
-    /// The prompt an image was made with. History titles a result with its prompt, or with
-    /// the file name when the run had no prompt text.
+    /// The positive prompt recorded in history.
     func promptText(of result: ResultItem) -> String? {
-        let text = result.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return text.isEmpty || result.title == result.asset.filename ? nil : result.title
+        let text = PromptTransform.promptText(result.prompt)
+        return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
     }
 
     /// Puts an earlier image's prompt back in the composer, ready to run again or change.
     @discardableResult
     func reusePrompt(of result: ResultItem) -> Bool {
-        guard let text = promptText(of: result), let control = ComposerPrompt.main(controls) else { return false }
-        setValue(control: control, value: .string(text))
+        guard let text = promptText(of: result), let workflow,
+              let control = ComposerPrompt.main(controls) else { return false }
+        let source = PromptTransform.controlsFor(result.prompt, definitions: [:])
+        let avoid = source.first { $0.label == "Negative prompt" }?.value.stringValue ?? ""
+        var prompt = PromptTransform.withInput(workflow.prompt, nodeId: control.nodeId, key: control.key, value: .string(text))
+        if let target = controls.first(where: { $0.label == "Negative prompt" }) {
+            prompt = PromptTransform.withInput(prompt, nodeId: target.nodeId, key: target.key, value: .string(avoid))
+        }
+        self.workflow?.prompt = prompt
+        controls = PromptTransform.controlsFor(prompt, definitions: definitions)
+        return true
+    }
+
+    func canReuseSettings(of result: ResultItem) -> Bool {
+        !submitting && loadedServer == serverURL && !result.prompt.isEmpty
+            && results.contains { $0.id == result.id }
+    }
+
+    /// Load an exact copy of the completed run as an editable local workflow.
+    @discardableResult
+    func reuseSettings(of result: ResultItem) -> Bool {
+        guard canReuseSettings(of: result) else { return false }
+        auto = false
+        seedMode = .fixed
+        workflowName = result.workflow
+        workflow = Workflow(
+            id: "history:\(result.id)", name: result.workflow, prompt: result.prompt,
+            pinned: [], bypassed: [], updated: Date(), serverFile: nil
+        )
+        controls = PromptTransform.controlsFor(result.prompt, definitions: definitions)
         return true
     }
 

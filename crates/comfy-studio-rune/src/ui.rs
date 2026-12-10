@@ -64,6 +64,17 @@ pub fn button<S: 'static>(
     t: &StudioTheme,
     on_press: impl Fn(&mut S) + 'static,
 ) -> El {
+    button_tx(label, variant, size, disabled, t, move |s, _| on_press(s))
+}
+
+pub fn button_tx<S: 'static>(
+    label: &str,
+    variant: ButtonVariant,
+    size: ButtonSize,
+    disabled: bool,
+    t: &StudioTheme,
+    on_press: impl Fn(&mut S, &mut rune::Tx) + 'static,
+) -> El {
     button_content(None, label, variant, size, disabled, t, on_press)
 }
 pub fn button_icon<S: 'static>(
@@ -75,7 +86,9 @@ pub fn button_icon<S: 'static>(
     t: &StudioTheme,
     on_press: impl Fn(&mut S) + 'static,
 ) -> El {
-    button_content(Some(glyph), label, variant, size, disabled, t, on_press)
+    button_content(Some(glyph), label, variant, size, disabled, t, move |s, _| {
+        on_press(s)
+    })
 }
 fn button_content<S: 'static>(
     glyph: Option<&'static Icon>,
@@ -84,7 +97,7 @@ fn button_content<S: 'static>(
     size: ButtonSize,
     disabled: bool,
     t: &StudioTheme,
-    on_press: impl Fn(&mut S) + 'static,
+    on_press: impl Fn(&mut S, &mut rune::Tx) + 'static,
 ) -> El {
     let p = &t.p;
     let (h, px) = match size {
@@ -143,7 +156,7 @@ fn button_content<S: 'static>(
     if disabled {
         el.opacity(0.45).cursor(Cursor::NotAllowed).disabled(true)
     } else {
-        el.cursor(Cursor::Pointer).on_press(on_press)
+        el.cursor(Cursor::Pointer).on_press_tx(on_press)
     }
 }
 

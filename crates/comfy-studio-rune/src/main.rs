@@ -31,6 +31,7 @@ mod studio_view;
 mod take_index;
 mod theme;
 mod ui;
+mod updates;
 mod viewer;
 
 use dialogs::mount_dialogs;

@@ -26,7 +26,7 @@ All JSON goes through one request path. Server-reported failures parse the body 
 | Write user file | `POST /userdata/{path}?overwrite={bool}` | 409 = exists (`FileExistsError`) |
 | Helper status | `GET /comfy-studio/status` | `delete === true` means installed; 404 = absent |
 | Helper delete | `POST /comfy-studio/delete` | `{ filename, subfolder, type, prompt_id }`; 404+code `missing` = already gone |
-| Tag CSV | `GET /autocomplete-plus/csv/danbooru/tags/base` | 404 = not installed |
+| Tag CSV | `GET /autocomplete-plus/csv/danbooru/tags/base` | UTF-8 CSV or JSON with CSV in `message`. 404 means unavailable. |
 | Stats | `GET /system_stats` | Connection test |
 
 `POST /upload/image` may carry `subfolder=comfy-studio`.
@@ -96,7 +96,7 @@ For each history entry: `prompt = entry.prompt[2]`, `extra = entry.prompt[3]`; d
 - Write: `POST /userdata/{path}?overwrite=` with the JSON body; 409 → FileExists.
 - Replacing a ComfyUI workflow copies the old file to `comfy-studio/backups/{safeName}-{stamp}.json` first (stamp `YYYYMMDD-HHmmss-SSS`).
 - Recipe file: `{format: "comfy-studio-recipe", version: 1, name, saved: ISO, prompt, pinned, bypassed?, basedOn?}`.
-- New files always `overwrite=false`; recipes are the only new-file save target on mobile.
+- Desktop saves new files with `overwrite=false`. The iOS app has no workflow or recipe save action.
 
 ## Hashing (`savedState.ts`)
 
@@ -104,8 +104,8 @@ For each history entry: `prompt = entry.prompt[2]`, `extra = entry.prompt[3]`; d
 
 ## Validation limits
 
-JSON max 8 MiB, depth 128, values 250k; uploads 64 MiB; assets 128 MiB; tag CSV via `/object_info`-style GET. Server errors: HTTP 401/403 = "Authentication denied…", do not retry.
+JSON max 8 MiB, depth 128, values 250k. Uploads max 64 MiB, assets max 128 MiB and tag CSV max 8 MiB. Server errors HTTP 401 and 403 indicate an authentication denial.
 
 ## What iOS v1 skips
 
-SSH service control (`server_service`) is desktop-only. Editor-graph import (`uiToPrompt`), write-back (`patchEditorGraph`), and the desktop demo mode stay desktop-only; the iOS app consumes API-format prompts and recipes, which is what recipes store anyway.
+SSH service control, editor-graph write-back and demo mode are desktop-only. iOS reads API-format workflows and converts supported editor graphs for running. It can reload the API prompt and exact unsigned seed from server history into an editable draft.

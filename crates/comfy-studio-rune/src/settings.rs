@@ -128,6 +128,7 @@ pub struct AppSettings {
     pub workflow_covers: std::collections::BTreeMap<String, String>,
     /// How each workflow's Create runs end (upscaled or not), by workflow id.
     pub finishes: std::collections::BTreeMap<String, comfy_core::finish::Finish>,
+    pub update_folder: Option<PathBuf>,
 }
 
 impl Default for AppSettings {
@@ -162,6 +163,7 @@ impl Default for AppSettings {
             quality: Default::default(),
             workflow_covers: Default::default(),
             finishes: Default::default(),
+            update_folder: None,
         }
     }
 }
@@ -360,6 +362,7 @@ mod tests {
         s.profile.url = "http://10.0.0.2:8188".into();
         s.profile.ssh = "gpu-box".into();
         s.profile.service = "comfyui.service".into();
+        s.update_folder = Some(dir.join("Release share"));
 
         s.save_to_path(&path).expect("save settings");
         let loaded = AppSettings::load_from_path(&path);
@@ -371,6 +374,7 @@ mod tests {
         assert!(partial.demo_mode);
         assert_eq!(partial.appearance, AppearanceMode::System);
         assert_eq!(partial.profile.url, DEFAULT_SERVER_URL);
+        assert_eq!(partial.update_folder, None);
 
         // Corrupt JSON falls back to the last good copy and is moved aside, so a
         // save can't overwrite it.

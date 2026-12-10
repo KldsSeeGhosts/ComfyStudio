@@ -98,7 +98,7 @@ struct StudioView: View {
                 Button {
                     Task { await model.loadWorkflow(name: name) }
                 } label: {
-                    if name == model.workflowName {
+                    if model.workflow?.serverFile == "workflows/\(name).json" {
                         Label(name, systemImage: "checkmark")
                     } else {
                         Text(name)

@@ -8,6 +8,8 @@ struct DanbooruTag: Identifiable, Equatable, Sendable {
     var category: Int
     var count: Int
     var aliases: [String]
+    var nameKey: String
+    var aliasKeys: [String]
 
     var categoryName: String { Self.categoryNames[category] ?? "general" }
 
@@ -26,85 +28,98 @@ struct TagSuggestion: Identifiable, Equatable, Sendable {
 enum TagIndex {
     /// Lowercase, escapes dropped, runs of spaces/underscores as one underscore.
     static func searchKey(_ text: String) -> String {
-        text.lowercased()
-            .replacingOccurrences(of: "\\", with: "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "[\\s_]+", with: "_", options: .regularExpression)
-    }
-
-    /// Parses `tag,category,count,alias` rows ordered by post count, most used first.
-    static func parse(csv: String) -> [DanbooruTag] {
-        var tags: [DanbooruTag] = []
-        for line in csv.split(separator: "\n", omittingEmptySubsequences: true) {
-            let fields = splitCsvLine(String(line))
-            guard fields.count >= 2 else { continue }
-            let name = fields[0]
-            guard !name.isEmpty else { continue }
-            let category = Int(fields.count > 1 ? fields[1].trimmingCharacters(in: .whitespaces) : "") ?? 0
-            let count = Int(fields.count > 2 ? fields[2].trimmingCharacters(in: .whitespaces) : "") ?? 0
-            var aliases: [String] = []
-            if fields.count > 3 {
-                aliases = fields[3].split(separator: ",").map {
-                    $0.trimmingCharacters(in: .whitespaces)
-                }.filter { !$0.isEmpty }
-            }
-            tags.append(DanbooruTag(name: name, category: category, count: count, aliases: aliases))
+        let trimmed = text.lowercased().filter { $0 != "\\" }.trimmingCharacters(in: .whitespacesAndNewlines)
+        var key = ""
+        var lastWasSeparator = false
+        for character in trimmed {
+            let separator = character.isWhitespace || character == "_"
+            if !separator || !lastWasSeparator { key.append(separator ? "_" : character) }
+            lastWasSeparator = separator
         }
-        return tags
+        return key
     }
 
-    private static func splitCsvLine(_ line: String) -> [String] {
+    /// Parses tag CSV rows and orders them by post count. Accepts LF, CRLF and a UTF-8 BOM.
+    static func parse(csv: String) -> [DanbooruTag] {
+        let csv = csv.first == "\u{FEFF}" ? csv.dropFirst() : csv[...]
+        var tags: [DanbooruTag] = []
+        var names = Set<String>()
+        for line in csv.split(whereSeparator: { $0.isNewline }) {
+            let fields = splitCsvLine(line)
+            guard fields.count >= 3,
+                  let category = Int(fields[1].trimmingCharacters(in: .whitespaces)),
+                  let count = Int(fields[2].trimmingCharacters(in: .whitespaces)),
+                  category >= 0, count >= 0
+            else { continue }
+            let name = fields[0].trimmingCharacters(in: .whitespaces)
+            let key = searchKey(name)
+            guard !key.isEmpty, names.insert(key).inserted else { continue }
+            let aliases = fields.dropFirst(3).joined(separator: ",").split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+            tags.append(DanbooruTag(name: name, category: category, count: count, aliases: aliases,
+                                    nameKey: key, aliasKeys: aliases.map(searchKey)))
+        }
+        return tags.sorted { $0.count > $1.count }
+    }
+
+    private static func splitCsvLine(_ line: Substring) -> [String] {
         var fields: [String] = []
         var field = ""
         var quoted = false
-        for character in line {
-            if quoted {
-                if character == "\"" {
-                    quoted = false
+        var index = line.startIndex
+        while index < line.endIndex {
+            let character = line[index]
+            line.formIndex(after: &index)
+            if character == #"""# {
+                if quoted, index < line.endIndex, line[index] == #"""# {
+                    field.append(#"""#)
+                    line.formIndex(after: &index)
                 } else {
-                    field.append(character)
+                    quoted.toggle()
                 }
-            } else if character == "\"" {
-                quoted = true
-            } else if character == "," {
+            } else if character == ",", !quoted {
                 fields.append(field)
                 field = ""
             } else {
                 field.append(character)
             }
         }
+        guard !quoted else { return [] }
         fields.append(field)
         return fields
     }
 
-    /// Starts-with first, then word-start matches, then alias starts-with, then contains;
-    /// each group keeps most used first.
-    static func search(_ tags: [DanbooruTag], query: String, limit: Int = 8, used: Set<String> = []) -> [TagSuggestion] {
+    /// Rank name prefixes, word starts, alias prefixes and substrings, in post-count order.
+    static func search(_ tags: [DanbooruTag], query: String, limit: Int) -> [TagSuggestion] {
         let key = searchKey(query)
-        guard key.count >= 2 else { return [] }
-        var nameStarts: [TagSuggestion] = []
-        var wordStarts: [TagSuggestion] = []
-        var aliasStarts: [TagSuggestion] = []
-        var contains: [TagSuggestion] = []
-        for tag in tags where !used.contains(tag.name) {
-            let nameKey = searchKey(tag.name)
-            if nameKey.hasPrefix(key) {
-                nameStarts.append(TagSuggestion(tag: tag, matchedAlias: nil))
+        guard limit > 0, key.filter({ $0 != "_" }).count >= 2 else { return [] }
+        let needle = query.last?.isWhitespace == true && !key.hasSuffix("_") ? key + "_" : key
+        let wordNeedle = "_" + needle
+        let matchSubstring = needle.count >= 3
+        var groups = Array(repeating: [TagSuggestion](), count: 4)
+        for tag in tags {
+            if Task.isCancelled { return [] }
+            var alias: String?
+            let group: Int
+            if tag.nameKey.hasPrefix(needle) {
+                group = 0
+            } else if tag.nameKey.contains(wordNeedle) {
+                group = 1
+            } else if let index = tag.aliasKeys.firstIndex(where: { $0.hasPrefix(needle) }) {
+                group = 2
+                alias = tag.aliases[index]
+            } else if matchSubstring, tag.nameKey.contains(needle) {
+                group = 3
+            } else {
                 continue
             }
-            if nameKey.split(separator: "_").contains(where: { $0.hasPrefix(key) }) {
-                wordStarts.append(TagSuggestion(tag: tag, matchedAlias: nil))
-                continue
+            if groups[group].count < limit {
+                groups[group].append(TagSuggestion(tag: tag, matchedAlias: alias))
             }
-            if let alias = tag.aliases.first(where: { searchKey($0).hasPrefix(key) }) {
-                aliasStarts.append(TagSuggestion(tag: tag, matchedAlias: alias))
-                continue
-            }
-            if nameKey.contains(key) {
-                contains.append(TagSuggestion(tag: tag, matchedAlias: nil))
-            }
+            if groups[0].count == limit { break }
         }
-        return Array((nameStarts + wordStarts + aliasStarts + contains).prefix(limit))
+        return Array(groups.joined().prefix(limit))
     }
 
     struct TagToken: Equatable, Sendable {
@@ -113,15 +128,14 @@ enum TagIndex {
         var query: String
     }
 
-    /// The comma-separated tag being typed at `caret` (a Character offset). Mirrors `tokenAt` in
-    /// src/tags.ts: commas, newlines, `|` and unescaped parentheses end a tag, `:` ends it after the
-    /// caret so weights survive, and `<lora:...>` syntax is left alone.
+    /// Commas, newlines, pipes and unescaped parentheses delimit the tag. A colon ends the
+    /// replacement before its weight. The caret is a Character offset.
     static func tokenAt(_ text: String, caret: Int) -> TagToken? {
         let characters = Array(text)
         guard caret >= 0, caret <= characters.count else { return nil }
         func isSeparator(_ index: Int) -> Bool {
             let character = characters[index]
-            if character == "," || character == "\n" || character == "|" { return true }
+            if character == "," || character.isNewline || character == "|" { return true }
             return (character == "(" || character == ")") && (index == 0 || characters[index - 1] != "\\")
         }
         var start = caret
@@ -131,38 +145,35 @@ enum TagIndex {
         while end < characters.count && !isSeparator(end) && characters[end] != ":" { end += 1 }
         let query = String(characters[start..<caret])
         let trimmed = query.trimmingCharacters(in: .whitespaces)
-        if trimmed.hasPrefix("<") || trimmed.isEmpty { return nil }
+        if trimmed.hasPrefix("<") || trimmed.contains(":") || trimmed.isEmpty { return nil }
         return TagToken(start: start, end: end, query: query)
     }
 
     /// Tag names already written, ignoring weights, escapes and parentheses.
-    static func usedTags(_ text: String) -> Set<String> {
+    static func usedTags(_ text: String, excluding token: TagToken) -> Set<String> {
+        let characters = Array(text)
         var result = Set<String>()
-        var current = ""
-        var escaped = false
-        for character in text {
-            if escaped { escaped = false; current.append(character); continue }
-            if character == "\\" { escaped = true; continue }
-            if character == "," || character == "|" {
-                addTag(current, to: &result)
-                current = ""
-            } else {
-                current.append(character)
+        var start = 0
+        for end in 0...characters.count {
+            if end < characters.count,
+               characters[end] != ",", characters[end] != "|", !characters[end].isNewline { continue }
+            defer { start = end + 1 }
+            guard !(start <= token.start && token.start < end) else { continue }
+            let bare = (start..<end).compactMap { index -> Character? in
+                let character = characters[index]
+                if character == "(" || character == ")", index == start || characters[index - 1] != "\\" {
+                    return nil
+                }
+                return character
             }
+            var cleaned = String(bare).trimmingCharacters(in: .whitespaces)
+            if let colon = cleaned.lastIndex(of: ":"), Double(cleaned[cleaned.index(after: colon)...]) != nil {
+                cleaned = String(cleaned[..<colon])
+            }
+            let key = searchKey(cleaned)
+            if !key.isEmpty { result.insert(key) }
         }
-        addTag(current, to: &result)
         return result
-    }
-
-    private static func addTag(_ raw: String, to result: inout Set<String>) {
-        var cleaned = raw
-        while let open = cleaned.firstIndex(of: "(") {
-            guard let close = cleaned.firstIndex(of: ")"), close > open else { break }
-            cleaned.removeSubrange(open...close)
-        }
-        cleaned = cleaned.replacingOccurrences(of: ":", with: " ")
-        let key = searchKey(cleaned)
-        if !key.isEmpty { result.insert(key) }
     }
 
     /// `long hair` or `long_hair`; emoticons like `^_^` keep underscores.
@@ -183,23 +194,24 @@ enum TagIndex {
             if character == "(" || character == ")" { label.append("\\") }
             label.append(character)
         }
-        let after = String(characters[min(token.end, characters.count)...])
+        let after = characters[token.end...]
         // Inside a weighted group or before an existing comma there is nothing to add.
-        let separator = after.isEmpty ? ", " : after.hasPrefix("\n") ? "," : ""
+        let separator = after.isEmpty ? ", " : after.first?.isNewline == true ? "," : ""
         var existing = 0
-        if after.hasPrefix(",") {
+        if after.first == "," {
             existing = 1
             if let next = after.dropFirst().first, next == " " || next == "\t" { existing = 2 }
         }
         let prefix = String(characters[0..<token.start])
-        return (prefix + label + separator + after, token.start + label.count + separator.count + existing)
+        return (prefix + label + separator + String(after), token.start + label.count + separator.count + existing)
     }
 
     /// 4974288 becomes 5.0M, 651387 becomes 651k.
     static func formatCount(_ count: Int) -> String {
         switch count {
         case 1_000_000...: return String(format: "%.1fM", Double(count) / 1_000_000)
-        case 1_000...: return String(format: "%dk", count / 1_000)
+        case 10_000...: return String(format: "%.0fk", Double(count) / 1_000)
+        case 1_000...: return String(format: "%.1fk", Double(count) / 1_000)
         default: return String(count)
         }
     }

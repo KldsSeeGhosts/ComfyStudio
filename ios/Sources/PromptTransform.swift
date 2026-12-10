@@ -24,9 +24,14 @@ enum PromptTransform {
                 case .random:
                     var bytes = UInt64()
                     _ = SecRandomCopyBytes(kSecRandomDefault, 8, &bytes)
-                    inputs[key] = .number(Double(bytes))
+                    inputs[key] = .unsignedNumber(bytes)
                 case .increment:
-                    inputs[key] = .number(number + Double(iteration))
+                    if let seed = value.unsignedValue, let increment = UInt64(exactly: iteration) {
+                        let (sum, overflow) = seed.addingReportingOverflow(increment)
+                        inputs[key] = .unsignedNumber(overflow ? UInt64.max : sum)
+                    } else {
+                        inputs[key] = .number(number + Double(iteration))
+                    }
                 case .fixed:
                     break
                 }
@@ -168,7 +173,7 @@ enum PromptTransform {
                 var label = Self.humanize(key)
                 var kind: Control.Kind
                 switch value {
-                case .number: kind = .number
+                case .number, .largeUnsigned: kind = .number
                 case .bool: kind = .boolean
                 case .string: kind = .text
                 default: kind = .json
@@ -293,6 +298,7 @@ enum PromptTransform {
                             media: ["mp4", "webm", "mov", "mkv"].contains(extension_) ? "video"
                                 : ["wav", "mp3", "flac", "ogg"].contains(extension_) ? "audio" : "image",
                             byStudio: workflow != nil,
+                            prompt: prompt,
                             queueNumber: queueItem.number
                         ))
                     }

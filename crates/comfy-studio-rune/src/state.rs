@@ -305,6 +305,7 @@ fn format_error_message(raw: &str) -> String {
 }
 
 pub enum WorkerMessage {
+    UpdateFinished(Result<crate::updates::UpdateStatus, String>),
     /// An image dropped, pasted or picked, uploaded and ready to add as a take.
     ImageImported(
         Box<Result<crate::imports::Imported, String>>,
@@ -587,6 +588,8 @@ pub struct StudioApp {
     pub palette_open: bool,
     pub palette_search: TextEdit,
     pub settings_open: bool,
+    pub update_folder: Option<PathBuf>,
+    pub update_status: crate::updates::UpdateStatus,
     pub save_dialog_open: bool,
     pub save_name_edit: TextEdit,
     pub status_banner: Option<String>,
@@ -1082,6 +1085,8 @@ impl StudioApp {
             palette_open: false,
             palette_search: TextEdit::new(""),
             settings_open: false,
+            update_folder: settings.update_folder.clone(),
+            update_status: Default::default(),
             save_dialog_open: false,
             save_name_edit: TextEdit::new("SDXL Studio recipe"),
             status_banner: None,
@@ -1225,25 +1230,31 @@ impl StudioApp {
             server_profiles: self.server_profiles.clone(),
             active_profile: self.active_profile,
             prompt_history: self.prompt_history.clone(),
+            update_folder: self.update_folder.clone(),
         }
     }
 
     pub fn save_settings(&mut self) {
+        let _ = self.try_save_settings();
+    }
+
+    pub(crate) fn try_save_settings(&mut self) -> Result<(), String> {
         self.preferences_dirty = false;
         let snap = self.settings_snapshot();
-        if !self.persist_settings {
-            self.last_saved_settings = Some(snap);
-            return;
-        }
-        if let Some(ref path) = self.settings_path_override {
-            let _ = snap.save_to_path(path);
+        let result = if !self.persist_settings {
+            Ok(())
+        } else if let Some(ref path) = self.settings_path_override {
+            snap.save_to_path(path)
         } else {
             #[cfg(not(test))]
             {
-                let _ = snap.save();
+                snap.save()
             }
-        }
+            #[cfg(test)]
+            Ok(())
+        };
         self.last_saved_settings = Some(snap);
+        result
     }
 
     pub fn enter_demo(&mut self) {
@@ -4182,6 +4193,7 @@ impl StudioApp {
             }
             changed = true;
             match msg {
+                WorkerMessage::UpdateFinished(result) => self.update_status.finish(result),
                 WorkerMessage::DemoPixels(id, frame, image) => {
                     self.demo_pending.remove(&(id.clone(), frame));
                     if self.demo_mode && self.demo_art.contains_key(&id) {

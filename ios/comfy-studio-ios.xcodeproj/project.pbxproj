@@ -21,6 +21,7 @@
 		70CF19EB70746261341A60F9 /* Composer.swift in Sources */ = {isa = PBXBuildFile; fileRef = F80D36105C4240FDF3D00278 /* Composer.swift */; };
 		7E918F38BD79E4FDEB809E52 /* PromptSuggestionStrip.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6506BE06F04A6A305C9DEC7 /* PromptSuggestionStrip.swift */; };
 		86811521D9D57DDC7312E548 /* ViewerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98A5BC7253B986A009E50B5E /* ViewerView.swift */; };
+		8A1C9D7D298DCCDE84B307FA /* CompareView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B90D616B2407F40C2668C237 /* CompareView.swift */; };
 		8D020E2B80EFD2ACD6D5694F /* PromptEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA411D6A913841DB7192297B /* PromptEditor.swift */; };
 		8FDDEC0AC5A0C278601D0C58 /* HistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 181643EBFAC250ED24EB5474 /* HistoryView.swift */; };
 		9EF763E0BE7516D3EA3C7C63 /* Palette.swift in Sources */ = {isa = PBXBuildFile; fileRef = C8859B7896B83AA7E660ED45 /* Palette.swift */; };
@@ -61,6 +62,7 @@
 		A2859E810A11C4EBFBE9B580 /* StudioView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioView.swift; sourceTree = "<group>"; };
 		A4994493AB7F7218DE9BC26D /* Controls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Controls.swift; sourceTree = "<group>"; };
 		B6506BE06F04A6A305C9DEC7 /* PromptSuggestionStrip.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PromptSuggestionStrip.swift; sourceTree = "<group>"; };
+		B90D616B2407F40C2668C237 /* CompareView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompareView.swift; sourceTree = "<group>"; };
 		C1BE68FFE5E96D6F38CFDA85 /* LoraCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoraCard.swift; sourceTree = "<group>"; };
 		C8859B7896B83AA7E660ED45 /* Palette.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Palette.swift; sourceTree = "<group>"; };
 		D84C33E03DFE8E5F1F56C300 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -103,6 +105,7 @@
 				A1A466356A519C066D004FF8 /* ComfyClient.swift */,
 				8AE9B75CA380A476A2CF8CB7 /* ComfySocket.swift */,
 				71E92C41ABF20267F68CB3F7 /* ComfyTypes.swift */,
+				B90D616B2407F40C2668C237 /* CompareView.swift */,
 				F80D36105C4240FDF3D00278 /* Composer.swift */,
 				5C395D2D98E228A663C0E83E /* ConnectView.swift */,
 				193DB313FC0038A1B7A390EB /* ControlChoiceList.swift */,
@@ -206,6 +209,7 @@
 				51D4B987407A859E9E3FEBDA /* ComfyClient.swift in Sources */,
 				60E636F656505857547990BA /* ComfySocket.swift in Sources */,
 				00078B3DE6F97142FECAC249 /* ComfyTypes.swift in Sources */,
+				8A1C9D7D298DCCDE84B307FA /* CompareView.swift in Sources */,
 				70CF19EB70746261341A60F9 /* Composer.swift in Sources */,
 				539DD9E072FE2802CCC7139A /* ConnectView.swift in Sources */,
 				BB655359E4115BAE1F13F506 /* ControlChoiceList.swift in Sources */,

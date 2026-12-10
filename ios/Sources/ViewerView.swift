@@ -20,6 +20,7 @@ struct ViewerView: View {
     @State private var banner: String?
     @State private var deletions = 0
     @State private var promptActions = 0
+    @State private var comparing: ResultItem?
     /// The newest image you have seen. Anything in front of it landed while you looked elsewhere.
     @State private var seenNewest: String?
     /// True while the newest image is on screen. A new image then replaces it, so Auto and
@@ -60,6 +61,9 @@ struct ViewerView: View {
         .toolbar { toolbarContent }
         .navigationTransition(.zoom(sourceID: current?.id ?? "", in: zoom))
         .confirmDelete(isPresented: $confirmingDelete) { await deleteCurrent() }
+        .sheet(item: $comparing) { result in
+            ComparePicker(model: model, base: result)
+        }
         .photoSave(photoSave)
         .sensoryFeedback(.warning, trigger: deletions)
         .sensoryFeedback(.selection, trigger: promptActions)
@@ -133,25 +137,44 @@ struct ViewerView: View {
                 }
                 .accessibilityLabel("Share")
 
-                if let text = model.promptText(of: current) {
+                let text = model.promptText(of: current)
+                if text != nil || model.canReuseSettings(of: current) {
                     Menu {
-                        Section(String(text.prefix(160))) {
-                            Button {
-                                usePrompt(current)
-                            } label: {
-                                Label("Use this prompt", systemImage: "text.insert")
+                        if let text {
+                            Section(String(text.prefix(160))) {
+                                Button {
+                                    reuse(current, settings: false)
+                                } label: {
+                                    Label("Use this prompt", systemImage: "text.insert")
+                                }
+                                Button {
+                                    UIPasteboard.general.string = text
+                                    promptActions += 1
+                                } label: {
+                                    Label("Copy prompt", systemImage: "doc.on.doc")
+                                }
                             }
+                        }
+                        if model.canReuseSettings(of: current) {
                             Button {
-                                UIPasteboard.general.string = text
-                                promptActions += 1
+                                reuse(current, settings: true)
                             } label: {
-                                Label("Copy prompt", systemImage: "doc.on.doc")
+                                Label("Reuse run settings", systemImage: "slider.horizontal.3")
                             }
                         }
                     } label: {
                         Image(systemName: "text.quote")
                     }
                     .accessibilityLabel("Prompt")
+                }
+
+                if pages.count > 1 {
+                    Button {
+                        comparing = current
+                    } label: {
+                        Image(systemName: "rectangle.split.2x1")
+                    }
+                    .accessibilityLabel("Compare images")
                 }
 
                 if model.canDelete(current) {
@@ -227,8 +250,8 @@ struct ViewerView: View {
     // MARK: Actions
 
     /// Back to Studio with this image's prompt in the composer.
-    private func usePrompt(_ result: ResultItem) {
-        guard model.reusePrompt(of: result) else { return }
+    private func reuse(_ result: ResultItem, settings: Bool) {
+        guard settings ? model.reuseSettings(of: result) : model.reusePrompt(of: result) else { return }
         promptActions += 1
         dismiss()
         model.selectedTab = 0
