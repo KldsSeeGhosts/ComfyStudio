@@ -377,12 +377,7 @@ pub fn build_server_page(s: &StudioApp, t: &StudioTheme) -> El {
         .radius(StudioTheme::R_LG)
         .clip_rounded(StudioTheme::R_LG)
         .fill(t.p.raised)
-        .border(1.0, t.p.line)
-        .child(if live {
-            el().absolute(0.0, -156.0).w_full().opacity(0.55).child(crate::dither::field(s, t))
-        } else {
-            el()
-        })
+        .child(crate::dither::banner(s, t, live))
         .child(
             row().absolute(0.0, 0.0).w_full().h_full().px(28.0).center_y().child(
             col()

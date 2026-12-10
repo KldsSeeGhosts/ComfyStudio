@@ -27,3 +27,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 
 [target.'cfg(windows)'.build-dependencies]
 winres = "0.1"
+
+[dev-dependencies]
+# Checks the dither shader is valid WGSL without a GPU.
+naga = { version = "30", features = ["wgsl-in"] }

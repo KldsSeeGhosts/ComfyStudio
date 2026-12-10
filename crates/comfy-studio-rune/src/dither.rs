@@ -1,131 +1,225 @@
-//! The dither field behind the first screen: dots of the accent colour on a Bayer
-//! grid, densest in a soft band that swells and thins in waves. It drifts slowly
-//! sideways, so the empty canvas reads as a lit, living surface rather than a flat glow.
+//! The dither: round dots on an 8 x 8 Bayer grid in the accent colour, the app's visual
+//! signature. One small GPU shader draws every use, so there are no textures to build and
+//! nothing to rebuild as it moves.
+//!
+//! A dot grows from nothing as the density under it passes its Bayer threshold, so as the
+//! field drifts the dots swell and shrink rather than blink, and the edge of a lit area
+//! thins out dot by dot instead of stopping on a line. Every look fades to nothing before
+//! the edge of its element.
+//!
+//! Looks:
+//! - `Band`: a soft band that waves and drifts, behind the first screen and the server banner.
+//! - `Developing`: the generating tile with no preview yet. A wave sweeps across and the field
+//!   fills in as the steps go by.
+//! - `Loading`: a picture on its way, the same sweep at a low, even density.
+//! - `Still`: a quiet pool of dots that does not move, for offline and empty states.
+//!
+//! Reduced motion and `Still` keep the shader's clock off, so the window can rest.
 
 use crate::state::StudioApp;
 use crate::theme::StudioTheme;
-use rune::{Color, El, LoopSpec, SurfaceFit, el, row};
-use std::cell::RefCell;
+use rune::{Color, El, ElementShader, ShaderSpec, el};
+use std::sync::LazyLock;
 
-/// 8×8 ordered-dither thresholds, 0 to 63.
-const BAYER: [[u8; 8]; 8] = [
-    [0, 32, 8, 40, 2, 34, 10, 42],
-    [48, 16, 56, 24, 50, 18, 58, 26],
-    [12, 44, 4, 36, 14, 46, 6, 38],
-    [60, 28, 52, 20, 62, 30, 54, 22],
-    [3, 35, 11, 43, 1, 33, 9, 41],
-    [51, 19, 59, 27, 49, 17, 57, 25],
-    [15, 47, 7, 39, 13, 45, 5, 37],
-    [63, 31, 55, 23, 61, 29, 53, 21],
-];
-
-/// Size of the field in points, and of one dot cell.
-pub const WIDTH: f32 = 1200.0;
+/// Height of the band behind the first screen, in points.
 pub const HEIGHT: f32 = 440.0;
+/// One dot cell, in points.
 const CELL: f32 = 6.0;
-/// Pixels per point in the texture, so the dots stay crisp on high density screens.
-const SCALE: u32 = 2;
 
-fn srgb8(c: f32) -> u8 {
-    let c = c.clamp(0.0, 1.0);
-    let s = if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
-    (s * 255.0).round() as u8
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Look {
+    Band,
+    Developing(f32),
+    Loading,
+    Still,
 }
 
-/// Straight-alpha RGBA for one tile of the field. The density only uses whole waves
-/// across x, so tiles laid side by side join without a seam. `phase` (0 to 1) shifts
-/// the waves, so two tiles with different phases shimmer against each other.
-pub fn field_rgba(color: Color, max_alpha: f32, phase: f32) -> (u32, u32, Vec<u8>) {
-    let cols = (WIDTH / CELL) as u32;
-    let rows = (HEIGHT / CELL) as u32;
-    let cell_px = CELL as u32 * SCALE;
-    let (w, h) = (cols * cell_px, rows * cell_px);
-    let mut out = vec![0u8; (w * h * 4) as usize];
-    let rgb = [srgb8(color.r), srgb8(color.g), srgb8(color.b)];
-    let tau = std::f32::consts::TAU;
-    // A dot fills its cell less a one-pixel-per-point gutter, so the grid reads as dots.
-    let dot = cell_px - SCALE;
-    for cy in 0..rows {
-        let v = (cy as f32 + 0.5) / rows as f32;
-        for cx in 0..cols {
-            let u = (cx as f32 + 0.5) / cols as f32;
-            // The band's centre line rides a slow wave, so it is never a flat stripe.
-            let centre = 0.5 + 0.12 * (tau * (u + phase)).sin() + 0.05 * (tau * (3.0 * u - phase)).sin();
-            let band = (-((v - centre) / 0.2).powi(2)).exp();
-            let ripple = 0.5 + 0.5 * (tau * (2.0 * u + phase) + 5.0 * v).sin();
-            let density = band * (0.45 + 0.55 * ripple);
-            let threshold = BAYER[(cy % 8) as usize][(cx % 8) as usize] as f32 / 64.0;
-            if density <= threshold + 0.04 {
-                continue;
-            }
-            let a = (max_alpha * (0.35 + 0.65 * band) * 255.0).round() as u8;
-            let x0 = cx * cell_px;
-            let y0 = cy * cell_px;
-            for y in y0..y0 + dot {
-                let start = ((y * w + x0) * 4) as usize;
-                for px in out[start..start + dot as usize * 4].chunks_exact_mut(4) {
-                    px.copy_from_slice(&[rgb[0], rgb[1], rgb[2], a]);
-                }
-            }
+impl Look {
+    fn id(self) -> f32 {
+        match self {
+            Look::Band => 0.0,
+            Look::Developing(_) => 1.0,
+            Look::Loading => 2.0,
+            Look::Still => 3.0,
         }
     }
-    (w, h, out)
+    fn progress(self) -> f32 {
+        match self {
+            Look::Developing(p) => p.clamp(0.0, 1.0),
+            _ => 0.0,
+        }
+    }
 }
 
-thread_local! {
-    /// The two tiles for the current accent, built once per colour.
-    static TILES: RefCell<Option<([u32; 4], [rune::Image; 2])>> = const { RefCell::new(None) };
+const WGSL: &str = r#"
+// params: 0..3 dot colour (linear rgb, a = peak alpha), 4 cell size in points,
+// 5 look, 6 progress, 7 band centre (0 to 1 down the element), 8 and 9 the centre of a
+// clearing (0 to 1 across and down), 10 and 11 its radii in points (0 for none), 12 the
+// band's half width as a fraction of the height.
+fn bayer8(c: vec2<u32>) -> f32 {
+    let x = c.x & 7u;
+    let y = c.y & 7u;
+    let z = x ^ y;
+    let v = ((z & 1u) << 5u) | ((y & 1u) << 4u) | ((z & 2u) << 2u)
+        | ((y & 2u) << 1u) | ((z & 4u) >> 1u) | ((y & 4u) >> 2u);
+    return (f32(v) + 0.5) / 64.0;
 }
 
-/// The animated field across the full width: two tiles at different phases, one
-/// drifting left and one right, each breathing on its own beat. Reduced motion shows
-/// it still.
+// Slow, smooth, never repeating in view: two crossed waves on a point grid.
+fn flow(q: vec2<f32>, t: f32) -> f32 {
+    let a = sin(q.x * 1.6 + q.y * 0.7 - t * 0.31);
+    let b = cos(q.y * 1.25 - q.x * 0.45 + t * 0.23);
+    let c = sin((q.x + q.y) * 0.55 + t * 0.17);
+    return clamp(0.5 + 0.28 * a * b + 0.22 * c, 0.0, 1.0);
+}
+
+fn edge(u: vec2<f32>, w: vec2<f32>) -> f32 {
+    let ex = smoothstep(0.0, w.x, u.x) * smoothstep(0.0, w.x, 1.0 - u.x);
+    let ey = smoothstep(0.0, w.y, u.y) * smoothstep(0.0, w.y, 1.0 - u.y);
+    return ex * ey;
+}
+
+fn density(u: vec2<f32>, q: vec2<f32>, t: f32, look: f32, progress: f32, centre: f32, width: f32) -> f32 {
+    let f = flow(q, t);
+    if (look < 0.5) {
+        // Band: the centre line rides two slow waves, so it is never a flat stripe.
+        let line = centre + 0.07 * sin(6.2832 * u.x * 0.8 + t * 0.19)
+            + 0.03 * sin(6.2832 * u.x * 2.1 - t * 0.13);
+        let band = exp(-pow((u.y - line) / width, 2.0));
+        return band * (0.35 + 0.75 * f) * edge(u, vec2<f32>(0.24, 0.12));
+    }
+    if (look < 2.5) {
+        // Developing and loading: a soft diagonal wave sweeps across over a field that
+        // fills in with the steps.
+        // Developing blooms out from the middle as the steps go by, like a print coming up.
+        let r = length((u - vec2<f32>(0.5, 0.5)) * vec2<f32>(1.0, 0.8));
+        let reach = select(0.18 + 0.55 * progress, 0.35, look > 1.5);
+        let bloom = 1.0 - smoothstep(reach - 0.25, reach + 0.12, r);
+        let base = select(0.08 + 0.5 * bloom, 0.06 + 0.16 * bloom, look > 1.5);
+        let s = (u.x + u.y * 0.6) / 1.6;
+        let w = fract(t * 0.3) * 1.7 - 0.35;
+        let sweep = exp(-pow((s - w) / 0.11, 2.0));
+        return (base * (0.2 + 1.1 * f) + 0.5 * sweep) * edge(u, vec2<f32>(0.08, 0.08));
+    }
+    // Still: a quiet pool in the middle.
+    let r = length((u - vec2<f32>(0.5, 0.5)) * vec2<f32>(1.0, 1.25));
+    return (1.0 - smoothstep(0.05, 0.6, r)) * (0.25 + 0.5 * f);
+}
+
+@fragment
+fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
+    let colour = vec4<f32>(rune_param(0u), rune_param(1u), rune_param(2u), rune_param(3u));
+    let cell = max(rune_param(4u), 2.0);
+    let look = rune_param(5u);
+    let progress = rune_param(6u);
+    let centre = rune_param(7u);
+    let size = max(u_rune.size, vec2<f32>(1.0));
+    let pt = in.uv * size;
+    let ci = floor(pt / cell);
+    let u = (ci + vec2<f32>(0.5)) * cell / size;
+    // Start a few seconds in, so a still frame already shows the field's shape.
+    let t = u_rune.time + 21.5;
+    // Small surfaces get a finer flow, so their dots never settle into a flat lattice.
+    let grain = select(42.0, 110.0, look < 0.5);
+    var d = density(u, (ci * cell) / grain, t, look, progress, centre, max(rune_param(12u), 0.05));
+    // A soft clearing keeps text over the field readable.
+    let radii = vec2<f32>(rune_param(10u), rune_param(11u));
+    if (radii.x > 0.0 && radii.y > 0.0) {
+        let k = ((ci + vec2<f32>(0.5)) * cell - vec2<f32>(rune_param(8u), rune_param(9u)) * size) / radii;
+        d = d * (1.0 - 0.85 * exp(-dot(k, k)));
+    }
+    let th = bayer8(vec2<u32>(ci));
+    let grow = clamp((d - th) / 0.22, 0.0, 1.0);
+    if (grow <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    let radius = 0.5 * cell * 0.74 * sqrt(grow);
+    let dist = length(pt - (ci + vec2<f32>(0.5)) * cell);
+    let cover = clamp((radius - dist) * u_rune.scale + 0.5, 0.0, 1.0);
+    let a = cover * colour.a * (0.45 + 0.55 * min(d * 1.4, 1.0));
+    return rune_from_srgb(vec4<f32>(rune_linear_to_srgb(colour.rgb), a));
+}
+"#;
+
+static SPEC: LazyLock<ShaderSpec> = LazyLock::new(|| ShaderSpec::new(WGSL));
+
+/// The dot colour and peak opacity for a look, from the theme.
+fn ink(t: &StudioTheme, look: Look) -> Color {
+    match (look, t.dark) {
+        (Look::Still, true) => t.p.muted.alpha(0.30),
+        (Look::Still, false) => t.p.muted.alpha(0.28),
+        (_, true) => t.p.accent_text.alpha(0.38),
+        (_, false) => t.p.accent.alpha(0.34),
+    }
+}
+
+/// A dither layer that fills its parent. Pass `animate: false` for reduced motion; `Still`
+/// never moves.
+pub fn layer(t: &StudioTheme, look: Look, animate: bool) -> El {
+    layer_with(t, look, animate, 0.5, None, 0.2)
+}
+
+/// A soft clearing in the field: centre as fractions of the element, radii in points.
+type Clearing = Option<([f32; 2], [f32; 2])>;
+
+fn layer_with(t: &StudioTheme, look: Look, animate: bool, centre: f32, clearing: Clearing, width: f32) -> El {
+    let ([cx, cy], [rx, ry]) = clearing.unwrap_or_default();
+    let shader = ElementShader::new(&*SPEC)
+        .uniform_color(ink(t, look))
+        .uniform_f32(CELL)
+        .uniform_f32(look.id())
+        .uniform_f32(look.progress())
+        .uniform_f32(centre)
+        .uniform_vec4([cx, cy, rx, ry])
+        .uniform_f32(width)
+        .clock(animate && look != Look::Still);
+    el().absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .a11y_hidden()
+        // The shader draws over the element's own layer, which needs something in it.
+        .fill(Color::TRANSPARENT.alpha(0.002))
+        .shader(shader)
+}
+
+/// The band behind the first screen, full width and `HEIGHT` tall, with a clearing where
+/// the question sits.
 pub fn field(s: &StudioApp, t: &StudioTheme) -> El {
-    let Some(cache) = s.image_cache.as_ref() else {
-        return el();
-    };
-    let accent = t.p.accent;
-    let max_alpha = if t.dark { 0.22 } else { 0.16 };
-    let key = [accent.r, accent.g, accent.b, max_alpha].map(f32::to_bits);
-    let tiles = TILES.with(|slot| {
-        let mut slot = slot.borrow_mut();
-        if let Some((k, tiles)) = slot.as_ref()
-            && *k == key
-        {
-            return tiles.clone();
-        }
-        let make = |phase| {
-            let (w, h, bytes) = field_rgba(accent, max_alpha, phase);
-            cache.rgba(w, h, bytes)
-        };
-        let tiles = [make(0.0), make(0.37)];
-        *slot = Some((key, tiles.clone()));
-        tiles
-    });
-    let still = s.reduced_motion.get();
-    let layer = |image: &rune::Image, period: f64, leftward: bool, breathe: f64| {
-        // Three copies side by side cover any window; sliding by one copy loops
-        // without a jump.
-        let mut strip = row().absolute(0.0, 0.0).size(WIDTH * 3.0, HEIGHT);
-        for _ in 0..3 {
-            strip = strip.child(el().size(WIDTH, HEIGHT).pixels_fit(image.pixels(), SurfaceFit::Fill));
-        }
-        let layer = el().absolute(0.0, 0.0).w_full().h(HEIGHT).clip_fade(160.0, 0.0, 160.0, 0.0);
-        if still {
-            return layer.child(strip.opacity(0.75));
-        }
-        let third = 1.0 / 3.0;
-        let (from, to) = if leftward { ([0.0, 0.0], [-third, 0.0]) } else { ([-third, 0.0], [0.0, 0.0]) };
-        layer
-            .child(strip.looping(LoopSpec::slide(period, from, to).easing(rune::Easing::LINEAR)))
-            .looping(LoopSpec::opacity(breathe, 0.0, 0.45, 1.0))
-    };
     el().key("dither-field")
         .w_full()
         .h(HEIGHT)
         .a11y_hidden()
-        .child(layer(&tiles[0], 90.0, true, 7.0))
-        .child(layer(&tiles[1], 130.0, false, 11.0))
+        .child(layer_with(
+            t,
+            Look::Band,
+            !s.reduced_motion.get(),
+            0.56,
+            Some(([0.5, 0.41], [250.0, 50.0])),
+            0.2,
+        ))
+}
+
+/// A dither layer for a media well with a message in its middle, kept clear of the text.
+pub fn well(t: &StudioTheme, look: Look, animate: bool) -> El {
+    layer_with(t, look, animate, 0.5, Some(([0.5, 0.5], [190.0, 70.0])), 0.2)
+}
+
+/// The same for a tile in the feed, with a one line label in its middle.
+pub fn tile(t: &StudioTheme, look: Look, animate: bool) -> El {
+    layer_with(t, look, animate, 0.5, Some(([0.5, 0.5], [84.0, 22.0])), 0.2)
+}
+
+/// The band across a banner card, kept clear of the text on its leading side. It drifts
+/// while `live` and stands still otherwise.
+pub fn banner(s: &StudioApp, t: &StudioTheme, live: bool) -> El {
+    layer_with(
+        t,
+        if live { Look::Band } else { Look::Still },
+        live && !s.reduced_motion.get(),
+        0.55,
+        Some(([0.0, 0.5], [420.0, 90.0])),
+        0.42,
+    )
 }
 
 #[cfg(test)]
@@ -133,21 +227,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_field_tiles_without_a_seam() {
-        let (w, h, px) = field_rgba(Color { r: 0.3, g: 0.4, b: 1.0, a: 1.0 }, 0.3, 0.2);
-        assert_eq!(px.len(), (w * h * 4) as usize);
-        let lit = px.chunks_exact(4).filter(|p| p[3] > 0).count();
-        assert!(lit > 0 && lit < (w * h) as usize / 2, "some dots, mostly empty");
-        // The first and last eight columns of dots hold about as many dots, so copies
-        // laid side by side join without a visible edge.
-        let cell = CELL as u32 * SCALE;
-        let dots = |from: u32| -> i64 {
-            (from..from + 8)
-                .map(|c| (0..h).step_by(cell as usize).filter(|y| px[((y * w + c * cell) * 4 + 3) as usize] > 0).count() as i64)
-                .sum()
-        };
-        let cols = w / cell;
-        let (first, last) = (dots(0), dots(cols - 8));
-        assert!((first - last).abs() * 5 <= first.max(last), "{first} vs {last}");
+    fn the_shader_is_valid_wgsl() {
+        let full = format!("{}\n{}", rune::ELEMENT_SHADER_PRELUDE_WGSL, WGSL);
+        let module = naga::front::wgsl::parse_str(&full).expect("parses");
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&module)
+            .expect("validates");
+    }
+
+    #[test]
+    fn looks_carry_their_progress() {
+        assert_eq!(Look::Developing(1.4).progress(), 1.0);
+        assert_eq!(Look::Band.progress(), 0.0);
+        let ids = [Look::Band, Look::Developing(0.0), Look::Loading, Look::Still].map(Look::id);
+        assert_eq!(ids, [0.0, 1.0, 2.0, 3.0]);
     }
 }

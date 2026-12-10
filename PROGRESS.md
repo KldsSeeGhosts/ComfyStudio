@@ -5,8 +5,11 @@ Branch `t3/usability-visual-polish` from `origin/main` 0489a8b.
 1. Done: workflow switching keeps the prompt's subject and swaps each workflow's own
    trigger and quality tags (`comfy-core/src/prompt_head.rs`). Quick switcher tabs above the
    prompt and in the Make panel, Mod+[ and Mod+] work while typing, fixed cycle order.
-2. Next: dither as a GPU shader (smooth dot growth, soft falloff, light and dark), used on
-   the empty screen, the generating tile, loading and offline wells, the server banner.
+2. Done: dither as one GPU shader (`dither.rs`): round dots that grow past their Bayer
+   threshold, soft edges, clearings behind text. Empty screen, generating tile (fills in
+   with the steps), viewer loading and offline wells, server banner. New scenes
+   `studio-empty-light`, `server-light`. Empty screen frame p50 2.27 ms before, 2.42 after
+   (debug), first frame 240 ms to 60 ms.
 3. Then: hairline and polish pass on the desktop flows.
 4. Then: iPhone quick switcher, dither and polish; simulator build and screenshots.
 

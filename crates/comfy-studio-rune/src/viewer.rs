@@ -747,13 +747,22 @@ fn build_stage_picture_with(
                 }
                 _ => {}
             }
-            el()
+            // A picture on its way shows the dither moving; offline it stands still.
+            let look = match state {
+                StageState::Loading | StageState::Connecting => Some(crate::dither::Look::Loading),
+                StageState::Offline => Some(crate::dither::Look::Still),
+                _ => None,
+            };
+            let mut well = el()
                 .key(art_key)
                 .aspect_fit(aspect)
                 .radius(StudioTheme::R_MD)
                 .clip_rounded(StudioTheme::R_MD)
-                .fill(t.p.well)
-                .child(body)
+                .fill(t.p.well);
+            if let Some(look) = look {
+                well = well.child(crate::dither::well(t, look, !s.reduced_motion.get()));
+            }
+            well.child(body)
         }
         StageState::Empty => col()
             .key(art_key)
