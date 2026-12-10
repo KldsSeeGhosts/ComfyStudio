@@ -499,7 +499,7 @@ enum PromptHead {
         return out
     }
 
-    private static func withoutComma(_ piece: Substring) -> Substring {
+    static func withoutComma(_ piece: Substring) -> Substring {
         piece.hasSuffix(",") ? piece.dropLast() : piece
     }
 
@@ -529,7 +529,7 @@ enum PromptHead {
         return headTags.contains(t)
     }
 
-    private static func headTag(_ tag: Substring, extra: (String) -> Bool) -> Bool {
+    static func headTag(_ tag: Substring, extra: (String) -> Bool) -> Bool {
         let t = bare(tag)
         if t.isEmpty { return false }
         if fixedHeadTag(t) || extra(t) { return true }
@@ -558,7 +558,7 @@ enum PromptHead {
         headTag(Substring(tag)) { _ in false }
     }
 
-    private static func headEnd(_ text: String, isHead: (Substring) -> Bool) -> String.Index {
+    static func headEnd(_ text: String, isHead: (Substring) -> Bool) -> String.Index {
         var end = text.startIndex
         var at = text.startIndex
         for piece in pieces(Substring(text)) {
@@ -598,5 +598,62 @@ enum PromptHead {
         if head.isEmpty { return subject }
         if subject.isEmpty { return head }
         return "\(head), \(subject)"
+    }
+
+    // MARK: LoRA triggers (desktop `prompt_head::lora_trigger`)
+
+    /// Trigger words of LoRAs the app knows, by a piece of the LoRA file name (lowercase).
+    static let loraTriggers: [(part: String, trigger: String)] = [("bunnyslop", "@sl0p")]
+
+    /// The head trigger a LoRA file brings, if the app knows one.
+    static func loraTrigger(_ file: String) -> String? {
+        let name = (file.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? file).lowercased()
+        return loraTriggers.first { name.contains($0.part) }?.trigger
+    }
+
+    /// `text` with `tag` taken out of its head. A tag only in the subject stays.
+    static func removeHeadTag(_ text: String, tag: String, known: Set<String>) -> String {
+        let want = bare(Substring(tag))
+        let end = headEnd(text) { bare($0) == want || headTag($0) { known.contains($0) } }
+        for piece in pieces(Substring(text)) {
+            guard piece.startIndex < end else { break }
+            guard bare(withoutComma(piece)) == want else { continue }
+            var start = piece.startIndex
+            while start < piece.endIndex, piece[start].isWhitespace { start = text.index(after: start) }
+            var stop = piece.endIndex
+            while stop < text.endIndex, text[stop].isWhitespace { stop = text.index(after: stop) }
+            var before = String(text[..<start])
+            if !piece.hasSuffix(","), !before.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                while let last = before.last, last.isWhitespace { before.removeLast() }
+                while before.last == "," { before.removeLast() }
+            }
+            return before + String(text[stop...])
+        }
+        return text
+    }
+
+    /// `text` with `tag` opening its head, unless the head has it already.
+    static func addHeadTag(_ text: String, tag: String, known: Set<String>) -> String {
+        let want = bare(Substring(tag))
+        let end = headEnd(text) { headTag($0) { known.contains($0) } }
+        if pieces(text[..<end]).contains(where: { bare(withoutComma($0)) == want }) { return text }
+        let rest = String(text.drop { $0.isWhitespace })
+        return rest.isEmpty ? tag : "\(tag), \(rest)"
+    }
+
+    // MARK: Quick labels (desktop `composer::quick_label`)
+
+    /// A workflow's label in the switcher: "JANIMA Anima - BunnySlop HiRes" shows its
+    /// variant when another workflow shares the base, else its base. Other names show whole.
+    static func quickLabel(_ name: String, among names: [String]) -> String {
+        guard let range = name.range(of: " - ") else { return name }
+        let base = name[..<range.lowerBound].trimmingCharacters(in: .whitespaces)
+        let variant = name[range.upperBound...].trimmingCharacters(in: .whitespaces)
+        let shared = names.filter {
+            guard let r = $0.range(of: " - ") else { return false }
+            return $0[..<r.lowerBound].trimmingCharacters(in: .whitespaces) == base
+        }.count > 1
+        if shared, !variant.isEmpty { return variant }
+        return base.isEmpty ? name : base
     }
 }

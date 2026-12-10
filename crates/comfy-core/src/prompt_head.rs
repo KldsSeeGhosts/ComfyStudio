@@ -355,7 +355,19 @@ mod tests {
             assert_eq!(is_head_tag(tag), case["head"].as_bool().unwrap(), "tag {tag:?}");
             n += 1;
         }
-        assert!(n >= 30, "{n} cases");
+        for case in cases["head_tag"].as_array().unwrap() {
+            let known = KnownHeads::new(strings(&case["known"]));
+            let (text, tag) = (case["text"].as_str().unwrap(), case["tag"].as_str().unwrap());
+            assert_eq!(remove_head_tag(text, tag, &known), case["remove"].as_str().unwrap(), "remove from {text:?}");
+            assert_eq!(add_head_tag(text, tag, &known), case["add"].as_str().unwrap(), "add to {text:?}");
+            n += 1;
+        }
+        for case in cases["lora_trigger"].as_array().unwrap() {
+            let file = case["file"].as_str().unwrap();
+            assert_eq!(lora_trigger(file), case["trigger"].as_str(), "trigger of {file:?}");
+            n += 1;
+        }
+        assert!(n >= 40, "{n} cases");
     }
 
     const ANIMA: &str = "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe";

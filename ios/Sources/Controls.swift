@@ -30,7 +30,7 @@ struct WorkflowRow: View {
         Menu {
             ForEach(model.workflowList, id: \.self) { name in
                 Button {
-                    Task { await model.loadWorkflow(name: name) }
+                    model.switchWorkflow(to: name)
                 } label: {
                     if model.workflowName == name {
                         Label(name, systemImage: "checkmark")
