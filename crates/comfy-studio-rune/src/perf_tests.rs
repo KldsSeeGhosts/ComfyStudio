@@ -338,6 +338,12 @@ fn library_661_live_frames() {
     );
     let builds_before = crate::panel::panel_build_count();
     let commits_before = rt.stats.commits;
+    let mut prev_id = rt
+        .state
+        .live_preview_image
+        .as_ref()
+        .expect("warmup frame")
+        .id();
     let mut samples = Vec::new();
     for i in 0..120 {
         let start = Instant::now();
@@ -347,14 +353,14 @@ fn library_661_live_frames() {
         });
         rt.frame(0.016 + i as f64 * 0.0001);
         samples.push(start.elapsed());
-        assert_eq!(
-            rt.state
-                .live_preview_image
-                .as_ref()
-                .and_then(|img| img.size()),
-            Some([1024, 1024]),
-            "B2 frame {i} is the fresh 1024 square"
-        );
+        let img = rt
+            .state
+            .live_preview_image
+            .as_ref()
+            .expect("B2 frame present");
+        assert_eq!(img.wait(), Ok([1024, 1024]), "B2 frame {i} is 1024 square");
+        assert_ne!(img.id(), prev_id, "B2 frame {i} is a fresh image");
+        prev_id = img.id();
         assert_eq!(
             stage_state(&rt.state, Host::Single),
             StageState::Developing,
