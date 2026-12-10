@@ -27,13 +27,23 @@ pub fn build_tune_drawer(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) ->
     };
 
     let name = wf.name.clone();
-    let body = tune_sections(s, t, layer);
+    let body = tune_sections(s, t, layer, true);
     Some(drawer_frame(t, &name, body))
 }
 
 /// The Tune drawer sections as a plain column (brief 3.3): the panel's All controls
-/// disclosure shows these inline instead of asking for the drawer.
-pub fn tune_sections(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) -> El {
+/// disclosure shows these inline instead of asking for the drawer. With
+/// `inline_menus` a Select builds its menu into `layer` beside its field (the
+/// drawer, rebuilt every frame). Without it only the field renders, and the
+/// host builds the open menu itself (the panel, whose body is memoised: a
+/// memo hit runs no builder, so a menu pushed to `layer` from inside would
+/// vanish on the next idle frame).
+pub fn tune_sections(
+    s: &StudioApp,
+    t: &StudioTheme,
+    layer: &mut Vec<El>,
+    inline_menus: bool,
+) -> El {
     let k = &t.kit;
     let Some(wf) = s.active_workflow() else {
         return col()
@@ -215,6 +225,7 @@ pub fn tune_sections(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) -> El 
                 wf.pinned.contains(&ctrl.id),
                 true,
                 layer,
+                inline_menus,
             ));
         }
         return body;
@@ -237,6 +248,7 @@ pub fn tune_sections(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) -> El 
                     wf.pinned.contains(&ctrl.id),
                     false,
                     layer,
+                    inline_menus,
                 ));
             }
         }
@@ -364,6 +376,7 @@ pub fn tune_sections(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) -> El 
                     wf.pinned.contains(&ctrl.id),
                     false,
                     layer,
+                    inline_menus,
                 ));
             }
         }
@@ -411,6 +424,7 @@ pub fn tune_sections(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) -> El 
                 wf.pinned.contains(&ctrl.id),
                 false,
                 layer,
+                inline_menus,
             ));
         }
     }
@@ -463,7 +477,7 @@ pub fn tune_sections(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) -> El 
         ));
         if s.section_pinned_open {
             for ctrl in pinned_controls {
-                body = body.child(render_tune_row(s, t, ctrl, true, false, layer));
+                body = body.child(render_tune_row(s, t, ctrl, true, false, layer, inline_menus));
             }
         }
     }
@@ -513,6 +527,7 @@ pub fn tune_sections(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) -> El 
                 wf.pinned.contains(&ctrl.id),
                 true,
                 layer,
+                inline_menus,
             ));
         }
     }
@@ -625,6 +640,132 @@ fn drawer_section_label(t: &StudioTheme, label: &str) -> El {
     row().w_full().pt(6.0).child(ui::section_label(label, t))
 }
 
+/// The configured Select for one tune control, shared by the inline row and
+/// by `tune_open_menu`, so field and menu always agree.
+fn tune_select(s: &StudioApp, ctrl: &Control) -> Select {
+    let nid = ctrl.node_id.clone();
+    let key_name = ctrl.key.clone();
+    let select_key = format!("tune-sel-{}", ctrl.id);
+    let opts: Vec<String> = ctrl
+        .options
+        .iter()
+        .map(|v| {
+            v.as_str()
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| v.to_string())
+        })
+        .collect();
+    // Model files show their short names. The menu maps a chosen label back to the
+    // full file name; when two short names collide, the full names show instead.
+    let is_model = matches!(ctrl.key.as_str(), "ckpt_name" | "unet_name" | "model_name");
+    let labels: Vec<String> = if is_model {
+        let short: Vec<String> = opts.iter().map(|o| shorten_model_name(o)).collect();
+        let unique = short
+            .iter()
+            .enumerate()
+            .all(|(i, v)| !short[..i].contains(v));
+        if unique { short } else { opts.clone() }
+    } else {
+        opts.clone()
+    };
+    let cur = ctrl
+        .options
+        .iter()
+        .position(|v| v == &ctrl.value)
+        .map(|i| labels[i].clone())
+        .or_else(|| ctrl.value.as_str().map(ToOwned::to_owned));
+    let options = ctrl.options.clone();
+    let shown = labels.clone();
+    let sk_open = select_key.clone();
+    let sk_choose = select_key.clone();
+    Select::new(&select_key, &shown)
+        .label(&ctrl.label)
+        .appearance(SelectAppearance::Field)
+        .width(152.0)
+        .current(cur.as_deref())
+        .open(s.open_select.as_deref() == Some(select_key.as_str()))
+        .on_toggle(move |s: &mut StudioApp| {
+            if s.open_select.as_deref() == Some(sk_open.as_str()) {
+                s.open_select = None;
+            } else {
+                s.open_select = Some(sk_open.clone());
+            }
+        })
+        .on_close(|s: &mut StudioApp| s.open_select = None)
+        .on_choose(move |s: &mut StudioApp, chosen: &str, _| {
+            if let Some(i) = labels.iter().position(|label| label == chosen) {
+                s.update_control_value(&nid, &key_name, options[i].clone());
+            }
+            if s.open_select.as_deref() == Some(sk_choose.as_str()) {
+                s.open_select = None;
+            }
+        })
+}
+
+/// Whether `tune_sections` would draw this control's row right now: the
+/// filter match, or any open section that lists it (its group, Pinned, or
+/// Advanced). The panel builds an open menu only for a drawn field, whose
+/// trigger anchors it.
+fn tune_ctrl_visible(s: &StudioApp, ctrl: &Control) -> bool {
+    let query = s.controls_filter.text.trim().to_lowercase();
+    if !query.is_empty() {
+        return ctrl.label.to_lowercase().contains(&query)
+            || ctrl.key.to_lowercase().contains(&query)
+            || ctrl.node_title.to_lowercase().contains(&query);
+    }
+    let in_model = matches!(
+        ctrl.key.as_str(),
+        "ckpt_name" | "unet_name" | "vae_name" | "clip_name" | "model_name"
+    );
+    let in_size = ctrl.group == ControlGroup::Image;
+    let in_sampling = ctrl.group == ControlGroup::Sampling
+        && !matches!(
+            ctrl.key.as_str(),
+            "ckpt_name"
+                | "unet_name"
+                | "vae_name"
+                | "clip_name"
+                | "model_name"
+                | "lora_name"
+                | "strength_model"
+                | "strength_clip"
+        );
+    let grouped = (in_model && s.section_model_open)
+        || (in_size && s.section_size_open)
+        || (in_sampling && s.section_sampling_open);
+    let pinned = s
+        .active_workflow()
+        .is_some_and(|wf| wf.pinned.contains(&ctrl.id))
+        && !(in_model || in_size || in_sampling)
+        && s.section_pinned_open;
+    grouped || pinned || s.section_all_open
+}
+
+/// Build the open tune Select's menu into `layer`, for a host that memoises
+/// its body (the Create panel). The field rides in the cached body; this
+/// runs every frame the panel draws, so a memo hit never drops the menu.
+pub fn tune_open_menu(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) -> bool {
+    let Some(ctrl_id) = s
+        .open_select
+        .as_deref()
+        .and_then(|k| k.strip_prefix("tune-sel-"))
+    else {
+        return false;
+    };
+    let Some(wf) = s.active_workflow() else {
+        return false;
+    };
+    let controls = s.controls(wf);
+    let Some(ctrl) = controls.iter().find(|c| c.id == ctrl_id).cloned() else {
+        return false;
+    };
+    if ctrl.kind != ControlKind::Select || !tune_ctrl_visible(s, &ctrl) {
+        return false;
+    }
+    let _ = tune_select(s, &ctrl).build(&t.kit, layer);
+    true
+}
+
 fn render_tune_row(
     s: &StudioApp,
     t: &StudioTheme,
@@ -632,69 +773,22 @@ fn render_tune_row(
     is_pinned: bool,
     show_node: bool,
     layer: &mut Vec<El>,
+    inline_menus: bool,
 ) -> El {
     let k = &t.kit;
     let nid = ctrl.node_id.clone();
     let key_name = ctrl.key.clone();
-    let select_key = format!("tune-sel-{}", ctrl.id);
 
     let widget = match ctrl.kind {
         ControlKind::Select => {
-            let opts: Vec<String> = ctrl
-                .options
-                .iter()
-                .map(|v| {
-                    v.as_str()
-                        .map(ToOwned::to_owned)
-                        .unwrap_or_else(|| v.to_string())
-                })
-                .collect();
-            // Model files show their short names. The menu maps a chosen label back to the
-            // full file name; when two short names collide, the full names show instead.
-            let is_model = matches!(ctrl.key.as_str(), "ckpt_name" | "unet_name" | "model_name");
-            let labels: Vec<String> = if is_model {
-                let short: Vec<String> = opts.iter().map(|o| shorten_model_name(o)).collect();
-                let unique = short
-                    .iter()
-                    .enumerate()
-                    .all(|(i, v)| !short[..i].contains(v));
-                if unique { short } else { opts.clone() }
+            let select = tune_select(s, ctrl);
+            if inline_menus {
+                select.build(k, layer)
             } else {
-                opts.clone()
-            };
-            let cur = ctrl
-                .options
-                .iter()
-                .position(|v| v == &ctrl.value)
-                .map(|i| labels[i].clone())
-                .or_else(|| ctrl.value.as_str().map(ToOwned::to_owned));
-            let options = ctrl.options.clone();
-            let shown = labels.clone();
-            let sk_open = select_key.clone();
-            let sk_choose = select_key.clone();
-            Select::new(&select_key, &shown)
-                .label(&ctrl.label)
-                .appearance(SelectAppearance::Field)
-                .width(152.0)
-                .current(cur.as_deref())
-                .open(s.open_select.as_deref() == Some(select_key.as_str()))
-                .on_toggle(move |s: &mut StudioApp| {
-                    if s.open_select.as_deref() == Some(sk_open.as_str()) {
-                        s.open_select = None;
-                    } else {
-                        s.open_select = Some(sk_open.clone());
-                    }
-                })
-                .on_close(|s: &mut StudioApp| s.open_select = None)
-                .on_choose(move |s: &mut StudioApp, chosen: &str, _| {
-                    if let Some(i) = labels.iter().position(|label| label == chosen) {
-                        s.update_control_value(&nid, &key_name, options[i].clone());
-                    }
-                    if s.open_select.as_deref() == Some(sk_choose.as_str()) {
-                        s.open_select = None;
-                    }
-                })
-                .build(k, layer)
+                // The panel memoises its body; its open menu is built outside
+                // the memo per frame (see `tune_open_menu`).
+                select.trigger(k)
+            }
         }
         ControlKind::Boolean => {
             let flag = ctrl.value.as_bool().unwrap_or(false);

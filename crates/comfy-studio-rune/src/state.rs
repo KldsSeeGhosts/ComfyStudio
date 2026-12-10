@@ -1749,7 +1749,9 @@ impl StudioApp {
             fields.push(DraftField::Settings);
         }
         // Quality changes the step count, which on its own must not also read as a
-        // Settings change.
+        // Settings change. It is quality alone only when Steps is the sole
+        // generic parameter that moved: a CFG, sampler or Strength change
+        // riding along must keep its Settings badge.
         if fields.contains(&DraftField::Quality) && fields.contains(&DraftField::Settings)
             && draft_finish == job.finish
             && self.action == job.action
@@ -1764,9 +1766,18 @@ impl StudioApp {
             }
             let rp = prompt_params(&job.prompt);
             let dp = prompt_params(&wf.prompt);
-            let only_steps = ["CFG", "Guidance", "Sampler", "Scheduler"]
+            let named = ["Prompt", "Avoid", "Model", "Size", "Seed", "LoRAs"];
+            let mut keys: Vec<&str> = rp
                 .iter()
-                .all(|k| param_at(&rp, k) == param_at(&dp, k));
+                .chain(dp.iter())
+                .map(|(k, _)| k.as_str())
+                .filter(|k| !named.contains(k))
+                .collect();
+            keys.sort_unstable();
+            keys.dedup();
+            let only_steps = keys
+                .iter()
+                .all(|k| *k == "Steps" || param_at(&rp, k) == param_at(&dp, k));
             if only_steps {
                 fields.retain(|f| *f != DraftField::Settings);
             }
@@ -1849,6 +1860,22 @@ impl StudioApp {
     }
 
     pub fn update_control_value(&mut self, node_id: &str, key: &str, value: Value) {
+        // The prompt fields hold a token-free draft: typed text lives only in
+        // the edits until a submit, save, graph open or switch syncs it. A
+        // control change therefore must not copy the graph's older prompt
+        // text back over the fields, or a blurred draft (even a cleared one)
+        // would resurrect after any size, model or LoRA change. Only a write
+        // to the prompt target itself may follow the graph, and never over
+        // the field being typed in.
+        let (pos_target, neg_target) = self
+            .active_workflow()
+            .map(|w| {
+                (
+                    primary_prompt_target(&w.prompt).map(|(n, k, _)| (n, k)),
+                    negative_prompt_text(&w.prompt).map(|(n, k, _)| (n, k)),
+                )
+            })
+            .unwrap_or((None, None));
         if let Some(n) = self
             .active_workflow_mut()
             .and_then(|w| w.prompt.get_mut(node_id))
@@ -1856,11 +1883,28 @@ impl StudioApp {
             n.inputs.insert(key.into(), value);
         }
         self.draft_revision = self.draft_revision.wrapping_add(1);
-        if let Some(wf) = self.active_workflow() {
-            let p = prompt_text(&wf.prompt);
-            if p != self.prompt_edit.text && !self.prompt_edit.focused {
-                self.prompt_edit.replace_text(&p);
-            }
+        let (graph_pos, graph_neg) = self
+            .active_workflow()
+            .map(|wf| {
+                (
+                    prompt_text(&wf.prompt),
+                    negative_prompt_text(&wf.prompt)
+                        .map(|(_, _, t)| t)
+                        .unwrap_or_default(),
+                )
+            })
+            .unwrap_or_default();
+        if pos_target.is_some_and(|(n, k)| n == node_id && k == key)
+            && !self.prompt_edit.focused
+            && graph_pos != self.prompt_edit.text
+        {
+            self.prompt_edit.replace_text(&graph_pos);
+        }
+        if neg_target.is_some_and(|(n, k)| n == node_id && k == key)
+            && !self.negative_edit.focused
+            && graph_neg != self.negative_edit.text
+        {
+            self.negative_edit.replace_text(&graph_neg);
         }
     }
 
@@ -1890,6 +1934,9 @@ impl StudioApp {
             match add_lora(&wf.prompt, &defs, lora_name) {
                 Ok((next, _)) => {
                     wf.prompt = next;
+                    // The run-row diff memoises on the draft revision, so a
+                    // LoRA add must move it or the badges keep the old answer.
+                    self.draft_revision = self.draft_revision.wrapping_add(1);
                     self.status_banner = Some(format!("Added LoRA {lora_name}"));
                 }
                 Err(err) => self.status_banner = Some(err),
@@ -1904,6 +1951,7 @@ impl StudioApp {
                 Ok(next) => {
                     wf.prompt = next;
                     wf.bypassed.retain(|x| x != node_id);
+                    self.draft_revision = self.draft_revision.wrapping_add(1);
                 }
                 Err(err) => self.status_banner = Some(err),
             }
@@ -3790,8 +3838,8 @@ impl StudioApp {
         rt.spawn(async move {
             let loaded = tokio::task::spawn_blocking(move || {
                 let bytes = crate::media::load_still_disk(&key)?;
-                match crate::media::load_display(&cache, bytes) {
-                    Ok((image, full, _png)) => Some((image, full)),
+                match crate::media::load_cached_display(&cache, bytes) {
+                    Ok(done) => Some(done),
                     Err(_) => {
                         crate::media::evict_still_disk(&evict_key);
                         None
@@ -3893,15 +3941,24 @@ impl StudioApp {
             if self.spawn_still_disk_load(&res) {
                 return;
             }
+            // No runtime to read off-thread: a bounded synchronous read of
+            // the disk cache only. Offline never falls through to a network
+            // fetch, and a copy that no longer decodes is evicted.
             let key = crate::media::still_key(&self.profile.url, &res.asset);
-            if let Some(bytes) = crate::media::load_still_disk(&key)
-                && let Some(cache) = self.image_cache.clone()
-                && let Ok((image, full)) = crate::media::load_still(&cache, bytes)
-            {
-                self.learn_dimensions(result_id, full.or(image.size()));
-                self.cache_image(result_id.to_string(), image);
-                return;
+            if let Some(bytes) = crate::media::load_still_disk(&key) {
+                let decoded = self
+                    .image_cache
+                    .clone()
+                    .and_then(|cache| crate::media::load_cached_display(&cache, bytes).ok());
+                match decoded {
+                    Some((image, full)) => {
+                        self.learn_dimensions(result_id, full.or(image.size()));
+                        self.cache_image(result_id.to_string(), image);
+                    }
+                    None => crate::media::evict_still_disk(&key),
+                }
             }
+            return;
         }
         #[cfg(test)]
         if let Some(fetch) = self.fetch_override.clone() {
@@ -4435,12 +4492,12 @@ impl StudioApp {
                     if let Some(bytes) = cached {
                         let cache_hit = cache.clone();
                         let hit = tokio::task::spawn_blocking(move || {
-                            crate::media::load_display(&cache_hit, bytes)
+                            crate::media::load_cached_display(&cache_hit, bytes)
                         })
                         .await
                         .map_err(|e| e.to_string())?;
                         match hit {
-                            Ok((image, full, _png)) => decoded = Some(Ok((image, full))),
+                            Ok((image, full)) => decoded = Some(Ok((image, full))),
                             Err(_) => {
                                 let evict_key = key.clone();
                                 let _ = tokio::task::spawn_blocking(move || {
@@ -7350,5 +7407,202 @@ mod tests {
         app.results.push(Arc::new(empty_take));
         app.reuse_result_prompt("empty-take");
         assert_eq!(app.prompt_edit.text, expected);
+    }
+
+    #[test]
+    fn blurred_draft_survives_control_changes() {
+        let mut app = StudioApp::init();
+        let wf_id = app.active_workflow_id.clone();
+        let (width_node, steps_node) = {
+            let wf = app.active_workflow().unwrap().clone();
+            let controls = app.controls(&wf);
+            (
+                controls.iter().find(|c| c.key == "width").unwrap().node_id.clone(),
+                controls.iter().find(|c| c.key == "steps").unwrap().node_id.clone(),
+            )
+        };
+
+        // Type real text in Prompt and Avoid, then blur both fields. The
+        // graph still holds the workflow's own texts until a sync point.
+        app.prompt_edit.replace_text("a lighthouse in fog");
+        app.negative_edit.replace_text("no blurry edges");
+        app.prompt_edit.focused = true;
+        app.negative_edit.focused = true;
+        app.prompt_edit.focused = false;
+        app.negative_edit.focused = false;
+        let graph_before = prompt_text(&app.active_workflow().unwrap().prompt);
+        assert_ne!(graph_before, "a lighthouse in fog", "typing stayed token-free");
+
+        // Size and steps changes are draft edits, not prompt writes.
+        app.update_control_value(&width_node, "width", json!(768));
+        app.update_control_value(&steps_node, "steps", json!(12));
+        assert_eq!(app.prompt_edit.text, "a lighthouse in fog");
+        assert_eq!(app.negative_edit.text, "no blurry edges");
+        // The next run payload carries the typed draft.
+        let payload = app.draft_prompt().expect("a draft prompt");
+        assert_eq!(prompt_text(&payload.prompt), "a lighthouse in fog");
+
+        // Avoid-only draft: the prompt sits at the graph text, Avoid moved.
+        app.sync_prompt_edits_to_workflow();
+        app.negative_edit.replace_text("only avoid changed");
+        app.update_control_value(&width_node, "width", json!(1024));
+        assert_eq!(app.negative_edit.text, "only avoid changed");
+        assert_eq!(
+            app.prompt_edit.text,
+            prompt_text(&app.active_workflow().unwrap().prompt)
+        );
+
+        // Intentionally cleared fields stay cleared.
+        app.prompt_edit.replace_text("");
+        app.negative_edit.replace_text("");
+        app.update_control_value(&width_node, "width", json!(640));
+        assert_eq!(app.prompt_edit.text, "", "a cleared prompt is not resurrected");
+        assert_eq!(app.negative_edit.text, "");
+
+        // Typing in the focused field is never overwritten.
+        app.prompt_edit.replace_text("still typing");
+        app.prompt_edit.focused = true;
+        app.update_control_value(&width_node, "width", json!(512));
+        assert_eq!(app.prompt_edit.text, "still typing");
+        app.prompt_edit.focused = false;
+
+        // Writing the prompt target itself does follow the graph, blurred.
+        let (node, key, _) = primary_prompt_target(&app.active_workflow().unwrap().prompt)
+            .expect("starter has a prompt target");
+        app.update_control_value(&node, &key, json!("written by the graph"));
+        assert_eq!(app.prompt_edit.text, "written by the graph");
+        assert_eq!(app.active_workflow_id, wf_id);
+    }
+
+    fn snapshot_job(app: &StudioApp) -> QueuedJob {
+        let wf = app.active_workflow().expect("an active workflow");
+        let draft = app.draft_prompt().expect("a draft prompt");
+        QueuedJob {
+            prompt_id: "snapshot-job".into(),
+            workflow_name: wf.name.clone(),
+            prompt: draft.prompt.clone(),
+            quality: app.quality,
+            batch_runs: app.batch_runs.max(1),
+            finish: app.finish_for(wf),
+            action: app.action,
+            source: app.source.clone(),
+            ..Default::default()
+        }
+    }
+
+    fn control_target(app: &StudioApp, key: &str) -> (String, String) {
+        let wf = app.active_workflow().unwrap().clone();
+        app.controls(&wf)
+            .iter()
+            .find(|c| c.key == key)
+            .map(|c| (c.node_id.clone(), c.key.clone()))
+            .unwrap_or_else(|| panic!("no {key} control"))
+    }
+
+    #[test]
+    fn lora_add_and_remove_invalidate_the_run_diff() {
+        let mut app = StudioApp::init();
+        let job = snapshot_job(&app);
+        assert!(
+            app.draft_diff_vs(&job).is_empty(),
+            "the snapshot matches the draft"
+        );
+        let lora = comfy_core::workflows::lora_choices(&app.definitions)
+            .first()
+            .cloned()
+            .expect("demo definitions offer a LoRA");
+        app.add_lora_to_active(&lora);
+        assert!(
+            app.draft_diff_vs(&job).contains(&DraftField::Loras),
+            "adding a LoRA invalidates the memoised diff"
+        );
+        let node = app
+            .active_workflow()
+            .unwrap()
+            .prompt
+            .iter()
+            .find(|(_, n)| n.inputs.contains_key("lora_name"))
+            .map(|(id, _)| id.clone())
+            .expect("the LoRA node was added");
+        app.remove_lora_from_active(&node);
+        assert!(
+            !app.draft_diff_vs(&job).contains(&DraftField::Loras),
+            "removing the LoRA invalidates the diff again"
+        );
+    }
+
+    #[test]
+    fn quality_alone_is_not_settings_but_generic_changes_are() {
+        use comfy_core::models::Quality;
+
+        // Quality only: the step count moves with it, nothing else.
+        let mut app = StudioApp::init();
+        let job = snapshot_job(&app);
+        app.quality = Quality::Draft;
+        assert_eq!(
+            app.draft_diff_vs(&job),
+            vec![DraftField::Quality],
+            "quality alone reads as Quality, not Settings"
+        );
+
+        // CFG only: a generic Settings change, no Quality.
+        let mut app = StudioApp::init();
+        let job = snapshot_job(&app);
+        let (node, key) = control_target(&app, "cfg");
+        app.update_control_value(&node, &key, json!(7.5));
+        let diff = app.draft_diff_vs(&job);
+        assert!(diff.contains(&DraftField::Settings), "CFG change: {diff:?}");
+        assert!(!diff.contains(&DraftField::Quality));
+
+        // Quality plus CFG: Settings stays, with its own change.
+        let mut app = StudioApp::init();
+        let job = snapshot_job(&app);
+        let (node, key) = control_target(&app, "cfg");
+        app.update_control_value(&node, &key, json!(7.5));
+        app.quality = Quality::Draft;
+        let diff = app.draft_diff_vs(&job);
+        assert!(diff.contains(&DraftField::Quality), "{diff:?}");
+        assert!(
+            diff.contains(&DraftField::Settings),
+            "Quality plus CFG keeps Settings: {diff:?}"
+        );
+
+        // Quality plus Strength (denoise): Settings stays too. The old
+        // hand-listed check only compared CFG, Guidance, Sampler and
+        // Scheduler, so this change was silently dropped.
+        let mut app = StudioApp::init();
+        let job = snapshot_job(&app);
+        let (node, key) = control_target(&app, "denoise");
+        app.update_control_value(&node, &key, json!(0.6));
+        app.quality = Quality::Draft;
+        let diff = app.draft_diff_vs(&job);
+        assert!(
+            diff.contains(&DraftField::Settings),
+            "Quality plus Strength keeps Settings: {diff:?}"
+        );
+    }
+
+    #[test]
+    fn results_to_graph_keeps_the_prior_draft() {
+        let mut app = StudioApp::init();
+        let home_id = app.active_workflow_id.clone();
+        app.prompt_edit.replace_text("draft before the graph");
+        app.negative_edit.replace_text("avoid before the graph");
+        assert_ne!(
+            prompt_text(&app.active_workflow().unwrap().prompt),
+            "draft before the graph",
+            "the draft is token-free until the graph opens"
+        );
+        let take_id = app
+            .results
+            .iter()
+            .find(|r| !r.prompt.is_empty())
+            .map(|r| r.id.clone())
+            .expect("a demo take with a prompt");
+        app.open_result_in_graph(&take_id);
+        assert_eq!(app.workspace_mode, WorkspaceMode::Graph);
+        app.select_workflow(&home_id);
+        assert_eq!(app.prompt_edit.text, "draft before the graph");
+        assert_eq!(app.negative_edit.text, "avoid before the graph");
     }
 }

@@ -54,23 +54,57 @@ pub fn panel_build_count() -> u64 {
     PANEL_BUILDS.load(std::sync::atomic::Ordering::SeqCst)
 }
 
+/// How many times the open All-controls Select menu (the volatile overlay
+/// split out of the memo) built. Counted separately so overlay work is
+/// visible beside the body count, never hidden inside it.
+static PANEL_OVERLAY_BUILDS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+pub fn panel_overlay_build_count() -> u64 {
+    PANEL_OVERLAY_BUILDS.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 /// The whole-panel memo version: everything the body reads, hashed cheaply.
 /// A live preview frame changes none of it, so preview frames rebuild
 /// nothing (B2). Typing changes the text hashes and rebuilds, as it should.
-fn panel_version(s: &StudioApp, width: f32) -> u64 {
+/// Anything the body draws from belongs here: theme, filter and numeric
+/// edits, tag highlight, section toggles, the run phase in full. A field
+/// left out is served stale from the cache until something else moves.
+fn panel_version(s: &StudioApp, width: f32, t: &StudioTheme) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     width.to_bits().hash(&mut h);
+    // The body paints with the theme; a light/dark flip must rebuild it.
+    t.dark.hash(&mut h);
+    format!("{:?}", (t.p.accent, t.p.canvas, t.p.raised, t.p.ink)).hash(&mut h);
     s.draft_revision.hash(&mut h);
     s.graph_revision.hash(&mut h);
     s.panel_details.hash(&mut h);
     s.panel_controls_open.hash(&mut h);
-    for edit in [&s.prompt_edit, &s.negative_edit] {
-        edit.text.hash(&mut h);
-        edit.focus.hash(&mut h);
-        edit.anchor.hash(&mut h);
-        edit.focused.hash(&mut h);
+    fn hash_edit(edit: &rune::TextEdit, h: &mut impl Hasher) {
+        edit.text.hash(h);
+        edit.focus.hash(h);
+        edit.anchor.hash(h);
+        edit.focused.hash(h);
+        match edit.preedit() {
+            Some((text, _)) => {
+                1u8.hash(h);
+                text.hash(h);
+            }
+            None => 0u8.hash(h),
+        }
     }
+    for edit in [&s.prompt_edit, &s.negative_edit] {
+        hash_edit(edit, &mut h);
+    }
+    hash_edit(&s.controls_filter, &mut h);
+    hash_edit(&s.number_edit, &mut h);
+    s.number_target
+        .as_ref()
+        .map(|t| (t.node_id.as_str(), t.key.as_str()))
+        .hash(&mut h);
+    s.editing_control_id.as_deref().hash(&mut h);
+    s.tag_index.hash(&mut h);
     s.show_negative.hash(&mut h);
     s.tags_dismissed.hash(&mut h);
     s.tags.len().hash(&mut h);
@@ -84,18 +118,36 @@ fn panel_version(s: &StudioApp, width: f32) -> u64 {
             max_steps,
             ..
         } => {
+            1u8.hash(&mut h);
             prompt_id.hash(&mut h);
             step.hash(&mut h);
             max_steps.hash(&mut h);
         }
-        ActiveRunPhase::Failed { .. } => 1u8.hash(&mut h),
+        ActiveRunPhase::Failed { message } => {
+            2u8.hash(&mut h);
+            message.hash(&mut h);
+        }
         ActiveRunPhase::Idle => 0u8.hash(&mut h),
-        ActiveRunPhase::Done { .. } => 2u8.hash(&mut h),
-        ActiveRunPhase::Stopped => 3u8.hash(&mut h),
+        ActiveRunPhase::Done { duration_secs } => {
+            3u8.hash(&mut h);
+            duration_secs.to_bits().hash(&mut h);
+        }
+        ActiveRunPhase::Stopped => 4u8.hash(&mut h),
     }
     for job in &s.queue {
         job.prompt_id.hash(&mut h);
         job.workflow_name.hash(&mut h);
+        match &job.state {
+            comfy_core::jobs::JobState::Running { step, max, .. } => {
+                1u8.hash(&mut h);
+                step.hash(&mut h);
+                max.hash(&mut h);
+            }
+            comfy_core::jobs::JobState::Queued => 0u8.hash(&mut h),
+            comfy_core::jobs::JobState::Done => 2u8.hash(&mut h),
+            comfy_core::jobs::JobState::Failed(_) => 3u8.hash(&mut h),
+            comfy_core::jobs::JobState::Cancelled => 4u8.hash(&mut h),
+        }
     }
     s.queue.len().hash(&mut h);
     format!("{:?}", s.connection).hash(&mut h);
@@ -106,6 +158,14 @@ fn panel_version(s: &StudioApp, width: f32) -> u64 {
     (s.seed_mode as u8).hash(&mut h);
     s.batch_runs.hash(&mut h);
     s.profile.url.hash(&mut h);
+    s.section_model_open.hash(&mut h);
+    s.section_loras_open.hash(&mut h);
+    s.section_size_open.hash(&mut h);
+    s.section_sampling_open.hash(&mut h);
+    s.section_pinned_open.hash(&mut h);
+    s.section_all_open.hash(&mut h);
+    format!("{:?}", s.output_mode).hash(&mut h);
+    s.reduced_motion.get().hash(&mut h);
     if let Some(wf) = s.active_workflow() {
         // The chosen finish raw; whether it still applies follows graph and
         // definition changes, which bump graph_revision on their own.
@@ -119,7 +179,6 @@ fn panel_version(s: &StudioApp, width: f32) -> u64 {
     }
     s.open_chip.as_deref().hash(&mut h);
     s.open_select.as_deref().hash(&mut h);
-    s.controls_filter.focused.hash(&mut h);
     s.selected_result_id.as_deref().hash(&mut h);
     // The Details body reads the shown take; Make does not, and computing it
     // scans the take index, so only pay for it on that tab.
@@ -136,10 +195,13 @@ fn panel_version(s: &StudioApp, width: f32) -> u64 {
     h.finish()
 }
 
-/// The panel (brief H6), memoised whole. Chip popovers ride in `layer` from
-/// their own builders; select menus the body mounts also go to `layer`, and
-/// an open select is part of the version, so a memo hit never drops a menu
-/// that is showing. The text edits are in the version, so a reused prompt
+/// The panel (brief H6), memoised whole, with its volatile overlay split
+/// out. Chip popovers are built by their own builders outside this call.
+/// The All-controls Select menu likewise cannot ride in `layer` from inside
+/// the memo: a hit runs no builder, so the menu would vanish on the next
+/// idle or preview frame. The body therefore renders Select fields only,
+/// and the open menu is rebuilt here, outside the memo, every frame the
+/// panel draws. The text edits are in the version, so a reused prompt
 /// field keeps its handlers, caret and focus.
 pub fn build_create_panel(
     s: &StudioApp,
@@ -147,10 +209,17 @@ pub fn build_create_panel(
     width: f32,
     layer: &mut Vec<El>,
 ) -> El {
-    memo("create-panel", panel_version(s, width), || {
+    let body = memo("create-panel", panel_version(s, width, t), || {
         count_build();
-        build_panel_body(s, t, width, layer)
-    })
+        build_panel_body(s, t, width)
+    });
+    if !s.panel_details
+        && s.panel_controls_open
+        && crate::controls::tune_open_menu(s, t, layer)
+    {
+        PANEL_OVERLAY_BUILDS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+    body
 }
 
 fn count_build() {
@@ -196,7 +265,7 @@ fn build_panel_head(s: &StudioApp, t: &StudioTheme, width: f32) -> El {
     head
 }
 
-fn build_panel_tail(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) -> El {
+fn build_panel_tail(s: &StudioApp, t: &StudioTheme) -> El {
     col()
         .w_full()
         .gap(20.0)
@@ -211,10 +280,10 @@ fn build_panel_tail(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) -> El {
                 .child(text("LoRAs").font(Type::SECTION).color(t.p.faint))
                 .child(composer::settings_loras(s, t)),
         )
-        .child(build_all_controls(s, t, layer))
+        .child(build_all_controls(s, t))
 }
 
-fn build_panel_body(s: &StudioApp, t: &StudioTheme, width: f32, layer: &mut Vec<El>) -> El {
+fn build_panel_body(s: &StudioApp, t: &StudioTheme, width: f32) -> El {
     let mut panel = col()
         .key("create-panel")
         .w(width)
@@ -256,7 +325,7 @@ fn build_panel_body(s: &StudioApp, t: &StudioTheme, width: f32, layer: &mut Vec<
         });
     scroll = scroll.child(build_panel_head(s, t, width));
     scroll = scroll.child(build_prompt_section(s, t));
-    scroll = scroll.child(build_panel_tail(s, t, layer));
+    scroll = scroll.child(build_panel_tail(s, t));
     panel = panel.child(scroll);
 
     // Fixed footer with a fade above it (brief 3.3): no line, tone only.
@@ -285,6 +354,44 @@ fn diff_value(s: &StudioApp, job: &crate::state::QueuedJob, field: DraftField) -
     }
     if field == DraftField::Images {
         return (job.batch_runs.to_string(), s.batch_runs.max(1).to_string());
+    }
+    if field == DraftField::Settings
+        && let Some(draft) = s.draft_prompt()
+    {
+        // Name the generic parameter that actually moved. Showing Steps
+        // here would read "Running: 20. Next: 20" for a CFG change.
+        let named = ["Prompt", "Avoid", "Model", "Size", "Seed", "LoRAs"];
+        let rp = comfy_core::capabilities::prompt_params(&job.prompt);
+        let dp = comfy_core::capabilities::prompt_params(&draft.prompt);
+        fn at<'a>(ps: &'a [(String, String)], k: &str) -> &'a str {
+            ps.iter()
+                .find(|(n, _)| n == k)
+                .map(|(_, v)| v.as_str())
+                .unwrap_or("")
+        }
+        let mut keys: Vec<&str> = rp
+            .iter()
+            .chain(dp.iter())
+            .map(|(k, _)| k.as_str())
+            .filter(|k| !named.contains(k))
+            .collect();
+        keys.sort_unstable();
+        keys.dedup();
+        for k in keys {
+            if at(&rp, k) != at(&dp, k) {
+                return (
+                    format!("{k}: {}", at(&rp, k)),
+                    format!("{k}: {}", at(&dp, k)),
+                );
+            }
+        }
+        // No generic parameter moved: the Settings badge came from the
+        // finish, action or source choice instead.
+        let draft_finish = s
+            .active_workflow()
+            .map(|w| s.finish_for(w))
+            .unwrap_or_default();
+        return (job.finish.label().into(), draft_finish.label().into());
     }
     let get = |prompt: &comfy_core::types::Prompt, key: &str| {
         comfy_core::capabilities::prompt_params(prompt)
@@ -337,6 +444,14 @@ fn build_run_row(s: &StudioApp, t: &StudioTheme, width: f32) -> Option<El> {
         } else {
             0.0
         };
+        // A job still waiting in our queue is Queued, not Running: only a
+        // job the server started (or the run phase tracking this job) earns
+        // the live label, the pulse and the step count.
+        let running = job.running()
+            || matches!(
+                &s.run_phase,
+                ActiveRunPhase::Running { prompt_id: pid, .. } if *pid == job.prompt_id
+            );
         // The run row card has 12 px padding inside the panel's 16 px, so its
         // controls are sized against the width actually left for them. Stop
         // and the waiting count stay inside that width at every panel size.
@@ -347,14 +462,23 @@ fn build_run_row(s: &StudioApp, t: &StudioTheme, width: f32) -> Option<El> {
             "Developing".into()
         };
         let mut line1 = row().w_full().center_y().gap(8.0);
-        let mut dot = el().size(6.0, 6.0).radius(3.0).fill(t.p.live);
-        if !s.reduced_motion.get() {
+        let mut dot = el()
+            .size(6.0, 6.0)
+            .radius(3.0)
+            .fill(if running { t.p.live } else { t.p.faint });
+        if running && !s.reduced_motion.get() {
             dot = dot.looping(rune::LoopSpec::opacity(1.6, 0.0, 0.45, 1.0));
         }
         line1 = line1
             .child(dot)
-            .child(text("Running").font(Type::LABEL).color(t.p.ink))
-            .child(text(step_text.clone()).font(Type::NUM).color(t.p.muted));
+            .child(
+                text(if running { "Running" } else { "Queued" })
+                    .font(Type::LABEL)
+                    .color(t.p.ink),
+            );
+        if running {
+            line1 = line1.child(text(step_text.clone()).font(Type::NUM).color(t.p.muted));
+        }
         if s.queue.len() > 1 {
             let waiting_full = format!("+{} waiting", s.queue.len() - 1);
             // Dot, gap, word, step and Stop at conservative text widths; the
@@ -389,7 +513,11 @@ fn build_run_row(s: &StudioApp, t: &StudioTheme, width: f32) -> Option<El> {
             .child(
                 ui::icon_button(
                     &icons::STOP,
-                    "Stop this run",
+                    if running {
+                        "Stop this run"
+                    } else {
+                        "Remove from queue"
+                    },
                     false,
                     false,
                     t,
@@ -620,18 +748,23 @@ fn panel_row_button(
     key: &str,
     label: &str,
     value: String,
+    full_value: String,
     value_color: rune::Color,
     trailing: Option<String>,
     dot: bool,
     on_press: fn(&mut StudioApp),
 ) -> El {
     let _ = s;
-    let mut inner = row().center_y().gap(6.0).child(
+    // The inner row must carry the bound, or `grow` on the text has nothing
+    // to shrink against and a long name pushes the family and chevron past
+    // the button edge (at the 300 px panel the chevron left the window).
+    let mut inner = row().w_full().min_w(0.0).center_y().gap(6.0).child(
         text(value.clone())
             .font(Type::LABEL)
             .color(value_color)
             .truncate()
-            .grow(1.0),
+            .grow(1.0)
+            .min_w(0.0),
     );
     if dot {
         inner = inner.child(el().size(5.0, 5.0).radius(2.5).fill(t.p.accent_text));
@@ -650,7 +783,9 @@ fn panel_row_button(
             el()
                 .key(key)
                 .role("button")
-                .label(format!("{label}: {value}"))
+                // The accessible name carries the full value even when the
+                // drawn text is shortened or truncated to fit the row.
+                .label(format!("{label}: {full_value}"))
                 .help(format!("Pick a {}", label.to_lowercase()))
                 .grow(1.0)
                 .min_w(0.0)
@@ -680,16 +815,20 @@ fn build_workflow_model_rows(s: &StudioApp, t: &StudioTheme) -> El {
         .map(|w| comfy_core::models::profile(s.capabilities(w).family).name.to_string())
         .unwrap_or_default();
     let model_missing = s.run_disabled() == Some("Pick a model");
-    let (model_value, model_color) = match model_ctrl {
-        _ if model_missing => ("Pick a model".to_string(), t.p.warn),
-        Some(mc) => (
-            mc.value
-                .as_str()
-                .map(crate::controls::shorten_model_name)
-                .unwrap_or_else(|| "Model".into()),
-            t.p.ink,
-        ),
-        None => ("Model".into(), t.p.ink),
+    let (model_value, model_full, model_color) = match model_ctrl {
+        _ if model_missing => ("Pick a model".to_string(), "Pick a model".to_string(), t.p.warn),
+        Some(mc) => {
+            let full = mc.value.as_str().unwrap_or("Model").to_string();
+            (
+                mc.value
+                    .as_str()
+                    .map(crate::controls::shorten_model_name)
+                    .unwrap_or_else(|| "Model".into()),
+                full,
+                t.p.ink,
+            )
+        }
+        None => ("Model".into(), "Model".into(), t.p.ink),
     };
     let diff = s
         .queue
@@ -705,6 +844,7 @@ fn build_workflow_model_rows(s: &StudioApp, t: &StudioTheme) -> El {
             t,
             "panel-workflow",
             "Workflow",
+            preset.clone(),
             preset,
             t.p.ink,
             Some(family),
@@ -717,6 +857,7 @@ fn build_workflow_model_rows(s: &StudioApp, t: &StudioTheme) -> El {
             "chip-model",
             "Model",
             model_value,
+            model_full,
             model_color,
             None,
             diff.contains(&DraftField::Model),
@@ -749,6 +890,7 @@ fn build_size_section(s: &StudioApp, t: &StudioTheme) -> El {
                 row()
                     .role("button")
                     .label(format!("Aspect {label}"))
+                    .focus_selected(active)
                     .cursor(Cursor::Pointer)
                     .grow(1.0)
                     .h(28.0)
@@ -842,6 +984,7 @@ fn build_settings_grid(s: &StudioApp, t: &StudioTheme) -> El {
                 el()
                     .role("button")
                     .label(q.label())
+                    .focus_selected(on)
                     .h_full()
                     .px(10.0)
                     .center()
@@ -880,6 +1023,7 @@ fn build_settings_grid(s: &StudioApp, t: &StudioTheme) -> El {
                 el()
                     .role("button")
                     .label(format!("{n}"))
+                    .focus_selected(on)
                     .h_full()
                     .px(10.0)
                     .center()
@@ -997,7 +1141,7 @@ fn build_settings_grid(s: &StudioApp, t: &StudioTheme) -> El {
     grid
 }
 
-fn build_all_controls(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) -> El {
+fn build_all_controls(s: &StudioApp, t: &StudioTheme) -> El {
     let mut section = col().w_full().gap(8.0);
     section = section.child(
         row()
@@ -1032,7 +1176,11 @@ fn build_all_controls(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) -> El
             ),
     );
     if s.panel_controls_open {
-        section = section.child(crate::controls::tune_sections(s, t, layer));
+        // Fields only: the open Select's menu is built outside the memo by
+        // `build_create_panel`, so it survives memo hits. Nothing collects
+        // menus into this scratch layer.
+        let mut no_menus: Vec<El> = Vec::new();
+        section = section.child(crate::controls::tune_sections(s, t, &mut no_menus, false));
     }
     section = section.child(
         row()

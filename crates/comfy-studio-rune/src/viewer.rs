@@ -149,7 +149,7 @@ pub fn shown(s: &StudioApp) -> Shown<'_> {
         .and_then(|rid| visible_position(s, &indices, rid))
         .or_else(|| (!visible.is_empty()).then_some(0));
     let selected_res = selected_idx.and_then(|i| visible.get(i).copied());
-    let loaded = |r: &GenerationResult| r.animated || s.result_images.get(&r.id).is_some();
+    let loaded = |r: &GenerationResult| take_ready(s, r);
     // With preview on, a followed run shows its step frames. With it off, or until the
     // first frame lands, the last finished picture stays up until the next one has loaded.
     // Generate forever always has a run going, so its step frames would hold the view on
@@ -178,6 +178,16 @@ pub fn shown(s: &StudioApp) -> Shown<'_> {
         live: live.is_some(),
         visible,
     }
+}
+
+/// Whether a take has art to show right now: a decoded still, or for a clip
+/// its downloaded file or a demo frame. This one test is what [`shown`]'s
+/// fallback, the stage's Ready state and the live-preview holdback all read,
+/// so an animated take with nothing to show is never treated as loaded.
+pub fn take_ready(s: &StudioApp, r: &GenerationResult) -> bool {
+    s.result_images.contains_key(&r.id)
+        || (r.animated
+            && (s.clip_paths.contains_key(&r.id) || s.demo_frames.contains_key(&r.id)))
 }
 
 /// Which host draws the stage (brief 3.1): one stage builder serves all three.
@@ -253,24 +263,20 @@ pub fn stage_state(s: &StudioApp, _host: Host) -> StageState {
     if s.missing_files.contains(&r.id) {
         return StageState::Missing;
     }
-    if sh.img.is_some() {
+    if sh.img.is_some() || take_ready(s, r) {
         return StageState::Ready;
     }
-    // A clip is Ready only when there is art to show: its file, a poster, or a
-    // demo frame. An animated take with none of those is never Ready.
-    if r.animated
-        && (s.clip_paths.contains_key(&r.id) || s.demo_frames.contains_key(&r.id))
-    {
-        return StageState::Ready;
-    }
-    if s.fetching_assets.contains(&r.id) {
-        return StageState::Loading;
-    }
+    // Connection before Loading: offline, the disk lookup shares
+    // `fetching_assets` with network fetches, and a miss there is Offline
+    // before, during and after the lookup, never a Loading flash.
     if s.connection == comfy_core::types::ConnectionState::Connecting {
         return StageState::Connecting;
     }
     if !s.demo_mode && s.connection != comfy_core::types::ConnectionState::Connected {
         return StageState::Offline;
+    }
+    if s.fetching_assets.contains(&r.id) {
+        return StageState::Loading;
     }
     if let Some((tries, _)) = s.asset_retry.get(&r.id)
         && (*tries >= 5 || (*tries >= 1 && !s.follow_latest))
@@ -476,7 +482,7 @@ pub fn build_stage_picture(s: &StudioApp, t: &StudioTheme, host: Host) -> El {
                 _ => (0, 0),
             };
             let step_label = if max > 0 {
-                format!("{step} / {max}")
+                format!("Step {step} / {max}")
             } else {
                 "Developing".to_string()
             };
@@ -785,7 +791,14 @@ pub fn build_single_stage(s: &StudioApp, t: &StudioTheme) -> El {
     } else {
         16.0
     };
-    let chev_pin = if content_w >= 760.0 { 16.0 } else { 12.0 };
+    // Wide: chevrons sit in the 56 px gutter beside the picture. Narrow:
+    // they sit over the picture's edges, inset 12 from the picture itself
+    // (the stage padding is the picture's edge when it fills the width).
+    let chev_pin = if content_w >= 760.0 {
+        16.0
+    } else {
+        side_pad + 12.0
+    };
     let mut stage = col()
         .key("single-stage")
         .w_full()
@@ -890,7 +903,10 @@ pub fn build_single_stage(s: &StudioApp, t: &StudioTheme) -> El {
     capsule = capsule.child(
         ui::icon_button(
             &icons::SIDEBAR,
-            "Show or hide the panel (Ctrl+.)",
+            &format!(
+                "Show or hide the panel ({})",
+                crate::shortcuts::format_chord("mod+.")
+            ),
             panel_docked,
             false,
             t,

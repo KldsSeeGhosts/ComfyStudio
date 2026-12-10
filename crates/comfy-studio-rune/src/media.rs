@@ -573,6 +573,20 @@ pub fn load_display(
     Ok((image, Some(full), png))
 }
 
+/// Decode a still already stored as a bounded display copy. Reading the
+/// cache back needs no second encode: the stored PNG is metadata-free and
+/// shown-size by construction, so this decodes straight to the screen copy.
+pub fn load_cached_display(
+    cache: &rune::ImageCache,
+    bytes: Vec<u8>,
+) -> Result<(rune::Image, Option<[u32; 2]>), String> {
+    let (w, h, rgba, full) =
+        decode_display_rgba(&bytes).ok_or_else(|| "Not a picture".to_string())?;
+    let image = cache.rgba(w, h, rgba);
+    image.wait().map_err(|e| e.0.clone())?;
+    Ok((image, Some(full)))
+}
+
 /// The size a `w` by `h` picture is shown at, when it's over `SHOWN_PIXELS`.
 pub fn shown_size(w: u32, h: u32) -> Option<(u32, u32)> {
     let pixels = u64::from(w) * u64::from(h);

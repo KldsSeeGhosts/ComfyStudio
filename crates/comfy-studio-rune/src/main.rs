@@ -941,11 +941,29 @@ const SCENES: &[(&str, fn(&mut StudioApp))] = &[
         s.panel_details = false
     }),
     ("studio-viewer-loading", |s| {
-        // A take whose fetch is genuinely in flight: no art anywhere, the
-        // in-flight mark the fetch path sets, and the panel docked beside it.
+        // A take whose fetch is genuinely in flight while a run goes on: no
+        // art anywhere, the in-flight mark the fetch path sets, an active
+        // run at step 16 of 24, and the panel docked beside it.
         scene_studio_fullscreen(s);
         s.queue.clear();
-        s.run_phase = ActiveRunPhase::Idle;
+        s.queue.push(state::QueuedJob {
+            prompt_id: "viewer-loading-run".into(),
+            workflow_name: "Text to image".into(),
+            state: comfy_core::jobs::JobState::Running {
+                step: 16,
+                max: 24,
+                node: Some("5".into()),
+            },
+            ..Default::default()
+        });
+        s.run_phase = ActiveRunPhase::Running {
+            prompt_id: "viewer-loading-run".into(),
+            step: 16,
+            max_steps: 24,
+            node_id: Some("5".into()),
+            started_at: 0.,
+        };
+        s.live_preview_image = None;
         s.connection = comfy_core::types::ConnectionState::Connected;
         s.follow_latest = false;
         if let Some(id) = s.results.first().map(|r| r.id.clone()) {

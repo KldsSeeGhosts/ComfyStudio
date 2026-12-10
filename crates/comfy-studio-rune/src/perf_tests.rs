@@ -547,6 +547,16 @@ fn stage_states_matrix() {
     cache_1x1(&mut s, &["take-200".into()]);
     assert_eq!(stage_state(&s, Host::Single), StageState::Ready);
     s.result_images.clear();
+    // Offline with the disk lookup in flight: still Offline, never Loading.
+    s.fetching_assets.insert("take-200".into());
+    s.connection = ConnectionState::Disconnected;
+    assert_eq!(
+        stage_state(&s, Host::Single),
+        StageState::Offline,
+        "an offline disk lookup must not flash Loading"
+    );
+    s.fetching_assets.clear();
+    s.connection = ConnectionState::Connected;
     // An animated take with no clip file and no poster is never Ready:
     // connected it is Loading, fetching it is Loading, offline it is Offline.
     s.selected_result_id = Some("take-000".into());
@@ -624,6 +634,418 @@ fn stage_offline_key_in_single_and_viewer() {
     rt.frame(0.032);
     assert!(rt.find("stage-offline").is_some(), "viewer host offline well");
     assert!(rt.find("stage-loading").is_none());
+}
+
+/// Offline selection, on a real tokio runtime: the disk lookup runs async,
+/// a miss stays Offline throughout (no Loading flash, no failure retry, no
+/// network), and a hit becomes Ready. The synchronous fallback (no runtime)
+/// reads the disk only and evicts a copy that no longer decodes.
+#[test]
+fn offline_disk_lookup_miss_and_hit_stay_offline_until_ready() {
+    use crate::viewer::{Host, StageState, stage_state};
+    use std::time::Duration as StdDuration;
+
+    fn probe_app(id: &str, tag: &str) -> StudioApp {
+        let mut s = library_661();
+        let i = s.result_index(id).expect("fixture take");
+        let mut r = (*s.results[i]).clone();
+        r.asset.filename = format!("offline-probe-{tag}-{}.png", std::process::id());
+        s.results[i] = Arc::new(r);
+        s.follow_latest = false;
+        s.invalidate_takes();
+        s
+    }
+
+    // --- Tokio path: miss, then hit, in one runtime. ---
+    let mut s = probe_app("take-200", "miss");
+    let cache = Arc::new(rune::ImageCache::new(Arc::new(|| {})));
+    s.image_cache = Some(cache);
+    let (tx, rx) = std::sync::mpsc::channel();
+    s.tx = Some(tx);
+    s.rx = Some(rx);
+    s.waker = Some(Arc::new(|| {}));
+    s.tokio_rt = Some(Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("test runtime"),
+    ));
+    let mut rt = Runtime::new(s, crate::view, (1440., 900.), Env::new(true, 1.));
+    rt.poll = Some(crate::poll);
+    rt.frame(0.);
+
+    rt.update(|s, _| s.select_result("take-200"));
+    assert!(
+        rt.state.fetching_assets.contains("take-200"),
+        "the offline disk lookup is genuinely in flight"
+    );
+    assert_eq!(
+        stage_state(&rt.state, Host::Single),
+        StageState::Offline,
+        "offline during the lookup, not Loading"
+    );
+    for _ in 0..300 {
+        rt.frame(1.0 / 60.0);
+        std::thread::sleep(StdDuration::from_millis(2));
+        assert_eq!(
+            stage_state(&rt.state, Host::Single),
+            StageState::Offline,
+            "offline miss stays Offline after the lookup"
+        );
+        if !rt.state.fetching_assets.contains("take-200") {
+            break;
+        }
+    }
+    assert!(
+        !rt.state.fetching_assets.contains("take-200"),
+        "the lookup landed"
+    );
+    assert!(!rt.state.result_images.contains_key("take-200"));
+    assert!(
+        !rt.state.asset_retry.contains_key("take-200"),
+        "an offline miss is not a failed fetch"
+    );
+
+    // Hit: seed the disk cache for take-201, then select it on the same runtime.
+    let i = rt.state.result_index("take-201").unwrap();
+    let mut r = (*rt.state.results[i]).clone();
+    r.asset.filename = format!("offline-probe-hit-{}.png", std::process::id());
+    let asset = r.asset.clone();
+    rt.state.results[i] = Arc::new(r);
+    rt.state.invalidate_takes();
+    let key = crate::media::still_key(&rt.state.profile.url, &asset);
+    crate::media::store_still_disk(&key, &fixture_pngs()[0].1).expect("seed the disk cache");
+    rt.update(|s, _| s.select_result("take-201"));
+    let mut ready = false;
+    for _ in 0..300 {
+        rt.frame(1.0 / 60.0);
+        std::thread::sleep(StdDuration::from_millis(2));
+        match stage_state(&rt.state, Host::Single) {
+            StageState::Ready => {
+                ready = true;
+                break;
+            }
+            StageState::Offline => {}
+            other => panic!("offline hit showed {other:?}, want Offline until Ready"),
+        }
+    }
+    let cached = rt.state.result_images.contains_key("take-201");
+    crate::media::evict_still_disk(&key);
+    assert!(ready, "a disk hit becomes Ready offline");
+    assert!(cached, "the hit decoded into the memory cache");
+
+    // --- Fallback path: no runtime, corrupt copy evicted, still no network. ---
+    let mut s = probe_app("take-202", "corrupt");
+    s.image_cache = Some(Arc::new(rune::ImageCache::new(Arc::new(|| {}))));
+    let asset = s.take("take-202").unwrap().asset.clone();
+    let key = crate::media::still_key(&s.profile.url, &asset);
+    crate::media::store_still_disk(&key, b"not a picture").expect("seed a corrupt copy");
+    s.select_result("take-202");
+    let evicted = crate::media::still_path(&key).is_none_or(|p| !p.exists());
+    if !evicted {
+        crate::media::evict_still_disk(&key);
+    }
+    assert!(evicted, "a corrupt cached copy is evicted offline");
+    assert_eq!(stage_state(&s, Host::Single), StageState::Offline);
+    assert!(!s.asset_retry.contains_key("take-202"));
+    assert!(!s.fetching_assets.contains("take-202"));
+}
+
+/// The panel memo must not eat the All-controls Select menu: the field rides
+/// in the memoised body, the menu is rebuilt outside it every frame. Idle
+/// frames and live preview frames keep the menu up with zero body rebuilds,
+/// and clicking an option still works after memo hits.
+#[test]
+fn panel_select_menu_survives_idle_and_preview_frames() {
+    let mut s = library_661();
+    s.panel_single = true;
+    s.panel_controls_open = true;
+    s.section_sampling_open = true;
+    cache_1x1(&mut s, &["take-000".into()]);
+    let sampler_id = {
+        let wf = s.active_workflow().unwrap().clone();
+        s.controls(&wf)
+            .iter()
+            .find(|c| c.key == "sampler_name")
+            .map(|c| c.id.clone())
+            .expect("starter has a sampler select")
+    };
+    let content_key = format!("tune-sel-{sampler_id}-content");
+    s.open_select = Some(format!("tune-sel-{sampler_id}"));
+    let cache = s.image_cache.clone().unwrap();
+    // A tall viewport so the All-controls field and its menu are on screen
+    // for the pointer click below (at 900 tall they sit under the fold).
+    let mut rt = Runtime::new(s, crate::view, (1440., 2200.), Env::new(true, 1.));
+    rt.poll = Some(crate::poll);
+    rt.frame(0.);
+    // Warm up past first layout and the matched flight.
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(
+        rt.find(&content_key).is_some(),
+        "the sampler menu is up after warmup"
+    );
+
+    // Idle frames: memo hits, body not rebuilt, menu rebuilt outside it.
+    // The clock tick marks each frame dirty so the view really rebuilds;
+    // the clock itself is not in the panel version.
+    let builds = crate::panel::panel_build_count();
+    let overlays = crate::panel::panel_overlay_build_count();
+    for _ in 0..30 {
+        rt.update(|s, _| s.clock += 1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(
+        rt.find(&content_key).is_some(),
+        "the sampler menu survives idle memo hits"
+    );
+    assert_eq!(
+        crate::panel::panel_build_count() - builds,
+        0,
+        "idle frames rebuilt the panel body"
+    );
+    assert_eq!(
+        crate::panel::panel_overlay_build_count() - overlays,
+        30,
+        "the menu overlay rebuilds per frame while open"
+    );
+
+    // Live preview frames: a fresh 1024x1024 frame each time, same deal.
+    let builds = crate::panel::panel_build_count();
+    for i in 0..30 {
+        rt.state.live_preview_image =
+            Some(cache.rgba(1024, 1024, vec![(i % 251) as u8; 1024 * 1024 * 4]));
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(
+        rt.find(&content_key).is_some(),
+        "the sampler menu survives live preview frames"
+    );
+    assert_eq!(
+        crate::panel::panel_build_count() - builds,
+        0,
+        "preview frames rebuilt the panel body (B2)"
+    );
+
+    // Clicking a menu option still chooses and closes after the memo hits.
+    let (ox, oy) = rt.find("option1").expect("a second sampler option");
+    rt.pointer_move(ox, oy);
+    rt.pointer_down(ox, oy);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(ox, oy);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.open_select, None, "choosing closes the menu");
+
+    // Reopen, then flip the theme: the body must rebuild in the new theme
+    // and the menu must still be there.
+    rt.update(|s, _| {
+        s.open_select = Some(format!("tune-sel-{sampler_id}"));
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find(&content_key).is_some(), "menu reopened");
+    let builds = crate::panel::panel_build_count();
+    rt.update(|s, _| s.appearance = crate::theme::AppearanceMode::Light);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        crate::panel::panel_build_count() > builds,
+        "a theme flip rebuilds the memoised body"
+    );
+    assert!(
+        rt.find(&content_key).is_some(),
+        "the menu survives the theme flip"
+    );
+
+    // Details tab: menu gone (its field is not drawn), panel still keyed.
+    rt.update(|s, _| s.panel_details = true);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("create-panel").is_some(), "Details body mounted");
+    assert!(rt.find(&content_key).is_none(), "no menu over Details");
+    rt.update(|s, _| s.panel_details = false);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find(&content_key).is_some(), "menu back on Make");
+
+    // Filter: a matching query keeps the row (and menu); a non-matching one
+    // hides the field, so no menu is anchored to nothing.
+    rt.update(|s, _| s.controls_filter.replace_text("sampler"));
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.find(&content_key).is_some(),
+        "the menu survives a filter that keeps its row"
+    );
+    rt.update(|s, _| s.controls_filter.replace_text("no-such-input-xyz"));
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.find(&content_key).is_none(),
+        "no menu for a filtered-out field"
+    );
+    rt.update(|s, _| s.controls_filter.replace_text(""));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find(&content_key).is_some(), "menu back with the row");
+}
+
+/// Long Workflow and Model names stay inside their rows at the 300 px and
+/// 320 px panel widths: the value truncates, the family and chevron fit,
+/// the accessible name keeps the full text, and the picture keeps its
+/// 370 px floor at the minimum window. Both themes.
+#[test]
+fn panel_rows_bound_long_names_at_compact_widths() {
+    let long_workflow = "A very long workflow name for truncation behaviour";
+    let long_model = "a-really-long-model-file-name-for-truncation-test.safetensors";
+    for (vw, vh) in [(920.0, 640.0), (1080.0, 720.0)] {
+        for light in [false, true] {
+            let mut s = library_661();
+            s.panel_single = true;
+            cache_1x1(&mut s, &["take-000".into()]);
+            if light {
+                s.appearance = crate::theme::AppearanceMode::Light;
+            }
+            let active_id = s.active_workflow_id.clone();
+            for w in &mut s.workflows {
+                if w.id == active_id {
+                    w.name = long_workflow.into();
+                    w.source = comfy_core::types::WorkflowSource::Server;
+                }
+            }
+            let (model_node, model_key) = {
+                let wf = s.active_workflow().unwrap().clone();
+                let c = s
+                    .controls(&wf)
+                    .iter()
+                    .find(|c| matches!(c.key.as_str(), "ckpt_name" | "unet_name" | "model_name"))
+                    .expect("starter has a model control")
+                    .clone();
+                (c.node_id, c.key)
+            };
+            s.update_control_value(&model_node, &model_key, long_model.into());
+            let shown_model = crate::controls::shorten_model_name(long_model);
+            let mut rt = Runtime::new(s, crate::view, (vw, vh), Env::new(true, 1.));
+            rt.poll = Some(crate::poll);
+            for i in 0..6 {
+                rt.frame(0.016 + i as f64 * 0.016);
+            }
+            let els = rt.elements();
+            let by_key = |key: &str| -> ([f32; 4], Option<String>) {
+                let e = els
+                    .iter()
+                    .find(|e| e.key.as_deref() == Some(key))
+                    .unwrap_or_else(|| panic!("{key} at {vw}x{vh} light={light}"));
+                (e.rect, e.label.clone())
+            };
+            for (key, label_name, display_value, label_value, must_cut) in [
+                (
+                    "panel-workflow",
+                    "Workflow",
+                    long_workflow,
+                    long_workflow,
+                    true,
+                ),
+                (
+                    "chip-model",
+                    "Model",
+                    shown_model.as_str(),
+                    long_model,
+                    false,
+                ),
+            ] {
+                let (btn_rect, btn_label) = by_key(key);
+                let right = btn_rect[0] + btn_rect[2];
+                assert!(
+                    btn_rect[0] >= 0.0 && right <= vw,
+                    "{key} button right edge {right} past the {vw} window (light={light})"
+                );
+                assert_eq!(
+                    btn_label.as_deref(),
+                    Some(format!("{label_name}: {label_value}").as_str()),
+                    "{key} keeps its full accessible name"
+                );
+                let value_el = els
+                    .iter()
+                    .find(|e| e.text.as_deref() == Some(display_value))
+                    .unwrap_or_else(|| panic!("{key} value text at {vw} light={light}"));
+                if must_cut {
+                    assert!(
+                        value_el.text_cut,
+                        "{key} long value truncates (light={light})"
+                    );
+                }
+                assert!(
+                    value_el.rect[0] + value_el.rect[2] <= right - 20.0,
+                    "{key} value ends at {} but button right is {right} (light={light})",
+                    value_el.rect[0] + value_el.rect[2]
+                );
+            }
+            let (panel_rect, _) = by_key("create-panel");
+            assert!(
+                (panel_rect[2] - 300.0).abs() < 1.0 || (panel_rect[2] - 320.0).abs() < 1.0,
+                "panel width {} at {vw}",
+                panel_rect[2]
+            );
+            if vw <= 920.0 {
+                let (art_rect, _) = by_key("single-artwork");
+                assert!(
+                    art_rect[2] >= 370.0,
+                    "picture width {} under the 370 px floor at 920x640",
+                    art_rect[2]
+                );
+            }
+        }
+    }
+}
+
+/// The run row labels a job still waiting in our queue Queued (no pulse, no
+/// step count, no "Developing"), and a started job Running with its steps.
+#[test]
+fn run_row_labels_queued_only_jobs_accurately() {
+    for running in [false, true] {
+        let mut s = library_661();
+        s.panel_single = true;
+        cache_1x1(&mut s, &["take-000".into()]);
+        s.queue.push(crate::state::QueuedJob {
+            prompt_id: "queue-probe".into(),
+            workflow_name: "Text to image".into(),
+            state: if running {
+                comfy_core::jobs::JobState::Running {
+                    step: 16,
+                    max: 24,
+                    node: Some("5".into()),
+                }
+            } else {
+                comfy_core::jobs::JobState::Queued
+            },
+            ..Default::default()
+        });
+        if running {
+            s.run_phase = crate::state::ActiveRunPhase::Running {
+                prompt_id: "queue-probe".into(),
+                step: 16,
+                max_steps: 24,
+                node_id: Some("5".into()),
+                started_at: 0.0,
+            };
+        }
+        let mut rt = Runtime::new(s, crate::view, (1440., 900.), Env::new(true, 1.));
+        rt.poll = Some(crate::poll);
+        for i in 0..4 {
+            rt.frame(0.016 + i as f64 * 0.016);
+        }
+        let texts: Vec<String> = rt
+            .elements()
+            .iter()
+            .filter_map(|e| e.text.clone())
+            .collect();
+        let has = |want: &str| texts.iter().any(|t| t == want);
+        if running {
+            assert!(has("Running"), "started job reads Running: {texts:?}");
+            assert!(has("16 / 24"), "started job shows its step: {texts:?}");
+            assert!(!has("Queued"), "started job is not Queued");
+        } else {
+            assert!(has("Queued"), "waiting job reads Queued: {texts:?}");
+            assert!(!has("Running"), "waiting job is not Running: {texts:?}");
+            assert!(!has("Developing"), "waiting job is not Developing");
+        }
+    }
 }
 
 /// B9: test keys follow the prompt between composer and panel (brief 10.3).

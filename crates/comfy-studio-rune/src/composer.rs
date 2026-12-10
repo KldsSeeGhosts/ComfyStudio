@@ -714,7 +714,10 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
         leading = leading.child(
             ui::icon_button(
                 &icons::SIDEBAR,
-                "Show or hide the panel (Ctrl+.)",
+                &format!(
+                    "Show or hide the panel ({})",
+                    crate::shortcuts::format_chord("mod+.")
+                ),
                 s.panel_feed,
                 false,
                 t,
@@ -1860,6 +1863,7 @@ pub(crate) fn mount_chip_popover(
         let card = t.floating(
             col()
                 .key("chip-popover")
+                .role("group")
                 // A press on the popover's own padding must not reach the scrim.
                 .on_press(|_: &mut StudioApp| {})
                 .padding(14.0)

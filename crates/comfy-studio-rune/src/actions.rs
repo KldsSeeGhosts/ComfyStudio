@@ -842,6 +842,10 @@ impl StudioApp {
             })
         }
         crate::compare::close(self);
+        // Opening a take in the graph switches workflows, which replaces the
+        // prompt fields. Sync the token-free draft into the workflow being
+        // left first, so returning to it finds what was typed.
+        self.sync_prompt_edits_to_workflow();
         self.select_workflow(&key);
         self.page = Page::Studio;
         self.workspace_mode = WorkspaceMode::Graph;

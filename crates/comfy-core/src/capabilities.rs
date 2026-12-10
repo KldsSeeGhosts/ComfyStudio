@@ -664,6 +664,9 @@ pub fn prompt_params(prompt: &Prompt) -> Vec<TakeParam> {
             );
         }
     }
+    if let Some(v) = slots.strength.and_then(|c| c.value.as_f64()) {
+        add("Strength", format!("{v:.2}"));
+    }
     let num = |key: &str| {
         controls
             .iter()
@@ -672,6 +675,42 @@ pub fn prompt_params(prompt: &Prompt) -> Vec<TakeParam> {
     };
     if let (Some(w), Some(h)) = (num("width"), num("height")) {
         add("Size", format!("{w} × {h}"));
+    }
+    // Every remaining control (denoise, VAE, clip, ...) rides along under
+    // its label, so a change to any other prompt control counts as a
+    // Settings difference instead of passing unseen. Controls already
+    // represented above are skipped by label and by key.
+    let slot_keys: Vec<&str> = [
+        slots.seed,
+        slots.steps,
+        slots.cfg,
+        slots.guidance,
+        slots.sampler_name,
+        slots.scheduler,
+        slots.strength,
+    ]
+    .into_iter()
+    .flatten()
+    .map(|c| c.key.as_str())
+    .collect();
+    let mut generic_labels: Vec<String> = Vec::new();
+    for c in &controls {
+        let represented = c.label == "Prompt"
+            || c.label == "Negative prompt"
+            || matches!(c.key.as_str(), "ckpt_name" | "unet_name" | "model_name" | "width" | "height")
+            || slot_keys.contains(&c.key.as_str())
+            || c.key == "lora_name";
+        if represented || generic_labels.contains(&c.label) {
+            continue;
+        }
+        generic_labels.push(c.label.clone());
+        add(
+            &c.label.clone(),
+            c.value
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| c.value.to_string()),
+        );
     }
     out
 }
