@@ -1,0 +1,388 @@
+{
+ "_comment": "Prompt head cases shared by crates/comfy-core/src/prompt_head.rs and ios/Tests. 'known' lists workflow heads; heads come out trimmed with no trailing comma.",
+ "split": [
+  {
+   "text": "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe, makima, 1girl, red hair",
+   "head": "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe",
+   "subject": "makima, 1girl, red hair",
+   "known": [
+    "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe"
+   ]
+  },
+  {
+   "text": "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe, makima, 1girl, red hair",
+   "head": "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe",
+   "subject": "makima, 1girl, red hair"
+  },
+  {
+   "text": "(masterpiece, red hair:1.2), lighthouse",
+   "head": "",
+   "subject": "(masterpiece, red hair:1.2), lighthouse",
+   "known": [
+    "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe",
+    "manga_sketch, full color illustration, vibrant colors"
+   ]
+  },
+  {
+   "text": "(masterpiece, best quality:1.2), lighthouse",
+   "head": "(masterpiece, best quality:1.2)",
+   "subject": "lighthouse"
+  },
+  {
+   "text": "watercolor style, a castle",
+   "head": "",
+   "subject": "watercolor style, a castle",
+   "known": [
+    "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe",
+    "manga_sketch, full color illustration, vibrant colors"
+   ]
+  },
+  {
+   "text": "watercolor style, a castle",
+   "head": "watercolor style",
+   "subject": "a castle",
+   "known": [
+    "watercolor style"
+   ]
+  },
+  {
+   "text": "anime style",
+   "head": "",
+   "subject": "anime style",
+   "known": [
+    "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe"
+   ]
+  },
+  {
+   "text": "masterpiece,\nbest quality,\n1girl,\nred hair",
+   "head": "masterpiece,\nbest quality",
+   "subject": "1girl,\nred hair"
+  },
+  {
+   "text": " safe \n, makima",
+   "head": "safe",
+   "subject": "makima"
+  },
+  {
+   "text": "masterpiece, 🌸 cherry blossoms, 1girl",
+   "head": "masterpiece",
+   "subject": "🌸 cherry blossoms, 1girl"
+  },
+  {
+   "text": "",
+   "head": "",
+   "subject": ""
+  },
+  {
+   "text": "   ",
+   "head": "",
+   "subject": ""
+  },
+  {
+   "text": "masterpiece, safe",
+   "head": "masterpiece, safe",
+   "subject": ""
+  },
+  {
+   "text": "masterpiece, safe, ",
+   "head": "masterpiece, safe",
+   "subject": ""
+  },
+  {
+   "text": "makima, masterpiece",
+   "head": "",
+   "subject": "makima, masterpiece"
+  },
+  {
+   "text": "no head here",
+   "head": "",
+   "subject": "no head here"
+  },
+  {
+   "text": "(Masterpiece:1.2), Best Quality, makima",
+   "head": "(Masterpiece:1.2), Best Quality",
+   "subject": "makima"
+  },
+  {
+   "text": "makima \\(chainsaw man\\), red hair",
+   "head": "",
+   "subject": "makima \\(chainsaw man\\), red hair"
+  },
+  {
+   "text": "@sl0p, score_7, makima",
+   "head": "@sl0p, score_7",
+   "subject": "makima"
+  },
+  {
+   "text": "manga_sketch, full color illustration, vibrant colors, a woman in a suit",
+   "head": "manga_sketch, full color illustration, vibrant colors",
+   "subject": "a woman in a suit",
+   "known": [
+    "manga_sketch, full color illustration, vibrant colors"
+   ]
+  },
+  {
+   "text": "manga_sketch, full color illustration, vibrant colors, a woman in a suit",
+   "head": "",
+   "subject": "manga_sketch, full color illustration, vibrant colors, a woman in a suit"
+  },
+  {
+   "text": "rating:general, year 2024, 1girl",
+   "head": "rating:general, year 2024",
+   "subject": "1girl"
+  }
+ ],
+ "template": [
+  {
+   "text": "purple retro anime style, full color illustration, Makima, red hair",
+   "head": "purple retro anime style, full color illustration"
+  },
+  {
+   "text": "manga_sketch, full color illustration, vibrant colors, a woman in a suit",
+   "head": "manga_sketch, full color illustration, vibrant colors"
+  },
+  {
+   "text": "anime style",
+   "head": "anime style"
+  },
+  {
+   "text": "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe, 1girl",
+   "head": "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe"
+  },
+  {
+   "text": "@sl0p, masterpiece, highres, absurdres, newest, best quality, score_7, safe, makima, red hair",
+   "head": "@sl0p, masterpiece, highres, absurdres, newest, best quality, score_7, safe"
+  },
+  {
+   "text": "(masterpiece, red hair:1.2), lighthouse",
+   "head": ""
+  },
+  {
+   "text": "a castle",
+   "head": ""
+  },
+  {
+   "text": "",
+   "head": ""
+  }
+ ],
+ "carry": [
+  {
+   "draft": "(masterpiece, red hair:1.2), lighthouse",
+   "target_head": "manga_sketch, full color illustration, vibrant colors",
+   "result": "manga_sketch, full color illustration, vibrant colors, (masterpiece, red hair:1.2), lighthouse",
+   "known": [
+    "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe",
+    "manga_sketch, full color illustration, vibrant colors"
+   ]
+  },
+  {
+   "draft": "watercolor style, a castle",
+   "target_head": "",
+   "result": "watercolor style, a castle",
+   "known": [
+    "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe",
+    "manga_sketch, full color illustration, vibrant colors"
+   ]
+  },
+  {
+   "draft": "watercolor style, a castle",
+   "target_head": "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe",
+   "result": "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe, watercolor style, a castle",
+   "known": [
+    "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe",
+    "manga_sketch, full color illustration, vibrant colors"
+   ]
+  },
+  {
+   "draft": "anime style",
+   "target_head": "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe",
+   "result": "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe, anime style",
+   "known": [
+    "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe"
+   ]
+  },
+  {
+   "draft": "",
+   "target_head": "manga_sketch, full color illustration, vibrant colors",
+   "result": "manga_sketch, full color illustration, vibrant colors",
+   "known": [
+    "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe",
+    "manga_sketch, full color illustration, vibrant colors"
+   ]
+  },
+  {
+   "draft": "  \n",
+   "target_head": "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe",
+   "result": "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe",
+   "known": [
+    "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe"
+   ]
+  },
+  {
+   "draft": "",
+   "target_head": "",
+   "result": ""
+  },
+  {
+   "draft": "masterpiece, safe",
+   "target_head": "manga_sketch, full color illustration, vibrant colors",
+   "result": "manga_sketch, full color illustration, vibrant colors",
+   "known": [
+    "manga_sketch, full color illustration, vibrant colors"
+   ]
+  },
+  {
+   "draft": "Makima,  (red hair:1.1)",
+   "target_head": "",
+   "result": "Makima,  (red hair:1.1)"
+  },
+  {
+   "draft": "masterpiece,\nbest quality,\nmakima,\nred hair",
+   "target_head": "manga_sketch, full color illustration, vibrant colors",
+   "result": "manga_sketch, full color illustration, vibrant colors, makima,\nred hair",
+   "known": [
+    "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe",
+    "manga_sketch, full color illustration, vibrant colors"
+   ]
+  },
+  {
+   "draft": "safe, 🌸 sakura, 1girl",
+   "target_head": "@sl0p, masterpiece, highres, absurdres, newest, best quality, score_7, safe",
+   "result": "@sl0p, masterpiece, highres, absurdres, newest, best quality, score_7, safe, 🌸 sakura, 1girl",
+   "known": [
+    "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe",
+    "@sl0p, masterpiece, highres, absurdres, newest, best quality, score_7, safe"
+   ]
+  },
+  {
+   "draft": "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe, makima, 1girl",
+   "target_head": "@sl0p, masterpiece, highres, absurdres, newest, best quality, score_7, safe",
+   "result": "@sl0p, masterpiece, highres, absurdres, newest, best quality, score_7, safe, makima, 1girl",
+   "known": [
+    "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe",
+    "@sl0p, masterpiece, highres, absurdres, newest, best quality, score_7, safe"
+   ]
+  },
+  {
+   "draft": "@sl0p, masterpiece, highres, absurdres, newest, best quality, score_7, safe, makima, 1girl",
+   "target_head": "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe",
+   "result": "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe, makima, 1girl",
+   "known": [
+    "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe",
+    "@sl0p, masterpiece, highres, absurdres, newest, best quality, score_7, safe"
+   ]
+  },
+  {
+   "draft": "manga_sketch, full color illustration, vibrant colors, makima",
+   "target_head": "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe",
+   "result": "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe, makima",
+   "known": [
+    "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe",
+    "manga_sketch, full color illustration, vibrant colors"
+   ]
+  },
+  {
+   "draft": "makima",
+   "target_head": "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe",
+   "result": "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe, makima",
+   "known": [
+    "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe"
+   ]
+  },
+  {
+   "draft": "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe, makima",
+   "target_head": "",
+   "result": "makima",
+   "known": [
+    "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe"
+   ]
+  }
+ ],
+ "is_head_tag": [
+  {
+   "tag": "score_9",
+   "head": true
+  },
+  {
+   "tag": "score_7_up",
+   "head": true
+  },
+  {
+   "tag": "rating:general",
+   "head": true
+  },
+  {
+   "tag": "source_anime",
+   "head": true
+  },
+  {
+   "tag": "year 2024",
+   "head": true
+  },
+  {
+   "tag": "@sl0p",
+   "head": true
+  },
+  {
+   "tag": " safe ",
+   "head": true
+  },
+  {
+   "tag": "safe\n",
+   "head": true
+  },
+  {
+   "tag": "\nmasterpiece\n",
+   "head": true
+  },
+  {
+   "tag": "(masterpiece, best quality:1.2)",
+   "head": true
+  },
+  {
+   "tag": "[absurdres]",
+   "head": true
+  },
+  {
+   "tag": "1girl",
+   "head": false
+  },
+  {
+   "tag": "makima",
+   "head": false
+  },
+  {
+   "tag": "year twenty",
+   "head": false
+  },
+  {
+   "tag": "a safe place",
+   "head": false
+  },
+  {
+   "tag": "",
+   "head": false
+  },
+  {
+   "tag": "watercolor style",
+   "head": false
+  },
+  {
+   "tag": "anime style",
+   "head": false
+  },
+  {
+   "tag": "vibrant colors",
+   "head": false
+  },
+  {
+   "tag": "(masterpiece, red hair:1.2)",
+   "head": false
+  },
+  {
+   "tag": "🌸",
+   "head": false
+  }
+ ]
+}

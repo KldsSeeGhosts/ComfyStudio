@@ -70,6 +70,8 @@ final class StudioModel {
     private var workflowLoadRevision = 0
     /// The loaded workflow's own Prompt and Avoid, for "Use the workflow's prompt".
     private(set) var workflowDefaultPromptText: String?
+    /// Each workflow's own head (from its server copy), by workflow name, this session.
+    private(set) var knownWorkflowHeads: [String: String] = [:]
     private(set) var workflowDefaultNegativeText: String?
     /// Focused prompt field key and caret offsets, kept across editor remounts.
     var focusedPromptField: String?
@@ -451,10 +453,14 @@ final class StudioModel {
         controls = newControls
         workflowDefaultPromptText = PromptTransform.promptText(prompt)
         workflowDefaultNegativeText = newControls.first { $0.label == "Negative prompt" }?.value.stringValue ?? ""
+        // The head comes from the server copy just read, never from an edited draft.
+        let targetHead = PromptHead.templateHead(workflowDefaultPromptText ?? "")
+        knownWorkflowHeads[name] = targetHead
         if let kept = decision.promptToApply, let control = ComposerPrompt.main(controls) {
             // The subject carries over; the head (trigger and quality tags) is the new
             // workflow's own, so each model keeps the tags it was set up with.
-            setValue(control: control, value: .string(PromptHead.carry(kept, target: workflowDefaultPromptText ?? "")))
+            let known = PromptHead.knownTags(knownWorkflowHeads.values)
+            setValue(control: control, value: .string(PromptHead.carry(kept, targetHead: targetHead, known: known)))
         }
         if let negative = controls.first(where: { $0.label == "Negative prompt" }) {
             if let kept = decision.avoidToApply {

@@ -453,6 +453,12 @@ enum PromptValidator {
 /// "masterpiece, best quality, ..., safe," or "@sl0p, score_7,") and the subject written
 /// after it. Switching workflows keeps the subject and takes the new workflow's head, so a
 /// subject runs on another model with that model's own tags. Nothing is translated.
+///
+/// A workflow's own prompt is read with `templateHead`, which also accepts style triggers. A
+/// draft is read with `split(_:known:)`: only the fixed quality and rating tags and tags from
+/// some workflow's own head count, so a tag the person wrote is never taken for a head.
+/// Tags split only at top-level commas: a weighted group is one tag. The same case table
+/// (`crates/comfy-core/testdata/prompt_head_cases.json`) tests both apps.
 enum PromptHead {
     static let headTags: Set<String> = [
         "masterpiece", "best quality", "high quality", "good quality", "normal quality",
@@ -460,55 +466,135 @@ enum PromptHead {
         "very displeasing", "absurdres", "highres", "ultra detailed", "ultra-detailed",
         "highly detailed", "newest", "recent", "mid", "early", "old", "oldest", "safe",
         "general", "sensitive", "questionable", "explicit", "nsfw", "sfw",
-        // Style triggers the Krea 2 manga workflows open with.
-        "manga_sketch", "full color illustration", "vibrant colors",
     ]
+    /// Style triggers a workflow's own prompt may open with. Read only in templates.
+    static let templateTriggers: Set<String> = ["manga_sketch", "full color illustration", "vibrant colors"]
 
-    /// Whether one comma separated tag belongs to a workflow's head.
-    static func isHeadTag(_ tag: String) -> Bool {
-        var t = tag.trimmingCharacters(in: .whitespaces)
-        t = t.trimmingCharacters(in: CharacterSet(charactersIn: "()[]{}"))
-        if let colon = t.lastIndex(of: ":"), Float(t[t.index(after: colon)...].trimmingCharacters(in: .whitespaces)) != nil {
-            t = String(t[..<colon])
+    /// Top-level pieces of `text`, each with its comma (if any). Commas inside (), [] or {}
+    /// and escaped characters don't split.
+    static func pieces(_ text: Substring) -> [Substring] {
+        var out: [Substring] = []
+        var depth = 0
+        var start = text.startIndex
+        var escaped = false
+        var i = text.startIndex
+        while i < text.endIndex {
+            let c = text[i]
+            if escaped {
+                escaped = false
+            } else {
+                switch c {
+                case "\\": escaped = true
+                case "(", "[", "{": depth += 1
+                case ")", "]", "}": depth = max(depth - 1, 0)
+                case "," where depth == 0:
+                    out.append(text[start...i])
+                    start = text.index(after: i)
+                default: break
+                }
+            }
+            i = text.index(after: i)
         }
-        t = t.trimmingCharacters(in: .whitespaces).lowercased()
-        if t.isEmpty { return false }
+        if start < text.endIndex { out.append(text[start...]) }
+        return out
+    }
+
+    private static func withoutComma(_ piece: Substring) -> Substring {
+        piece.hasSuffix(",") ? piece.dropLast() : piece
+    }
+
+    /// The tag with outer brackets and a prompt weight removed, lowercased.
+    static func bare(_ tag: Substring) -> String {
+        var t = Substring(tag.trimmingCharacters(in: .whitespacesAndNewlines))
+        while let first = t.first, let close: Character = ["(": ")", "[": "]", "{": "}"][first] {
+            t = t.dropFirst()
+            if t.last == close { t = t.dropLast() }
+            t = Substring(t.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        if let colon = t.lastIndex(of: ":"),
+           Float(t[t.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)) != nil {
+            t = t[..<colon]
+        }
+        return t.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private static func fixedHeadTag(_ t: String) -> Bool {
         if t.hasPrefix("@") || t.hasPrefix("score_") || t.hasPrefix("rating:") || t.hasPrefix("rating_") || t.hasPrefix("source_") {
             return true
         }
-        // Style triggers such as "purple retro anime style".
-        if t.hasSuffix(" style") { return true }
         if t.hasPrefix("year ") {
             let year = t.dropFirst(5)
-            return year.count == 4 && year.allSatisfy(\.isNumber)
+            return year.count == 4 && year.allSatisfy { $0.isASCII && $0.isNumber }
         }
         return headTags.contains(t)
     }
 
-    /// The head (without its trailing comma) and the subject, both trimmed.
-    static func split(_ text: String) -> (head: String, subject: String) {
-        var end = text.startIndex
-        var at = text.startIndex
-        while at < text.endIndex {
-            let comma = text[at...].firstIndex(of: ",")
-            let tag = text[at..<(comma ?? text.endIndex)]
-            guard isHeadTag(String(tag)) else { break }
-            guard let comma else { end = text.endIndex; break }
-            at = text.index(after: comma)
-            while at < text.endIndex, text[at].isWhitespace { at = text.index(after: at) }
-            end = at
+    private static func headTag(_ tag: Substring, extra: (String) -> Bool) -> Bool {
+        let t = bare(tag)
+        if t.isEmpty { return false }
+        if fixedHeadTag(t) || extra(t) { return true }
+        // A weighted group is head text only when every tag inside it is.
+        let inner = pieces(Substring(t))
+        return inner.count > 1 && inner.allSatisfy {
+            let p = bare(withoutComma($0))
+            return !p.isEmpty && (fixedHeadTag(p) || extra(p))
         }
-        var head = String(text[..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
-        if head.hasSuffix(",") { head.removeLast() }
-        return (head.trimmingCharacters(in: .whitespaces), String(text[end...]).trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
-    /// What the prompt reads after switching from `draft` to a workflow whose own prompt is
-    /// `target`: the target's head, then the draft's subject. An empty draft stays empty.
-    static func carry(_ draft: String, target: String) -> String {
-        if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return draft }
-        let subject = split(draft).subject
-        let head = split(target).head
+    /// The tags of workflow heads, used when reading a draft's head.
+    static func knownTags<S: Sequence>(_ heads: S) -> Set<String> where S.Element == String {
+        var tags = Set<String>()
+        for head in heads {
+            for piece in pieces(Substring(head)) {
+                let t = bare(withoutComma(piece))
+                if !t.isEmpty { tags.insert(t) }
+            }
+        }
+        return tags
+    }
+
+    /// Whether one comma separated tag is a fixed head tag.
+    static func isHeadTag(_ tag: String) -> Bool {
+        headTag(Substring(tag)) { _ in false }
+    }
+
+    private static func headEnd(_ text: String, isHead: (Substring) -> Bool) -> String.Index {
+        var end = text.startIndex
+        var at = text.startIndex
+        for piece in pieces(Substring(text)) {
+            guard isHead(withoutComma(piece)) else { break }
+            at = piece.endIndex
+            var rest = at
+            while rest < text.endIndex, text[rest].isWhitespace { rest = text.index(after: rest) }
+            end = rest
+            if !piece.hasSuffix(",") { break }
+        }
+        return end
+    }
+
+    private static func splitAt(_ text: String, _ end: String.Index) -> (head: String, subject: String) {
+        var head = String(text[..<end])
+        while let last = head.last, last.isWhitespace || last == "," { head.removeLast() }
+        return (head.trimmingCharacters(in: .whitespacesAndNewlines),
+                String(text[end...]).trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// A draft's head (without its trailing comma) and subject, both trimmed. `known` holds
+    /// tags from workflow heads (`knownTags`).
+    static func split(_ text: String, known: Set<String> = []) -> (head: String, subject: String) {
+        splitAt(text, headEnd(text) { headTag($0) { known.contains($0) } })
+    }
+
+    /// The head of a workflow's own stored prompt: fixed head tags plus style triggers.
+    static func templateHead(_ prompt: String) -> String {
+        splitAt(prompt, headEnd(prompt) { headTag($0) { $0.hasSuffix(" style") || templateTriggers.contains($0) } }).head
+    }
+
+    /// What the prompt reads after switching from `draft` to a workflow whose own head is
+    /// `targetHead`: that head, then the draft's subject. An empty draft gets the head alone.
+    static func carry(_ draft: String, targetHead: String, known: Set<String>) -> String {
+        let subject = split(draft, known: known).subject
+        let head = targetHead.trimmingCharacters(in: .whitespacesAndNewlines)
         if head.isEmpty { return subject }
         if subject.isEmpty { return head }
         return "\(head), \(subject)"
