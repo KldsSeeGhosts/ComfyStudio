@@ -14,9 +14,6 @@ struct Composer: View {
 
     @Environment(\.colorSchemeContrast) private var contrast
     @State private var editing = false
-    @State private var generated = 0
-
-    private static let runCounts = [1, 2, 3, 4, 6, 8, 12, 16]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -55,8 +52,10 @@ struct Composer: View {
                 minHeight: promptMinHeight,
                 maxHeight: promptMaxHeight,
                 placeholder: "Describe an image",
-                onEditingChanged: { editing = $0 }
+                onEditingChanged: { editing = $0 },
+                fieldKey: "prompt"
             )
+            .id("composer-prompt")
             .padding(.horizontal, 2)
         } else {
             Text(model.workflow == nil ? "Choose a workflow to start" : "This workflow has no prompt")
@@ -76,7 +75,7 @@ struct Composer: View {
                     ViewThatFits(in: .horizontal) {
                         chipLabel {
                             Image(systemName: "slider.horizontal.3")
-                            Text("Tune")
+                            Text("Edit")
                         }
                         chipLabel {
                             Image(systemName: "slider.horizontal.3")
@@ -84,19 +83,18 @@ struct Composer: View {
                     }
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Tune")
-                .accessibilityHint("Avoid, model and sampling")
+                .accessibilityLabel("Edit")
+                .accessibilityHint("Prompt, avoid, workflow, model and sampling")
             }
             countMenu
             Spacer(minLength: 4)
             if model.isRunning {
-                stopButton
+                StopButtonView(model: model)
                     .transition(.scale(scale: 0.9).combined(with: .opacity))
             }
-            autoButton
-            generateButton
+            AutoButtonView(model: model)
+            GenerateButtonView(model: model, dismissesKeyboard: onTune != nil)
         }
-        .frame(height: 40)
         .animation(Motion.snappy, value: model.isRunning)
     }
 
@@ -106,13 +104,27 @@ struct Composer: View {
             .foregroundStyle(Palette.text2)
             .lineLimit(1)
             .padding(.horizontal, 10)
-            .frame(height: 34)
+            .frame(minHeight: 44)
             .background(Palette.fill2, in: .rect(cornerRadius: 10, style: .continuous))
             .contentShape(.rect)
     }
 
     /// How many runs one Generate queues.
     private var countMenu: some View {
+        RunCountMenu(model: model)
+    }
+
+}
+
+// MARK: - Shared run controls (composer, Edit sheet, wide pane; all 44 pt)
+
+/// Runs per Generate selector, 44 pt, shared by the composer and every Edit action bar.
+struct RunCountMenu: View {
+    @Bindable var model: StudioModel
+
+    private static let runCounts = [1, 2, 3, 4, 6, 8, 12, 16]
+
+    var body: some View {
         Menu {
             Picker("Runs per Generate", selection: $model.runCount) {
                 ForEach(Self.runCounts, id: \.self) { count in
@@ -120,16 +132,27 @@ struct Composer: View {
                 }
             }
         } label: {
-            chipLabel {
-                Text("×\(model.runCount)").monospacedDigit()
-            }
+            Text("×\(model.runCount)")
+                .monospacedDigit()
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(Palette.text1)
+                .lineLimit(1)
+                .padding(.horizontal, 10)
+                .frame(minWidth: 44, minHeight: 44)
+                .background(Palette.fill2, in: .rect(cornerRadius: 10, style: .continuous))
+                .contentShape(.rect)
         }
         .sensoryFeedback(.selection, trigger: model.runCount)
         .accessibilityLabel("Runs per Generate")
         .accessibilityValue("\(model.runCount)")
     }
+}
 
-    private var stopButton: some View {
+/// Stop capsule with a touch-and-hold menu to clear the queue.
+struct StopButtonView: View {
+    @Bindable var model: StudioModel
+
+    var body: some View {
         Button {
             Task { await model.stop() }
         } label: {
@@ -142,7 +165,7 @@ struct Composer: View {
                     .foregroundStyle(Palette.fault)
             }
             .padding(.horizontal, 12)
-            .frame(height: 34)
+            .frame(minHeight: 44)
             .background(Palette.fault.opacity(0.12), in: .capsule)
             .contentShape(.capsule)
         }
@@ -161,20 +184,24 @@ struct Composer: View {
         }
         .accessibilityHint("Stops the current run. Touch and hold to clear the queue.")
     }
+}
 
-    /// Auto queues another run whenever the queue empties, like Generate forever on the desktop.
-    private var autoButton: some View {
+/// Auto queues another run whenever the queue empties, like Generate forever on the desktop.
+struct AutoButtonView: View {
+    @Bindable var model: StudioModel
+
+    var body: some View {
         Button {
             model.auto.toggle()
             // The queue is already empty, so Auto starts the first run itself.
-            if model.auto, !model.isRunning, !isDisabled {
+            if model.auto, !model.isRunning, model.canGenerate {
                 Task { await model.generate() }
             }
         } label: {
             Image(systemName: "infinity")
                 .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(model.auto ? Palette.accentText : (isDisabled ? Palette.text4 : Palette.text2))
-                .frame(width: 40, height: 40)
+                .foregroundStyle(model.auto ? Palette.accentText : Palette.text2)
+                .frame(width: 44, height: 44)
                 .background(model.auto ? Palette.accentWash : .clear, in: .circle)
                 .overlay {
                     Circle().strokeBorder(model.auto ? Palette.accent.opacity(0.55) : Palette.separatorStrong, lineWidth: 1)
@@ -187,29 +214,35 @@ struct Composer: View {
         .accessibilityValue(model.auto ? "On" : "Off")
         .accessibilityHint("Keeps generating: queues a run whenever the queue is empty.")
     }
+}
 
-    private var isDisabled: Bool { model.connection != .connected || model.workflow == nil }
+/// Generate capsule. In the Edit bars it grows to fill the row.
+struct GenerateButtonView: View {
+    @Bindable var model: StudioModel
+    var grows = false
+    var dismissesKeyboard = false
+    @State private var generated = 0
 
-    private var generateButton: some View {
+    var body: some View {
+        let disabled = !model.canGenerate
         Button {
             generated += 1
-            // Out of the way, so the run is in view as it develops.
-            if onTune != nil { dismissKeyboard() }
+            if dismissesKeyboard { dismissKeyboard() }
             Task { await model.generate() }
         } label: {
             ViewThatFits(in: .horizontal) {
-                generateLabel(showsText: true)
-                generateLabel(showsText: false)
+                label(showsText: true)
+                label(showsText: false)
             }
         }
-        .buttonStyle(GenerateStyle(disabled: isDisabled))
-        .disabled(isDisabled)
+        .buttonStyle(GenerateStyle(disabled: disabled))
+        .disabled(disabled)
         .sensoryFeedback(.impact(flexibility: .soft), trigger: generated)
         .accessibilityLabel("Generate")
-        .accessibilityHint(isDisabled ? "Connect to a server first." : "Queues \(model.runCount) run\(model.runCount == 1 ? "" : "s").")
+        .accessibilityHint(model.generateDisabledReason ?? "Queues \(model.runCount) run\(model.runCount == 1 ? "" : "s").")
     }
 
-    private func generateLabel(showsText: Bool) -> some View {
+    private func label(showsText: Bool) -> some View {
         HStack(spacing: 6) {
             if showsText {
                 Text("Generate")
@@ -221,7 +254,15 @@ struct Composer: View {
                 .font(.system(size: 15, weight: .semibold))
         }
         .padding(.horizontal, showsText ? 16 : 0)
-        .frame(minWidth: 40, minHeight: 40)
+        .frame(minWidth: 44, minHeight: 44)
+        .modifier(FlexibleWidth(enabled: grows))
+    }
+
+    private struct FlexibleWidth: ViewModifier {
+        var enabled: Bool
+        func body(content: Content) -> some View {
+            if enabled { content.frame(maxWidth: .infinity) } else { content }
+        }
     }
 
     private struct GenerateStyle: ButtonStyle {
@@ -242,8 +283,41 @@ struct Composer: View {
     }
 }
 
+/// Auto, Stop and Generate pinned at the bottom of the Edit sheet and the wide pane,
+/// in a safe-area inset so the keyboard never covers them (brief 9.2).
+struct EditActionBar: View {
+    @Bindable var model: StudioModel
+    var dismissesKeyboardOnGenerate = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            AutoButtonView(model: model)
+            RunCountMenu(model: model)
+            if model.isRunning {
+                StopButtonView(model: model)
+                    .transition(.opacity)
+            }
+            GenerateButtonView(model: model, grows: true, dismissesKeyboard: dismissesKeyboardOnGenerate)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Palette.ground)
+        .animation(Motion.snappy, value: model.isRunning)
+    }
+}
+
 /// Ends editing wherever it is, so the keyboard and its shortcut bar leave the screen.
 @MainActor
 func dismissKeyboard() {
     UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+}
+
+/// True when a keyboard notification's end frame is actually on screen. Rotation can
+/// post a will-show whose frame ends offscreen; trusting it would pin the strip forever.
+func keyboardIsOnScreen(_ note: Notification) -> Bool {
+    guard let raw = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue else { return true }
+    let frame = raw.cgRectValue
+    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    let screenHeight = scenes.first?.screen.bounds.height ?? (frame.origin.y + 1)
+    return frame.height > 0 && frame.origin.y < screenHeight - 1
 }

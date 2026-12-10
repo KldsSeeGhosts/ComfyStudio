@@ -51,6 +51,19 @@ struct StageView: View {
             }
             .scrollIndicators(.hidden)
             .scrollDismissesKeyboard(.interactively)
+            // VoiceOver announces finish, failure and offline only, not every step.
+            .onChange(of: model.runState) { _, state in
+                switch state {
+                case .done: AccessibilityNotification.Announcement("Run finished").post()
+                case .failed: AccessibilityNotification.Announcement("Run failed").post()
+                default: break
+                }
+            }
+            .onChange(of: model.connection) { _, connection in
+                if connection == .offline {
+                    AccessibilityNotification.Announcement("Offline. Pictures load when ComfyUI is back.").post()
+                }
+            }
             // Pull down to catch up with the server, or to try again when it was unreachable.
             .refreshable {
                 if model.connection == .offline {
@@ -169,13 +182,16 @@ struct OfflineNotice: View {
             Button {
                 Task { await model.connect() }
             } label: {
-                Text("Retry")
+                Text("Connect")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Palette.text1)
-                    .frame(minWidth: 44, minHeight: 32)
-                    .contentShape(.rect)
+                    .foregroundStyle(Palette.onAccent)
+                    .padding(.horizontal, 16)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .background(Palette.accent, in: .capsule)
+                    .contentShape(.capsule)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Connect")
         }
         .padding(.vertical, 10)
         .padding(.leading, 14)
@@ -288,7 +304,7 @@ struct StageHeader: View {
             .font(.footnote.weight(.medium))
             .foregroundStyle(Palette.text2)
             .padding(.horizontal, 10)
-            .frame(height: 30)
+            .frame(minHeight: 44)
             .background(Palette.fill2, in: .capsule)
             .contentShape(.capsule)
         }
@@ -336,10 +352,64 @@ private struct QueuePopover: View {
     }
 }
 
+// MARK: - Stage state (brief 6.1, iOS words in 9.5)
+
+/// What the hero (and a viewer page) shows. One pure mapping from run, connection and
+/// asset facts, so offline never reads as loading and a missing file never spins forever.
+enum StageState: Equatable {
+    case ready
+    case developing
+    case starting
+    case queued
+    case previewsOff
+    case loading
+    case offline
+    case connecting
+    case failed(String)
+    case missing
+    case runFailed(String?)
+    case empty
+
+    static func evaluate(
+        connection: StudioModel.Connection,
+        isRunning: Bool,
+        runState: StudioModel.RunState,
+        hasFrame: Bool,
+        livePreviewsOn: Bool,
+        hasImage: Bool,
+        failure: StudioModel.AssetFailure?,
+        runFailureReason: String?,
+        hasResult: Bool
+    ) -> StageState {
+        if connection == .connecting, !hasImage { return .connecting }
+        if isRunning {
+            if runState == .queued, !hasFrame { return .queued }
+            if hasFrame { return .developing }
+            if !livePreviewsOn { return .previewsOff }
+            return .starting
+        }
+        if runState == .failed { return .runFailed(runFailureReason) }
+        if !hasResult { return .empty }
+        // A picture already in memory shows even offline or after a later fetch failure.
+        if hasImage { return .ready }
+        if connection == .offline { return .offline }
+        if let failure {
+            switch failure {
+            case .missing: return .missing
+            case .failed(let reason): return .failed(reason)
+            }
+        }
+        return .loading
+    }
+}
+
 // MARK: - Hero
 
 /// The live run resolving under a thin progress line with a tabular step count, or the
-/// newest image when nothing runs. The desktop's live tile, at phone scale.
+/// newest image when nothing runs. The desktop's live tile, at phone scale. Every stage
+/// state (offline, loading, missing, failed, previews off) is drawn here instead of a
+/// spinner that never resolves; tapping the hero opens the viewer whenever there is a
+/// take or a run, finished or not.
 struct HeroTile: View {
     @Bindable var model: StudioModel
     var zoom: Namespace.ID
@@ -353,30 +423,61 @@ struct HeroTile: View {
         ZStack {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .fill(Palette.well)
-            if let image = model.latestImage {
-                Image(uiImage: image)
-                    .resizable()
-                    .aspectRatio(contentMode: .fit)
-                    .opacity(waitingForPreview ? 0.35 : 1)
-                    .animation(Motion.easeOut, value: image)
-                if waitingForPreview {
-                    Text(model.runState == .queued && model.progressMax == 0 ? "Queued" : "Generating")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(Palette.glassInk)
-                        .shadow(color: .black.opacity(0.5), radius: 6)
-                }
-            } else if model.isRunning {
-                Text("Generating")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(Palette.text2)
-                    .opacity(reduceMotion ? 1 : 0.85)
-            } else {
+            switch state {
+            case .empty:
                 placeholder
+            case .connecting:
+                VStack(spacing: 10) {
+                    ProgressView().tint(Palette.text3)
+                    Text("Connecting to \(model.serverName)")
+                        .font(.headline).foregroundStyle(Palette.text1)
+                }
+                .padding(20)
+            case .loading:
+                VStack(spacing: 10) {
+                    Image(systemName: "photo").font(.title3).foregroundStyle(Palette.text3)
+                    Text("Loading picture").font(.headline).foregroundStyle(Palette.text1)
+                }
+                .padding(20)
+            case .offline:
+                statePlate(icon: "server.rack", title: "Offline",
+                           sub: "This picture loads when ComfyUI is back.") {
+                    Button("Connect") { Task { await model.connect() } }
+                        .buttonStyle(HeroPlateButtonStyle())
+                }
+            case .failed(let reason):
+                statePlate(icon: "exclamationmark.triangle", title: "Couldn't load this picture",
+                           sub: reason) {
+                    Button("Try again") { retryNewest() }
+                        .buttonStyle(HeroPlateButtonStyle())
+                }
+            case .missing:
+                statePlate(icon: "exclamationmark.triangle", title: "File missing on the server",
+                           sub: nil) {
+                    Button("Remove from history") { removeNewest() }
+                        .buttonStyle(HeroPlateButtonStyle())
+                }
+            case .ready, .developing:
+                if let image = model.latestImage {
+                    Image(uiImage: image)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .animation(reduceMotion ? nil : Motion.easeOut, value: image)
+                }
+            case .starting, .queued, .previewsOff, .runFailed:
+                if let image = model.latestImage {
+                    Image(uiImage: image)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .opacity(0.35)
+                        .animation(reduceMotion ? nil : Motion.easeOut, value: image)
+                }
+                dimmedPlate
             }
         }
         .clipShape(.rect(cornerRadius: 16, style: .continuous))
         .overlay(alignment: .topLeading) {
-            if model.isRunning {
+            if state == .developing || state == .queued {
                 LiveBadge(model: model)
                     .padding(10)
                     .transition(.opacity)
@@ -389,16 +490,142 @@ struct HeroTile: View {
         }
         .modifier(ZoomSource(id: newestId, zoom: zoom))
         .contentShape(.rect(cornerRadius: 16, style: .continuous))
-        .onTapGesture { onOpen() }
+        .onTapGesture { if canOpen { onOpen() } }
         .animation(Motion.smooth, value: model.isRunning)
         .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityLabel(model.isRunning ? "Live preview" : "Newest image")
-        .accessibilityHint("Opens the newest image full screen")
+        .accessibilityAddTraits(canOpen ? .isButton : [])
+        .accessibilityLabel(accessibilityText)
+        .accessibilityHint(canOpen ? accessibilityHint : "")
     }
 
-    /// A run started but no preview frame came yet: the last image stays, dimmed.
-    private var waitingForPreview: Bool { model.isRunning && model.frames.isEmpty }
+    private var newestResult: ResultItem? { model.results.first { $0.media == "image" } }
+
+    private var state: StageState {
+        StageState.evaluate(
+            connection: model.connection,
+            isRunning: model.isRunning,
+            runState: model.runState,
+            hasFrame: !model.frames.isEmpty,
+            livePreviewsOn: model.settings.livePreview,
+            hasImage: model.latestImage != nil,
+            failure: newestResult.flatMap { model.assetFailure(for: $0.id) },
+            runFailureReason: model.errorText,
+            hasResult: newestResult != nil
+        )
+    }
+
+    /// The viewer opens whenever there is a take or a run, finished, loading or live.
+    private var canOpen: Bool { newestResult != nil || model.isRunning }
+
+    private var stepText: String {
+        model.progressMax > 0 ? "Step \(Int(model.progressValue)) / \(Int(model.progressMax))" : "Starting"
+    }
+
+    /// Text over a dimmed picture sits on a glass plate so it reads in both themes.
+    private func statePlate<Content: View>(icon: String, title: String, sub: String?,
+                                           @ViewBuilder action: () -> Content) -> some View {
+        VStack(spacing: 8) {
+            Image(systemName: icon).font(.headline).foregroundStyle(Palette.text3)
+            Text(title).font(.headline).foregroundStyle(Palette.text1)
+                .multilineTextAlignment(.center)
+            if let sub {
+                Text(sub).font(.footnote).foregroundStyle(Palette.text3)
+                    .multilineTextAlignment(.center).lineLimit(3)
+            }
+            action()
+        }
+        .padding(20)
+    }
+
+    @ViewBuilder
+    private var dimmedPlate: some View {
+        VStack(spacing: 8) {
+            switch state {
+            case .queued:
+                Text("Queued").font(.headline).foregroundStyle(Palette.glassInk)
+            case .starting:
+                Text(stepText).font(.headline).foregroundStyle(Palette.glassInk)
+            case .previewsOff:
+                Text(stepText).font(.headline).foregroundStyle(Palette.glassInk)
+                Text("Step previews are off").font(.footnote).foregroundStyle(Palette.glassMuted)
+                Button("Turn on") { model.settings.livePreview = true }
+                    .buttonStyle(HeroPlateButtonStyle())
+            case .runFailed(let reason):
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.headline).foregroundStyle(Palette.glassMuted)
+                Text("Run failed").font(.headline).foregroundStyle(Palette.glassInk)
+                if let reason {
+                    Text(reason).font(.footnote).foregroundStyle(Palette.glassMuted)
+                        .multilineTextAlignment(.center).lineLimit(3)
+                }
+                Button("Try again") {
+                    guard model.canGenerate else { return }
+                    Task { await model.generate() }
+                }
+                .buttonStyle(HeroPlateButtonStyle())
+                .disabled(!model.canGenerate)
+            default:
+                EmptyView()
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(Palette.glass, in: .rect(cornerRadius: 12, style: .continuous))
+        .padding(20)
+    }
+
+    private func retryNewest() {
+        guard let newestResult else { return }
+        model.clearAssetFailure(for: newestResult.id)
+        Task { await model.reloadNewestImage() }
+    }
+
+    private func removeNewest() {
+        guard let newestResult else { return }
+        model.removeFromHistory(newestResult.id)
+    }
+
+    private var accessibilityText: String {
+        switch state {
+        case .ready:
+            return "Newest image, \(newestResult?.title ?? "")"
+        case .developing:
+            return model.progressMax > 0
+                ? "Live preview, step \(Int(model.progressValue)) of \(Int(model.progressMax))"
+                : "Live preview"
+        case .starting:
+            return "Generating, \(stepText.lowercased())"
+        case .queued:
+            return "Queued"
+        case .previewsOff:
+            return "Generating, step previews are off"
+        case .loading:
+            return "Loading picture"
+        case .offline:
+            return "\(newestResult?.title ?? "Picture"), offline, loads when ComfyUI is back"
+        case .connecting:
+            return "Connecting to \(model.serverName)"
+        case .failed(let reason):
+            return "Couldn't load this picture, \(reason)"
+        case .missing:
+            return "File missing on the server"
+        case .runFailed(let reason):
+            return "Run failed" + (reason.map { ", \($0)" } ?? "")
+        case .empty:
+            return placeholderTitle
+        }
+    }
+
+    private var accessibilityHint: String {
+        switch state {
+        case .developing, .starting, .queued, .previewsOff:
+            return "Opens the live run full screen"
+        case .loading, .ready:
+            return "Opens the newest image full screen"
+        default:
+            return "Opens the viewer"
+        }
+    }
 
     private var progressLine: some View {
         GeometryReader { proxy in
@@ -448,8 +675,22 @@ struct HeroTile: View {
     }
 }
 
+/// Pill action on a hero state plate: dark label on a white pill, 44 pt tall in both themes.
+private struct HeroPlateButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(Palette.mediaButtonInk)
+            .padding(.horizontal, 14)
+            .frame(minHeight: 44)
+            .background(Palette.glassInk, in: .capsule)
+            .contentShape(.capsule)
+            .opacity(configuration.isPressed ? 0.8 : 1)
+    }
+}
+
 /// Glass step count on the live hero: a pulsing dot and "16 / 28" in tabular figures.
-private struct LiveBadge: View {
+struct LiveBadge: View {
     @Bindable var model: StudioModel
 
     var body: some View {
@@ -510,6 +751,17 @@ struct GalleryTile: View {
                         .resizable()
                         .aspectRatio(contentMode: .fill)
                         .transition(.opacity)
+                } else if let failure = model.assetFailure(for: result.id), model.connection == .connected {
+                    Palette.well
+                        .overlay {
+                            VStack(spacing: 4) {
+                                Image(systemName: failure == .missing ? "photo.badge.exclamationmark" : "photo.slash")
+                                    .font(.subheadline).foregroundStyle(Palette.text3)
+                                Text(failure == .missing ? "Missing" : "Couldn't load")
+                                    .font(.caption2).foregroundStyle(Palette.text3)
+                                    .lineLimit(1)
+                            }
+                        }
                 } else {
                     Palette.well
                 }
@@ -518,7 +770,7 @@ struct GalleryTile: View {
             .contentShape(.rect(cornerRadius: 12, style: .continuous))
             .matchedTransitionSource(id: result.id, in: zoom)
             .animation(.easeOut(duration: Motion.ui), value: image != nil)
-            .task(id: ThumbnailLoad(id: result.id, connected: model.connection == .connected)) {
+            .task(id: ThumbnailLoad(id: "\(result.id)#\(model.retryToken(for: result.id))", connected: model.connection == .connected)) {
                 // Kept results can outlive a connection; one that failed offline loads on reconnect.
                 if image == nil { image = await model.thumbnail(for: result, maxPixel: 320) }
             }

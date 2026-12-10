@@ -1,0 +1,176 @@
+import XCTest
+@testable import ComfyStudio
+
+/// Fixture checks for the redesign (brief 10.3, iOS): the stage state mapping over a
+/// 661-item result fixture, and the draft diff that ignores a random seed.
+/// Run with: xcodebuild test -scheme comfy-studio-tests
+///   -destination 'id=B22445B1-2007-4281-92B0-4B1A6D734F30' CODE_SIGNING_ALLOWED=NO
+/// The performance case records XCTClockMetric for one full 661-item sweep of
+/// `StageState.evaluate`; read the baseline and average in the xcresult log.
+final class StagePerfTests: XCTestCase {
+
+    private func evaluate(
+        connection: StudioModel.Connection = .connected,
+        isRunning: Bool = false,
+        runState: StudioModel.RunState = .idle,
+        hasFrame: Bool = false,
+        livePreviewsOn: Bool = true,
+        hasImage: Bool = false,
+        failure: StudioModel.AssetFailure? = nil,
+        hasResult: Bool = true
+    ) -> StageState {
+        StageState.evaluate(
+            connection: connection,
+            isRunning: isRunning,
+            runState: runState,
+            hasFrame: hasFrame,
+            livePreviewsOn: livePreviewsOn,
+            hasImage: hasImage,
+            failure: failure,
+            runFailureReason: "KSampler: out of memory",
+            hasResult: hasResult
+        )
+    }
+
+    func testStateMapping() {
+        // Offline with a take on the stage is offline, never loading (brief 6.1/10.3 B8).
+        XCTAssertEqual(evaluate(connection: .offline), .offline)
+        XCTAssertEqual(evaluate(connection: .offline, hasImage: true), .ready)
+        XCTAssertEqual(evaluate(connection: .connecting), .connecting)
+        XCTAssertEqual(evaluate(failure: .missing), .missing)
+        XCTAssertEqual(evaluate(failure: .failed("Server error 500")), .failed("Server error 500"))
+        XCTAssertEqual(evaluate(), .loading)
+        XCTAssertEqual(evaluate(hasImage: true), .ready)
+        XCTAssertEqual(evaluate(hasResult: false), .empty)
+        XCTAssertEqual(evaluate(isRunning: true, runState: .running, hasFrame: true), .developing)
+        XCTAssertEqual(evaluate(isRunning: true, runState: .running), .starting)
+        XCTAssertEqual(evaluate(isRunning: true, runState: .queued), .queued)
+        XCTAssertEqual(evaluate(isRunning: true, runState: .running, livePreviewsOn: false), .previewsOff)
+        XCTAssertEqual(evaluate(runState: .failed), .runFailed("KSampler: out of memory"))
+    }
+
+    /// A prompt with Prompt and Avoid text controls behind a sampler, a checkpoint and size.
+    private func fixturePrompt(text: String, negative: String, model: String, seed: Int) -> Prompt {
+        [
+            "1": PromptNode(classType: "CheckpointLoaderSimple", inputs: ["ckpt_name": .string(model)]),
+            "3": PromptNode(classType: "CLIPTextEncode", inputs: ["text": .string(text), "clip": .array([.string("1"), .number(1)])]),
+            "6": PromptNode(classType: "CLIPTextEncode", inputs: ["text": .string(negative), "clip": .array([.string("1"), .number(1)])]),
+            "4": PromptNode(classType: "EmptyLatentImage", inputs: ["width": .number(1024), "height": .number(1024), "batch_size": .number(1)]),
+            "5": PromptNode(classType: "KSampler", inputs: [
+                "seed": .number(Double(seed)), "steps": .number(20), "cfg": .number(7),
+                "positive": .array([.string("3"), .number(0)]),
+                "negative": .array([.string("6"), .number(0)]),
+            ]),
+        ]
+    }
+
+    @MainActor
+    func testDraftDiff() {
+        let running = fixturePrompt(text: "alpine lake", negative: "blurry", model: "a.safetensors", seed: 42)
+        let same = running
+        XCTAssertEqual(
+            StudioModel.computeNextRunChanges(runningPrompt: running, runningWorkflow: "Text to image",
+                                              draftPrompt: same, draftWorkflow: "Text to image", seedMode: .fixed),
+            [])
+        let promptChanged = fixturePrompt(text: "alpine lake at dusk", negative: "blurry", model: "a.safetensors", seed: 42)
+        XCTAssertEqual(
+            StudioModel.computeNextRunChanges(runningPrompt: running, runningWorkflow: "Text to image",
+                                              draftPrompt: promptChanged, draftWorkflow: "Text to image", seedMode: .random),
+            ["Prompt"])
+        let modelChanged = fixturePrompt(text: "alpine lake", negative: "blurry", model: "b.safetensors", seed: 99)
+        // A random seed is not a change; the model is.
+        XCTAssertEqual(
+            StudioModel.computeNextRunChanges(runningPrompt: running, runningWorkflow: "Text to image",
+                                              draftPrompt: modelChanged, draftWorkflow: "Text to image", seedMode: .random),
+            ["Model"])
+        XCTAssertTrue(
+            StudioModel.computeNextRunChanges(runningPrompt: running, runningWorkflow: "Text to image",
+                                              draftPrompt: modelChanged, draftWorkflow: "Text to image", seedMode: .fixed)
+                .contains("Seed"))
+        let avoidChanged = fixturePrompt(text: "alpine lake", negative: "blurry, text", model: "a.safetensors", seed: 42)
+        XCTAssertEqual(
+            StudioModel.computeNextRunChanges(runningPrompt: running, runningWorkflow: "Text to image",
+                                              draftPrompt: avoidChanged, draftWorkflow: "Text to image", seedMode: .random),
+            ["Avoid"])
+    }
+
+    /// 661-item fixture sweep of the state mapping. The mapping is pure and allocation
+    /// light; the metric guards the per-frame cost of asking every stage what it shows.
+    func testPerfStageEvaluate661() {
+        struct Input {
+            let connection: StudioModel.Connection
+            let isRunning: Bool
+            let runState: StudioModel.RunState
+            let hasFrame: Bool
+            let livePreviewsOn: Bool
+            let hasImage: Bool
+            let failure: StudioModel.AssetFailure?
+            let hasResult: Bool
+        }
+        let connections: [StudioModel.Connection] = [.connected, .offline, .connecting]
+        let failures: [StudioModel.AssetFailure?] = [nil, .missing, .failed("Timed out")]
+        var inputs: [Input] = []
+        inputs.reserveCapacity(661)
+        for i in 0..<661 {
+            inputs.append(Input(
+                connection: connections[i % connections.count],
+                isRunning: i % 7 == 0,
+                runState: i % 7 == 0 ? .running : .idle,
+                hasFrame: i % 5 == 0,
+                livePreviewsOn: i % 11 != 0,
+                hasImage: i % 3 == 0,
+                failure: failures[i % failures.count],
+                hasResult: i != 660
+            ))
+        }
+        XCTAssertEqual(inputs.count, 661)
+        measure(metrics: [XCTClockMetric(), XCTMemoryMetric()]) {
+            var checksum = 0
+            for _ in 0..<10 {
+                for input in inputs {
+                    let state = StageState.evaluate(
+                        connection: input.connection,
+                        isRunning: input.isRunning,
+                        runState: input.runState,
+                        hasFrame: input.hasFrame,
+                        livePreviewsOn: input.livePreviewsOn,
+                        hasImage: input.hasImage,
+                        failure: input.failure,
+                        runFailureReason: "KSampler: out of memory",
+                        hasResult: input.hasResult
+                    )
+                    checksum += state == .ready ? 1 : 0
+                }
+            }
+            XCTAssertGreaterThan(checksum, 0)
+        }
+    }
+
+    /// Reproducible 661-result model-side workload. Times, per iteration: image
+    /// filtering with the prefix(60) limit StageView applies, the newest-image
+    /// lookup, and ViewerPaging id-list building plus a mid-list index lookup.
+    /// It does not time SwiftUI body evaluation, rendering, or image fetch/decode.
+    func testPerfModelSideWorkload661() {
+        let results: [ResultItem] = (0..<661).map { i in
+            ResultItem(
+                id: "take-\(i)", promptId: "run-\(i)", nodeId: "9",
+                asset: Asset(filename: "take-\(i).png", subfolder: "", type: "output"),
+                title: "Take \(i)", workflow: "Text to image", created: Date(timeIntervalSince1970: Double(i)),
+                duration: nil, media: "image", byStudio: true, prompt: [:])
+        }
+        XCTAssertEqual(results.count, 661)
+        measure(metrics: [XCTClockMetric(), XCTMemoryMetric()]) {
+            var checksum = 0
+            for _ in 0..<10 {
+                let images = Array(results.lazy.filter { $0.media == "image" }.prefix(60))
+                checksum += images.count
+                if let newest = results.first(where: { $0.media == "image" }) {
+                    checksum += newest.id.count
+                }
+                let ids = ViewerPaging.visibleIds(isRunning: true, pageIds: results.map(\.id), liveId: "live")
+                checksum += ViewerPaging.index(of: "take-330", in: ids)
+            }
+            XCTAssertGreaterThan(checksum, 0)
+        }
+    }
+}
