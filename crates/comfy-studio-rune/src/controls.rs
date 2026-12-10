@@ -289,7 +289,7 @@ pub fn tune_sections(
                             .gap(8.0)
                             .child(
                                 ui::switch(enabled, false, t, move |s: &mut StudioApp| {
-                                    s.toggle_node_bypass(&nid_t);
+                                    s.toggle_lora(&nid_t);
                                 })
                                 .label(short.clone()),
                             )

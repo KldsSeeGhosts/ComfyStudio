@@ -256,6 +256,64 @@ pub fn carry_caret(draft: &str, carried: &str, caret: usize, known: &KnownHeads)
     (0..=pos).rev().find(|&i| carried.is_char_boundary(i)).unwrap_or(0)
 }
 
+/// Trigger words of LoRAs the app knows, by a piece of the LoRA file name (lowercase).
+/// ComfyUI keeps no trigger metadata the app can read, so this short table is the source.
+/// Add a row when a LoRA's head trigger should follow its switch.
+const LORA_TRIGGERS: &[(&str, &str)] = &[("bunnyslop", "@sl0p")];
+
+/// The head trigger a LoRA file brings, if the app knows one: "BunnySlop_v2.safetensors"
+/// gives "@sl0p".
+pub fn lora_trigger(file: &str) -> Option<&'static str> {
+    let name = file.rsplit(['/', '\\']).next().unwrap_or(file).to_lowercase();
+    LORA_TRIGGERS.iter().find(|(part, _)| name.contains(part)).map(|(_, t)| *t)
+}
+
+/// `text` with `tag` taken out of its head (the tag with its comma and the spaces after
+/// it). A tag only in the subject is the person's text and stays.
+pub fn remove_head_tag(text: &str, tag: &str, known: &KnownHeads) -> String {
+    let want = bare(tag);
+    let end = head_end_with(text, &|t| {
+        bare(t) == want || head_tag_with(t, &|b| known.tags.contains(b))
+    });
+    let mut at = 0;
+    for piece in pieces(text) {
+        if at >= end {
+            break;
+        }
+        let start = at + (piece.len() - piece.trim_start().len());
+        at += piece.len();
+        if bare(piece.strip_suffix(',').unwrap_or(piece)) == want {
+            // Drop the spaces after the comma too; the last tag of a head-only prompt
+            // takes the comma and spaces before it instead.
+            let rest = &text[at..];
+            let stop = at + (rest.len() - rest.trim_start().len());
+            let mut out = String::with_capacity(text.len());
+            if piece.ends_with(',') || text[..start].trim().is_empty() {
+                out.push_str(&text[..start]);
+            } else {
+                out.push_str(text[..start].trim_end().trim_end_matches(','));
+            }
+            out.push_str(&text[stop..]);
+            return out;
+        }
+    }
+    text.to_string()
+}
+
+/// `text` with `tag` opening its head, unless the head has it already.
+pub fn add_head_tag(text: &str, tag: &str, known: &KnownHeads) -> String {
+    let want = bare(tag);
+    let end = head_end_known(text, known);
+    let present = pieces(&text[..end])
+        .iter()
+        .any(|p| bare(p.strip_suffix(',').unwrap_or(p)) == want);
+    if present {
+        return text.to_string();
+    }
+    let rest = text.trim_start();
+    if rest.is_empty() { tag.to_string() } else { format!("{tag}, {rest}") }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -342,5 +400,26 @@ mod tests {
         let d = "safe, 日本";
         let c = carry_prompt(d, "", &k);
         assert!(c.is_char_boundary(carry_caret(d, &c, d.len(), &k)));
+    }
+
+    #[test]
+    fn a_loras_trigger_follows_its_switch() {
+        assert_eq!(lora_trigger("loras/BunnySlop_anima_v1.safetensors"), Some("@sl0p"));
+        assert_eq!(lora_trigger("detail_tweaker.safetensors"), None);
+        let k = known();
+        let on = "@sl0p, masterpiece, best quality, makima, red hair";
+        let off = remove_head_tag(on, "@sl0p", &k);
+        assert_eq!(off, "masterpiece, best quality, makima, red hair");
+        assert_eq!(add_head_tag(&off, "@sl0p", &k), on);
+        // Adding twice changes nothing; removing what isn't there changes nothing.
+        assert_eq!(add_head_tag(on, "@sl0p", &k), on);
+        assert_eq!(remove_head_tag(&off, "@sl0p", &k), off);
+        // In the middle of the head, at its end, alone, or with an empty prompt.
+        assert_eq!(remove_head_tag("masterpiece, @sl0p, makima", "@sl0p", &k), "masterpiece, makima");
+        assert_eq!(remove_head_tag("masterpiece, @sl0p", "@sl0p", &k), "masterpiece");
+        assert_eq!(remove_head_tag("@sl0p", "@sl0p", &k), "");
+        assert_eq!(add_head_tag("", "@sl0p", &k), "@sl0p");
+        // The person's own mention in the subject stays.
+        assert_eq!(remove_head_tag("makima, @sl0p", "@sl0p", &k), "makima, @sl0p");
     }
 }

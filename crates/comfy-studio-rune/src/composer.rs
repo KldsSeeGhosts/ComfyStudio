@@ -1264,7 +1264,7 @@ pub(crate) fn settings_loras(s: &StudioApp, t: &StudioTheme) -> El {
                             .center_y()
                             .gap(8.0)
                             .child(labeled_switch(t, enabled, &short, move |s| {
-                                s.toggle_node_bypass(&nid_toggle);
+                                s.toggle_lora(&nid_toggle);
                             }))
                             .child(text(short).font(Type::SMALL).color(if enabled {
                                 t.p.ink

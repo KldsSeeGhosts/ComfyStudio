@@ -145,6 +145,12 @@ pub struct AppSettings {
     pub panel_viewer: bool,
     #[serde(default)]
     pub panel_controls_open: bool,
+    /// The quick switcher's pinned workflows, by id, in the order they show.
+    #[serde(default)]
+    pub quick_pins: Vec<String>,
+    /// Workflows picked lately, most recent first; they fill the quick switcher's free slots.
+    #[serde(default)]
+    pub quick_recent: Vec<String>,
 }
 
 impl Default for AppSettings {
@@ -184,6 +190,8 @@ impl Default for AppSettings {
             panel_feed: false,
             panel_viewer: true,
             panel_controls_open: false,
+            quick_pins: Vec::new(),
+            quick_recent: Vec::new(),
         }
     }
 }

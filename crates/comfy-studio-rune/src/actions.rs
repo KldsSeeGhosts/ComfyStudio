@@ -144,7 +144,10 @@ impl StudioApp {
         self.sync_prompt_edits_to_workflow();
         let (pos, neg) = (self.prompt_edit.text.clone(), self.negative_edit.text.clone());
         let known = self.known_heads();
-        let own = self.prompt_template(id);
+        let own = self.prompt_template(id).map(|mut t| {
+            t.head = self.effective_head(id);
+            t
+        });
         let mut armed = false;
         if actions.contains(&self.action) {
             self.action_workflows.insert(self.action, id.into());
@@ -182,6 +185,9 @@ impl StudioApp {
         // workflow's own, so each model keeps the tags it was set up with. A cleared
         // prompt gets the head alone; with nothing typed at all (no prompt, no Avoid) the
         // workflow's own prompt as loaded comes in. Caret and anchor survive the replace.
+        if self.active_workflow_id == id {
+            self.note_quick_use(id);
+        }
         if !armed && self.active_workflow_id == id {
             let Some(own) = own else { return };
             use comfy_core::prompt_head::{carry_caret, carry_prompt, split_head_known};

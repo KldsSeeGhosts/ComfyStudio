@@ -231,6 +231,8 @@ pub struct NoticeToast {
 const MAX_VISIBLE_TOASTS: usize = 4;
 /// How many workflows the quick switcher by the prompt shows.
 pub const QUICK_WORKFLOWS: usize = 5;
+/// How many recently picked workflows the quick switcher remembers.
+pub const QUICK_RECENT: usize = 24;
 
 /// A workflow's own prompt and Avoid as loaded, before any edit (see `prompt_templates`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -646,6 +648,10 @@ pub struct StudioApp {
     /// workflows), by id. Never written by typing: switches build the prompt from the
     /// target's stored head, and "Use the workflow's prompt" restores from here.
     pub prompt_templates: HashMap<String, PromptTemplate>,
+    /// The quick switcher's pinned workflows, in their order (persisted).
+    pub quick_pins: Vec<String>,
+    /// Workflows picked lately, most recent first (persisted, at most `QUICK_RECENT`).
+    pub quick_recent: Vec<String>,
     pub follow_latest: bool,
     pub viewer_info_open: bool,
 
@@ -1198,6 +1204,8 @@ impl StudioApp {
             sampler_restores: HashMap::new(),
             workflow_prompt_restore: None,
             prompt_templates: HashMap::new(),
+            quick_pins: settings.quick_pins.clone(),
+            quick_recent: settings.quick_recent.clone(),
             follow_latest: true,
             viewer_info_open: settings.viewer_info_open,
 
@@ -1426,6 +1434,8 @@ impl StudioApp {
             panel_feed: self.panel_feed,
             panel_viewer: self.panel_viewer,
             panel_controls_open: self.panel_controls_open,
+            quick_pins: self.quick_pins.clone(),
+            quick_recent: self.quick_recent.clone(),
         }
     }
 
@@ -1658,6 +1668,89 @@ impl StudioApp {
         self.prompt_templates.get(id).cloned().or_else(|| {
             self.workflows.iter().find(|w| w.id == id).map(|w| PromptTemplate::of(&w.prompt))
         })
+    }
+
+    /// The LoRA nodes of a workflow: node id, file name, strength and whether it is on.
+    pub fn workflow_loras(&self, wf: &Workflow) -> Vec<(String, String, f64, bool)> {
+        let mut out: Vec<_> = wf
+            .prompt
+            .iter()
+            .filter(|(_, n)| comfy_core::workflows::is_lora_class(&n.class_type, &self.definitions))
+            .map(|(id, n)| {
+                let name = n.inputs.get("lora_name").and_then(Value::as_str).unwrap_or("LoRA").to_string();
+                let strength = n.inputs.get("strength_model").and_then(Value::as_f64).unwrap_or(1.0);
+                (id.clone(), name, strength, !wf.bypassed.contains(id))
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    /// A workflow's head for a switch: its stored head without the triggers of LoRAs that
+    /// are off in it, and with those of LoRAs that are on.
+    pub fn effective_head(&self, id: &str) -> String {
+        let Some(tpl) = self.prompt_template(id) else {
+            return String::new();
+        };
+        let Some(wf) = self.workflows.iter().find(|w| w.id == id) else {
+            return tpl.head;
+        };
+        let known = self.known_heads();
+        let mut head = tpl.head;
+        for (_, name, _, on) in self.workflow_loras(wf) {
+            if let Some(trigger) = comfy_core::prompt_head::lora_trigger(&name) {
+                head = if on {
+                    comfy_core::prompt_head::add_head_tag(&head, trigger, &known)
+                } else {
+                    comfy_core::prompt_head::remove_head_tag(&head, trigger, &known)
+                };
+            }
+        }
+        head
+    }
+
+    /// Turn a LoRA in the active workflow on or off for the next run. Queued runs keep
+    /// their own prompt. The workflow file is not touched: the switch lives in the
+    /// workflow's bypass list, which a server workflow's saved state does not include, and
+    /// nothing is saved. A LoRA with a known trigger takes it out of the prompt's head
+    /// when it goes off and puts it back when it comes on.
+    pub fn toggle_lora(&mut self, node_id: &str) {
+        let Some(wf) = self.active_workflow() else { return };
+        let loras = self.workflow_loras(wf);
+        let Some((_, name, _, was_on)) = loras.iter().find(|l| l.0 == node_id).cloned() else {
+            return;
+        };
+        self.toggle_node_bypass(node_id);
+        let Some(trigger) = comfy_core::prompt_head::lora_trigger(&name) else {
+            return;
+        };
+        // Another LoRA that is still on with the same trigger keeps it.
+        let shared = loras.iter().any(|(id, n, _, on)| {
+            id != node_id && *on && comfy_core::prompt_head::lora_trigger(n) == Some(trigger)
+        });
+        if was_on && shared {
+            return;
+        }
+        let known = self.known_heads();
+        let text = self.prompt_edit.text.clone();
+        let next = if was_on {
+            comfy_core::prompt_head::remove_head_tag(&text, trigger, &known)
+        } else {
+            comfy_core::prompt_head::add_head_tag(&text, trigger, &known)
+        };
+        if next != text {
+            // The caret keeps its distance from the end, where the subject is.
+            let from_end = |c: usize| text.len() - c.min(text.len());
+            let place = |c: usize| {
+                let pos = next.len().saturating_sub(from_end(c));
+                (0..=pos).rev().find(|&i| next.is_char_boundary(i)).unwrap_or(0)
+            };
+            let (f, a) = (place(self.prompt_edit.focus), place(self.prompt_edit.anchor));
+            self.prompt_edit.replace_text(&next);
+            self.prompt_edit.focus = f;
+            self.prompt_edit.anchor = a;
+            self.sync_prompt_edits_to_workflow();
+        }
     }
 
     /// Every workflow's own head, for reading which part of a draft is head text.
@@ -3853,12 +3946,9 @@ impl StudioApp {
         self.pick_workflow_inner(workflow_id, true);
     }
 
-    /// The workflows the quick switcher by the prompt offers for the current action:
-    /// yours first, then presets and starters, in an order that doesn't move as you
-    /// switch, so a shortcut press always lands on the same neighbour. At most
-    /// `QUICK_WORKFLOWS`, and always the active one.
-    pub fn quick_workflows(&self) -> Vec<&Workflow> {
-        let mut list = self.choices(self.action, self.source.as_deref());
+    /// The order workflows take in the quick switcher and its overflow list: yours first,
+    /// then presets and starters, by name. It never depends on which one is active.
+    fn quick_order(&self, list: &mut [&Workflow]) {
         list.sort_by_cached_key(|w| {
             (
                 match w.source {
@@ -3869,32 +3959,107 @@ impl StudioApp {
                 },
                 comfy_core::workflows::starter_preference(&w.id),
                 w.name.to_lowercase(),
+                w.id.clone(),
             )
         });
-        if let Some(pos) = list.iter().position(|w| w.id == self.active_workflow_id)
-            && pos >= QUICK_WORKFLOWS
-        {
-            let active = list.remove(pos);
-            list.truncate(QUICK_WORKFLOWS - 1);
-            list.push(active);
-        }
-        list.truncate(QUICK_WORKFLOWS);
+    }
+
+    /// Every workflow the current action can run, in the quick switcher's order. The
+    /// overflow list shows these.
+    pub fn quick_all(&self) -> Vec<&Workflow> {
+        let mut list = self.choices(self.action, self.source.as_deref());
+        self.quick_order(&mut list);
         list
+    }
+
+    /// The quick switcher's set for the current action, at most `QUICK_WORKFLOWS`: the
+    /// pinned workflows in their own order, then the free slots filled by the workflows
+    /// picked most lately (else the first in `quick_order`), shown in `quick_order`.
+    ///
+    /// The set only changes when a workflow from outside it is picked, pinned or unpinned,
+    /// so stepping with Mod+[ and Mod+] always lands on the same neighbours. The active
+    /// workflow is not forced in: when it is outside the set, the overflow button names it.
+    pub fn quick_workflows(&self) -> Vec<&Workflow> {
+        let all = self.quick_all();
+        let mut set: Vec<&Workflow> = self
+            .quick_pins
+            .iter()
+            .filter_map(|id| all.iter().find(|w| &w.id == id).copied())
+            .take(QUICK_WORKFLOWS)
+            .collect();
+        let free = QUICK_WORKFLOWS - set.len();
+        let unpinned: Vec<&Workflow> =
+            all.iter().copied().filter(|w| !self.quick_pins.contains(&w.id)).collect();
+        let mut fill: Vec<&Workflow> = self
+            .quick_recent
+            .iter()
+            .filter_map(|id| unpinned.iter().find(|w| &w.id == id).copied())
+            .take(free)
+            .collect();
+        for w in &unpinned {
+            if fill.len() >= free {
+                break;
+            }
+            if !fill.iter().any(|f| f.id == w.id) {
+                fill.push(w);
+            }
+        }
+        self.quick_order(&mut fill);
+        set.extend(fill);
+        set
+    }
+
+    /// Note a pick for the quick switcher's free slots.
+    pub fn note_quick_use(&mut self, id: &str) {
+        if self.quick_recent.first().map(String::as_str) == Some(id) {
+            return;
+        }
+        self.quick_recent.retain(|r| r != id);
+        self.quick_recent.insert(0, id.to_string());
+        self.quick_recent.truncate(QUICK_RECENT);
+        self.preferences_dirty = true;
+    }
+
+    /// Pin a workflow to the quick switcher, or unpin it. Pins are capped at
+    /// `QUICK_WORKFLOWS`; a pin past that is refused with a word.
+    pub fn toggle_quick_pin(&mut self, id: &str) {
+        if let Some(pos) = self.quick_pins.iter().position(|p| p == id) {
+            self.quick_pins.remove(pos);
+        } else if self.quick_pins.len() >= QUICK_WORKFLOWS {
+            self.push_toast(NoticeTone::Info, "Unpin a workflow first, five fit", None);
+            return;
+        } else {
+            self.quick_pins.push(id.to_string());
+        }
+        self.preferences_dirty = true;
+    }
+
+    /// Move a pinned workflow one place left (-1) or right (+1) among the pins.
+    pub fn move_quick_pin(&mut self, id: &str, delta: isize) {
+        let Some(pos) = self.quick_pins.iter().position(|p| p == id) else {
+            return;
+        };
+        let to = pos as isize + delta;
+        if to < 0 || to as usize >= self.quick_pins.len() {
+            return;
+        }
+        self.quick_pins.swap(pos, to as usize);
+        self.preferences_dirty = true;
     }
 
     /// Mod+[ and Mod+] step through the quick switcher's workflows, keeping the prompt's
     /// subject. They work while typing in the prompt, so a subject can go from one model to
-    /// the next without leaving the field. A run already queued keeps its own prompt.
+    /// the next without leaving the field. A run already queued keeps its own prompt. From
+    /// a workflow outside the set, Mod+] goes to the first and Mod+[ to the last.
     pub fn cycle_workflow_quick(&mut self, delta: isize) {
         let ids: Vec<String> = self.quick_workflows().iter().map(|w| w.id.clone()).collect();
-        if ids.len() < 2 {
-            return;
-        }
-        let cur = ids
-            .iter()
-            .position(|id| *id == self.active_workflow_id)
-            .unwrap_or(0);
-        let next = (cur as isize + delta).rem_euclid(ids.len() as isize) as usize;
+        let next = match ids.iter().position(|id| *id == self.active_workflow_id) {
+            Some(_) if ids.len() < 2 => return,
+            Some(cur) => (cur as isize + delta).rem_euclid(ids.len() as isize) as usize,
+            None if ids.is_empty() => return,
+            None if delta > 0 => 0,
+            None => ids.len() - 1,
+        };
         let id = ids[next].clone();
         self.pick_workflow(&id);
     }
@@ -6940,35 +7105,175 @@ mod tests {
         assert_eq!(prompt_text(&app.queue[0].prompt), "masterpiece, safe, makima");
     }
 
+    /// Adds server workflows named like a real server's, cloned from the Anima starter.
+    fn add_server_workflows(app: &mut StudioApp, names: &[&str]) -> Vec<String> {
+        let base = app.workflows.iter().find(|w| w.id == "starter-anima").unwrap().clone();
+        let ids: Vec<String> = (0..names.len()).map(|i| format!("srv-{i}")).collect();
+        for (id, name) in ids.iter().zip(names) {
+            let mut w = base.clone();
+            w.id = id.clone();
+            w.name = (*name).into();
+            w.server_file = Some(format!("workflows/{name}.json"));
+            app.workflows.push(w);
+        }
+        app.graph_revision += 1;
+        ids
+    }
+
+    const LONG_NAMES: [&str; 7] = [
+        "JANIMA Anima - BunnySlop HiRes",
+        "JANIMA Anima - Clean HiRes",
+        "Anima Aesthetic v1.1 - Beach",
+        "One Obsession Anima v5 Turbo - Beach",
+        "Krea2 Sick Ollie - Manga Sketch",
+        "Zeta Portrait",
+        "Zeta Portrait Night",
+    ];
+
+    fn quick_ids(app: &StudioApp) -> Vec<String> {
+        app.quick_workflows().iter().map(|w| w.id.clone()).collect()
+    }
+
     #[test]
     fn the_quick_switcher_steps_in_a_fixed_order() {
         let mut app = StudioApp::init();
+        add_server_workflows(&mut app, &LONG_NAMES);
         app.prompt_edit.replace_text("makima");
-        let order: Vec<String> = app.quick_workflows().iter().map(|w| w.id.clone()).collect();
-        assert!(order.len() >= 2 && order.len() <= QUICK_WORKFLOWS, "{order:?}");
-        assert!(order.contains(&app.active_workflow_id), "{order:?} {}", app.active_workflow_id);
-        // Stepping forward visits every workflow once and comes back round, whatever the
-        // preferred workflow becomes along the way.
-        let start = app.active_workflow_id.clone();
+        let start_set = quick_ids(&app);
+        assert_eq!(start_set.len(), QUICK_WORKFLOWS, "{start_set:?}");
+        // Start inside the set and go all the way round, then back one.
+        let start = start_set[0].clone();
+        app.pick_workflow(&start);
+        let order = quick_ids(&app);
         let mut seen = vec![start.clone()];
         for _ in 1..order.len() {
             app.cycle_workflow_quick(1);
             seen.push(app.active_workflow_id.clone());
-            assert_eq!(
-                app.quick_workflows().iter().map(|w| w.id.clone()).collect::<Vec<_>>(),
-                order,
-                "the order doesn't move"
-            );
+            assert_eq!(quick_ids(&app), order, "stepping never moves the set");
         }
         app.cycle_workflow_quick(1);
-        assert_eq!(app.active_workflow_id, start);
+        assert_eq!(app.active_workflow_id, start, "round and back to the start");
         seen.sort();
         seen.dedup();
         assert_eq!(seen.len(), order.len());
         assert!(app.prompt_edit.text.ends_with("makima"), "{}", app.prompt_edit.text);
+        // Next then Previous comes back to where it was.
+        app.cycle_workflow_quick(1);
         app.cycle_workflow_quick(-1);
-        let at = order.iter().position(|id| *id == start).unwrap();
-        assert_eq!(app.active_workflow_id, order[(at + order.len() - 1) % order.len()]);
+        assert_eq!(app.active_workflow_id, start);
+        assert_eq!(quick_ids(&app), order);
+    }
+
+    #[test]
+    fn an_active_workflow_outside_the_set_leaves_the_set_alone() {
+        let mut app = StudioApp::init();
+        let ids = add_server_workflows(&mut app, &LONG_NAMES);
+        for id in &ids[..5] {
+            app.toggle_quick_pin(id);
+        }
+        let set = quick_ids(&app);
+        assert_eq!(set, ids[..5].to_vec(), "pins show in pin order");
+        // A workflow from the overflow list is active but not in the set.
+        app.pick_workflow(&ids[6]);
+        assert_eq!(app.active_workflow_id, ids[6]);
+        assert_eq!(quick_ids(&app), set, "the set holds");
+        // Next goes to the first, Previous from outside goes to the last.
+        app.cycle_workflow_quick(1);
+        assert_eq!(app.active_workflow_id, ids[0]);
+        app.pick_workflow(&ids[6]);
+        app.cycle_workflow_quick(-1);
+        assert_eq!(app.active_workflow_id, ids[4]);
+        assert_eq!(quick_ids(&app), set);
+        // A sixth pin is refused.
+        app.toggle_quick_pin(&ids[6]);
+        assert_eq!(app.quick_pins.len(), QUICK_WORKFLOWS);
+    }
+
+    #[test]
+    fn recently_used_workflows_fill_free_slots_and_pins_reorder() {
+        let mut app = StudioApp::init();
+        let ids = add_server_workflows(&mut app, &LONG_NAMES);
+        app.toggle_quick_pin(&ids[4]);
+        app.toggle_quick_pin(&ids[1]);
+        assert_eq!(&quick_ids(&app)[..2], &[ids[4].clone(), ids[1].clone()]);
+        app.move_quick_pin(&ids[1], -1);
+        assert_eq!(&quick_ids(&app)[..2], &[ids[1].clone(), ids[4].clone()]);
+        app.move_quick_pin(&ids[1], -1);
+        assert_eq!(app.quick_pins, vec![ids[1].clone(), ids[4].clone()], "the first stays first");
+        // A workflow picked from the overflow list joins the free slots and stays.
+        let outside = app
+            .quick_all()
+            .iter()
+            .map(|w| w.id.clone())
+            .find(|id| !quick_ids(&app).contains(id))
+            .unwrap();
+        app.pick_workflow(&outside);
+        let set = quick_ids(&app);
+        assert!(set.contains(&outside), "{set:?}");
+        assert_eq!(set.len(), QUICK_WORKFLOWS);
+        for _ in 0..7 {
+            app.cycle_workflow_quick(1);
+            assert_eq!(quick_ids(&app), set);
+        }
+        // Pins and recent picks are kept with the settings.
+        let snap = app.settings_snapshot();
+        assert_eq!(snap.quick_pins, app.quick_pins);
+        assert_eq!(snap.quick_recent.first(), Some(&app.active_workflow_id));
+    }
+
+    /// Anima with the BunnySlop LoRA on and its trigger in the head, as on the server.
+    fn bunnyslop(app: &mut StudioApp) {
+        let wf = app.workflows.iter_mut().find(|w| w.id == "starter-anima").unwrap();
+        wf.prompt.get_mut("8").unwrap().inputs.insert("lora_name".into(), json!("BunnySlop_anima_v1.safetensors"));
+        own_prompt(app, "starter-anima", "@sl0p, masterpiece, best quality, safe, makima, red hair");
+    }
+
+    #[test]
+    fn a_lora_switch_takes_its_trigger_with_it() {
+        let mut app = StudioApp::init();
+        bunnyslop(&mut app);
+        let synced = app.active_workflow().unwrap().synced_hash.clone();
+        app.prompt_edit.focus = app.prompt_edit.text.len();
+        app.toggle_lora("8");
+        assert!(app.active_workflow().unwrap().bypassed.contains(&"8".to_string()));
+        assert_eq!(app.prompt_edit.text, "masterpiece, best quality, safe, makima, red hair");
+        assert_eq!(app.prompt_edit.focus, app.prompt_edit.text.len(), "the caret stays at the end");
+        // Nothing is saved and the workflow's saved state is untouched.
+        assert_eq!(app.active_workflow().unwrap().synced_hash, synced);
+        assert_eq!(app.prompt_templates["starter-anima"].positive, "@sl0p, masterpiece, best quality, safe, makima, red hair");
+        app.toggle_lora("8");
+        assert_eq!(app.prompt_edit.text, "@sl0p, masterpiece, best quality, safe, makima, red hair");
+        assert!(app.active_workflow().unwrap().bypassed.is_empty());
+    }
+
+    #[test]
+    fn a_lora_switch_applies_to_the_next_run_only() {
+        let mut app = StudioApp::init();
+        app.queue.clear();
+        app.run_phase = ActiveRunPhase::Idle;
+        bunnyslop(&mut app);
+        app.generate(0.0);
+        let queued: Vec<_> = app.queue.iter().map(|j| j.prompt.clone()).collect();
+        assert!(queued[0].contains_key("8"), "the first run has the LoRA");
+        app.toggle_lora("8");
+        let after: Vec<_> = app.queue.iter().map(|j| j.prompt.clone()).collect();
+        assert_eq!(queued, after, "queued runs keep their LoRA and prompt");
+        app.generate(0.0);
+        let next = &app.queue.last().unwrap().prompt;
+        assert!(!next.contains_key("8"), "the next run goes without the LoRA");
+        assert!(!prompt_text(next).contains("@sl0p"), "{}", prompt_text(next));
+    }
+
+    #[test]
+    fn switching_back_to_a_workflow_with_its_lora_off_leaves_the_trigger_out() {
+        let mut app = StudioApp::init();
+        own_prompt(&mut app, "starter-krea2-create", KREA_OWN);
+        bunnyslop(&mut app);
+        app.toggle_lora("8");
+        app.pick_workflow("starter-krea2-create");
+        assert_eq!(app.prompt_edit.text, "manga_sketch, full color illustration, vibrant colors, makima, red hair");
+        app.pick_workflow("starter-anima");
+        assert_eq!(app.prompt_edit.text, "masterpiece, best quality, safe, makima, red hair");
     }
 
     #[test]
