@@ -2960,3 +2960,51 @@ fn preset_art_loads_lazily_on_workflows_page() {
         "opening Workflows lazily decodes visible preset art"
     );
 }
+
+#[test]
+fn connect_failed_401_and_disconnected_workflow_sync_commit_ui() {
+    use crate::state::{ServerWorkflowSync, WorkerMessage};
+    use comfy_core::types::ConnectionState;
+
+    let mut s = StudioApp::init();
+    s.persist_settings = false;
+    s.demo_mode = false;
+    s.connection = ConnectionState::Connecting;
+    let (tx, rx) = std::sync::mpsc::channel();
+    s.tx = Some(tx.clone());
+    s.rx = Some(rx);
+
+    let mut rt = Runtime::new(s, crate::view, (1440., 900.), Env::new(true, 1.));
+    rt.poll = Some(crate::poll);
+    for _ in 0..10 {
+        rt.frame(0.05);
+    }
+
+    let before_denied = rune::commit_generation();
+    let _ = tx.send(WorkerMessage::ConnectFailed("HTTP 401 Unauthorized".into()));
+    rt.frame(0.016);
+    assert_eq!(rt.state.connection, ConnectionState::Denied);
+    assert!(
+        rune::commit_generation() > before_denied,
+        "401 auth denial must mark the poll as changed so the UI leaves Connecting"
+    );
+    assert!(
+        !rt.state.toasts.is_empty(),
+        "401 auth denial must surface its error toast"
+    );
+
+    // Sibling branch: clearing workflow_sync_active while not connected must also commit.
+    rt.update(|s, _| s.workflow_sync_active = true);
+    rt.frame(0.016);
+    let before_sync = rune::commit_generation();
+    let _ = tx.send(WorkerMessage::WorkflowsLoaded {
+        sync: ServerWorkflowSync::default(),
+        announce: false,
+    });
+    rt.frame(0.016);
+    assert!(!rt.state.workflow_sync_active);
+    assert!(
+        rune::commit_generation() > before_sync,
+        "finishing workflow sync while disconnected must commit the cleared sync indicator"
+    );
+}

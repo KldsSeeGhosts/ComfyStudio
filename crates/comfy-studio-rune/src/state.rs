@@ -5753,6 +5753,7 @@ impl StudioApp {
                         self.reconnect_at = None;
                         self.status_banner = Some(err.clone());
                         self.push_toast(NoticeTone::Error, err, None);
+                        changed = true;
                         continue;
                     }
                     self.connection = ConnectionState::Disconnected;
@@ -5777,7 +5778,7 @@ impl StudioApp {
                     self.tag_suggestions.get_mut().take();
                 }
                 WorkerMessage::WorkflowsLoaded { sync, announce } => {
-                    self.workflow_sync_active = false;
+                    let was_syncing = std::mem::replace(&mut self.workflow_sync_active, false);
                     let can_choose_initial_workflow = self
                         .workflow_sync_baseline
                         .take()
@@ -5785,6 +5786,7 @@ impl StudioApp {
                             id == self.active_workflow_id && revision == self.graph_revision
                         });
                     if self.demo_mode || self.connection != ConnectionState::Connected {
+                        changed |= was_syncing;
                         continue;
                     }
                     let count = sync.workflows.len();
