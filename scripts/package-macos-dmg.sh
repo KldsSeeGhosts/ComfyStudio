@@ -15,7 +15,7 @@ BUNDLE_VERSION="${COMFY_STUDIO_BUILD_NUMBER:-$VERSION}"
 cd "$ROOT"
 cargo build --release --locked --bin "$EXE_NAME"
 EXE_PATH="${CARGO_TARGET_DIR:-$ROOT/target}/release/$EXE_NAME"
-lipo -verify_arch arm64 "$EXE_PATH"
+lipo "$EXE_PATH" -verify_arch arm64
 
 mkdir -p "$OUT_DIR"
 STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/comfy-studio-dmg.XXXXXX")"
