@@ -26,7 +26,12 @@ pub struct Suggestion {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TagToken {
+    /// Start of the tag being typed, after any separator and leading whitespace.
     pub start: usize,
+    /// The caret. `query` is `text[start..caret]`.
+    pub caret: usize,
+    /// End of the word the caret sits in: the next whitespace, separator or colon.
+    /// `insert_tag` replaces up to here only when the chosen tag holds that whole word.
     pub end: usize,
     pub query: String,
 }
@@ -232,6 +237,7 @@ pub fn token_at(text: &str, caret_byte: usize) -> Option<TagToken> {
     }
     Some(TagToken {
         start,
+        caret,
         end,
         query: query.to_string(),
     })
@@ -276,6 +282,21 @@ pub fn tag_label(name: &str, style: TagStyle) -> String {
     }
 }
 
+/// True when `name` starts with `typed` or has a word that does, so replacing `typed`
+/// through the end of the caret's word loses nothing the user wrote.
+fn tag_holds_word(name: &str, typed: &str) -> bool {
+    let tag = search_key(name);
+    let key = search_key(typed);
+    !key.is_empty() && (tag.starts_with(&key) || tag.contains(&format!("_{key}")))
+}
+
+/// Replaces the typed part of the tag with `name` and returns the new text and caret.
+///
+/// Only `text[token.start..token.caret]` is replaced, plus the rest of the word after the
+/// caret when the tag holds that whole word (`lo|ng` becomes `long hair`, but `hat|smile`
+/// keeps `smile`). Nothing after whitespace or a separator is ever removed. Weights and
+/// closing parentheses stay attached; anything else that follows gets a `, ` separator.
+/// Mirrors `TagIndex.insert` in the iPhone app.
 pub fn insert_tag(text: &str, token: &TagToken, name: &str, style: TagStyle) -> (String, usize) {
     let mut label = String::new();
     for ch in tag_label(name, style).chars() {
@@ -284,19 +305,27 @@ pub fn insert_tag(text: &str, token: &TagToken, name: &str, style: TagStyle) -> 
         }
         label.push(ch);
     }
-    let mut after = &text[token.end..];
-    let separator = if after.is_empty() {
-        ", "
-    } else if after.starts_with('\n') {
-        ","
-    } else if after.starts_with([' ', '\t']) {
-        ", "
+    let caret = token.caret.clamp(token.start, text.len());
+    let word_end = token.end.clamp(caret, text.len());
+    let replace_end = if word_end > caret && tag_holds_word(name, &text[token.start..word_end]) {
+        word_end
     } else {
-        ""
+        caret
     };
-    if separator == ", " {
-        after = after.trim_start_matches([' ', '\t']);
-    }
+    let after = &text[replace_end..];
+    let rest = after.trim_start_matches([' ', '\t']);
+    let (separator, after) = if rest.is_empty() {
+        (", ", rest)
+    } else if rest.starts_with(',') {
+        ("", rest)
+    } else if rest.starts_with(['\n', '\r']) {
+        (",", rest)
+    } else if rest.starts_with([':', ')', '|']) {
+        // A weight, a closing parenthesis or a pipe stays attached, spacing untouched.
+        ("", after)
+    } else {
+        (", ", rest)
+    };
     let existing = if let Some(rest) = after.strip_prefix(',') {
         if rest.starts_with([' ', '\t']) {
             2
@@ -457,6 +486,39 @@ mod tests {
         let (next, caret) = insert_tag(prompt, &tok, "long_hair", TagStyle::Spaces);
         assert_eq!(next, "1girl, long hair, ");
         assert_eq!(caret, next.len());
+    }
+
+    /// The same table runs in the iPhone app's `TagCompletionTests`.
+    #[test]
+    fn shared_tag_completion_cases() {
+        const MARK: char = '\u{2038}';
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../testdata/tag_completion_cases.json")).unwrap();
+        let tags = parse_tag_csv(fixture["tags"].as_str().unwrap());
+        let mut failures = Vec::new();
+        for case in fixture["cases"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let marked = case["text"].as_str().unwrap();
+            let caret = marked.find(MARK).unwrap();
+            let text = marked.replace(MARK, "");
+            let pick = case["pick"].as_str().unwrap();
+            let style = match case["style"].as_str() {
+                Some("underscores") => TagStyle::Underscores,
+                _ => TagStyle::Spaces,
+            };
+            let got = token_at(&text, caret).and_then(|tok| {
+                let hits = search_tags(&tags, &tok.query, 12, &HashSet::new());
+                hits.iter().any(|hit| hit.tag.name == pick).then(|| {
+                    let (next, at) = insert_tag(&text, &tok, pick, style);
+                    format!("{}{MARK}{}", &next[..at], &next[at..])
+                })
+            });
+            let expect = case["expect"].as_str().map(str::to_owned);
+            if got != expect {
+                failures.push(format!("{name}: {marked:?} gave {got:?}, expected {expect:?}"));
+            }
+        }
+        assert!(failures.is_empty(), "\n{}", failures.join("\n"));
     }
 
     #[test]

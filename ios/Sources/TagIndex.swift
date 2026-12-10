@@ -122,14 +122,20 @@ enum TagIndex {
         return Array(groups.joined().prefix(limit))
     }
 
+    /// Character offsets. Mirrors `TagToken` in crates/comfy-core/src/tags.rs.
     struct TagToken: Equatable, Sendable {
+        /// Start of the tag being typed, after any separator and leading whitespace.
         var start: Int
+        /// The caret. `query` is the text from `start` to here.
+        var caret: Int
+        /// End of the word the caret sits in: the next whitespace, separator or colon.
+        /// `insert` replaces up to here only when the chosen tag holds that whole word.
         var end: Int
         var query: String
     }
 
-    /// Commas, newlines, pipes and unescaped parentheses delimit the tag. A colon ends the
-    /// replacement before its weight. The caret is a Character offset.
+    /// Commas, newlines, pipes and unescaped parentheses delimit the tag. The caret is a
+    /// Character offset. Mirrors `token_at` in crates/comfy-core/src/tags.rs.
     static func tokenAt(_ text: String, caret: Int) -> TagToken? {
         let characters = Array(text)
         guard caret >= 0, caret <= characters.count else { return nil }
@@ -142,11 +148,13 @@ enum TagIndex {
         while start > 0 && !isSeparator(start - 1) { start -= 1 }
         while start < caret && characters[start].isWhitespace { start += 1 }
         var end = caret
-        while end < characters.count && !isSeparator(end) && characters[end] != ":" { end += 1 }
+        while end < characters.count, !characters[end].isWhitespace, !isSeparator(end), characters[end] != ":" {
+            end += 1
+        }
         let query = String(characters[start..<caret])
         let trimmed = query.trimmingCharacters(in: .whitespaces)
-        if trimmed.hasPrefix("<") || trimmed.contains(":") || trimmed.isEmpty { return nil }
-        return TagToken(start: start, end: end, query: query)
+        if trimmed.hasPrefix("<") || trimmed.isEmpty { return nil }
+        return TagToken(start: start, caret: caret, end: end, query: query)
     }
 
     /// Tag names already written, ignoring weights, escapes and parentheses.
@@ -184,8 +192,20 @@ enum TagIndex {
         return name
     }
 
-    /// Replaces the token with the chosen tag, returning new text and the caret after the tag and
-    /// its comma. Mirrors `insertTag` in src/tags.ts.
+    /// True when `name` starts with `typed` or has a word that does, so replacing `typed`
+    /// through the end of the caret's word loses nothing the user wrote.
+    private static func tagHoldsWord(_ name: String, typed: String) -> Bool {
+        let tag = searchKey(name)
+        let key = searchKey(typed)
+        return !key.isEmpty && (tag.hasPrefix(key) || tag.contains("_" + key))
+    }
+
+    /// Replaces the typed part of the tag with `name`, returning new text and the caret after the
+    /// tag and its separator. Only the text from `token.start` to the caret is replaced, plus the
+    /// rest of the caret's word when the tag holds that whole word (`lo|ng` becomes `long hair`,
+    /// but `hat|smile` keeps `smile`). Nothing after whitespace or a separator is removed. Weights
+    /// and closing parentheses stay attached; other text that follows gets `, ` first.
+    /// Mirrors `insert_tag` in crates/comfy-core/src/tags.rs.
     static func insert(_ text: String, token: TagToken, name: String, style: TagStyle) -> (text: String, caret: Int) {
         let characters = Array(text)
         // Parentheses mean weights in a prompt, so a tag like `miku_(vocaloid)` is written with escapes.
@@ -194,16 +214,33 @@ enum TagIndex {
             if character == "(" || character == ")" { label.append("\\") }
             label.append(character)
         }
-        let after = characters[token.end...]
-        // Inside a weighted group or before an existing comma there is nothing to add.
-        let separator = after.isEmpty ? ", " : after.first?.isNewline == true ? "," : ""
+        let start = min(max(token.start, 0), characters.count)
+        let caret = min(max(token.caret, start), characters.count)
+        let wordEnd = min(max(token.end, caret), characters.count)
+        let replaceEnd = wordEnd > caret && tagHoldsWord(name, typed: String(characters[start..<wordEnd])) ? wordEnd : caret
+        let following = characters[replaceEnd...]
+        let rest = following.drop(while: { $0 == " " || $0 == "\t" })
+        let separator: String
+        let after: ArraySlice<Character>
+        if rest.isEmpty {
+            (separator, after) = (", ", rest)
+        } else if rest.first == "," {
+            (separator, after) = ("", rest)
+        } else if rest.first?.isNewline == true {
+            (separator, after) = (",", rest)
+        } else if let first = rest.first, first == ":" || first == ")" || first == "|" {
+            // A weight, a closing parenthesis or a pipe stays attached, spacing untouched.
+            (separator, after) = ("", following)
+        } else {
+            (separator, after) = (", ", rest)
+        }
         var existing = 0
         if after.first == "," {
             existing = 1
             if let next = after.dropFirst().first, next == " " || next == "\t" { existing = 2 }
         }
-        let prefix = String(characters[0..<token.start])
-        return (prefix + label + separator + String(after), token.start + label.count + separator.count + existing)
+        let prefix = String(characters[0..<start])
+        return (prefix + label + separator + String(after), start + label.count + separator.count + existing)
     }
 
     /// 4974288 becomes 5.0M, 651387 becomes 651k.
