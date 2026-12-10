@@ -9,7 +9,8 @@ struct ComfyEvent: Sendable {
 
 /// Live preview state decoded from the socket's binary frames.
 struct PreviewFrame: Equatable, Sendable {
-    var dataURL: String
+    var mime: String
+    var imageData: Data
     var step: Int
 }
 
@@ -220,24 +221,29 @@ final class ComfySocket: NSObject, URLSessionWebSocketDelegate, @unchecked Senda
     /// Binary preview frames: 4-byte big-endian event tag, then either format byte + jpeg/png
     /// or a metadata JSON block + payload. Mirrors the preview decoder in comfy-core/src/client.rs.
     static func parseBinary(_ data: Data) -> PreviewFrame? {
-        let bytes = [UInt8](data)
-        guard bytes.count > 8 else { return nil }
-        let event = UInt32(bytes[0]) << 24 | UInt32(bytes[1]) << 16 | UInt32(bytes[2]) << 8 | UInt32(bytes[3])
-        var mime: String
-        var offset: Int
+        guard data.count > 8 else { return nil }
+        let (event, second): (UInt32, UInt32) = data.withUnsafeBytes { raw in
+            let b = raw.bindMemory(to: UInt8.self)
+            let e = UInt32(b[0]) << 24 | UInt32(b[1]) << 16 | UInt32(b[2]) << 8 | UInt32(b[3])
+            let s = UInt32(b[4]) << 24 | UInt32(b[5]) << 16 | UInt32(b[6]) << 8 | UInt32(b[7])
+            return (e, s)
+        }
+        let mime: String
+        let offset: Int
         if event == 1 {
             // A 4-byte big-endian format, as ComfyUI packs it and comfy-core decodes it.
-            let format = UInt32(bytes[4]) << 24 | UInt32(bytes[5]) << 16 | UInt32(bytes[6]) << 8 | UInt32(bytes[7])
-            switch format {
+            switch second {
             case 1: mime = "image/jpeg"
             case 2: mime = "image/png"
             default: return nil
             }
             offset = 8
         } else if event == 4 {
-            let length = Int(UInt32(bytes[4]) << 24 | UInt32(bytes[5]) << 16 | UInt32(bytes[6]) << 8 | UInt32(bytes[7]))
-            guard length >= 0, bytes.count >= 8 + length else { return nil }
-            guard let metadata = try? JSONDecoder().decode(JSONValue.self, from: Data(bytes[8..<8 + length])),
+            let length = Int(second)
+            guard length >= 0, data.count >= 8 + length else { return nil }
+            let metaStart = data.index(data.startIndex, offsetBy: 8)
+            let metaEnd = data.index(metaStart, offsetBy: length)
+            guard let metadata = try? JSONDecoder().decode(JSONValue.self, from: data[metaStart..<metaEnd]),
                   let imageType = metadata.objectValue?["image_type"]?.stringValue,
                   ["image/png", "image/jpeg", "image/webp"].contains(imageType) else { return nil }
             mime = imageType
@@ -245,9 +251,9 @@ final class ComfySocket: NSObject, URLSessionWebSocketDelegate, @unchecked Senda
         } else {
             return nil
         }
-        guard bytes.count > offset else { return nil }
-        let payload = Data(bytes[offset...])
-        return PreviewFrame(dataURL: "data:\(mime);base64,\(payload.base64EncodedString())", step: 0)
+        guard data.count > offset else { return nil }
+        let payloadStart = data.index(data.startIndex, offsetBy: offset)
+        return PreviewFrame(mime: mime, imageData: Data(data[payloadStart..<data.endIndex]), step: 0)
     }
 }
 

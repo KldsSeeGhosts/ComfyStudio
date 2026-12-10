@@ -28,7 +28,7 @@ final class ResultImageCache: @unchecked Sendable {
     /// NSCache cannot enumerate, so removal covers the original and the sizes the app uses.
     func remove(prefix id: String) {
         originals.removeObject(forKey: id as NSString)
-        for size in [120, 240, 480, 2048, 4096] {
+        for size in [120, 240, 320, 480, 2048, 4096] {
             images.removeObject(forKey: "\(id)@\(size)" as NSString)
         }
     }

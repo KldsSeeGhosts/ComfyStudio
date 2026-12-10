@@ -224,4 +224,36 @@ final class StagePerfTests: XCTestCase {
         }
         window.isHidden = true
     }
+
+    func testBinaryPreviewParsingWithoutBase64() {
+        let payload = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10])
+        var event1Jpeg = Data([0, 0, 0, 1, 0, 0, 0, 1])
+        event1Jpeg.append(payload)
+        let parsed1 = ComfySocket.parseBinary(event1Jpeg)
+        XCTAssertEqual(parsed1?.mime, "image/jpeg")
+        XCTAssertEqual(parsed1?.imageData, payload)
+
+        let meta = Data(#"{"image_type":"image/webp"}"#.utf8)
+        var event4 = Data([0, 0, 0, 4])
+        var metaLen = UInt32(meta.count).bigEndian
+        withUnsafeBytes(of: &metaLen) { event4.append(contentsOf: $0) }
+        event4.append(meta)
+        event4.append(payload)
+        let parsed4 = ComfySocket.parseBinary(event4)
+        XCTAssertEqual(parsed4?.mime, "image/webp")
+        XCTAssertEqual(parsed4?.imageData, payload)
+
+        XCTAssertNil(ComfySocket.parseBinary(Data([0, 0, 0, 1, 0, 0, 0, 1])))
+        XCTAssertNil(ComfySocket.parseBinary(Data([0, 0, 0, 9, 0, 0, 0, 1, 1])))
+    }
+
+    func testResultImageCacheRemovesStage320Thumbnail() {
+        let id = "test-evict-320-\(UUID().uuidString)"
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4))
+        let img = renderer.image { _ in }
+        ResultImageCache.shared.store(img, for: "\(id)@320")
+        XCTAssertNotNil(ResultImageCache.shared.image(for: "\(id)@320"))
+        ResultImageCache.shared.remove(prefix: id)
+        XCTAssertNil(ResultImageCache.shared.image(for: "\(id)@320"))
+    }
 }

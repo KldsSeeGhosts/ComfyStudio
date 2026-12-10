@@ -893,9 +893,10 @@ struct DitherField: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        let still = reduceMotion || look == .still
+        let still = reduceMotion || look == .still || scenePhase != .active
         TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: still)) { context in
             let time = still ? 0 : context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 3600)
             Canvas(rendersAsynchronously: true) { ctx, size in

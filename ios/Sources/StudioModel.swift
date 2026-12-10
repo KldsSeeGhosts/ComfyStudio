@@ -204,13 +204,16 @@ final class StudioModel {
             self.client = client
             let stats = try await client.systemStats()
             self.stats = stats
-            self.definitions = (try? await client.objectInfo()) ?? [:]
-            helperInstalled = (try? await client.helperInstalled()) ?? false
+            async let objectInfoTask = client.objectInfo()
+            async let helperTask = client.helperInstalled()
+            self.definitions = (try? await objectInfoTask) ?? [:]
+            helperInstalled = (try? await helperTask) ?? false
             Task { await loadTags() }
             await loadWorkflows(client: client, keepCurrent: sameServer && workflow != nil)
             loadedServer = serverURL
             let socket = ComfySocket(server: client.server, clientId: clientId)
             self.socket = socket
+            let previewGate = PreviewGate()
             socket.onState = { [weak self, weak socket] state in
                 NSLog("ComfySocket: model onState %@", state.rawValue)
                 Task { @MainActor in
@@ -219,18 +222,27 @@ final class StudioModel {
                 }
             }
             socket.onEvent = { [weak self, weak socket] event in
+                if event.type == "execution_success"
+                    || event.type == "execution_error"
+                    || event.type == "execution_interrupted" {
+                    _ = previewGate.next()
+                }
                 Task { @MainActor in
                     guard let self, let socket, self.socket === socket else { return }
                     self.handle(event)
                 }
             }
             socket.onPreview = { [weak self, weak socket] frame in
+                let token = previewGate.next()
+                let image = ImageDecoding.downsample(frame.imageData, maxPixel: 1024)
+                    ?? UIImage(data: frame.imageData)
+                guard previewGate.isLatest(token) else { return }
+                let marker = PreviewFrame(mime: frame.mime, imageData: Data(), step: frame.step)
                 Task { @MainActor in
-                    guard let self, let socket, self.socket === socket else { return }
-                    self.frames = (self.frames + [frame]).suffix(4)
-                    if let comma = frame.dataURL.firstIndex(of: ","),
-                       let data = Data(base64Encoded: String(frame.dataURL[frame.dataURL.index(after: comma)...])),
-                       let image = UIImage(data: data) {
+                    guard let self, let socket, self.socket === socket,
+                          previewGate.isLatest(token) else { return }
+                    self.frames = [marker]
+                    if let image {
                         self.latestImage = image
                     }
                 }
@@ -284,8 +296,9 @@ final class StudioModel {
         while !Task.isCancelled {
             do {
                 let revision = queueRevision
-                let history = try await client.history(maxItems: 200)
-                let queue = try await client.queue()
+                async let historyTask = client.history(maxItems: 200)
+                async let queueTask = client.queue()
+                let (history, queue) = try await (historyTask, queueTask)
                 try Task.checkCancellation()
                 // A run can finish while these requests are in flight. Retry the snapshot
                 // when a live event says it may already be stale.
@@ -587,13 +600,12 @@ final class StudioModel {
         let now = Date()
         guard now.timeIntervalSince(refreshClock) > 1 else { return false }
         refreshClock = now
-        let queue = try? await client.queue()
+        async let queueTask: ComfyQueue? = try? client.queue()
+        async let historyTask: [String: HistoryEntry]? = try? client.history(maxItems: 200)
+        let (queue, history) = await (queueTask, historyTask)
         guard !Task.isCancelled, self.client === client, connection == .connected,
               refreshClock == now else { return false }
         if let queue { self.queue = queue }
-        let history = try? await client.history(maxItems: 200)
-        guard !Task.isCancelled, self.client === client, connection == .connected,
-              refreshClock == now else { return false }
         if let history { updateResults(history, client: client) }
         return queue != nil
     }
@@ -695,7 +707,7 @@ final class StudioModel {
         guard let client, let item = results.first(where: { $0.media == "image" && $0.promptId == progressPromptId })
                 ?? results.first(where: { $0.media == "image" }) else { return }
         let itemId = item.id
-        guard let data = await originalData(for: item), let image = UIImage(data: data) else { return }
+        guard let image = await thumbnail(for: item, maxPixel: 2048) else { return }
         guard !Task.isCancelled, self.client === client,
               results.contains(where: { $0.id == itemId }) else { return }
         latestImage = image
@@ -1300,5 +1312,25 @@ final class StudioModel {
                 setValue(control: control, value: .string(newValue))
             }
         }
+    }
+}
+
+/// Thread-safe sequence counter so bursty WebSocket preview frames coalesce
+/// and a stale decode cannot overwrite a newer preview or finished run.
+private final class PreviewGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var seq: UInt64 = 0
+
+    func next() -> UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        seq &+= 1
+        return seq
+    }
+
+    func isLatest(_ token: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return seq == token
     }
 }
