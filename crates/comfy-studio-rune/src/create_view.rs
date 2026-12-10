@@ -759,6 +759,34 @@ pub fn side_by_side(s: &StudioApp, t: &StudioTheme) -> El {
         .gap(12.0)
         .px(side_pad)
         .pt(4.0);
+    // Size every picture from the stage measured last frame: each as large as its column
+    // and the height allow, all standing on one shelf as tall as the tallest, and the
+    // shelf with its names centred in the stage. Before the first layout, the frames
+    // fit themselves.
+    const CAPTION_H: f32 = 56.0;
+    let aspects: Vec<f32> = cells
+        .iter()
+        .map(|c| c.take.map(aspect_of).unwrap_or_else(|| crate::viewer::run_aspect(s)))
+        .collect();
+    let sizes: Option<Vec<(f32, f32)>> =
+        rune::memo::layout_with("create-sbs", |[_, _, w, h]| (w, h)).map(|(w, h)| {
+            let n = cells.len().max(1) as f32;
+            let cell_w = ((w - 2.0 * side_pad - 12.0 * (n - 1.0)) / n).max(40.0);
+            let max_h = (h - 4.0 - CAPTION_H - 6.0).max(40.0);
+            aspects
+                .iter()
+                .map(|a| {
+                    let fh = max_h.min(cell_w / a);
+                    (fh * a, fh)
+                })
+                .collect()
+        });
+    let shelf = sizes
+        .as_ref()
+        .map(|v| v.iter().fold(0.0f32, |m, (_, h)| m.max(*h)));
+    if shelf.is_some() {
+        columns = columns.center_y();
+    }
     for (i, cell) in cells.iter().enumerate() {
         let is_active = active.as_deref() == Some(cell.workflow.as_str());
         let is_selected = cell.take.is_some_and(|r| Some(&r.id) == selected.as_ref());
@@ -901,9 +929,11 @@ pub fn side_by_side(s: &StudioApp, t: &StudioTheme) -> El {
         };
         // Each picture keeps its own shape inside its column, so a square take beside a
         // portrait one reads as what each workflow made, with no bars.
-        let aspect = cell.take.map(aspect_of).unwrap_or_else(|| crate::viewer::run_aspect(s));
-        let mut frame = el()
-            .aspect_fit(aspect)
+        let mut frame = match sizes.as_ref().map(|v| v[i]) {
+            Some((w, h)) => el().size(w, h),
+            None => el().aspect_fit(aspects[i]),
+        };
+        frame = frame
             .radius(StudioTheme::R_LG)
             .clip_rounded(StudioTheme::R_LG)
             .fill(t.p.well)
@@ -927,13 +957,16 @@ pub fn side_by_side(s: &StudioApp, t: &StudioTheme) -> El {
             }
         }
         // Pictures stand on one line, so each name sits right under its picture.
-        let frame = col()
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .justify_end()
-            .items_center()
-            .child(frame);
+        let frame = match shelf {
+            Some(h) => col().w_full().h(h).justify_end().items_center().child(frame),
+            None => col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .justify_end()
+                .items_center()
+                .child(frame),
+        };
 
         let workflow_id = s
             .workflows
@@ -977,6 +1010,7 @@ pub fn side_by_side(s: &StudioApp, t: &StudioTheme) -> El {
         // Name and size sit centred under the picture, whatever its shape.
         let caption = col()
             .w_full()
+            .h(CAPTION_H)
             .pt(8.0)
             .gap(2.0)
             .items_center()
@@ -989,7 +1023,6 @@ pub fn side_by_side(s: &StudioApp, t: &StudioTheme) -> El {
                 .w(0.0)
                 .grow(1.0)
                 .min_w(0.0)
-                .h_full()
                 .gap(6.0)
                 .child(frame)
                 .child(caption),
