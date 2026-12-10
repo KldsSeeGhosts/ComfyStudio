@@ -528,34 +528,14 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return true;
     }
-    // Mod+[ and Mod+] step workflows, Mod+Shift+[ and Mod+Shift+] model files.
-    // Native Command brackets on macOS arrive as `Key::Command`; Ctrl brackets
-    // arrive as text with the Ctrl flag. Typing fields keep their keys.
-    let bracket = match &ev.key {
-        Key::Text(t) if ev.mods.ctrl || ev.mods.cmd => match t.as_str() {
-            "[" => Some((false, false)),
-            "]" => Some((true, false)),
-            "{" => Some((false, true)),
-            "}" => Some((true, true)),
-            _ => None,
-        },
-        _ if ev.is_command('[') => Some((false, ev.mods.shift)),
-        _ if ev.is_command(']') => Some((true, ev.mods.shift)),
-        _ => None,
-    };
+    // Mod+[ and Mod+] step workflows, Mod+Shift+[ and Mod+Shift+] model files. Other
+    // typing fields keep their keys; the prompt and Avoid fields handle them themselves.
     if s.page == Page::Studio
         && s.workspace_mode == WorkspaceMode::App
         && !typing
         && !transient_open
-        && !ev.mods.alt
-        && let Some((forward, shift)) = bracket
+        && composer::workflow_step_keys(s, &ev)
     {
-        let delta = if forward { 1 } else { -1 };
-        if shift {
-            s.cycle_model_quick(delta);
-        } else {
-            s.cycle_workflow_quick(delta);
-        }
         return true;
     }
     // H toggles inspection in the Single host (brief 3.5).
@@ -1456,6 +1436,44 @@ mod tests {
                 .feed_results()
                 .any(|r| r.action == Animate && r.parent.as_ref() == Some(&variation.id))
         );
+    }
+
+    #[test]
+    fn workflows_switch_from_the_prompt_by_key_or_tab_and_keep_the_subject() {
+        let mut rt = test_runtime();
+        let mut now = 0.01;
+        rt.frame(now);
+        let order: Vec<String> = rt.state.quick_workflows().iter().map(|w| w.id.clone()).collect();
+        assert!(order.len() >= 2, "{order:?}");
+        let click = |rt: &mut Runtime<StudioApp>, key: &str, now: &mut f64| {
+            rt.frame(*now);
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("Missing {key}"));
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            *now += 0.1;
+            rt.frame(*now);
+        };
+        click(&mut rt, "positive-prompt-field", &mut now);
+        rt.key(KeyEvent { key: Key::Command('a'), mods: Mods { cmd: true, ..Default::default() } });
+        rt.paste("makima, red hair");
+        now += 0.1;
+        rt.frame(now);
+        assert!(rt.state.prompt_edit.focused);
+
+        // Mod+] works while typing in the prompt and keeps the subject.
+        let before = rt.state.active_workflow_id.clone();
+        rt.key(KeyEvent { key: Key::Command(']'), mods: Mods { cmd: true, ..Default::default() } });
+        now += 0.1;
+        rt.frame(now);
+        assert_ne!(rt.state.active_workflow_id, before);
+        assert!(rt.state.prompt_edit.text.ends_with("makima, red hair"), "{}", rt.state.prompt_edit.text);
+        assert!(!rt.state.prompt_edit.text.contains(']'), "the bracket was typed");
+
+        // One press on a tab in the switcher goes straight back.
+        click(&mut rt, &format!("quick-wf-{before}"), &mut now);
+        assert_eq!(rt.state.active_workflow_id, before);
+        assert!(rt.state.prompt_edit.text.ends_with("makima, red hair"));
     }
 
     #[test]

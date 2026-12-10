@@ -196,9 +196,13 @@ impl StudioApp {
         if keep && !armed && self.active_workflow_id == id {
             let (pf, pa) = caret_pos;
             let (nf, na) = caret_neg;
-            self.prompt_edit.replace_text(&pos);
-            self.prompt_edit.focus = pf.min(self.prompt_edit.text.len());
-            self.prompt_edit.anchor = pa.min(self.prompt_edit.text.len());
+            // The subject carries over; the head (trigger and quality tags) is the target
+            // workflow's own, so each model keeps the tags it was set up with.
+            let own_text = own.as_ref().map(|(p, _, _)| p.as_str()).unwrap_or_default();
+            let carried = comfy_core::prompt_head::carry_prompt(&pos, own_text);
+            self.prompt_edit.replace_text(&carried);
+            self.prompt_edit.focus = comfy_core::prompt_head::carry_caret(&pos, &carried, pf);
+            self.prompt_edit.anchor = comfy_core::prompt_head::carry_caret(&pos, &carried, pa);
             if let Some((own_pos, own_neg, has_neg)) = own {
                 if has_neg {
                     if !neg.trim().is_empty() {
@@ -217,7 +221,10 @@ impl StudioApp {
                 } else if !neg.trim().is_empty() {
                     self.aside_negative = Some(neg.clone());
                 }
-                if own_pos != pos {
+                // Only a different subject is worth a word: flipping back and forth
+                // between workflows that already hold this subject stays quiet.
+                let subject = |p: &str| comfy_core::prompt_head::split_head(p).1.to_string();
+                if subject(&own_pos) != subject(&carried) {
                     self.workflow_prompt_restore =
                         Some((id.to_string(), own_pos, own_neg));
                     self.push_toast(

@@ -699,7 +699,7 @@ fn prompt_key_handler(s: &mut StudioApp, ev: &rune::KeyEvent, tx: &mut Tx, avoid
     if let Some(handled) = composer::tag_keys(s, ev, tx) {
         return handled;
     }
-    if composer::run_keys(s, ev) {
+    if composer::run_keys(s, ev) || composer::workflow_step_keys(s, ev) {
         return true;
     }
     if (ev.mods.cmd || ev.mods.ctrl) && (ev.key == Key::Up || ev.key == Key::Down) {
@@ -744,6 +744,11 @@ fn build_prompt_section(s: &StudioApp, t: &StudioTheme) -> El {
     let suggestions = s.current_tag_suggestions();
     let avoid_focused = s.tag_field() == Some(crate::state::TagField::Avoid);
     let mut section = col().w_full().gap(6.0);
+    if s.source.is_none()
+        && let Some(strip) = composer::quick_switcher(s, t, true)
+    {
+        section = section.child(strip.pb(6.0));
+    }
     section = section.child(ui::section_label("Prompt", t));
     let has_prompt = s
         .active_workflow()
