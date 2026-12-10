@@ -280,9 +280,8 @@ pub fn tune_sections(
                     .w_full()
                     .padding(8.0)
                     .gap(6.0)
-                    .radius(4.0)
+                    .radius(StudioTheme::R_SM)
                     .fill(t.p.canvas)
-                    .border(1.0, t.p.line)
                     .child(
                         row()
                             .w_full()
@@ -503,8 +502,8 @@ pub fn tune_sections(
             .h(30.0)
             .gap(8.0)
             .center_y()
-            .radius(4.0)
-            .border(1.0, t.p.line)
+            .radius(StudioTheme::R_SM)
+            .fill(t.p.hover)
             .on_press(|s: &mut StudioApp| s.section_all_open = !s.section_all_open)
             .child(
                 ui::switch(all_open, true, t, |_: &mut StudioApp| {}).label("Show advanced inputs"),
@@ -545,7 +544,6 @@ fn drawer_frame(t: &StudioTheme, title: &str, body: El) -> El {
         .py(12.0)
         .center_y()
         .gap(8.0)
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.p.line)
         .child(
             col()
                 .grow(1.0)
@@ -577,7 +575,6 @@ fn drawer_frame(t: &StudioTheme, title: &str, body: El) -> El {
         .h_full()
         .min_h(0.0)
         .fill(t.p.floating)
-        .border_sides([0.0, 0.0, 0.0, 1.0], t.p.line)
         .box_shadow(t.large_shadow())
         .child(header)
         .child(crate::ui::scroll_viewport("inspector-scroll", body));

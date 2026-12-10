@@ -12,7 +12,8 @@
 //! - `Developing`: the generating tile with no preview yet. A wave sweeps across and the field
 //!   fills in as the steps go by.
 //! - `Loading`: a picture on its way, the same sweep at a low, even density.
-//! - `Still`: a quiet pool of dots that does not move, for offline and empty states.
+//! - `Still`: a quiet grey pool of dots that does not move, for offline states.
+//! - `Pool`: the same pool in the accent colour, behind the mark of an empty page.
 //!
 //! Reduced motion and `Still` keep the shader's clock off, so the window can rest.
 
@@ -32,6 +33,7 @@ pub enum Look {
     Developing(f32),
     Loading,
     Still,
+    Pool,
 }
 
 impl Look {
@@ -40,7 +42,7 @@ impl Look {
             Look::Band => 0.0,
             Look::Developing(_) => 1.0,
             Look::Loading => 2.0,
-            Look::Still => 3.0,
+            Look::Still | Look::Pool => 3.0,
         }
     }
     fn progress(self) -> f32 {
@@ -103,7 +105,7 @@ fn density(u: vec2<f32>, q: vec2<f32>, t: f32, look: f32, progress: f32, centre:
     }
     // Still: a quiet pool in the middle.
     let r = length((u - vec2<f32>(0.5, 0.5)) * vec2<f32>(1.0, 1.25));
-    return (1.0 - smoothstep(0.05, 0.6, r)) * (0.25 + 0.5 * f);
+    return (1.0 - smoothstep(0.1, 0.62, r)) * (0.4 + 0.6 * f);
 }
 
 @fragment
@@ -153,12 +155,6 @@ fn ink(t: &StudioTheme, look: Look) -> Color {
     }
 }
 
-/// A dither layer that fills its parent. Pass `animate: false` for reduced motion; `Still`
-/// never moves.
-pub fn layer(t: &StudioTheme, look: Look, animate: bool) -> El {
-    layer_with(t, look, animate, 0.5, None, 0.2)
-}
-
 /// A soft clearing in the field: centre as fractions of the element, radii in points.
 type Clearing = Option<([f32; 2], [f32; 2])>;
 
@@ -172,7 +168,7 @@ fn layer_with(t: &StudioTheme, look: Look, animate: bool, centre: f32, clearing:
         .uniform_f32(centre)
         .uniform_vec4([cx, cy, rx, ry])
         .uniform_f32(width)
-        .clock(animate && look != Look::Still);
+        .clock(animate && !matches!(look, Look::Still | Look::Pool));
     el().absolute(0.0, 0.0)
         .w_full()
         .h_full()
@@ -202,6 +198,14 @@ pub fn field(s: &StudioApp, t: &StudioTheme) -> El {
 /// A dither layer for a media well with a message in its middle, kept clear of the text.
 pub fn well(t: &StudioTheme, look: Look, animate: bool) -> El {
     layer_with(t, look, animate, 0.5, Some(([0.5, 0.5], [190.0, 70.0])), 0.2)
+}
+
+/// The mark of an empty page: a still accent pool with the icon in its clear middle.
+pub fn empty_mark(t: &StudioTheme, glyph: &'static rune::Icon) -> El {
+    el().size(160.0, 112.0)
+        .center()
+        .child(layer_with(t, Look::Pool, false, 0.5, Some(([0.5, 0.5], [26.0, 24.0])), 0.2))
+        .child(rune::icon(glyph, 24.0).color(t.p.accent_text))
 }
 
 /// The same for a tile in the feed, with a one line label in its middle.

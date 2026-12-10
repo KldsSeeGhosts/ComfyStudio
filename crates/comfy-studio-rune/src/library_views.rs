@@ -71,7 +71,6 @@ pub fn build_gallery_page(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) 
         .pt(20.0)
         .pb(14.0)
         .gap(14.0)
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.p.line)
         .child(
             row()
                 .w_full()
@@ -157,14 +156,7 @@ pub fn build_gallery_page(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) 
             .max_w(360.0)
             .gap(10.0)
             .center()
-            .child(
-                el().size(56.0, 56.0)
-                    .radius(28.0)
-                    .fill(t.p.accent_bg)
-                    .border(1.0, t.p.accent.alpha(0.18))
-                    .center()
-                    .child(icon(glyph, 22.0).color(t.p.accent_text)),
-            )
+            .child(crate::dither::empty_mark(t, glyph))
             .child(text(title.to_string()).font(Type::HEADING).color(t.p.ink).pt(4.0));
         if let Some(note) = note {
             stack = stack.child(
@@ -524,7 +516,6 @@ pub fn build_workflows_page(s: &StudioApp, t: &StudioTheme) -> El {
         .pb(14.0)
         .gap(12.0)
         .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.p.line)
         .child(text("Workflows").font(Type::TITLE).color(t.p.ink))
         .child(spacer())
         .child(
