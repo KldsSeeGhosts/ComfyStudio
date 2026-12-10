@@ -445,8 +445,9 @@ private struct ViewerPage: View {
         if let image = await model.thumbnail(for: result, maxPixel: 480) {
             thumbnail = image
             onImage(image)
-        } else if full == nil, model.connection == .connected, model.assetFailure(for: result.id) == nil {
+        } else if full == nil, !Task.isCancelled, model.connection == .connected, model.assetFailure(for: result.id) == nil {
             // The bytes arrived but did not decode; fetch failures are recorded on the model.
+            // A cancelled load (page churn) publishes nothing.
             failed = true
         }
     }
@@ -467,12 +468,12 @@ private struct ViewerPage: View {
     }
 }
 
-/// White pill on black, 44 pt tall, for viewer page state actions.
+/// White pill on black with a dark label in both themes, 44 pt tall, for viewer page actions.
 private struct PagePlateButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.subheadline.weight(.semibold))
-            .foregroundStyle(Palette.text1)
+            .foregroundStyle(Palette.mediaButtonInk)
             .padding(.horizontal, 16)
             .frame(minHeight: 44)
             .background(Palette.glassInk, in: .capsule)

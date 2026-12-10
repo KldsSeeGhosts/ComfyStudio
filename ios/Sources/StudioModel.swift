@@ -52,6 +52,16 @@ final class StudioModel {
     var autoWaitingForTyping = false
     /// Avoid text kept aside while the active workflow has no negative prompt field.
     private var storedAvoidDraft: String?
+    /// Only the newest workflow load may apply its file; older completions never win.
+    private var workflowLoadRevision = 0
+    /// The loaded workflow's own Prompt and Avoid, for "Use the workflow's prompt".
+    private(set) var workflowDefaultPromptText: String?
+    private(set) var workflowDefaultNegativeText: String?
+    /// Focused prompt field key and caret offsets, kept across editor remounts.
+    var focusedPromptField: String?
+    var promptCaretOffsets: [String: Int] = [:]
+    /// Field to refocus once after a workflow load remounts its editor.
+    var pendingPromptFocusRestore: String?
 
     /// Why a result picture could not be loaded: the file is gone, or the fetch failed.
     enum AssetFailure: Equatable, Sendable {
@@ -331,13 +341,62 @@ final class StudioModel {
     /// model never drops what the user typed. Avoid with nowhere to go is kept aside and
     /// restored when a workflow with a negative prompt is selected again. The selected take
     /// and the gallery are untouched.
+    /// What a finished workflow load applies to the draft. Edits made while the file was in
+    /// flight win over the snapshot taken at request time, an intentional clear included.
+    /// Avoid with no field in the new workflow is stored aside instead of dropped.
+    struct WorkflowKeepDecision: Equatable {
+        var promptToApply: String?
+        var avoidToApply: String?
+        var avoidToStore: String?
+    }
+
+    static func workflowKeepDecision(
+        capturedPrompt: String, capturedNegative: String,
+        livePrompt: String, liveNegative: String, editedDuringFlight: Bool,
+        newHasNegative: Bool
+    ) -> WorkflowKeepDecision {
+        func effective(captured: String, live: String) -> String? {
+            if editedDuringFlight { return live }
+            return captured.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : captured
+        }
+        let prompt = effective(captured: capturedPrompt, live: livePrompt)
+        let avoid = effective(captured: capturedNegative, live: liveNegative)
+        if newHasNegative {
+            return WorkflowKeepDecision(promptToApply: prompt, avoidToApply: avoid, avoidToStore: nil)
+        }
+        return WorkflowKeepDecision(promptToApply: prompt, avoidToApply: nil, avoidToStore: avoid)
+    }
+
+    /// Whether Auto may queue the next run for the run that just finished. Checked again
+    /// after the typing pause, so a manual Generate, Stop or disconnect during the wait wins.
+    static func autoEligible(
+        auto: Bool, connected: Bool, runState: RunState,
+        runningPromptIds: [String], pendingCount: Int, finishedPromptId: String?
+    ) -> Bool {
+        guard auto, connected, runState == .done, pendingCount == 0 else { return false }
+        return runningPromptIds.allSatisfy { $0 == finishedPromptId }
+    }
+
+    /// The asset failure to publish for a fetch error, or nil when nothing is wrong with the
+    /// file: cancellation from page churn must never read as a timeout.
+    static func assetFailure(forError error: Error, isCancelled: Bool) -> AssetFailure? {
+        if isCancelled || error is CancellationError { return nil }
+        if let urlError = error as? URLError, urlError.code == .cancelled { return nil }
+        let status = (error as? ComfyError)?.httpStatus
+        return status == 404 ? .missing : .failed(status.map { "Server error \($0)" } ?? "Timed out")
+    }
+
     func loadWorkflow(name: String) async {
         guard let client, !name.isEmpty else { return }
-        let keptPrompt = promptText
-        let keptNegative = negativeText
-        let hasPromptDraft = !keptPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let hasAvoidDraft = !keptNegative.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        workflowLoadRevision += 1
+        let token = workflowLoadRevision
+        let startRevision = draftRevision
+        let capturedPrompt = promptText
+        let capturedNegative = controls.contains { $0.label == "Negative prompt" } ? negativeText : (storedAvoidDraft ?? "")
+        let capturedFocusedField = focusedPromptField
         guard let value = try? await client.readServerFile("workflows/\(name).json") else { return }
+        // A newer switch, a reuse, or a new server superseded this request while it flew.
+        guard workflowLoadRevision == token, self.client === client else { return }
         var prompt: Prompt?
         var issues: [String] = []
         if let apiPrompt = try? PromptValidator.validate(value) {
@@ -356,21 +415,40 @@ final class StudioModel {
             id: "server:\(client.server):\(name)", name: name, prompt: prompt,
             pinned: [], bypassed: [], updated: Date(), serverFile: "workflows/\(name).json"
         )
+        let newControls = PromptTransform.controlsFor(prompt, definitions: definitions)
+        let newHasNegative = newControls.contains { $0.label == "Negative prompt" }
+        let livePrompt = promptText
+        let liveNegative = controls.contains { $0.label == "Negative prompt" } ? negativeText : (storedAvoidDraft ?? "")
+        let decision = Self.workflowKeepDecision(
+            capturedPrompt: capturedPrompt, capturedNegative: capturedNegative,
+            livePrompt: livePrompt, liveNegative: liveNegative,
+            editedDuringFlight: draftRevision != startRevision,
+            newHasNegative: newHasNegative
+        )
         self.workflow = workflow
         self.workflowName = name
-        controls = PromptTransform.controlsFor(prompt, definitions: definitions)
-        if hasPromptDraft, let control = ComposerPrompt.main(controls) {
-            setValue(control: control, value: .string(keptPrompt))
+        controls = newControls
+        workflowDefaultPromptText = PromptTransform.promptText(prompt)
+        workflowDefaultNegativeText = newControls.first { $0.label == "Negative prompt" }?.value.stringValue ?? ""
+        if let kept = decision.promptToApply, let control = ComposerPrompt.main(controls) {
+            setValue(control: control, value: .string(kept))
         }
         if let negative = controls.first(where: { $0.label == "Negative prompt" }) {
-            if hasAvoidDraft {
-                setValue(control: negative, value: .string(keptNegative))
+            if let kept = decision.avoidToApply {
+                setValue(control: negative, value: .string(kept))
             } else if let stored = storedAvoidDraft, !stored.isEmpty {
                 setValue(control: negative, value: .string(stored))
                 storedAvoidDraft = nil
             }
-        } else if hasAvoidDraft {
-            storedAvoidDraft = keptNegative
+        }
+        if let store = decision.avoidToStore { storedAvoidDraft = store }
+        // Refocus the field that had focus when the switch started, when it still exists.
+        if capturedFocusedField == "prompt" {
+            pendingPromptFocusRestore = "prompt"
+        } else if capturedFocusedField == "avoid", newHasNegative {
+            pendingPromptFocusRestore = "avoid"
+        } else {
+            pendingPromptFocusRestore = nil
         }
         draftRevision += 1
         if !issues.isEmpty {
@@ -494,19 +572,42 @@ final class StudioModel {
             await notifyFinished(promptId: promptId)
         }
         // The server can still list the finished run as active when it sends the event.
-        if self.client === client, auto, connection == .connected, runState == .done,
-           queue.queuePending.isEmpty, queue.queueRunning.allSatisfy({ $0.promptId == promptId }) {
+        func eligible() -> Bool {
+            Self.autoEligible(
+                auto: auto, connected: connection == .connected, runState: runState,
+                runningPromptIds: queue.queueRunning.map(\.promptId),
+                pendingCount: queue.queuePending.count, finishedPromptId: promptId
+            )
+        }
+        if self.client === client, eligible() {
             // Typing pause (brief 4.3): a half typed word never goes out. Wait until 1.0 s
             // after the last Prompt or Avoid change, at most 4.0 s after this finish.
             let finishedAt = Date()
-            autoWaitingForTyping = lastPromptEditAt.map { Date().timeIntervalSince($0) < 1.0 } ?? false
+            var cancelled = false
             while auto, self.client === client, connection == .connected,
                   let last = lastPromptEditAt, Date().timeIntervalSince(last) < 1.0,
                   Date().timeIntervalSince(finishedAt) < 4.0 {
-                try? await Task.sleep(for: .milliseconds(100))
+                autoWaitingForTyping = true
+                do {
+                    try await Task.sleep(for: .milliseconds(100))
+                } catch {
+                    cancelled = true
+                    break
+                }
             }
             autoWaitingForTyping = false
-            guard self.client === client, auto else { return }
+            if cancelled || Task.isCancelled {
+                if !isRunning { notifier.endBackgroundTime() }
+                return
+            }
+            // Ownership can change while waiting: a manual Generate queues a different run,
+            // Stop turns Auto off, a disconnect drops the client. Refresh, then recheck.
+            refreshClock = .distantPast
+            await refresh()
+            guard self.client === client, eligible() else {
+                if !isRunning { notifier.endBackgroundTime() }
+                return
+            }
             if canGenerate {
                 await generate()
             } else {
@@ -640,14 +741,15 @@ final class StudioModel {
         guard let client else { return nil }
         do {
             let data = try await client.fetchAsset(result.asset)
-            assetFailures[result.id] = nil
+            if !Task.isCancelled { assetFailures[result.id] = nil }
             ResultImageCache.shared.store(data, for: result.id)
             return data
         } catch {
-            let status = (error as? ComfyError)?.httpStatus
-            assetFailures[result.id] = status == 404
-                ? .missing
-                : .failed(status.map { "Server error \($0)" } ?? "Timed out")
+            // Page churn cancels fetches; a cancelled fetch publishes no failure at all.
+            if let failure = Self.assetFailure(forError: error, isCancelled: Task.isCancelled),
+               self.client === client {
+                assetFailures[result.id] = failure
+            }
             return nil
         }
     }
@@ -775,7 +877,7 @@ final class StudioModel {
             tags = parsed
             tagAvailability = parsed.isEmpty ? .failed : .ready
         } catch {
-            guard self.client === client else { return }
+            guard !Task.isCancelled, self.client === client else { return }
             tagAvailability = .failed
         }
     }
@@ -892,6 +994,8 @@ final class StudioModel {
     @discardableResult
     func reuseSettings(of result: ResultItem) -> Bool {
         guard canReuseSettings(of: result) else { return false }
+        workflowLoadRevision += 1
+        pendingPromptFocusRestore = nil
         auto = false
         seedMode = .fixed
         workflowName = result.workflow
@@ -900,9 +1004,33 @@ final class StudioModel {
             pinned: [], bypassed: [], updated: Date(), serverFile: nil
         )
         controls = PromptTransform.controlsFor(result.prompt, definitions: definitions)
+        workflowDefaultPromptText = PromptTransform.promptText(result.prompt)
+        workflowDefaultNegativeText = controls.first { $0.label == "Negative prompt" }?.value.stringValue ?? ""
         draftRevision += 1
         lastPromptEditAt = Date()
         return true
+    }
+
+    /// The draft differs from the loaded workflow's own Prompt or Avoid.
+    var workflowPromptDiffersFromDefault: Bool {
+        guard let defaultPrompt = workflowDefaultPromptText else { return false }
+        if promptText != defaultPrompt { return true }
+        let liveNegative = controls.contains { $0.label == "Negative prompt" } ? negativeText : (storedAvoidDraft ?? "")
+        return liveNegative != (workflowDefaultNegativeText ?? "")
+    }
+
+    /// Explicitly puts the selected workflow's own Prompt and Avoid back in the draft.
+    func restoreWorkflowDefaultPrompt() {
+        guard let defaultPrompt = workflowDefaultPromptText,
+              let control = ComposerPrompt.main(controls) else { return }
+        setValue(control: control, value: .string(defaultPrompt))
+        let defaultNegative = workflowDefaultNegativeText ?? ""
+        if let negative = controls.first(where: { $0.label == "Negative prompt" }) {
+            setValue(control: negative, value: .string(defaultNegative))
+            storedAvoidDraft = nil
+        } else {
+            storedAvoidDraft = defaultNegative.isEmpty ? nil : defaultNegative
+        }
     }
 
     /// Positive prompt text binding for the editor.

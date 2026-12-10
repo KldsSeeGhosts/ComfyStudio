@@ -184,11 +184,14 @@ struct OfflineNotice: View {
             } label: {
                 Text("Connect")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Palette.text1)
+                    .foregroundStyle(Palette.onAccent)
+                    .padding(.horizontal, 16)
                     .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(.rect)
+                    .background(Palette.accent, in: .capsule)
+                    .contentShape(.capsule)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Connect")
         }
         .padding(.vertical, 10)
         .padding(.leading, 14)
@@ -672,12 +675,12 @@ struct HeroTile: View {
     }
 }
 
-/// Pill action on a hero state plate: white on glass, 44 pt tall in both themes.
+/// Pill action on a hero state plate: dark label on a white pill, 44 pt tall in both themes.
 private struct HeroPlateButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.footnote.weight(.semibold))
-            .foregroundStyle(Palette.text1)
+            .foregroundStyle(Palette.mediaButtonInk)
             .padding(.horizontal, 14)
             .frame(minHeight: 44)
             .background(Palette.glassInk, in: .capsule)

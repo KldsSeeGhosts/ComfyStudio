@@ -15,8 +15,6 @@ struct Composer: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @State private var editing = false
 
-    private static let runCounts = [1, 2, 3, 4, 6, 8, 12, 16]
-
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             prompt
@@ -111,6 +109,20 @@ struct Composer: View {
 
     /// How many runs one Generate queues.
     private var countMenu: some View {
+        RunCountMenu(model: model)
+    }
+
+}
+
+// MARK: - Shared run controls (composer, Edit sheet, wide pane; all 44 pt)
+
+/// Runs per Generate selector, 44 pt, shared by the composer and every Edit action bar.
+struct RunCountMenu: View {
+    @Bindable var model: StudioModel
+
+    private static let runCounts = [1, 2, 3, 4, 6, 8, 12, 16]
+
+    var body: some View {
         Menu {
             Picker("Runs per Generate", selection: $model.runCount) {
                 ForEach(Self.runCounts, id: \.self) { count in
@@ -118,18 +130,21 @@ struct Composer: View {
                 }
             }
         } label: {
-            chipLabel {
-                Text("×\(model.runCount)").monospacedDigit()
-            }
+            Text("×\(model.runCount)")
+                .monospacedDigit()
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(Palette.text1)
+                .lineLimit(1)
+                .padding(.horizontal, 10)
+                .frame(minWidth: 44, minHeight: 44)
+                .background(Palette.fill2, in: .rect(cornerRadius: 10, style: .continuous))
+                .contentShape(.rect)
         }
         .sensoryFeedback(.selection, trigger: model.runCount)
         .accessibilityLabel("Runs per Generate")
         .accessibilityValue("\(model.runCount)")
     }
-
 }
-
-// MARK: - Shared run controls (composer, Edit sheet, wide pane; all 44 pt)
 
 /// Stop capsule with a touch-and-hold menu to clear the queue.
 struct StopButtonView: View {
@@ -174,7 +189,6 @@ struct AutoButtonView: View {
     @Bindable var model: StudioModel
 
     var body: some View {
-        let disabled = !model.canGenerate
         Button {
             model.auto.toggle()
             // The queue is already empty, so Auto starts the first run itself.
@@ -184,7 +198,7 @@ struct AutoButtonView: View {
         } label: {
             Image(systemName: "infinity")
                 .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(model.auto ? Palette.accentText : (disabled ? Palette.text4 : Palette.text2))
+                .foregroundStyle(model.auto ? Palette.accentText : Palette.text2)
                 .frame(width: 44, height: 44)
                 .background(model.auto ? Palette.accentWash : .clear, in: .circle)
                 .overlay {
@@ -276,6 +290,7 @@ struct EditActionBar: View {
     var body: some View {
         HStack(spacing: 8) {
             AutoButtonView(model: model)
+            RunCountMenu(model: model)
             if model.isRunning {
                 StopButtonView(model: model)
                     .transition(.opacity)

@@ -84,6 +84,7 @@ final class ComfyClient: Sendable {
         do {
             return try await session.data(for: request)
         } catch let error as URLError {
+            if Task.isCancelled || error.code == .cancelled { throw CancellationError() }
             throw ComfyError.transport("Cannot reach ComfyUI. Check that the server is running and this device is connected to Tailscale. (\(error.localizedDescription))")
         }
     }
