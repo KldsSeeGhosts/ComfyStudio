@@ -107,12 +107,21 @@ struct StudioView: View {
 
     /// The whole picture fitted into what the panel leaves above it.
     private func compactHero(width: CGFloat, height: CGFloat) -> some View {
-        HeroTile(model: model, zoom: zoom, newestId: nil, onOpen: openViewer)
-            .frame(width: max(width - 24, 100), height: max(height - 14, 80))
-            .padding(.horizontal, 12)
+        let space = CGSize(width: max(width - 24, 100), height: max(height - 14, 80))
+        let fitted = CreateStage.heroSize(aspect: heroAspect, in: space)
+        return HeroTile(model: model, zoom: zoom, newestId: nil, onOpen: openViewer)
+            .frame(width: min(fitted.width, space.width), height: min(fitted.height, space.height))
+            .frame(maxWidth: .infinity)
             .padding(.top, 2)
             .padding(.bottom, 12)
             .frame(height: height, alignment: .top)
+    }
+
+    /// Width over height of the newest or live picture, else the workflow's own size.
+    private var heroAspect: CGFloat {
+        if let image = model.latestImage, image.size.height > 0 { return image.size.width / image.size.height }
+        if let size = model.targetSize { return size.width / size.height }
+        return 1
     }
 
     // MARK: Wide: two panes (iPhone Duo unfolded, iPad, iPhone landscape)

@@ -20,6 +20,22 @@ The iOS app now follows the desktop Studio redesign. This section replaces the p
 
 **Composer controls.** Generate is a cobalt capsule with "Generate" and an arrow; when the strip is short of room it becomes a 40pt circle with the arrow only, like the desktop. Generate always queues another run, also while one is going. Stop appears only while something runs or waits, as a red-tinted pill; touch and hold it for Stop and clear queue. Auto is a 40pt circle with the infinity symbol, cobalt-tinted when on. The prompt field takes a cobalt border while it has focus.
 
+## Create, Gallery and the fixed header (December 2026)
+
+This section replaces the tab list in section 4.1, the Studio anatomy where it conflicts, and section 4.4 (History).
+
+**Tabs.** Create (`sparkles`), Gallery (`photo.on.rectangle.angled`) and Settings, values 0, 1 and 2 as before.
+
+**Create.** Create hides the system navigation bar and draws its own header: the workflow name as a menu over the status line ("Ready", "Generating 16 / 28", the Auto badge, the "N waiting" chip), then the connection dot. No scroll view drives this header, which fixes two iPhone Duo unfolded bugs: the left column's images slid under a scroll-edge blur that covered only that column, and scrolling the Edit pane hid the bar and moved the picture pane by its height. Under the header the take shows large at its own aspect (`CreateStage.heroSize`), with a glass caption naming its workflow and time, and a strip of up to 24 recent takes below it. A tap on a strip take shows it large with an accent ring on its tile and a Newest (or Live) chip to go back; a new take or a new run takes the hero back. Touch and hold a strip take for Compare with the shown take, Favorite, Use this prompt, Reuse run settings, Vary, Save, Share and Delete. Wide, the Edit pane pins the workflow tabs above its own scroll view, which fades into the tabs and the action bar.
+
+**Gallery.** A grid of every take, grouped by day ("Today", "Yesterday", a weekday, then dates, with takes ComfyUI sent no time for under "Earlier"), square 8pt-radius tiles at least 104pt (scaled with Dynamic Type), 4pt gaps. Filter chips: All, Favorites, and a workflow menu that lists workflows most recently used first and runs from outside the app last as "From ComfyUI". Search covers prompts and workflow names. While anything runs, a Running card with the queue sits above the grid. The viewer pages within the filtered set and does not add the live page there. Empty pages use the dither: a band and Create when there are no takes, a loading sweep while connecting, a still pool offline with Connect.
+
+**Viewer and compare.** The bottom bar adds Favorite (`heart`, light impact). The prompt menu adds Vary (`dice`): the take's exact settings with the seed set to random. Compare picks B from a grid and shows Side by side (stacked when the space is taller than wide), Split (a line you drag, adjustable for VoiceOver) or Toggle (tap to switch), each take labelled A or B with its workflow.
+
+**Settings.** The server row opens Connect as a sheet to change the address; it no longer reconnects on tap.
+
+**Small fixes.** Stop drops to its square instead of wrapping its label; media labels and the strip cap Dynamic Type so the take keeps its room; the Connect gate shows the dither band above the mark.
+
 ## 0. Decisions at a glance
 
 1. **Keep the identity, drop the machinery.** Neutral surfaces, hairline edges and monochrome controls carry over. Hover states, rails, panels and the command palette do not.

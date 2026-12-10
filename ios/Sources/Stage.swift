@@ -208,7 +208,7 @@ struct RecentStrip: View {
     @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
 
     var body: some View {
-        let side = min(tile * scale, tile * 1.4)
+        let side = min(tile * scale, tile * 1.25)
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Text("Recent")
@@ -229,6 +229,7 @@ struct RecentStrip: View {
                 .buttonStyle(.plain)
                 .accessibilityHint("Opens every take")
             }
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             ScrollView(.horizontal) {
                 LazyHStack(spacing: 6) {
                     ForEach(items) { result in
@@ -611,6 +612,8 @@ struct HeroTile: View {
                     .font(.caption.weight(.medium))
                     .foregroundStyle(Palette.glassInk)
                     .lineLimit(1)
+                    // A label on the picture: it grows a little, never over the take.
+                    .dynamicTypeSize(...DynamicTypeSize.xLarge)
                     .padding(.horizontal, 9)
                     .frame(height: 24)
                     .background(Palette.glass, in: .capsule)
@@ -626,6 +629,7 @@ struct HeroTile: View {
                         if model.isRunning { LiveDot(color: Color(uiColor: UIColor(hex: "#93A5FF")!)) }
                         Text(model.isRunning ? "Live" : "Newest")
                     }
+                    .dynamicTypeSize(...DynamicTypeSize.xLarge)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Palette.glassInk)
                     .padding(.horizontal, 10)
@@ -956,7 +960,7 @@ struct GalleryTile: View {
             .overlay(alignment: .bottomTrailing) {
                 if model.isFavorite(result) {
                     Image(systemName: "heart.fill")
-                        .font(.caption2.weight(.semibold))
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(Palette.glassInk)
                         .shadow(color: .black.opacity(0.5), radius: 2)
                         .padding(6)

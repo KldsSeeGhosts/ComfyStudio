@@ -157,15 +157,14 @@ struct ConnectView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     if fullScreen {
-                        // The desktop first screen's band of accent dots behind the question.
+                        // The desktop first screen's band of accent dots above the question.
                         DitherField(look: .band)
-                            .frame(height: 120)
+                            .frame(height: 96)
                             .padding(.horizontal, -20)
-                            .overlay(alignment: .leading) {
-                                StudioMark()
-                                    .frame(width: 44, height: 44)
-                            }
+                            .padding(.top, -12)
                         VStack(alignment: .leading, spacing: 8) {
+                            StudioMark()
+                                .frame(width: 44, height: 44)
                             Text("Connect to your studio")
                                 .font(.displayL)
                                 .foregroundStyle(Palette.text1)

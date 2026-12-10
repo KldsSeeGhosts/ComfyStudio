@@ -231,6 +231,13 @@ struct SettingsView: View {
 
     @ViewBuilder
     private func valueRow<Value: View>(_ title: String, @ViewBuilder value: () -> Value) -> some View {
+        valueRowContent(title, value: value)
+            // The separator starts under the title, not under a trailing label.
+            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+    }
+
+    @ViewBuilder
+    private func valueRowContent<Value: View>(_ title: String, @ViewBuilder value: () -> Value) -> some View {
         if dynamicTypeSize.isAccessibilitySize {
             ViewThatFits(in: .horizontal) {
                 HStack {

@@ -266,10 +266,18 @@ struct GalleryView: View {
                 }
                 workflowMenu
             }
-            .padding(.horizontal, 16)
         }
         .scrollIndicators(.hidden)
-        .padding(.horizontal, -16)
+        .scrollClipDisabled(false)
+        // Chips that run past the edge fade out instead of being cut.
+        .mask {
+            HStack(spacing: 0) {
+                Rectangle()
+                LinearGradient(colors: [.black, .black.opacity(0)], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: 16)
+            }
+        }
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
 
     private var workflowMenu: some View {
