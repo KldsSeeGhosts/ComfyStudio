@@ -1,7 +1,7 @@
 # In-app updates from GitHub
 
-Status: desktop implemented on branch `t3/github-updates`, off until the steps in
-"Turning it on" are done. Written 2026-12-10.
+Status: publishing on since build 42. Automatic checks and in-place installs added
+2026-12-10 (see "Checking and installing").
 
 ## Summary
 
@@ -10,8 +10,10 @@ IPA in GitHub Actions. When publishing is on, the workflow creates a numbered re
 `build-N` holding the installers, signed schema-1 manifests, an AltStore source file and
 `SHA256SUMS`. The desktop app reads the newest release through the GitHub Releases API,
 checks the Ed25519 signature on the manifest, downloads the installer, checks its size and
-SHA-256, and opens it. The release folder source stays as the offline fallback, and a
-CI release downloaded into a folder works with it unchanged.
+SHA-256, and installs it when the user clicks Restart to update. GitHub is the only
+source the UI shows. A release folder feed remains for testing through the
+`COMFY_STUDIO_UPDATE_FOLDER` environment variable, and a CI release downloaded into a
+folder works with it unchanged.
 
 ## What existed
 
@@ -40,6 +42,50 @@ releases cost about 50 MB per build and can be pruned by hand later.
 
 The app uses the API's `releases/latest` answer, then downloads only assets whose
 `browser_download_url` is exactly `https://github.com/{repo}/releases/download/build-N/{name}`.
+
+## Checking and installing
+
+- The app checks 8 seconds after launch, off the UI thread, then every 4 hours while it
+  runs (`FIRST_CHECK_DELAY`, `CHECK_INTERVAL` in `updates.rs`). Check for updates in
+  Settings runs one at once and pushes the next background check 4 hours out. Headless
+  scenes never check.
+- A newer build downloads and verifies in the background. The status then reads
+  "Build N is ready", and a prompt at the top right offers Restart to update and Later.
+  Later hides the prompt for that build; Settings keeps the Restart to update button.
+  No checks run while an update waits.
+- Offline, rate-limited and verification failures from checks show only in the Settings
+  status line, never as toasts. A failed install shows one error toast and the current
+  app keeps running.
+- Settings shows the installed version and build, "Last checked" in local time (saved as
+  `update_last_checked` in settings), the status, Check for updates and, when ready,
+  Restart to update.
+- Settings files from builds with the folder picker (`update_folder`, `update_source`)
+  load with those keys dropped, so every install moves to GitHub.
+
+macOS install, in `updates.rs`:
+
+1. The running bundle is the `.app` around the executable. An app under
+   `/AppTranslocation/` or in a folder the user cannot write is blocked before anything
+   downloads, and the app explains once: move Comfy Studio to Applications and open it
+   again.
+2. Mount the verified DMG read-only (`hdiutil attach -readonly -nobrowse -noautoopen`)
+   at a private mount point, `ditto` its one `.app` to `.Comfy Studio.app.incoming` next
+   to the running bundle, and detach.
+3. Check the copy: `CFBundleVersion` equals the release build, and
+   `codesign --verify --deep --strict` passes. Remove `com.apple.quarantine`.
+4. Swap the copy and the running bundle in one `renamex_np(RENAME_SWAP)` call, falling
+   back to two renames that undo on failure. The old bundle becomes
+   `.Comfy Studio.app.previous`.
+5. Relaunch through Rune's `Tx::relaunch`, which runs `open -n` on the bundle path after
+   this process exits. The new app removes `.previous` on its first check.
+
+Any failure before the swap removes the staged copy and leaves the app untouched.
+
+Windows install: the verified installer runs detached as
+`setup.exe /S /RELAUNCH /D=<folder of the running exe>` and the app quits. The NSIS
+script waits up to 30 seconds for `comfy-studio.exe` to unlock, installs per user, and
+with `/RELAUNCH` starts the app again. The staged installer stays in the temp folder and
+is removed a day later.
 
 ## Release layout
 
@@ -79,7 +125,7 @@ apps will treat them as older.
 3. The manifest's `build` must equal the tag number, its `platform` must match the
    computer, and the installer must be listed at the signed size.
 4. The installer download stops at the signed size and must match the signed SHA-256
-   before it opens. Manifests are capped at 4 KiB and signatures at 256 bytes.
+   before anything installs it. Manifests are capped at 4 KiB and signatures at 256 bytes.
 5. Older and equal builds are refused, so an old signed release cannot downgrade anyone.
 
 The signature means a leaked release token or an edited release cannot ship code. Anyone
@@ -88,10 +134,10 @@ minisign was not needed: OpenSSL is on every runner and `ring` is already in the
 dependency tree through rustls.
 
 A build without `COMFY_STUDIO_UPDATE_PUBLIC_KEY` cannot use the GitHub source. Settings
-says so and offers the release folder.
+says it cannot verify releases and offers no check.
 
 Key rotation: installed apps trust only the key they were built with. A new key means
-every computer installs one build by hand (or through the release folder).
+every computer installs one build by hand.
 
 ## Repository visibility
 
@@ -140,9 +186,9 @@ The DMG is ad hoc signed, not notarized.
   blocks the app. Open it once from System Settings, Privacy and Security, "Open
   anyway", or run `xattr -dr com.apple.quarantine "/Applications/Comfy Studio.app"`.
 - In-app updates: the app writes the DMG itself, and processes that are not
-  quarantine-aware do not add `com.apple.quarantine`. The DMG and the copied app should
-  open with no prompt. This is expected behavior and has not been checked on hardware
-  yet; confirm it on the first real update.
+  quarantine-aware do not add `com.apple.quarantine`. The installer also strips the
+  attribute from the copied app, so the relaunch should open with no prompt. Confirm it
+  on the first real update.
 - Each ad hoc build has a new code hash, so macOS may ask again for permissions it ties
   to the signature, such as local network access.
 
@@ -244,5 +290,6 @@ Tests: `github_update_feed_allowlist_is_exact` and the ignored live check
    `build-N` release in a browser and install it, accepting the Gatekeeper or SmartScreen
    prompt above. Builds 2 to 5 have no GitHub source, but their release folder source
    can take the CI build: `gh release download build-N -D <folder>` and check that
-   folder.
-7. After that: Settings, Desktop updates, GitHub releases, Check for updates.
+   folder. Builds 42 and 43 check GitHub but only open the installer: click Check for
+   updates, then Open installer, and finish the DMG copy or Setup by hand once.
+7. After that, updates arrive on their own.

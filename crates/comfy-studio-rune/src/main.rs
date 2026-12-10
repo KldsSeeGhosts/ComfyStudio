@@ -210,8 +210,15 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
     }
     mount_dialogs(s, &t, &mut layer);
 
-    let update_prompt = dialogs::update_prompt(s, &t);
-    if update_prompt.is_some() || !s.toasts.is_empty() {
+    // A ready update waits top right, under the title strip, clear of the composer.
+    if let Some(prompt) = dialogs::update_prompt(s, &t) {
+        layer.push(
+            rune::el()
+                .pin(None, Some(theme::titlebar_height() + 8.0), Some(16.0), None)
+                .child(prompt),
+        );
+    }
+    if !s.toasts.is_empty() {
         let items: Vec<ToastItem> = s
             .toasts
             .iter()
@@ -239,14 +246,10 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
                 }),
             })
             .collect();
-        let mut corner = col().gap(8.0).items_end();
-        if let Some(prompt) = update_prompt {
-            corner = corner.child(prompt);
-        }
         layer.push(
             rune::el()
                 .pin(None, None, Some(16.0), Some(16.0))
-                .child(corner.child(ui::toast_stack(
+                .child(ui::toast_stack(
                     &items,
                     &t,
                     |s: &mut StudioApp, id| s.dismiss_toast(id),
@@ -262,7 +265,7 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
                         };
                         s.run_toast_action(mapped);
                     },
-                ))),
+                )),
         );
     }
 

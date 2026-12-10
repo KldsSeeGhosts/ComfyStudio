@@ -23,7 +23,8 @@ Run from the repo root.
   `studio-rail`, `studio-rail-light`, `node-graph`, `gallery`, `manager`, `server`,
   `studio-panel`, `studio-panel-light`, `studio-panel-details`, `studio-viewer-panel`,
   `studio-viewer-loading`, `studio-offline`, `studio-stage-failed`, `studio-model-picker`,
-  `studio-feed-panel`, `studio-inspect`, `studio-compact`,
+  `studio-feed-panel`, `studio-inspect`, `studio-compact`, `settings-updates`,
+  `studio-update-ready`,
   `studio-minimum`, `studio-minimum-light`, `studio-viewer-minimum` (the last three plus
   `studio-compact` are captured at `--size 920x640`).
 - Windows installer: build the release exe, copy it to
@@ -38,7 +39,8 @@ Run from the repo root.
 - `crates/comfy-core/src/client.rs`: the endpoint allowlist and the only network path,
   including the read-only GitHub release feed for desktop updates.
 - `crates/comfy-studio-rune/src/updates.rs`: desktop updates from signed `build-N` GitHub
-  releases or a release folder. `docs/github-updates.md` covers the feed, signing key and
+  releases: automatic checks, background download, Restart to update. A release folder
+  feed exists only through `COMFY_STUDIO_UPDATE_FOLDER`. `docs/github-updates.md` covers the feed, signing key and
   rollback; `.github/workflows/rune-release.yml` publishes when `UPDATES_ENABLED` is true.
 - `crates/comfy-core/src/workflows.rs`: editor graph to run format conversion,
   `patch_editor_graph` write-back, controls, hashing, LoRA add and remove.
