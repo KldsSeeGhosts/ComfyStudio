@@ -32,7 +32,7 @@ first-after column of earlier rounds. Command:
 | --- | --- | --- |
 | B1 idle frame | p95 20.4 us in the suite run; matched median 20.00 us over 7 interleaved rounds | 4 ms pass by about 200x; baseline plus 10% NOT met, gate 15.81 us (see below) |
 | B2 live frames | p95 1.92 ms, 120 of 120 frames committed, 0 panel rebuilds | pass (0 rebuilds, under 6 ms) |
-| B3 typing | p95 368 us, 200 keys landed in the prompt, controls Rc identical | pass |
+| B3 typing | p95 368-528 us across two suite runs, 200 keys landed in the prompt, controls Rc identical | pass |
 | B4 stepping cached | p95 358 us, selection and resident art asserted per step | pass |
 | B5 stepping cold, 150 ms fetch | key-to-ready p95 17 ms, 50/50 steps never showed Loading | pass (220 ms, 80%) |
 | B5 stepping cold, 0 ms fetch | key-to-ready p95 17 ms, 50/50 steps never showed Loading | pass (220 ms, 80%) |
