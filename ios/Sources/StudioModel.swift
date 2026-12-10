@@ -296,12 +296,18 @@ final class StudioModel {
         while !Task.isCancelled {
             do {
                 let revision = queueRevision
+                let tracked = trackedPromptIds()
                 async let historyTask = client.history(maxItems: 200)
                 async let queueTask = client.queue()
-                let (history, queue) = try await (historyTask, queueTask)
+                var (history, queue) = try await (historyTask, queueTask)
                 try Task.checkCancellation()
                 // A run can finish while these requests are in flight. Retry the snapshot
                 // when a live event says it may already be stale.
+                guard queueRevision == revision else { continue }
+                history = await backfillMissingHistory(
+                    tracked: tracked, queue: queue, history: history, client: client
+                )
+                try Task.checkCancellation()
                 guard queueRevision == revision else { continue }
                 self.queue = queue
                 updateResults(history, client: client)
@@ -594,17 +600,68 @@ final class StudioModel {
 
     // MARK: Refresh
 
+    private func trackedPromptIds(extra: String? = nil) -> Set<String> {
+        var ids = Set(queue.queueRunning.map(\.promptId))
+        ids.formUnion(queue.queuePending.map(\.promptId))
+        ids.formUnion(submittedPromptIds)
+        if let active = activeSnapshotPromptId { ids.insert(active) }
+        ids.formUnion(pendingSnapshots.keys)
+        if runState == .running || runState == .queued, let current = progressPromptId {
+            ids.insert(current)
+        }
+        if let extra { ids.insert(extra) }
+        return ids
+    }
+
+    /// When `/history` and `/queue` fetch in parallel, history can snapshot just before a run
+    /// finishes while queue snapshots after. Refetch any prompt that left the queue with no
+    /// history entry yet via `/history/{prompt_id}`, falling back to one history fetch retry.
+    private func backfillMissingHistory(
+        tracked: Set<String>,
+        queue: ComfyQueue,
+        history: [String: HistoryEntry],
+        client: ComfyClient
+    ) async -> [String: HistoryEntry] {
+        let live = Set(queue.queueRunning.map(\.promptId) + queue.queuePending.map(\.promptId))
+        let missing = tracked.filter { !live.contains($0) && history[$0] == nil }
+        guard !missing.isEmpty else { return history }
+        var merged = history
+        var needsFullRetry = false
+        for promptId in missing {
+            if !promptId.isEmpty,
+               promptId.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }) {
+                if let entry = try? await client.historyEntry(promptId) {
+                    merged[promptId] = entry
+                }
+            } else {
+                needsFullRetry = true
+            }
+        }
+        if needsFullRetry, let retried = try? await client.history(maxItems: 200) {
+            merged.merge(retried) { _, newer in newer }
+        }
+        return merged
+    }
+
     @discardableResult
-    func refresh() async -> Bool {
+    func refresh(expectedPromptId: String? = nil) async -> Bool {
         guard let client, connection == .connected else { return false }
         let now = Date()
         guard now.timeIntervalSince(refreshClock) > 1 else { return false }
         refreshClock = now
+        let tracked = trackedPromptIds(extra: expectedPromptId)
         async let queueTask: ComfyQueue? = try? client.queue()
         async let historyTask: [String: HistoryEntry]? = try? client.history(maxItems: 200)
-        let (queue, history) = await (queueTask, historyTask)
+        var (queue, history) = await (queueTask, historyTask)
         guard !Task.isCancelled, self.client === client, connection == .connected,
               refreshClock == now else { return false }
+        if let queue, let currentHistory = history {
+            history = await backfillMissingHistory(
+                tracked: tracked, queue: queue, history: currentHistory, client: client
+            )
+            guard !Task.isCancelled, self.client === client, connection == .connected,
+                  refreshClock == now else { return false }
+        }
         if let queue { self.queue = queue }
         if let history { updateResults(history, client: client) }
         return queue != nil
@@ -688,6 +745,7 @@ final class StudioModel {
             if let id = event.data["prompt_id"]?.stringValue ?? progressPromptId {
                 if id == activeSnapshotPromptId { activeSnapshotPromptId = nil }
                 pendingSnapshots.removeValue(forKey: id)
+                submittedPromptIds.remove(id)
             }
             Task { await refresh() }
         case "status", "executed":
@@ -716,7 +774,7 @@ final class StudioModel {
     private func handleCompletion(promptId: String?, client: ComfyClient) async {
         guard self.client === client else { return }
         refreshClock = .distantPast
-        await refresh()
+        await refresh(expectedPromptId: promptId)
         guard self.client === client else { return }
         await showNewestResult()
         guard self.client === client else { return }

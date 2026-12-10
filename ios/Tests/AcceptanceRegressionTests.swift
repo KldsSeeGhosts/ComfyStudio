@@ -77,6 +77,70 @@ private final class StubPromptURLProtocol: URLProtocol {
     override func stopLoading() {}
 }
 
+private final class StubRefreshRaceStore: @unchecked Sendable {
+    static let shared = StubRefreshRaceStore()
+    private let lock = NSLock()
+    private var storedPaths: [String] = []
+
+    var paths: [String] { lock.lock(); defer { lock.unlock() }; return storedPaths }
+
+    func reset() {
+        lock.lock(); defer { lock.unlock() }
+        storedPaths = []
+    }
+
+    func record(_ path: String) {
+        lock.lock(); defer { lock.unlock() }
+        storedPaths.append(path)
+    }
+}
+
+/// Simulates a parallel /history + /queue snapshot race where /history misses a run that
+/// already left /queue, while /history/{prompt_id} returns its finished entry.
+private final class StubRefreshRaceURLProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool {
+        guard let path = request.url?.path else { return false }
+        return path == "/queue" || path == "/history" || path.hasPrefix("/history/")
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        let path = url.path
+        StubRefreshRaceStore.shared.record(path)
+
+        let payload: String
+        switch path {
+        case "/queue":
+            payload = #"{"queue_running":[],"queue_pending":[]}"#
+        case "/history":
+            payload = "{}"
+        case "/history/race-run-1":
+            payload = """
+            {"race-run-1":{"prompt":[1,"race-run-1",{},{"studio_workflow":"Text to image","create_time":1763201000000}],"outputs":{"9":{"images":[{"filename":"race_0001.png","subfolder":"","type":"output"}]}},"status":{"status_str":"success","completed":true,"messages":[]}}}
+            """
+        default:
+            payload = "{}"
+        }
+        guard let response = HTTPURLResponse(
+            url: url, statusCode: 200, httpVersion: nil,
+            headerFields: ["Content-Type": "application/json"]
+        ) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(payload.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
 /// Regression coverage for the confirmed acceptance blockers: workflow-switch keeping,
 /// Auto eligibility across the typing pause, cancelled asset fetches, and viewer paging.
 final class AcceptanceRegressionTests: XCTestCase {
@@ -617,5 +681,30 @@ final class PromptHeadTests: XCTestCase {
         for look in [DitherField.Look.band, .developing(1), .loading] {
             XCTAssertEqual(DitherField.density(look: look, u: 0, v: 0.5, qx: 0, qy: 0, t: 3), 0, accuracy: 1e-9)
         }
+    }
+
+    @MainActor
+    func testRefreshBackfillsMissingHistoryForCompletedPrompt() async throws {
+        StubRefreshRaceStore.shared.reset()
+        let configuration = URLSessionConfiguration.default
+        configuration.protocolClasses = [StubRefreshRaceURLProtocol.self]
+        configuration.urlCache = nil
+        let client = try ComfyClient(
+            server: "http://127.0.0.1:9", session: URLSession(configuration: configuration)
+        )
+        let model = StudioModel()
+        model.client = client
+        model.connection = .connected
+        model.queue = ComfyQueue(
+            queueRunning: [QueueItem(number: 1, promptId: "race-run-1", prompt: [:], extra: [:])],
+            queuePending: []
+        )
+
+        let ok = await model.refresh()
+        XCTAssertTrue(ok)
+        XCTAssertTrue(model.queue.queueRunning.isEmpty)
+        XCTAssertEqual(model.results.map(\.promptId), ["race-run-1"])
+        XCTAssertEqual(model.results.first?.asset.filename, "race_0001.png")
+        XCTAssertTrue(StubRefreshRaceStore.shared.paths.contains("/history/race-run-1"))
     }
 }
