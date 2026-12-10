@@ -288,12 +288,15 @@ fn library_661_idle_frame() {
     );
 }
 
-/// B2: a running job, a fresh 1024x1024 preview frame each frame. Panel
-/// rebuilds are counted directly (H6): a preview frame alone must not
-/// rebuild the panel.
+/// B2: a running job, a fresh distinct 1024x1024 preview frame each frame.
+/// Frames arrive through `rt.update`, the same dirty path the worker drain
+/// uses (`update_if` with changed=true), so every frame commits. The commit
+/// counter proves all 120 reached the view, the stage reads Developing with
+/// the new image each frame, and panel rebuilds stay at zero (H6).
 #[test]
 #[cfg_attr(debug_assertions, ignore = "release timing only (brief 10.3)")]
 fn library_661_live_frames() {
+    use crate::viewer::{Host, StageState, stage_state};
     let mut s = library_661();
     s.panel_single = true;
     s.auto_queue = false;
@@ -322,18 +325,41 @@ fn library_661_live_frames() {
     rt.frame(0.);
     // Warm up past first layout and the matched flight, so first-build costs
     // are not counted as preview-frame rebuilds.
-    rt.state.live_preview_image = Some(cache.rgba(1024, 1024, vec![3u8; 1024 * 1024 * 4]));
+    rt.update(|s, _| {
+        s.live_preview_image = Some(cache.rgba(1024, 1024, vec![3u8; 1024 * 1024 * 4]));
+    });
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
+    assert_eq!(
+        stage_state(&rt.state, Host::Single),
+        StageState::Developing,
+        "B2 warmup shows the live frame"
+    );
     let builds_before = crate::panel::panel_build_count();
+    let commits_before = rt.stats.commits;
     let mut samples = Vec::new();
     for i in 0..120 {
-        rt.state.live_preview_image =
-            Some(cache.rgba(1024, 1024, vec![(i % 251) as u8; 1024 * 1024 * 4]));
         let start = Instant::now();
+        rt.update(|s, _| {
+            s.live_preview_image =
+                Some(cache.rgba(1024, 1024, vec![(i % 251) as u8; 1024 * 1024 * 4]));
+        });
         rt.frame(0.016 + i as f64 * 0.0001);
         samples.push(start.elapsed());
+        assert_eq!(
+            rt.state
+                .live_preview_image
+                .as_ref()
+                .and_then(|img| img.size()),
+            Some([1024, 1024]),
+            "B2 frame {i} is the fresh 1024 square"
+        );
+        assert_eq!(
+            stage_state(&rt.state, Host::Single),
+            StageState::Developing,
+            "B2 frame {i} reached the stage"
+        );
     }
     report("B2 library_661_live_frames", &mut samples);
     let (_, p95) = pct(&mut samples.clone());
@@ -341,29 +367,56 @@ fn library_661_live_frames() {
     let rebuilds = crate::panel::panel_build_count() - builds_before;
     eprintln!("B2 panel rebuilds over 120 live frames: {rebuilds}");
     assert_eq!(rebuilds, 0, "a preview frame rebuilt the panel (H6)");
+    let commits = rt.stats.commits - commits_before;
+    eprintln!("B2 view commits over 120 live frames: {commits}");
+    assert_eq!(commits, 120, "every preview frame must commit exactly once");
 }
 
-/// B3: type 200 characters one frame each; controls Rc must stay identical (H1).
+/// B3: type 200 characters through real key events into the focused panel
+/// Prompt, one frame each; controls Rc must stay identical (H1). Each key
+/// asserts the text actually grew and commits count proves the frames ran.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "release timing only (brief 10.3)")]
 fn library_661_typing() {
+    use rune::{Key, KeyEvent, Mods};
     let mut s = library_661();
     s.single_view = true;
+    s.panel_single = true;
     cache_1x1(&mut s, &["take-000".into()]);
     let wf = s.active_workflow().unwrap().clone();
     let before = s.controls(&wf);
     let mut rt = Runtime::new(s, crate::view, (1440., 900.), Env::new(true, 1.));
     rt.poll = Some(crate::poll);
+    rt.on_key = Some(crate::on_key);
     rt.frame(0.);
-    rt.state.prompt_edit.focused = true;
+    for _ in 0..6 {
+        rt.frame(0.05);
+    }
+    // Focus the panel Prompt with a real pointer press.
+    let (px, py) = rt.find("positive-prompt-field").expect("panel prompt");
+    rt.pointer_move(px, py);
+    rt.pointer_down(px, py);
+    rt.frame(0.016);
+    rt.pointer_up(px, py);
+    rt.frame(0.016);
+    assert!(rt.state.prompt_edit.focused, "B3 prompt takes focus");
+    let start_len = rt.state.prompt_edit.text.len();
+    let commits_before = rt.stats.commits;
     let mut samples = Vec::new();
     for i in 0..200 {
+        let ch = (b"abcdefghij"[i % 10] as char).to_string();
         let start = Instant::now();
-        rt.state.prompt_edit.text.push_str(if i % 7 == 0 { " word" } else { "a" });
-        rt.state.prompt_edit.focus = rt.state.prompt_edit.text.len();
-        crate::composer::tags_follow_typing_pub(&mut rt.state);
+        rt.key(KeyEvent {
+            key: Key::Text(ch),
+            mods: Mods::default(),
+        });
         rt.frame(0.016);
         samples.push(start.elapsed());
+        assert_eq!(
+            rt.state.prompt_edit.text.len(),
+            start_len + i + 1,
+            "B3 key {i} did not land in the prompt"
+        );
     }
     report("B3 library_661_typing", &mut samples);
     let (_, p95) = pct(&mut samples.clone());
@@ -372,39 +425,86 @@ fn library_661_typing() {
     eprintln!("B3 controls Rc identical: {}", Rc::ptr_eq(&before, &after));
     assert!(p95.as_millis() <= 3, "B3 p95 {p95:?} over 3 ms");
     assert!(Rc::ptr_eq(&before, &after), "typing rebuilt controls (H1)");
+    let commits = rt.stats.commits - commits_before;
+    eprintln!("B3 view commits over 200 keys: {commits}");
+    assert!(commits >= 200, "every typed key must commit (got {commits})");
 }
 
-/// B4: all 661 cached as 1x1, step Right 200 times, one frame each.
+/// B4: step Right 200 times through real key events, one frame each. The
+/// 48-image memory cache cannot hold all 661 takes, so each step's target
+/// is cached just before its keypress (fixture setup, untimed); the timed
+/// region is the key event plus its commit. Each step asserts the
+/// selection moved and the selected art is resident.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "release timing only (brief 10.3)")]
 fn library_661_stepping_cached() {
+    use rune::{Key, KeyEvent, Mods};
     let mut s = library_661();
-    let ids: Vec<String> = (0..600).map(|i| format!("take-{i:03}")).collect();
-    cache_1x1(&mut s, &ids);
+    s.follow_latest = false;
+    cache_1x1(&mut s, &["take-000".into()]);
+    let img = s
+        .image_cache
+        .clone()
+        .unwrap()
+        .rgba(1, 1, vec![0; 4]);
     let mut rt = Runtime::new(s, crate::view, (1440., 900.), Env::new(true, 1.));
     rt.poll = Some(crate::poll);
+    rt.on_key = Some(crate::on_key);
     rt.frame(0.);
+    for _ in 0..6 {
+        rt.frame(0.05);
+    }
+    let order: Vec<String> = rt
+        .state
+        .shown_indices()
+        .iter()
+        .map(|&i| rt.state.results[i].id.clone())
+        .collect();
+    assert!(order.len() > 200, "B4 visible order: {}", order.len());
+    assert_eq!(
+        rt.state.selected_result_id.as_deref(),
+        Some(order[0].as_str()),
+        "B4 starts at the first visible take"
+    );
+    let commits_before = rt.stats.commits;
     let mut samples = Vec::new();
-    for i in 0..200 {
+    for step in 0..200 {
+        let target = order[step + 1].clone();
+        let timg = img.clone();
+        rt.update(|s, _| s.cache_image(target.clone(), timg));
         let start = Instant::now();
-        crate::viewer::step_fullscreen_result(&mut rt.state, 1);
+        rt.key(KeyEvent {
+            key: Key::Right,
+            mods: Mods::default(),
+        });
         rt.frame(0.016);
         samples.push(start.elapsed());
-        let _ = i;
+        assert_eq!(
+            rt.state.selected_result_id.as_deref(),
+            Some(target.as_str()),
+            "B4 step {step} selected the expected take"
+        );
+        assert!(
+            rt.state.result_images.contains_key(&target),
+            "B4 step {step} selected art is cached"
+        );
     }
     report("B4 library_661_stepping_cached", &mut samples);
     let (_, p95) = pct(&mut samples.clone());
     assert!(p95.as_millis() <= 4, "B4 p95 {p95:?} over 4 ms");
+    let commits = rt.stats.commits - commits_before;
+    eprintln!("B4 view commits over 200 steps: {commits}");
+    assert!(commits >= 200, "every step key must commit (got {commits})");
 }
 
-/// B5: cold stepping with a real asynchronous 150 ms fetch. Each step presses
-/// Right and frames forward in 1/60 virtual steps (real time paces along, so
-/// the fetch task can land), recording the actual stage state per frame: key
-/// to `stage-ready`, and whether Loading ever showed. Neighbours prefetched
-/// by the previous select should mostly land before the next step.
-#[test]
-#[cfg_attr(debug_assertions, ignore = "release timing only (brief 10.3)")]
-fn library_661_stepping_cold() {
+/// B5 body: cold stepping with a real asynchronous fetch of `delay_ms`.
+/// Each step presses Right and frames forward in 1/60 virtual steps (real
+/// time paces along, so the fetch task can land), recording the actual
+/// stage state per frame: key to `stage-ready`, and whether Loading ever
+/// showed. Neighbours prefetched by the previous select should mostly land
+/// before the next step. Returns the key-to-ready samples and how many of
+/// the 50 steps never showed Loading.
+fn cold_steps(delay_ms: u64) -> (Vec<std::time::Duration>, usize) {
     use crate::viewer::{Host, StageState, stage_state};
     use rune::{Key, KeyEvent, Mods};
     use std::time::Duration as StdDuration;
@@ -416,7 +516,7 @@ fn library_661_stepping_cold() {
     let pngs = fixture_pngs();
     let small = pngs[0].1.clone();
     s.fetch_override = Some(Rc::new(move |_asset| Ok(small.clone())));
-    s.fetch_delay = StdDuration::from_millis(150);
+    s.fetch_delay = StdDuration::from_millis(delay_ms);
     s.connection = ConnectionState::Connected;
     let (tx, rx) = std::sync::mpsc::channel();
     s.tx = Some(tx);
@@ -495,13 +595,38 @@ fn library_661_stepping_cold() {
             std::thread::sleep(StdDuration::from_millis(17));
         }
     }
-    report("B5 library_661_stepping_cold", &mut samples);
-    eprintln!("B5 steps that never showed Loading: {never_loading}/50");
-    let (_, p95) = pct(&mut samples.clone());
-    assert!(p95.as_millis() <= 220, "B5 key-to-ready p95 {p95:?} over 220 ms");
+    (samples, never_loading)
+}
+
+fn assert_cold_gates(name: &str, samples: &mut [std::time::Duration], never_loading: usize) {
+    report(name, samples);
+    eprintln!("{name} steps that never showed Loading: {never_loading}/50");
+    let (_, p95) = pct(&mut samples.to_vec());
+    assert!(p95.as_millis() <= 220, "{name} key-to-ready p95 {p95:?} over 220 ms");
     assert!(
         never_loading * 100 / 50 >= 80,
-        "B5 only {never_loading}/50 steps avoided Loading (brief wants 80%)"
+        "{name} only {never_loading}/50 steps avoided Loading (brief wants 80%)"
+    );
+}
+
+/// B5: cold stepping with a real asynchronous 150 ms fetch.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release timing only (brief 10.3)")]
+fn library_661_stepping_cold() {
+    let (mut samples, never_loading) = cold_steps(150);
+    assert_cold_gates("B5 library_661_stepping_cold", &mut samples, never_loading);
+}
+
+/// B5 at a 0 ms fetch delay (brief 10.3): prefetch alone should keep every
+/// step off the Loading frame.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release timing only (brief 10.3)")]
+fn library_661_stepping_cold_zero_delay() {
+    let (mut samples, never_loading) = cold_steps(0);
+    assert_cold_gates(
+        "B5 library_661_stepping_cold_zero_delay",
+        &mut samples,
+        never_loading,
     );
 }
 
@@ -826,10 +951,16 @@ fn panel_select_menu_survives_idle_and_preview_frames() {
     // the clock itself is not in the panel version.
     let builds = crate::panel::panel_build_count();
     let overlays = crate::panel::panel_overlay_build_count();
+    let commits = rt.stats.commits;
     for _ in 0..30 {
         rt.update(|s, _| s.clock += 1.0 / 60.0);
         rt.frame(1.0 / 60.0);
     }
+    assert_eq!(
+        rt.stats.commits - commits,
+        30,
+        "each idle update commits once, so the menu really re-rendered"
+    );
     assert!(
         rt.find(&content_key).is_some(),
         "the sampler menu survives idle memo hits"
@@ -845,13 +976,22 @@ fn panel_select_menu_survives_idle_and_preview_frames() {
         "the menu overlay rebuilds per frame while open"
     );
 
-    // Live preview frames: a fresh 1024x1024 frame each time, same deal.
+    // Live preview frames: a fresh distinct 1024x1024 frame each time via
+    // the dirty update path, so each one really commits.
     let builds = crate::panel::panel_build_count();
+    let commits = rt.stats.commits;
     for i in 0..30 {
-        rt.state.live_preview_image =
-            Some(cache.rgba(1024, 1024, vec![(i % 251) as u8; 1024 * 1024 * 4]));
+        rt.update(|s, _| {
+            s.live_preview_image =
+                Some(cache.rgba(1024, 1024, vec![(i % 251) as u8; 1024 * 1024 * 4]));
+        });
         rt.frame(1.0 / 60.0);
     }
+    assert_eq!(
+        rt.stats.commits - commits,
+        30,
+        "each preview frame commits once, so the menu really re-rendered"
+    );
     assert!(
         rt.find(&content_key).is_some(),
         "the sampler menu survives live preview frames"
