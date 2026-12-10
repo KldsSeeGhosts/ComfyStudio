@@ -144,7 +144,8 @@ pub fn demo_definitions() -> NodeDefinitions {
                         json!([[
                             "ink_wash_lighting.safetensors",
                             "kodak_vision3_grain.safetensors",
-                            "architectural_detail_v2.safetensors"
+                            "architectural_detail_v2.safetensors",
+                            "BunnySlop_anima_v1.safetensors"
                         ]]),
                     ),
                     (
