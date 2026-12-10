@@ -5,6 +5,7 @@ mod actions;
 #[allow(dead_code)]
 mod brand;
 mod compare;
+mod create_view;
 mod composer;
 mod controls;
 mod dialogs;

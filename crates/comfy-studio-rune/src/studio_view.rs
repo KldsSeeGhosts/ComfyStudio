@@ -1,19 +1,18 @@
 use crate::composer;
 use crate::controls;
 use crate::imports::IMAGE_EXTENSIONS;
-use crate::stage;
 use crate::state::StudioApp;
 use crate::theme::{StudioTheme, Type};
 use comfy_core::types::ActionKind;
 use rune::{Color, El, col, el, row, text};
 
-/// The Studio page in app mode: the prompt composer floats over a feed of
-/// generations, with the tune drawer and chip popovers in the overlay layer. With no
-/// results and nothing queued, the composer moves into the centre of an empty page.
+/// The Studio page in app mode: the stage, the take bar, this prompt's strip and the
+/// prompt bar, with the tune drawer and chip popovers in the overlay layer. With no
+/// results and nothing queued, the prompt bar moves into the centre of an empty page.
 pub fn build_studio_app_mode(
     s: &StudioApp,
     t: &StudioTheme,
-    reduced_motion: bool,
+    _reduced_motion: bool,
     layer: &mut Vec<El>,
 ) -> El {
     let has_feed = s.feed_results().next().is_some()
@@ -130,29 +129,6 @@ pub fn build_studio_app_mode(
         );
     }
 
-    let scrim = el()
-        .pin(Some(0.0), None, Some(inset), Some(0.0))
-        .h(160.0)
-        .a11y_hidden()
-        .linear_gradient(
-            std::f32::consts::PI,
-            [(0.0, Color::TRANSPARENT), (1.0, t.p.canvas)],
-        );
-
-    // The same accent glow pools under the prompt bar when the feed is full.
-    let glow = el()
-        .pin(Some(0.0), None, Some(inset), Some(0.0))
-        .h(260.0)
-        .a11y_hidden()
-        .radial_gradient(
-            [0.5, 1.0],
-            [620.0, 220.0],
-            [
-                (0.0, t.p.accent.alpha(0.10)),
-                (1.0, Color::TRANSPARENT),
-            ],
-        );
-
     // Inspection (brief 3.5): a run shows only as a 2 px line at the window bottom.
     let inspect_line = if s.inspecting_single()
         && let crate::state::ActiveRunPhase::Running {
@@ -176,16 +152,53 @@ pub fn build_studio_app_mode(
         el()
     };
 
-    let floating_composer = el()
-        .pin(Some(0.0), None, Some(inset), Some(20.0))
-        .center()
-        // The press target keeps presses on the pill's padding from reaching tiles under it.
-        .child(
-            el().w_full()
-                .max_w(760.0)
-                .on_press(|_: &mut StudioApp| {})
-                .child(composer_card),
-        );
+    // Create is a place to make pictures, not a second Gallery: the stage (one picture,
+    // or each workflow's newest take side by side), the take bar under it, the strip of
+    // this prompt's takes, and the prompt bar at the foot of the page. Nothing scrolls
+    // under the prompt bar, so nothing hides behind it.
+    let main_w = content_w - if panel_here { panel_w } else { inset };
+    let stage = if s.single_view {
+        crate::viewer::build_single_stage(s, t)
+    } else {
+        crate::create_view::side_by_side(s, t)
+    };
+    let mut main = col()
+        .key("create-main")
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .min_h(0.0)
+        .child(el().w_full().grow(1.0).min_h(0.0).child(stage));
+    if !s.inspecting_single() {
+        if let Some(notice) = crate::create_view::settled_notice(s, t) {
+            main = main.child(notice);
+        }
+        main = main.child(crate::create_view::take_bar(s, t, main_w));
+        // A short window gives its height to the picture; the chevrons and arrow keys
+        // still step through the takes, and the Gallery has them all.
+        let content_h = rune::memo::window_layout_with("studio-app-mode", |[_, _, _, h]| h)
+            .unwrap_or(900.0);
+        if content_h >= crate::create_view::STRIP_MIN_PAGE_H {
+            main = main.child(crate::create_view::strip(s, t, main_w));
+        }
+    }
+    let composer_here = !(crate::viewer::prompt_in_viewer(s) || panel_here || s.inspecting_single());
+    main = main.child(if composer_here {
+        el().w_full()
+            .px(20.0)
+            .pt(4.0)
+            .pb(20.0)
+            .center()
+            // The press target keeps presses on the bar's padding from reaching the page.
+            .child(
+                el().w_full()
+                    .max_w(760.0)
+                    .on_press(|_: &mut StudioApp| {})
+                    .child(composer_card),
+            )
+    } else {
+        composer_card
+    });
 
     with_image_drop(
         s,
@@ -201,23 +214,12 @@ pub fn build_studio_app_mode(
                     .w_full()
                     .grow(1.0)
                     .min_h(0.0)
-                    .child(
-                        el().grow(1.0).min_w(0.0).h_full().min_h(0.0).child(if s.single_view {
-                            crate::viewer::build_single_stage(s, t)
-                        } else {
-                            stage::build_feed(s, t, reduced_motion)
-                        }),
-                    )
+                    .child(main)
                     .child(crate::panel::build_create_panel(s, t, panel_w, layer))
-            } else if s.single_view {
-                crate::viewer::build_single_stage(s, t)
             } else {
-                stage::build_feed(s, t, reduced_motion)
+                row().w_full().grow(1.0).min_h(0.0).child(main)
             })
-            .child(scrim)
-            .child(glow)
-            .child(inspect_line)
-            .child(floating_composer),
+            .child(inspect_line),
     )
 }
 
