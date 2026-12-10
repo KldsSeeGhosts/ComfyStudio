@@ -1460,6 +1460,203 @@ fn panel_selection_exports_checked_state() {
     assert_eq!(rt.state.open_chip, None, "model picker closes on pick");
 }
 
+/// Brief 3.4: the single-view chevrons fade out after 2 s without pointer
+/// movement over the stage, return on movement or keyboard focus, and hide
+/// and show at once under reduced motion. Disabled chevrons at the ends of
+/// history and inspection keep their existing behaviour.
+#[test]
+fn single_chevrons_fade_after_two_idle_seconds() {
+    use rune::{Key, KeyEvent, Mods};
+    fn opacity_of(rt: &Runtime<StudioApp>, label: &str) -> f32 {
+        rt.elements()
+            .iter()
+            .find(|e| e.label.as_deref() == Some(label))
+            .unwrap_or_else(|| panic!("chevron {label} mounted"))
+            .opacity
+    }
+    fn advance(rt: &mut Runtime<StudioApp>, secs: f64) {
+        let steps = (secs / 0.1).round() as usize;
+        for _ in 0..steps {
+            rt.frame(0.1);
+        }
+    }
+    fn stage_center(rt: &Runtime<StudioApp>) -> (f32, f32) {
+        let els = rt.elements();
+        let e = els
+            .iter()
+            .find(|e| e.key.as_deref() == Some("single-stage"))
+            .expect("stage mounted");
+        (e.rect[0] + e.rect[2] / 2.0, e.rect[1] + e.rect[3] / 2.0)
+    }
+
+    let mut s = library_661();
+    s.follow_latest = false;
+    s.selected_result_id = Some("take-010".into());
+    let mut rt = Runtime::new(s, crate::view, (920., 640.), Env::new(true, 1.));
+    rt.poll = Some(crate::poll);
+    rt.on_key = Some(crate::on_key);
+    rt.frame(0.);
+    for _ in 0..4 {
+        rt.frame(0.05);
+    }
+    assert_eq!(opacity_of(&rt, "Older picture"), 1.0, "shown at rest");
+
+    // Pointer movement over the stage starts the 2 s clock.
+    let (cx, cy) = stage_center(&rt);
+    rt.pointer_move(cx, cy);
+    rt.frame(0.016);
+    advance(&mut rt, 1.5);
+    assert_eq!(
+        opacity_of(&rt, "Older picture"),
+        1.0,
+        "still shown at 1.5 s idle"
+    );
+    advance(&mut rt, 1.1);
+    let faded = opacity_of(&rt, "Older picture");
+    assert!(faded < 1.0, "fading or faded at 2.6 s idle, got {faded}");
+    advance(&mut rt, 0.5);
+    assert_eq!(opacity_of(&rt, "Older picture"), 0.0, "fully faded by 3.1 s");
+
+    // Movement over the stage brings them back.
+    rt.pointer_move(cx + 5.0, cy);
+    rt.frame(0.016);
+    let mut restored = false;
+    for _ in 0..10 {
+        rt.frame(0.05);
+        if opacity_of(&rt, "Older picture") == 1.0 {
+            restored = true;
+            break;
+        }
+    }
+    assert!(restored, "movement restores the chevrons");
+
+    // Keyboard focus: Tab lands on a chevron (panel closed, so the prompt
+    // fields do not trap the walk), holds the pair past the idle threshold,
+    // and blurring to the prompt lets them fade again. Clicking back into
+    // the stage capsule restores them.
+    let mut s = library_661();
+    s.follow_latest = false;
+    s.panel_single = false;
+    s.selected_result_id = Some("take-010".into());
+    let mut rt = Runtime::new(s, crate::view, (920., 640.), Env::new(true, 1.));
+    rt.poll = Some(crate::poll);
+    rt.on_key = Some(crate::on_key);
+    rt.frame(0.);
+    for _ in 0..4 {
+        rt.frame(0.05);
+    }
+    let mut focused = false;
+    for _ in 0..12 {
+        rt.key(KeyEvent {
+            key: Key::Tab,
+            mods: Mods::default(),
+        });
+        rt.frame(0.016);
+        if rt.state.chev_next_focused || rt.state.chev_prev_focused {
+            focused = true;
+            break;
+        }
+    }
+    assert!(focused, "Tab reaches a chevron");
+    advance(&mut rt, 3.0);
+    assert_eq!(
+        opacity_of(&rt, "Older picture"),
+        1.0,
+        "focused chevrons stay past the idle threshold"
+    );
+    let (px, py) = rt.find("positive-prompt-field").expect("composer prompt");
+    rt.pointer_move(px, py);
+    rt.pointer_down(px, py);
+    rt.frame(0.016);
+    rt.pointer_up(px, py);
+    rt.frame(0.016);
+    assert!(
+        !rt.state.chev_next_focused && !rt.state.chev_prev_focused,
+        "focus left the chevrons"
+    );
+    advance(&mut rt, 2.6);
+    assert_eq!(
+        opacity_of(&rt, "Older picture"),
+        0.0,
+        "chevrons fade again after blur"
+    );
+    let (lx, ly) = rt.find("single-latest").expect("capsule Latest");
+    rt.pointer_move(lx, ly);
+    rt.pointer_down(lx, ly);
+    rt.frame(0.016);
+    rt.pointer_up(lx, ly);
+    let mut restored = false;
+    for _ in 0..10 {
+        rt.frame(0.05);
+        if opacity_of(&rt, "Older picture") == 1.0 {
+            restored = true;
+            break;
+        }
+    }
+    assert!(restored, "returning focus to the stage restores the chevrons");
+
+    // End of history: the next chevron at the last take stays gone.
+    let last = {
+        let order = &rt.state.shown_indices();
+        rt.state.results[*order.last().unwrap()].id.clone()
+    };
+    rt.update(|s, _| {
+        s.chev_prev_focused = false;
+        s.chev_next_focused = false;
+        s.selected_result_id = Some(last.clone());
+    });
+    // Let the newly disabled chevron finish fading out.
+    for _ in 0..10 {
+        rt.frame(0.05);
+    }
+    let els = rt.elements();
+    let wrap = els
+        .iter()
+        .position(|e| e.key.as_deref() == Some("single-next"))
+        .expect("next wrapper mounted");
+    let child = els
+        .iter()
+        .find(|e| e.parent == Some(wrap))
+        .expect("next chevron mounted");
+    assert_eq!(child.opacity, 0.0, "disabled chevron at the end stays hidden");
+    assert!(!child.focusable, "disabled chevron takes no focus");
+
+    // Inspection: no chevrons at all.
+    rt.update(|s, _| s.inspect = true);
+    rt.frame(0.05);
+    assert!(rt.find("single-next").is_none(), "no chevrons in inspection");
+
+    // Reduced motion: hide and show land at once, no fade in between.
+    let mut s = library_661();
+    s.follow_latest = false;
+    s.selected_result_id = Some("take-010".into());
+    let mut rt = Runtime::new(s, crate::view, (920., 640.), Env::new(true, 1.));
+    rt.poll = Some(crate::poll);
+    rt.set_system_reduced_motion(true);
+    rt.frame(0.);
+    for _ in 0..4 {
+        rt.frame(0.05);
+    }
+    let (cx, cy) = stage_center(&rt);
+    rt.pointer_move(cx, cy);
+    rt.frame(0.016);
+    advance(&mut rt, 1.9);
+    assert_eq!(opacity_of(&rt, "Older picture"), 1.0, "reduced: shown at 1.9 s");
+    advance(&mut rt, 0.2);
+    assert_eq!(
+        opacity_of(&rt, "Older picture"),
+        0.0,
+        "reduced: hidden at once past 2 s, no fade sample"
+    );
+    rt.pointer_move(cx + 5.0, cy);
+    rt.frame(0.016);
+    assert_eq!(
+        opacity_of(&rt, "Older picture"),
+        1.0,
+        "reduced: shown at once on movement"
+    );
+}
+
 /// Long Workflow and Model names stay inside their rows at the 300 px and
 /// 320 px panel widths: the value truncates, the family and chevron fit,
 /// the accessible name keeps the full text, and the picture keeps its
@@ -1784,3 +1981,4 @@ fn auto_typing_pause_and_cap() {
     rt.update(|s, _| s.queue.clear());
     assert_eq!(rt.state.auto_due(), Some(210.0), "no stale cap after re-enabling");
 }
+

@@ -586,6 +586,16 @@ pub struct StudioApp {
     asset_permits: Arc<tokio::sync::Semaphore>,
     pub live_preview_image: Option<Image>,
 
+    /// Clock time of the last pointer movement over the single stage. The
+    /// chevrons fade when it is over 2 s old (brief 3.4).
+    pub stage_pointer_at: f64,
+    /// A chevron holds keyboard focus, so the pair stays shown.
+    pub chev_prev_focused: bool,
+    pub chev_next_focused: bool,
+    /// Last rendered chevron visibility, so poll commits once on the
+    /// idle-threshold crossing instead of every frame.
+    pub chev_visible: bool,
+
     // Interactive Node Graph state (live pan/zoom + node position overrides + selection)
     pub graph_pan: Live<[f32; 2]>,
     pub graph_zoom: Live<f32>,
@@ -1108,6 +1118,10 @@ impl StudioApp {
             asset_retry: HashMap::new(),
             asset_permits: Arc::new(tokio::sync::Semaphore::new(4)),
             live_preview_image: None,
+            stage_pointer_at: 0.0,
+            chev_prev_focused: false,
+            chev_next_focused: false,
+            chev_visible: true,
 
             graph_pan: Live::new([24.0, 24.0]),
             graph_zoom: Live::new(1.0),
@@ -4842,9 +4856,25 @@ impl StudioApp {
         });
     }
 
+    /// Whether the single-view chevrons show now (brief 3.4): shown while
+    /// the pointer moved over the stage within 2 s, or while a chevron
+    /// holds keyboard focus.
+    pub fn chevrons_visible(&self) -> bool {
+        self.chev_prev_focused
+            || self.chev_next_focused
+            || self.clock - self.stage_pointer_at <= 2.0
+    }
+
     pub fn poll(&mut self, now: f64, tx: &mut rune::Tx) -> bool {
         self.clock = now;
         let mut changed = false;
+        // Chevron idle fade: commit once when visibility flips so the
+        // fade starts on time without busy frames in between.
+        let chev = self.chevrons_visible();
+        if chev != self.chev_visible {
+            self.chev_visible = chev;
+            changed = true;
+        }
         if std::mem::take(&mut self.focus_composer) {
             tx.scroll_into_view("prompt-composer");
             tx.focus("positive-prompt-field", false);

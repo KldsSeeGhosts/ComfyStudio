@@ -822,15 +822,40 @@ pub fn build_single_stage(s: &StudioApp, t: &StudioTheme) -> El {
         .center()
         .px(side_pad)
         .pt(pad_top)
-        .pb(pad_bottom);
+        .pb(pad_bottom)
+        // Pointer movement over the stage keeps the chevrons shown
+        // (brief 3.4); poll commits once the idle threshold crosses.
+        // Focus entering the stage does the same.
+        .on_pointer_move(|s: &mut StudioApp, _press| {
+            s.stage_pointer_at = s.clock;
+        })
+        .on_focus_within_change(|s: &mut StudioApp, focused, _| {
+            if focused {
+                s.stage_pointer_at = s.clock;
+            }
+        });
 
     let _ = aspect;
     stage = stage.child(build_stage_picture_with(s, t, Host::Single, &sh));
 
     // Glass media-pill chevrons beside the picture (brief 3.4), over its edges when
     // the stage is narrow, centred on the picture itself. Disabled at the ends.
+    // Enabled chevrons fade out after 2 s without pointer movement over the
+    // stage and return on movement or keyboard focus; reduced motion hides
+    // and shows them at once. A disabled chevron stays gone (end of history).
+    let chev_opacity = if s.chevrons_visible() { 1.0 } else { 0.0 };
+    let chev_motion: rune::Anim = if s.reduced_motion.get() {
+        rune::Anim::INSTANT
+    } else {
+        rune::Curve::tween(0.3, rune::Easing::EASE_OUT).into()
+    };
     let chevron = |glyph: &'static Icon, tip: &'static str, disabled: bool, delta: isize| {
         let base = el()
+            .key(if delta < 0 {
+                "single-prev-button"
+            } else {
+                "single-next-button"
+            })
             .role("button")
             .label(tip)
             .size(40.0, 40.0)
@@ -842,9 +867,19 @@ pub fn build_single_stage(s: &StudioApp, t: &StudioTheme) -> El {
             base.opacity(0.0).disabled(true).a11y_hidden()
         } else {
             base.help(tip.to_string())
+                .focusable(true)
+                .opacity(chev_opacity)
+                .opacity_motion(chev_motion)
                 .cursor(rune::Cursor::Pointer)
                 .hover(t.p.glass_hover)
                 .focus_ring(2.0, 2.0, t.p.accent_text)
+                .on_focus_change(move |s: &mut StudioApp, focused, _| {
+                    if delta < 0 {
+                        s.chev_prev_focused = focused;
+                    } else {
+                        s.chev_next_focused = focused;
+                    }
+                })
                 .on_press(move |s: &mut StudioApp| step_fullscreen_result(s, delta))
         }
     };
