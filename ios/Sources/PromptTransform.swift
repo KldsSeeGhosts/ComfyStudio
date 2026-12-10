@@ -446,3 +446,71 @@ enum PromptValidator {
         return prompt
     }
 }
+
+// MARK: - Prompt head (desktop `comfy-core/src/prompt_head.rs`)
+
+/// A prompt in two parts: the workflow's head (its trigger, quality and rating tags, such as
+/// "masterpiece, best quality, ..., safe," or "@sl0p, score_7,") and the subject written
+/// after it. Switching workflows keeps the subject and takes the new workflow's head, so a
+/// subject runs on another model with that model's own tags. Nothing is translated.
+enum PromptHead {
+    static let headTags: Set<String> = [
+        "masterpiece", "best quality", "high quality", "good quality", "normal quality",
+        "amazing quality", "great quality", "very aesthetic", "aesthetic", "displeasing",
+        "very displeasing", "absurdres", "highres", "ultra detailed", "ultra-detailed",
+        "highly detailed", "newest", "recent", "mid", "early", "old", "oldest", "safe",
+        "general", "sensitive", "questionable", "explicit", "nsfw", "sfw",
+        // Style triggers the Krea 2 manga workflows open with.
+        "manga_sketch", "full color illustration", "vibrant colors",
+    ]
+
+    /// Whether one comma separated tag belongs to a workflow's head.
+    static func isHeadTag(_ tag: String) -> Bool {
+        var t = tag.trimmingCharacters(in: .whitespaces)
+        t = t.trimmingCharacters(in: CharacterSet(charactersIn: "()[]{}"))
+        if let colon = t.lastIndex(of: ":"), Float(t[t.index(after: colon)...].trimmingCharacters(in: .whitespaces)) != nil {
+            t = String(t[..<colon])
+        }
+        t = t.trimmingCharacters(in: .whitespaces).lowercased()
+        if t.isEmpty { return false }
+        if t.hasPrefix("@") || t.hasPrefix("score_") || t.hasPrefix("rating:") || t.hasPrefix("rating_") || t.hasPrefix("source_") {
+            return true
+        }
+        // Style triggers such as "purple retro anime style".
+        if t.hasSuffix(" style") { return true }
+        if t.hasPrefix("year ") {
+            let year = t.dropFirst(5)
+            return year.count == 4 && year.allSatisfy(\.isNumber)
+        }
+        return headTags.contains(t)
+    }
+
+    /// The head (without its trailing comma) and the subject, both trimmed.
+    static func split(_ text: String) -> (head: String, subject: String) {
+        var end = text.startIndex
+        var at = text.startIndex
+        while at < text.endIndex {
+            let comma = text[at...].firstIndex(of: ",")
+            let tag = text[at..<(comma ?? text.endIndex)]
+            guard isHeadTag(String(tag)) else { break }
+            guard let comma else { end = text.endIndex; break }
+            at = text.index(after: comma)
+            while at < text.endIndex, text[at].isWhitespace { at = text.index(after: at) }
+            end = at
+        }
+        var head = String(text[..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
+        if head.hasSuffix(",") { head.removeLast() }
+        return (head.trimmingCharacters(in: .whitespaces), String(text[end...]).trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// What the prompt reads after switching from `draft` to a workflow whose own prompt is
+    /// `target`: the target's head, then the draft's subject. An empty draft stays empty.
+    static func carry(_ draft: String, target: String) -> String {
+        if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return draft }
+        let subject = split(draft).subject
+        let head = split(target).head
+        if head.isEmpty { return subject }
+        if subject.isEmpty { return head }
+        return "\(head), \(subject)"
+    }
+}

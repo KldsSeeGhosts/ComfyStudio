@@ -452,7 +452,9 @@ final class StudioModel {
         workflowDefaultPromptText = PromptTransform.promptText(prompt)
         workflowDefaultNegativeText = newControls.first { $0.label == "Negative prompt" }?.value.stringValue ?? ""
         if let kept = decision.promptToApply, let control = ComposerPrompt.main(controls) {
-            setValue(control: control, value: .string(kept))
+            // The subject carries over; the head (trigger and quality tags) is the new
+            // workflow's own, so each model keeps the tags it was set up with.
+            setValue(control: control, value: .string(PromptHead.carry(kept, target: workflowDefaultPromptText ?? "")))
         }
         if let negative = controls.first(where: { $0.label == "Negative prompt" }) {
             if let kept = decision.avoidToApply {

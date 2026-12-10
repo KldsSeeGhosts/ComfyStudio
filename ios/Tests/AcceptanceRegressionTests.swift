@@ -473,3 +473,43 @@ final class AcceptanceRegressionTests: XCTestCase {
         XCTAssertNil(PromptTransform.samplingProfile(forModelFile: "flux1-krea-dev-turbo.safetensors"))
     }
 }
+
+/// Switching workflows keeps the subject and swaps the head tags, as on the desktop.
+final class PromptHeadTests: XCTestCase {
+    private let anima = "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe, "
+    private let krea = "manga_sketch, full color illustration, vibrant colors, "
+    private let janima = "@sl0p, masterpiece, best quality, score_7, safe, "
+
+    func testHeadIsTheLeadingTriggerAndQualityTags() {
+        let split = PromptHead.split(anima + "makima, 1girl, red hair")
+        XCTAssertEqual(split.head, "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe")
+        XCTAssertEqual(split.subject, "makima, 1girl, red hair")
+        XCTAssertEqual(PromptHead.split(krea + "a woman in a suit").subject, "a woman in a suit")
+        XCTAssertEqual(PromptHead.split("purple retro anime style, full color illustration, Makima").subject, "Makima")
+        XCTAssertEqual(PromptHead.split("(Masterpiece:1.2), Best Quality, makima").subject, "makima")
+        XCTAssertEqual(PromptHead.split("makima, masterpiece").head, "")
+        XCTAssertEqual(PromptHead.split("masterpiece, safe, ").head, "masterpiece, safe")
+    }
+
+    func testSwitchingCarriesTheSubjectToEachWorkflowsHead() {
+        let draft = anima + "makima, 1girl"
+        let onKrea = PromptHead.carry(draft, target: krea + "placeholder")
+        XCTAssertEqual(onKrea, "manga_sketch, full color illustration, vibrant colors, makima, 1girl")
+        let onJanima = PromptHead.carry(onKrea, target: janima)
+        XCTAssertEqual(onJanima, "@sl0p, masterpiece, best quality, score_7, safe, makima, 1girl")
+        XCTAssertEqual(PromptHead.carry(onJanima, target: anima), draft)
+        XCTAssertEqual(PromptHead.carry("makima", target: "a castle"), "makima")
+        XCTAssertEqual(PromptHead.carry("", target: anima), "")
+    }
+
+    func testDitherThresholdsMatchTheBayerMatrix() {
+        // First row of the 8 x 8 Bayer matrix: 0 32 8 40 2 34 10 42.
+        let row = (0..<8).map { Int(DitherField.bayer($0, 0) * 64 - 0.5) }
+        XCTAssertEqual(row, [0, 32, 8, 40, 2, 34, 10, 42])
+        XCTAssertEqual(Int(DitherField.bayer(0, 1) * 64 - 0.5), 48)
+        // Every look fades to nothing at its edge.
+        for look in [DitherField.Look.band, .developing(1), .loading] {
+            XCTAssertEqual(DitherField.density(look: look, u: 0, v: 0.5, qx: 0, qy: 0, t: 3), 0, accuracy: 1e-9)
+        }
+    }
+}
