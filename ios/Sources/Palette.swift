@@ -128,6 +128,8 @@ struct SectionLabel: View {
                 Text(count).font(.footnote.monospacedDigit()).foregroundStyle(Palette.text3.opacity(0.8))
             }
         }
+        // Section labels are VoiceOver headings, so the rotor jumps Prompt, Avoid, Workflow...
+        .accessibilityAddTraits(.isHeader)
     }
 }
 

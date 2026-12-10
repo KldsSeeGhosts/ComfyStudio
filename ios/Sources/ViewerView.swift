@@ -100,7 +100,7 @@ struct ViewerView: View {
             withAnimation(pageAnimation) { currentId = newest }
         }
         .sheet(isPresented: $editing) {
-            TuneSheet(model: model)
+            EditSheet(model: model)
         }
         // In two panes the prompt can keep focus; its keyboard bar would sit over the image.
         .onAppear { dismissKeyboard() }

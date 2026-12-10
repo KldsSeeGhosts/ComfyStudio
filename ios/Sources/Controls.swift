@@ -17,8 +17,56 @@ enum ComposerPrompt {
     }
 }
 
-/// Everything the composer does not show: Avoid and any other prompt fields, Model and
-/// Sampling. The same sections fill the Tune sheet when narrow and the leading pane when wide.
+/// Everything the composer does not show: Avoid and any other prompt fields, Workflow,
+/// Model and Sampling. The same sections fill the Edit sheet when narrow and the
+/// trailing pane when wide, after the run row and Prompt in `EditSections`.
+
+/// Workflow choice row. Picking a workflow keeps the Prompt and Avoid drafts
+/// (`StudioModel.loadWorkflow`), so switching is quick and lossless.
+struct WorkflowRow: View {
+    @Bindable var model: StudioModel
+
+    var body: some View {
+        Menu {
+            ForEach(model.workflowList, id: \.self) { name in
+                Button {
+                    Task { await model.loadWorkflow(name: name) }
+                } label: {
+                    if model.workflow?.serverFile == "workflows/\(name).json" {
+                        Label(name, systemImage: "checkmark")
+                    } else {
+                        Text(name)
+                    }
+                }
+            }
+            if model.workflowList.isEmpty {
+                Text("No workflows on the server")
+            }
+        } label: {
+            HStack {
+                Text(model.workflowName.isEmpty ? "Choose workflow" : model.workflowName)
+                    .font(.body)
+                    .foregroundStyle(Palette.text1)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Palette.text3)
+            }
+            .padding(.horizontal, 14)
+            .frame(minHeight: 52)
+            .background(Palette.raised, in: .rect(cornerRadius: 12, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Palette.separator, lineWidth: 0.5)
+            }
+            .contentShape(.rect)
+        }
+        .accessibilityLabel("Workflow")
+        .accessibilityValue(model.workflowName)
+    }
+}
+/// Avoid, Workflow, Model and Sampling sections, shared by the Edit sheet and pane.
 struct TuneSections: View {
     @Bindable var model: StudioModel
     @Environment(\.colorSchemeContrast) private var contrast
@@ -42,6 +90,7 @@ struct TuneSections: View {
                     }
                 }
             }
+            section("Workflow") { WorkflowRow(model: model) }
             if hasModelControls {
                 section("Model") { modelContent }
             }
@@ -197,20 +246,33 @@ struct SliderRow: View {
     let range: ClosedRange<Double>
     let step: Double
     var label: String? = nil
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        VStack(spacing: 8) {
-            HStack {
-                Text(label ?? control.label).font(.body).foregroundStyle(Palette.text1)
-                Spacer(minLength: 8)
-                NumericValueEditor(text: ControlNumber.format(value, step: step)) { parsed in
-                    model.setValue(control: control, value: .number(ControlNumber.snap(parsed, to: range, step: step)))
+        // At accessibility sizes the label sits above the value (brief 9.6).
+        VStack(alignment: .leading, spacing: 8) {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(label ?? control.label).font(.body).foregroundStyle(Palette.text1)
+                    valueEditor
+                }
+            } else {
+                HStack {
+                    Text(label ?? control.label).font(.body).foregroundStyle(Palette.text1)
+                    Spacer(minLength: 8)
+                    valueEditor
                 }
             }
             Slider(value: binding, in: range, step: step)
                 .tint(Palette.controlOn)
         }
         .frame(minHeight: 56)
+    }
+
+    private var valueEditor: some View {
+        NumericValueEditor(text: ControlNumber.format(value, step: step)) { parsed in
+            model.setValue(control: control, value: .number(ControlNumber.snap(parsed, to: range, step: step)))
+        }
     }
 
     private var value: Double { control.value.numberValue ?? range.lowerBound }

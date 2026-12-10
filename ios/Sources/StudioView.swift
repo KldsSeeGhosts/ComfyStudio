@@ -6,7 +6,7 @@ struct StudioView: View {
     @Bindable var model: StudioModel
     @Namespace private var zoom
     @State private var viewerResultId: String?
-    @State private var tuneOpen = false
+    @State private var editOpen = false
     /// The space Studio has, ignoring the keyboard, so typing never flips the layout.
     @State private var size: CGSize = .zero
 
@@ -43,8 +43,8 @@ struct StudioView: View {
             .navigationDestination(item: $viewerResultId) { id in
                 ViewerView(model: model, resultId: id, zoom: zoom)
             }
-            .sheet(isPresented: $tuneOpen) {
-                TuneSheet(model: model)
+            .sheet(isPresented: $editOpen) {
+                EditSheet(model: model)
             }
             // One tap when your run or batch is done, none per image in Auto; a buzz if it fails.
             .sensoryFeedback(.success, trigger: model.finishedRuns) { _, _ in
@@ -52,8 +52,8 @@ struct StudioView: View {
             }
             .sensoryFeedback(.error, trigger: model.failedRuns)
             .onChange(of: StudioLayout(size: size)) { _, layout in
-                // Unfolding shows Tune beside the stage, so the sheet has nothing left to do.
-                if case .split = layout { tuneOpen = false }
+                // Unfolding shows Edit beside the stage, so the sheet has nothing left to do.
+                if case .split = layout { editOpen = false }
             }
         }
     }
@@ -64,7 +64,7 @@ struct StudioView: View {
     private var stacked: some View {
         StageView(model: model, zoom: zoom, narrow: true, onOpenNewest: openViewer, onOpen: { viewerResultId = $0 })
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                Composer(model: model, onTune: { tuneOpen = true })
+                Composer(model: model, onTune: { editOpen = true })
                     .padding(.horizontal, 10)
                     .padding(.bottom, 8)
                     .padding(.top, 4)
@@ -76,10 +76,12 @@ struct StudioView: View {
     // MARK: Wide: two panes (iPhone Duo unfolded, iPad, iPhone landscape)
 
     private func splitPanes(controlsWidth: CGFloat) -> some View {
+        // Picture pane leading, Edit pane trailing (brief 9.3). Size ignores the keyboard,
+        // so typing never flips this layout; the picture pane keeps its live line.
         HStack(spacing: 0) {
-            TunePane(model: model)
-                .frame(width: controlsWidth)
             StageView(model: model, zoom: zoom, narrow: false, onOpenNewest: openViewer, onOpen: { viewerResultId = $0 })
+            EditPane(model: model)
+                .frame(width: controlsWidth)
         }
         .transition(.opacity)
     }
@@ -125,24 +127,42 @@ struct StudioView: View {
     }
 }
 
-// MARK: - Tune sheet (narrow)
+// MARK: - Edit sheet (narrow)
 
-/// Avoid, Model and Sampling as a sheet over the stage. Half height first, so the image and the
-/// composer stay in view while you change a setting.
-struct TuneSheet: View {
+/// Run row, Prompt, Avoid, Workflow, Model and sampling as a sheet over the stage.
+/// At the 0.55 detent the hero stays visible above the sheet, shrunk to the remaining
+/// height, with its step pill and live line: edit while monitoring (brief 9.1). At the
+/// large detent, or with the keyboard up, a 64 pt monitoring strip takes its place under
+/// the grabber. Generate, Auto and Stop ride in a bottom safe-area inset above the
+/// keyboard; tag suggestions sit in the prompt editors' accessory strip above that.
+struct EditSheet: View {
     @Bindable var model: StudioModel
     @Environment(\.dismiss) private var dismiss
+    @State private var detent: PresentationDetent = .fraction(0.55)
+    @State private var keyboardVisible = false
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                TuneSections(model: model)
-                    .padding(.top, 4)
-                    .padding(.bottom, 24)
+            VStack(spacing: 0) {
+                if showsMonitoringStrip {
+                    MonitoringStrip(model: model) {
+                        withAnimation { detent = .fraction(0.55) }
+                    }
+                    .transition(.opacity)
+                }
+                ScrollView {
+                    EditSections(model: model)
+                        .padding(.top, 8)
+                        .padding(.bottom, 24)
+                }
+                .scrollIndicators(.hidden)
+                .scrollDismissesKeyboard(.interactively)
+                .background(Palette.ground)
             }
-            .scrollDismissesKeyboard(.interactively)
-            .background(Palette.ground)
-            .navigationTitle("Tune")
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                EditActionBar(model: model, dismissesKeyboardOnGenerate: true)
+            }
+            .navigationTitle("Edit")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -151,9 +171,21 @@ struct TuneSheet: View {
             }
         }
         .environment(model)
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.fraction(0.55), .large], selection: $detent)
         .presentationBackground(Palette.ground)
         .presentationDragIndicator(.visible)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            keyboardVisible = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            keyboardVisible = false
+        }
+    }
+
+    private var showsMonitoringStrip: Bool {
+        (detent == .large || keyboardVisible)
+            && (model.isRunning || model.latestImage != nil
+                || model.results.contains { $0.media == "image" })
     }
 }
 
@@ -176,6 +208,8 @@ struct ConnectionButton: View {
                 }
             } label: {
                 Image(systemName: "circle.fill").font(.system(size: 10)).foregroundStyle(Palette.ok)
+                    .frame(width: 44, height: 44)
+                    .contentShape(.rect)
             }
             .accessibilityLabel("Server connection")
             .accessibilityValue("Connected to \(model.serverName)")
@@ -183,12 +217,16 @@ struct ConnectionButton: View {
             Button {
                 Task { await model.connect() }
             } label: {
-                if model.connection == .connecting {
-                    Image(systemName: "arrow.triangle.2.circlepath")
-                        .foregroundStyle(Palette.warn)
-                } else {
-                    Image(systemName: "wifi.slash").foregroundStyle(Palette.fault)
+                Group {
+                    if model.connection == .connecting {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .foregroundStyle(Palette.warn)
+                    } else {
+                        Image(systemName: "wifi.slash").foregroundStyle(Palette.fault)
+                    }
                 }
+                .frame(width: 44, height: 44)
+                .contentShape(.rect)
             }
             .accessibilityLabel("Server connection")
             .accessibilityValue(model.connection.rawValue)
