@@ -87,13 +87,18 @@ pub fn show_latest(s: &mut StudioApp) {
 }
 
 fn visible_results(s: &StudioApp) -> Vec<&GenerationResult> {
-    if s.page == crate::state::Page::Gallery {
-        crate::library_views::gallery_results(s)
-    } else {
-        s.feed_results()
-            .filter(|r| !s.feed_favorites || s.favorites.contains(&r.id))
-            .collect()
-    }
+    // Brief H2: cached indices, no per-call filter over every take.
+    s.shown_indices()
+        .iter()
+        .map(|i| s.results[*i].as_ref())
+        .collect()
+}
+
+/// Position of `id` within the visible list, by results index plus binary search
+/// (visible indices stay in results order). None when the take is not visible.
+pub fn visible_position(s: &StudioApp, indices: &[usize], id: &str) -> Option<usize> {
+    let at = s.result_index(id)?;
+    indices.binary_search(&at).ok()
 }
 
 /// What the viewer shows: the selected picture, or while following, the newest one that
@@ -110,11 +115,13 @@ pub struct Shown<'a> {
 
 pub fn shown(s: &StudioApp) -> Shown<'_> {
     let is_running = matches!(s.run_phase, ActiveRunPhase::Running { .. });
-    let visible = visible_results(s);
+    let indices = s.shown_indices();
+    let visible: Vec<&GenerationResult> =
+        indices.iter().map(|i| s.results[*i].as_ref()).collect();
     let selected_idx = s
         .selected_result_id
         .as_ref()
-        .and_then(|rid| visible.iter().position(|r| &r.id == rid))
+        .and_then(|rid| visible_position(s, &indices, rid))
         .or_else(|| (!visible.is_empty()).then_some(0));
     let selected_res = selected_idx.and_then(|i| visible.get(i).copied());
     let loaded = |r: &GenerationResult| r.animated || s.result_images.get(&r.id).is_some();
@@ -136,7 +143,7 @@ pub fn shown(s: &StudioApp) -> Shown<'_> {
                 .flatten()
         })
         .or(selected_res);
-    let idx = res.and_then(|r| visible.iter().position(|v| v.id == r.id));
+    let idx = res.and_then(|r| visible_position(s, &indices, &r.id));
     let img = live.or_else(|| res.and_then(|r| s.result_images.get(&r.id)));
     Shown {
         selected_idx,

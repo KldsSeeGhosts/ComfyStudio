@@ -13,6 +13,10 @@ pub struct TakeIndex {
     favorites: HashMap<String, Vec<usize>>,
     children: HashMap<String, Vec<usize>>,
     gallery: RefCell<Option<(GalleryFilter, String, Rc<[usize]>)>>,
+    /// Cached visible indices for the Studio hosts (brief H2), keyed by the feed
+    /// favorites flag. The index itself is rebuilt on `invalidate_takes`, so this
+    /// cache never outlives a take or favorite change.
+    shown: RefCell<Option<(bool, Rc<[usize]>)>>,
 }
 
 impl StudioApp {
@@ -39,6 +43,42 @@ impl StudioApp {
     }
     pub fn take(&self, id: &str) -> Option<&GenerationResult> {
         Some(self.results[*self.index().ids.get(id)?].as_ref())
+    }
+    /// The position of a take in `results`, for index-based lookups (brief H3) that
+    /// must not scan the take list per id.
+    pub fn result_index(&self, id: &str) -> Option<usize> {
+        self.index().ids.get(id).copied()
+    }
+    /// Visible indices for the current host (brief H2): Gallery delegates to
+    /// `gallery_indices`; the Studio feed uses the project index, favorites included
+    /// when the feed shows only favorites. Cached until the take index rebuilds.
+    pub fn shown_indices(&self) -> Rc<[usize]> {
+        if self.page == crate::state::Page::Gallery {
+            let filter = if self.gallery_favorites_only
+                && self.gallery_filter == GalleryFilter::All
+            {
+                GalleryFilter::Favorites
+            } else {
+                self.gallery_filter
+            };
+            return self.gallery_indices(filter);
+        }
+        let favorites_only = self.feed_favorites;
+        {
+            let cache = self.index().shown.borrow();
+            if let Some((fav, indices)) = cache.as_ref()
+                && *fav == favorites_only
+            {
+                return indices.clone();
+            }
+        }
+        let indices: Rc<[usize]> = self
+            .project_indices(&self.active_project.clone(), favorites_only)
+            .iter()
+            .copied()
+            .collect();
+        *self.index().shown.borrow_mut() = Some((favorites_only, indices.clone()));
+        indices
     }
     pub fn project_indices(&self, id: &str, favorites: bool) -> &[usize] {
         let idx = self.index();

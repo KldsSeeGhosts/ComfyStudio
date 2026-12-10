@@ -603,6 +603,162 @@ pub fn take_params(r: &GenerationResult) -> Vec<TakeParam> {
     add("File", r.asset.filename.clone());
     out
 }
+
+/// The prompt-derived parameters of one run-format prompt (brief 4.2): the same
+/// extraction `take_params` does from a take's prompt, without the take-only fields
+/// (action, file, render time). Compare and the run row share this, so they agree.
+pub fn prompt_params(prompt: &Prompt) -> Vec<TakeParam> {
+    let controls = controls_for(prompt, &Default::default());
+    let mut out: Vec<TakeParam> = Vec::new();
+    let mut add = |k: &str, v: String| {
+        if !v.is_empty() {
+            out.push((k.to_owned(), v));
+        }
+    };
+    for (k, label) in [("Prompt", "Prompt"), ("Avoid", "Negative prompt")] {
+        if let Some(c) = controls.iter().find(|c| c.label == label) {
+            add(k, c.value.as_str().unwrap_or_default().into());
+        }
+    }
+    if let Some(s) = controls
+        .iter()
+        .find(|c| matches!(c.key.as_str(), "ckpt_name" | "unet_name" | "model_name"))
+        .and_then(|c| c.value.as_str())
+    {
+        add(
+            "Model",
+            s.rsplit(['\\', '/'])
+                .next()
+                .unwrap_or(s)
+                .trim_end_matches(".safetensors")
+                .into(),
+        );
+    }
+    let loras = prompt
+        .values()
+        .filter_map(|n| {
+            Some(format!(
+                "{} {}",
+                n.inputs.get("lora_name")?.as_str()?,
+                n.inputs.get("strength_model")?
+            ))
+        })
+        .collect::<Vec<_>>();
+    add("LoRAs", loras.join(", "));
+    let slots = action_controls(ActionKind::Create, prompt, &controls);
+    for (k, c) in [
+        ("Seed", slots.seed),
+        ("Steps", slots.steps),
+        ("CFG", slots.cfg),
+        ("Guidance", slots.guidance),
+        ("Sampler", slots.sampler_name),
+        ("Scheduler", slots.scheduler),
+    ] {
+        if let Some(c) = c {
+            add(
+                k,
+                c.value
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| c.value.to_string()),
+            );
+        }
+    }
+    let num = |key: &str| {
+        controls
+            .iter()
+            .find(|c| c.key == key)
+            .and_then(|c| c.value.as_u64())
+    };
+    if let (Some(w), Some(h)) = (num("width"), num("height")) {
+        add("Size", format!("{w} × {h}"));
+    }
+    out
+}
+
+/// One field in which the draft differs from a submitted run (brief 4.2). The run
+/// row shows at most four of these as badges.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DraftField {
+    Prompt,
+    Avoid,
+    Workflow,
+    Model,
+    Size,
+    Quality,
+    Seed,
+    Loras,
+    Images,
+    Settings,
+}
+
+impl DraftField {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Prompt => "Prompt",
+            Self::Avoid => "Avoid",
+            Self::Workflow => "Workflow",
+            Self::Model => "Model",
+            Self::Size => "Size",
+            Self::Quality => "Quality",
+            Self::Seed => "Seed",
+            Self::Loras => "LoRAs",
+            Self::Images => "Images",
+            Self::Settings => "Settings",
+        }
+    }
+}
+
+/// Fields whose draft value differs from the running job's prompt. Workflow,
+/// Quality and Images are not in a prompt, so the studio adds those itself; Seed
+/// is the caller's to drop when the seed mode hands out a new seed each run.
+/// Any other prompt control that moved counts as Settings.
+pub fn draft_diff(running: &Prompt, draft: &Prompt) -> Vec<DraftField> {
+    fn get<'a>(params: &'a [TakeParam], key: &str) -> &'a str {
+        params
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+            .unwrap_or("")
+    }
+    let rp = prompt_params(running);
+    let dp = prompt_params(draft);
+    let mut out = Vec::new();
+    let mut push = |f: DraftField| {
+        if !out.contains(&f) {
+            out.push(f);
+        }
+    };
+    if get(&rp, "Prompt") != get(&dp, "Prompt") {
+        push(DraftField::Prompt);
+    }
+    if get(&rp, "Avoid") != get(&dp, "Avoid") {
+        push(DraftField::Avoid);
+    }
+    if get(&rp, "Model") != get(&dp, "Model") {
+        push(DraftField::Model);
+    }
+    if get(&rp, "Size") != get(&dp, "Size") {
+        push(DraftField::Size);
+    }
+    if get(&rp, "Seed") != get(&dp, "Seed") {
+        push(DraftField::Seed);
+    }
+    if get(&rp, "LoRAs") != get(&dp, "LoRAs") {
+        push(DraftField::Loras);
+    }
+    let named = ["Prompt", "Avoid", "Model", "Size", "Seed", "LoRAs"];
+    let keys: BTreeSet<&str> = rp
+        .iter()
+        .chain(dp.iter())
+        .filter(|(k, _)| !named.contains(&k.as_str()))
+        .map(|(k, _)| k.as_str())
+        .collect();
+    if keys.iter().any(|k| get(&rp, k) != get(&dp, k)) {
+        push(DraftField::Settings);
+    }
+    out
+}
 #[derive(Debug, PartialEq, Eq)]
 pub struct DiffToken {
     pub text: String,
@@ -835,5 +991,21 @@ mod tests {
         let r = crate::demo::demo_results().remove(0);
         assert_eq!(video_meta(&r.prompt), (Some(24.), Some(121)));
         assert!(take_params(&r).contains(&("Length".into(), "5.0 s (121 frames)".into())));
+    }
+    #[test]
+    fn draft_diff_names_changed_fields() {
+        let base = starter_workflows()[0].prompt.clone();
+        assert!(draft_diff(&base, &base).is_empty());
+        let mut changed = base.clone();
+        let (nid, key, _) = primary_prompt_target(&changed).unwrap();
+        changed
+            .get_mut(&nid)
+            .unwrap()
+            .inputs
+            .insert(key, json!("different words"));
+        assert_eq!(draft_diff(&base, &changed), [DraftField::Prompt]);
+        let params = prompt_params(&base);
+        assert!(params.iter().any(|(k, _)| k == "Prompt"));
+        assert!(params.iter().any(|(k, _)| k == "Model"));
     }
 }

@@ -440,7 +440,7 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if let Some(pid) = s
             .selected_result_id
             .as_ref()
-            .and_then(|id| s.results.iter().find(|r| &r.id == id))
+            .and_then(|id| s.take(id))
             .map(|r| r.prompt_id.clone())
         {
             tx.scroll_into_view(format!("filmstrip-{pid}"));

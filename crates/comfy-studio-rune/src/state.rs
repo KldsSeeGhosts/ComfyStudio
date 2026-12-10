@@ -509,6 +509,12 @@ pub struct StudioApp {
     /// Bumped by prompt, Avoid and control edits only (brief H1). Typing must not bump
     /// `graph_revision` or drop the route cache; the panel memo keys on this.
     pub draft_revision: u64,
+    /// Memoised draft diff (brief 4.2), keyed by run and draft revision.
+    pub draft_diff_cache: std::cell::RefCell<Option<(String, Vec<comfy_core::capabilities::DraftField>)>>,
+    /// Clock time of the last Prompt or Avoid edit, for the Auto typing pause (4.3).
+    pub last_draft_edit_at: f64,
+    /// When the last run finished, for the 4 s cap on the Auto typing pause (4.3).
+    pub auto_finished_at: f64,
     pub takes_revision: u64,
     pub take_index: crate::take_index::LazyIndex,
     pub graph_revision: u64,
@@ -1022,6 +1028,9 @@ impl StudioApp {
 
             results: results.into_iter().map(Arc::new).collect(),
             draft_revision: 0,
+            draft_diff_cache: Default::default(),
+            last_draft_edit_at: -1.0,
+            auto_finished_at: -1.0,
             takes_revision: 0,
             take_index: Default::default(),
             graph_revision: 0,
@@ -1511,21 +1520,117 @@ impl StudioApp {
         self.negative_edit.text.trim() != baseline.trim()
     }
 
+    /// Write the prompt and Avoid texts into the active workflow's nodes. Deliberately
+    /// does not bump `graph_revision` or drop the route cache (brief H1): prompt text
+    /// changes neither the graph layout nor the control set, and dropping the cache on
+    /// every keystroke rebuilt controls and capabilities per character. Callers run this
+    /// at submit, save, graph open and workflow switch; typing only bumps
+    /// `draft_revision` (see `tags_follow_typing`).
     pub fn sync_prompt_edits_to_workflow(&mut self) {
         let pos_text = self.prompt_edit.text.clone();
         let neg_text = self.negative_edit.text.clone();
-        if let Some(wf) = self.active_workflow_mut() {
-            if let Some((nid, key, _)) = primary_prompt_target(&wf.prompt) {
-                if let Some(n) = wf.prompt.get_mut(&nid) {
-                    n.inputs.insert(key, pos_text.into());
-                }
-            }
-            if let Some((nid, key, _)) = negative_prompt_text(&wf.prompt) {
-                if let Some(n) = wf.prompt.get_mut(&nid) {
-                    n.inputs.insert(key, neg_text.into());
+        let id = self.active_workflow_id.clone();
+        let Some(wf) = self.workflows.iter_mut().find(|w| w.id == id) else {
+            return;
+        };
+        let mut changed = false;
+        if let Some((nid, key, _)) = primary_prompt_target(&wf.prompt) {
+            if let Some(n) = wf.prompt.get_mut(&nid) {
+                let next: Value = pos_text.clone().into();
+                if n.inputs.get(&key) != Some(&next) {
+                    n.inputs.insert(key, next);
+                    changed = true;
                 }
             }
         }
+        if let Some((nid, key, _)) = negative_prompt_text(&wf.prompt) {
+            if let Some(n) = wf.prompt.get_mut(&nid) {
+                let next: Value = neg_text.clone().into();
+                if n.inputs.get(&key) != Some(&next) {
+                    n.inputs.insert(key, next);
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.draft_revision = self.draft_revision.wrapping_add(1);
+        }
+    }
+
+    /// The draft prompt as the next run would submit it: edits applied, source bound,
+    /// finish and quality chosen. Read-only, for the run-row diff (brief 4.2).
+    pub fn draft_prompt(&self) -> Option<comfy_core::types::Workflow> {
+        let mut wf = self.active_workflow()?.clone();
+        if let Some((nid, key, _)) = primary_prompt_target(&wf.prompt) {
+            if let Some(n) = wf.prompt.get_mut(&nid) {
+                n.inputs
+                    .insert(key, self.prompt_edit.text.clone().into());
+            }
+        }
+        if let Some((nid, key, _)) = negative_prompt_text(&wf.prompt) {
+            if let Some(n) = wf.prompt.get_mut(&nid) {
+                n.inputs
+                    .insert(key, self.negative_edit.text.clone().into());
+            }
+        }
+        let wf = self.build_run(wf)?;
+        let finish = self.finish_for(&wf);
+        let wf = if self.action == ActionKind::Create
+            && finish != comfy_core::finish::Finish::Off
+            && let Some(model) = self.finish_upscaler(&wf)
+            && let Some(prompt) = comfy_core::finish::with_finish(&wf.prompt, finish, &model)
+        {
+            Workflow {
+                prompt,
+                ..wf
+            }
+        } else {
+            wf
+        };
+        let family = self.capabilities(&wf).family;
+        let prompt = comfy_core::models::apply_quality(
+            &run_prompt(&wf.prompt, self.seed_mode, 0),
+            family,
+            self.quality,
+        );
+        Some(Workflow { prompt, ..wf })
+    }
+
+    /// What changed between a submitted job and the draft (brief 4.2), memoised on
+    /// the job and the draft revision so a frame never recomputes it.
+    pub fn draft_diff_vs(&self, job: &QueuedJob) -> Vec<DraftField> {
+        let key = format!(
+            "{}|{}|{}|{}|{}|{}",
+            job.prompt_id,
+            self.draft_revision,
+            self.active_workflow_id,
+            self.quality.label(),
+            self.seed_mode as u8,
+            self.action.label()
+        );
+        if let Some((k, fields)) = self.draft_diff_cache.borrow().as_ref()
+            && *k == key
+        {
+            return fields.clone();
+        }
+        let mut fields = match self.draft_prompt() {
+            Some(wf) => draft_diff(&job.prompt, &wf.prompt),
+            None => Vec::new(),
+        };
+        if self.seed_mode == SeedMode::Random {
+            fields.retain(|f| *f != DraftField::Seed);
+        }
+        let wf_name = self.active_workflow().map(|w| w.name.clone());
+        if let Some(name) = wf_name
+            && name != job.workflow_name
+            && !fields.contains(&DraftField::Workflow)
+        {
+            fields.push(DraftField::Workflow);
+        }
+        fields.sort();
+        fields.dedup();
+        *self.draft_diff_cache.borrow_mut() = Some((key, fields.clone()));
+        fields
     }
 
     /// Which prompt field tag suggestions are for: the prompt or Avoid, whichever has the caret.
@@ -1606,6 +1711,7 @@ impl StudioApp {
         {
             n.inputs.insert(key.into(), value);
         }
+        self.draft_revision = self.draft_revision.wrapping_add(1);
         if let Some(wf) = self.active_workflow() {
             let p = prompt_text(&wf.prompt);
             if p != self.prompt_edit.text && !self.prompt_edit.focused {
@@ -3376,7 +3482,10 @@ impl StudioApp {
         if self.clip_paths.contains_key(result_id) || self.fetching_assets.contains(result_id) {
             return;
         }
-        let Some(res) = self.results.iter().find(|r| r.id == result_id).cloned() else {
+        let Some(res) = self
+            .result_index(result_id)
+            .map(|i| self.results[i].clone())
+        else {
             return;
         };
         if self.demo_mode {
@@ -3453,7 +3562,7 @@ impl StudioApp {
                     continue;
                 }
             }
-            if let Some(i) = self.results.iter().position(|r| &r.id == id) {
+            if let Some(i) = self.result_index(id) {
                 wanted.push(self.results[i].clone());
             }
         }
@@ -3469,7 +3578,7 @@ impl StudioApp {
         if w == 0 || h == 0 {
             return;
         }
-        let Some(i) = self.results.iter().position(|r| r.id == id) else {
+        let Some(i) = self.result_index(id) else {
             return;
         };
         if self.results[i].dimensions.is_some() {

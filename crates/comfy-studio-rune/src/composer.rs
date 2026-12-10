@@ -2132,11 +2132,15 @@ pub fn tags_follow_typing_pub(s: &mut StudioApp) {
     tags_follow_typing(s);
 }
 
-/// Typing in either field brings the pills back with the first one highlighted.
+/// Typing in either field brings the pills back with the first one highlighted. The
+/// text stays in the edits while typing (brief H1): no workflow write, no graph or
+/// route-cache invalidation. The draft revision and edit time move instead, for the
+/// panel memo and the Auto typing pause.
 fn tags_follow_typing(s: &mut StudioApp) {
     s.tag_index = 0;
     s.tags_dismissed = false;
-    s.sync_prompt_edits_to_workflow();
+    s.draft_revision = s.draft_revision.wrapping_add(1);
+    s.last_draft_edit_at = s.clock;
 }
 
 /// The keys tag pills answer while they show: Tab or Return takes the highlighted one, Up
