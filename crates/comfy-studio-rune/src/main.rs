@@ -845,6 +845,71 @@ const SCENES: &[(&str, fn(&mut StudioApp))] = &[
         s.single_view = true;
         s.auto_queue = true
     }),
+    ("studio-panel", |s| {
+        scene_studio_live(s);
+        s.single_view = true;
+        s.auto_queue = true
+    }),
+    ("studio-panel-light", |s| {
+        scene_studio_live(s);
+        s.single_view = true;
+        s.auto_queue = true;
+        s.appearance = AppearanceMode::Light
+    }),
+    ("studio-panel-details", |s| {
+        scene_studio_live(s);
+        s.single_view = true;
+        s.panel_details = true
+    }),
+    ("studio-viewer-panel", |s| {
+        scene_studio_fullscreen(s);
+        s.panel_viewer = true;
+        s.panel_details = false
+    }),
+    ("studio-viewer-loading", |s| {
+        scene_studio_fullscreen(s);
+        s.queue.clear();
+        s.run_phase = ActiveRunPhase::Idle;
+        s.demo_mode = false;
+        s.connection = comfy_core::types::ConnectionState::Connected;
+        s.follow_latest = false;
+        if let Some(id) = s.results.first().map(|r| r.id.clone()) {
+            s.result_images.remove(&id);
+            s.selected_result_id = Some(id);
+        }
+        s.panel_viewer = true;
+        s.panel_details = false
+    }),
+    ("studio-feed-panel", |s| {
+        scene_studio_live(s);
+        s.single_view = false;
+        s.panel_feed = true
+    }),
+    ("studio-inspect", |s| {
+        scene_studio_live(s);
+        s.single_view = true;
+        s.inspect = true
+    }),
+    ("studio-compact", |s| {
+        scene_studio_live(s);
+        s.single_view = true;
+        s.auto_queue = true
+    }),
+    ("studio-minimum", |s| {
+        scene_studio_live(s);
+        s.single_view = true;
+        s.auto_queue = true
+    }),
+    ("studio-minimum-light", |s| {
+        scene_studio_live(s);
+        s.single_view = true;
+        s.auto_queue = true;
+        s.appearance = AppearanceMode::Light
+    }),
+    ("studio-viewer-minimum", |s| {
+        scene_studio_fullscreen(s);
+        s.panel_viewer = true
+    }),
     ("studio-upscale", |s| {
         scene_studio_live(s);
         s.finishes.insert("starter-anima".into(), comfy_core::finish::Finish::Upscale);

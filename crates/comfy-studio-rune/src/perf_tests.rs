@@ -159,6 +159,7 @@ fn library_661() -> StudioApp {
     s.selected_result_id = Some("take-000".into());
     s.follow_latest = true;
     s.demo_mode = false;
+    s.last_demo_mode = false;
     s.connection = ConnectionState::Disconnected;
     s.single_view = true;
     s.invalidate_takes();
@@ -414,4 +415,157 @@ fn library_661_cache_churn() {
         "pinned selected take was evicted"
     );
     assert!(total.as_millis() < 200, "B7 total {total:?} over 200 ms");
+}
+
+/// B8: the stage_state matrix (brief 10.3). Offline never reads as loading.
+#[test]
+fn stage_states_matrix() {
+    use crate::viewer::{Host, StageState, stage_state};
+    let mut s = library_661();
+    s.selected_result_id = Some("take-200".into());
+    s.follow_latest = false;
+    // Disconnected, nothing cached: Offline, never Loading.
+    assert_eq!(stage_state(&s, Host::Single), StageState::Offline);
+    assert_eq!(stage_state(&s, Host::Viewer), StageState::Offline);
+    assert_ne!(stage_state(&s, Host::Single), StageState::Loading);
+    // Connected and fetching: Loading.
+    s.connection = ConnectionState::Connected;
+    assert_eq!(stage_state(&s, Host::Single), StageState::Loading);
+    // Five failed tries: Failed.
+    s.asset_retry.insert("take-200".into(), (5, s.clock + 30.0));
+    assert_eq!(stage_state(&s, Host::Single), StageState::Failed);
+    s.asset_retry.clear();
+    // Cached: Ready.
+    cache_1x1(&mut s, &["take-200".into()]);
+    assert_eq!(stage_state(&s, Host::Single), StageState::Ready);
+    s.result_images.clear();
+    // Missing file beats the rest.
+    s.selected_result_id = Some("take-100".into());
+    assert_eq!(stage_state(&s, Host::Single), StageState::Missing);
+    // Running with previews off: PreviewsOff even before any frame.
+    s.selected_result_id = Some("take-200".into());
+    s.follow_latest = true;
+    s.clock = 10.0;
+    s.live_preview = false;
+    s.live_preview_image = None;
+    s.run_phase = crate::state::ActiveRunPhase::Running {
+        prompt_id: "job-x".into(),
+        step: 9,
+        max_steps: 24,
+        node_id: None,
+        started_at: 9.0,
+    };
+    assert_eq!(stage_state(&s, Host::Single), StageState::PreviewsOff);
+    // Previews on, step 1 reached 4 s ago, still no frame: NoPreviews.
+    s.live_preview = true;
+    s.run_phase = crate::state::ActiveRunPhase::Running {
+        prompt_id: "job-x".into(),
+        step: 1,
+        max_steps: 24,
+        node_id: None,
+        started_at: 6.0,
+    };
+    assert_eq!(stage_state(&s, Host::Single), StageState::NoPreviews);
+    // Just started: Starting.
+    s.run_phase = crate::state::ActiveRunPhase::Running {
+        prompt_id: "job-x".into(),
+        step: 1,
+        max_steps: 24,
+        node_id: None,
+        started_at: 9.5,
+    };
+    assert_eq!(stage_state(&s, Host::Single), StageState::Starting);
+    // A failed run while following: RunFailed.
+    s.run_phase = crate::state::ActiveRunPhase::Failed {
+        message: "KSampler: out of memory".into(),
+    };
+    assert_eq!(stage_state(&s, Host::Single), StageState::RunFailed);
+    // No takes at all: Empty.
+    s.run_phase = crate::state::ActiveRunPhase::Idle;
+    s.results.clear();
+    s.invalidate_takes();
+    assert_eq!(stage_state(&s, Host::Single), StageState::Empty);
+}
+
+/// B8 at the UI level: the offline well carries its key in both hosts.
+#[test]
+fn stage_offline_key_in_single_and_viewer() {
+    let mut s = library_661();
+    s.selected_result_id = Some("take-200".into());
+    s.follow_latest = false;
+    let mut rt = Runtime::new(s, crate::view, (1440., 900.), Env::new(true, 1.));
+    rt.poll = Some(crate::poll);
+    rt.frame(0.016);
+    assert!(rt.find("stage-offline").is_some(), "single host offline well");
+    rt.update(|s, _| s.viewer_fullscreen = true);
+    rt.frame(0.032);
+    assert!(rt.find("stage-offline").is_some(), "viewer host offline well");
+    assert!(rt.find("stage-loading").is_none());
+}
+
+/// B9: test keys follow the prompt between composer and panel (brief 10.3).
+#[test]
+fn keys_follow_the_panel() {
+    let mut s = library_661();
+    s.single_view = false;
+    s.panel_feed = false;
+    cache_1x1(&mut s, &["take-000".into()]);
+    let mut rt = Runtime::new(s, crate::view, (1440., 900.), Env::new(true, 1.));
+    rt.poll = Some(crate::poll);
+    rt.frame(0.016);
+    assert!(rt.find("positive-prompt-field").is_some(), "composer field");
+    assert!(rt.find("chip-model").is_some(), "composer model chip");
+    assert!(rt.find("create-panel").is_none());
+
+    rt.update(|s, _| s.panel_feed = true);
+    rt.frame(0.032);
+    assert!(rt.find("create-panel").is_some(), "panel mounted");
+    assert!(rt.find("positive-prompt-field").is_some(), "panel prompt field");
+    assert!(rt.find("chip-model").is_some(), "panel model row");
+    assert!(rt.find("generate-button").is_some(), "panel footer");
+
+    // Type in the panel, close the panel: the text is where the composer finds it.
+    let rev = rt.state.draft_revision;
+    rt.update(|s, _| {
+        s.prompt_edit.text = "words typed in the panel".into();
+        s.prompt_edit.focus = s.prompt_edit.text.len();
+        crate::composer::tags_follow_typing_pub(s);
+    });
+    assert!(rt.state.draft_revision > rev);
+    rt.update(|s, _| s.panel_feed = false);
+    rt.frame(0.048);
+    assert_eq!(rt.state.prompt_edit.text, "words typed in the panel");
+    assert!(rt.find("positive-prompt-field").is_some(), "composer again");
+}
+
+/// B10: Auto waits 1 s after the last edit, at most 4 s after the finish (brief 4.3).
+#[test]
+fn auto_typing_pause_and_cap() {
+    let mut s = StudioApp::init();
+    s.auto_queue = true;
+    s.auto_finished_at = 100.0;
+    s.last_draft_edit_at = 99.5;
+    s.clock = 100.0;
+    s.queue.clear();
+    assert_eq!(s.auto_due(), Some(100.5));
+
+    let mut rt = Runtime::new(s, crate::view, (1440., 900.), Env::new(true, 1.));
+    rt.poll = Some(crate::poll);
+    rt.frame(100.4);
+    assert!(rt.state.queue.is_empty(), "still typing: no run at 100.4");
+    rt.frame(100.51);
+    assert_eq!(rt.state.queue.len(), 1, "run starts 1 s after the last key");
+
+    // Typing never stops: the 4 s cap after the finish wins.
+    rt.update(|s, _| {
+        s.queue.clear();
+        s.auto_queue = true;
+        s.auto_finished_at = 100.0;
+        s.last_draft_edit_at = 103.9;
+        s.clock = 103.9;
+    });
+    assert_eq!(rt.state.auto_due(), Some(104.0));
+    rt.frame(104.0);
+    assert_eq!(rt.state.queue.len(), 1, "cap starts the run despite typing");
+    assert!(rt.state.auto_queue, "Auto stays on after a normal start");
 }

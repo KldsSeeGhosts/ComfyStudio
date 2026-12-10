@@ -20,7 +20,11 @@ Run from the repo root.
   Scenes: `studio-live`, `studio-light`, `studio-sidebar`, `studio-empty`, `studio-tune`,
   `studio-chip`, `studio-settings`, `studio-fullscreen`, `studio-fullscreen-prompt`, `studio-fullscreen-tune`, `studio-vary`, `studio-animate`,
   `studio-compare`, `studio-tray`, `studio-detail`, `studio-actions-light`, `icon-sheet`,
-  `studio-rail`, `studio-rail-light`, `node-graph`, `gallery`, `manager`, `server`.
+  `studio-rail`, `studio-rail-light`, `node-graph`, `gallery`, `manager`, `server`,
+  `studio-panel`, `studio-panel-light`, `studio-panel-details`, `studio-viewer-panel`,
+  `studio-viewer-loading`, `studio-feed-panel`, `studio-inspect`, `studio-compact`,
+  `studio-minimum`, `studio-minimum-light`, `studio-viewer-minimum` (the last three plus
+  `studio-compact` are captured at `--size 920x640`).
 - Windows installer: build the release exe, copy it to
   `dist-installers\Comfy-Studio-Windows-x64.exe`, then run
   `makensis packaging\windows\installer.nsi` for
