@@ -549,6 +549,7 @@ fn build_live_tile(
     };
     let radius = StudioTheme::R_MD;
 
+    let live_anim = !reduced_motion && s.background_animations_active();
     let art = if let Some(img) = &s.live_preview_image {
         el().absolute(0.0, 0.0)
             .w_full()
@@ -582,7 +583,7 @@ fn build_live_tile(
             .child(crate::dither::tile(
                 t,
                 crate::dither::Look::Developing(frac),
-                !reduced_motion,
+                live_anim,
             ))
             .child(
                 el().absolute(0.0, 0.0).w_full().h_full().center().child(
@@ -611,7 +612,7 @@ fn build_live_tile(
         progress_ring(frac, 14.0, t.p.glass_ink, t.p.glass_ink)
     } else {
         let mut spin = progress_ring(0.25, 14.0, t.p.glass_ink, t.p.glass_ink);
-        if !reduced_motion {
+        if live_anim {
             spin = spin.looping(LoopSpec::rotation(1.1));
         }
         spin
@@ -653,7 +654,7 @@ fn build_live_tile(
         .radius(radius)
         .a11y_hidden()
         .border(1.5, t.p.accent.alpha(0.7));
-    if !reduced_motion {
+    if live_anim {
         edge = edge.looping(LoopSpec::opacity(2.4, 0.0, 0.25, 1.0));
     }
 
@@ -715,7 +716,7 @@ fn build_queued_tile(s: &StudioApp, t: &StudioTheme, job: &QueuedJob, position: 
         .child({
             // Waiting runs breathe slowly, so the queue reads as alive, not stalled.
             let words = text(label).font(Type::LABEL).color(t.p.muted);
-            if s.reduced_motion.get() {
+            if !s.background_animations_active() {
                 words
             } else {
                 words.looping(LoopSpec::opacity(2.8, position as f64 * 0.35, 0.55, 1.0))

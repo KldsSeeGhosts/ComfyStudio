@@ -891,7 +891,7 @@ fn build_activity_capsule(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) -
     };
 
     let mut dot = el().size(6., 6.).radius(3.).fill(dot_color);
-    if live && !s.reduced_motion.get() {
+    if live && s.background_animations_active() {
         dot = dot.looping(rune::LoopSpec::opacity(1.6, 0., 0.45, 1.))
     }
     let gpu = s

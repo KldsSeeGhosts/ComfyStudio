@@ -234,7 +234,7 @@ fn panel_version(s: &StudioApp, width: f32, t: &StudioTheme) -> u64 {
     s.section_pinned_open.hash(&mut h);
     s.section_all_open.hash(&mut h);
     (s.output_mode as u8).hash(&mut h);
-    s.reduced_motion.get().hash(&mut h);
+    s.panel_animations_active().hash(&mut h);
     if let Some(wf) = s.active_workflow() {
         // The chosen finish raw; whether it still applies follows graph and
         // definition changes, which bump graph_revision on their own.
@@ -548,7 +548,7 @@ fn build_run_row(s: &StudioApp, t: &StudioTheme, width: f32) -> Option<El> {
             .size(6.0, 6.0)
             .radius(3.0)
             .fill(if running { t.p.live } else { t.p.faint });
-        if running && !s.reduced_motion.get() {
+        if running && s.panel_animations_active() {
             dot = dot.looping(rune::LoopSpec::opacity(1.6, 0.0, 0.45, 1.0));
         }
         line1 = line1

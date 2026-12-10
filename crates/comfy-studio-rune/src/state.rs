@@ -524,6 +524,8 @@ pub struct StudioApp {
     pub rail_open: bool,
     pub clock: f64,
     pub reduced_motion: std::cell::Cell<bool>,
+    pub window_focused: bool,
+    pub window_visible: bool,
     pub demo_frame: usize,
     pub project_open: bool,
     pub project_rename: Option<String>,
@@ -1126,6 +1128,8 @@ impl StudioApp {
             rail_open: false,
             clock: 0.,
             reduced_motion: Default::default(),
+            window_focused: true,
+            window_visible: true,
             workflow_actions: settings.workflow_actions.clone(),
             run_on_press: settings.run_on_press,
             vary_count: settings.vary_count,
@@ -4612,6 +4616,97 @@ impl StudioApp {
         });
         self.results[i] = Arc::new(res);
         self.invalidate_takes();
+    }
+
+    pub fn modal_open(&self) -> bool {
+        self.service_confirm_action.is_some()
+            || self.delete_confirm_id.is_some()
+            || self.rename_tab_id.is_some()
+            || self.shortcut_sheet_open
+            || self.save_dialog_open
+            || self.settings_open
+            || self.palette_open
+    }
+
+    /// True when ambient GPU animations (dither clocks, breathing loops) should run.
+    pub fn animations_active(&self) -> bool {
+        !self.reduced_motion.get() && self.window_focused && self.window_visible
+    }
+
+    /// True when main-pane animations are uncovered and should run.
+    pub fn background_animations_active(&self) -> bool {
+        self.animations_active()
+            && !self.viewer_fullscreen
+            && self.compare_view.is_none()
+            && !self.modal_open()
+    }
+
+    /// True when the Create panel's live-run indicator is visible and should animate.
+    pub fn panel_animations_active(&self) -> bool {
+        self.animations_active()
+            && self.compare_view.is_none()
+            && !self.modal_open()
+            && (!self.viewer_fullscreen || self.panel_viewer)
+    }
+
+    /// Releases off-screen decoded media when the window rests or reports memory pressure.
+    pub fn trim_offscreen_media(&mut self, aggressive: bool) -> usize {
+        const REST_LIMIT: usize = 16;
+        const REST_BYTES: u64 = 64 * 1024 * 1024;
+        let footprint = |img: &Image| {
+            img.size()
+                .map_or(0, |[w, h]| u64::from(w) * u64::from(h) * 16 / 3)
+        };
+        let mut neighbours = Vec::new();
+        if let Some(sel) = self.selected_result_id.clone() {
+            let indices = self.shown_indices();
+            if let Some(pos) = crate::viewer::visible_position(self, &indices, &sel) {
+                for step in [-1isize, 1] {
+                    let at = pos as isize + step;
+                    if at >= 0 && (at as usize) < indices.len() {
+                        neighbours.push(self.results[indices[at as usize]].id.clone());
+                    }
+                }
+            }
+        }
+        let tray = self.tray().to_vec();
+        let keep_visible = !aggressive || self.window_visible;
+        let mut dropped = 0usize;
+        let mut bytes: u64 = self.result_images.values().map(footprint).sum();
+        while aggressive || self.result_images.len() > REST_LIMIT || bytes > REST_BYTES {
+            let Some(i) = self.image_recency.iter().position(|id| {
+                !(self.selected_result_id.as_ref() == Some(id)
+                    || neighbours.contains(id)
+                    || self.source.as_ref() == Some(id)
+                    || tray.contains(id)
+                    || (keep_visible && self.visible_images.contains(id)))
+            }) else {
+                break;
+            };
+            let Some(id) = self.image_recency.remove(i) else {
+                break;
+            };
+            if let Some(image) = self.result_images.remove(&id) {
+                bytes -= footprint(&image).min(bytes);
+                dropped += 1;
+            }
+        }
+        let drop_players: Vec<String> = self
+            .players
+            .keys()
+            .filter(|id| {
+                self.selected_result_id.as_ref() != Some(*id)
+                    && !tray.contains(*id)
+                    && (!keep_visible || !self.visible_images.contains(*id))
+            })
+            .cloned()
+            .collect();
+        for id in drop_players {
+            self.players.remove(&id);
+            self.player_order.retain(|x| x != &id);
+            dropped += 1;
+        }
+        dropped
     }
 
     pub fn cache_image(&mut self, id: String, image: Image) {

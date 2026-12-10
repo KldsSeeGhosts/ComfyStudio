@@ -2701,3 +2701,114 @@ fn docked_pickers_keyboard_switching() {
         "picking returns focus to the model row"
     );
 }
+
+#[test]
+fn animations_pause_when_unfocused_hidden_or_covered() {
+    let settle = |rt: &mut Runtime<StudioApp>| {
+        for _ in 0..40 {
+            rt.frame(0.05);
+        }
+    };
+
+    // Empty Studio: dither::field drifts while focused and pauses when unfocused or covered.
+    let mut s = StudioApp::init();
+    s.persist_settings = false;
+    s.results.clear();
+    s.invalidate_takes();
+    let mut rt = Runtime::new(s, crate::view, (1440., 900.), Env::new(true, 1.));
+    rt.poll = Some(crate::poll);
+    settle(&mut rt);
+    assert!(rt.animating(), "focused empty studio animates dither field");
+    rt.update(|s, tx| crate::on_focus(s, false, tx));
+    settle(&mut rt);
+    assert!(!rt.animating(), "unfocused empty studio must rest");
+    rt.update(|s, tx| crate::on_focus(s, true, tx));
+    rt.frame(0.016);
+    assert!(rt.animating(), "refocusing resumes dither field");
+    rt.update(|s, _| s.settings_open = true);
+    settle(&mut rt);
+    assert!(!rt.animating(), "modal dialog pauses background dither field");
+
+    // Live run in Feed: pauses when unfocused, hidden, or covered by fullscreen viewer on a still.
+    let mut s = library_661();
+    s.single_view = false;
+    s.queue.push(crate::state::QueuedJob {
+        prompt_id: "live-krea2".into(),
+        workflow_name: "Krea2".into(),
+        state: comfy_core::jobs::JobState::Running {
+            step: 4,
+            max: 24,
+            node: Some("5".into()),
+        },
+        ..Default::default()
+    });
+    s.run_phase = crate::state::ActiveRunPhase::Running {
+        prompt_id: "live-krea2".into(),
+        step: 4,
+        max_steps: 24,
+        node_id: Some("5".into()),
+        started_at: 0.0,
+    };
+    let mut rt = Runtime::new(s, crate::view, (1440., 900.), Env::new(true, 1.));
+    rt.poll = Some(crate::poll);
+    settle(&mut rt);
+    assert!(rt.animating(), "focused live run keeps ambient animations active");
+    rt.update(|s, tx| crate::on_focus(s, false, tx));
+    settle(&mut rt);
+    assert!(!rt.animating(), "unfocused live run pauses ambient GPU animations");
+    rt.update(|s, tx| crate::on_focus(s, true, tx));
+    rt.frame(0.016);
+    assert!(rt.animating(), "refocusing resumes live run animations");
+    rt.update(|s, tx| crate::on_visibility(s, false, tx));
+    settle(&mut rt);
+    assert!(!rt.animating(), "hidden window pauses ambient GPU animations");
+    rt.update(|s, tx| {
+        crate::on_visibility(s, true, tx);
+        s.follow_latest = false;
+        s.selected_result_id = Some("take-001".into());
+        cache_1x1(s, &["take-001".into()]);
+        s.viewer_fullscreen = true;
+        s.panel_viewer = false;
+    });
+    settle(&mut rt);
+    assert!(
+        !rt.animating(),
+        "fullscreen viewer on a finished still pauses covered feed animations"
+    );
+}
+
+#[test]
+fn rest_and_memory_warning_trim_offscreen_images() {
+    let mut s = library_661();
+    let cache = Arc::new(rune::ImageCache::new(Arc::new(|| {})));
+    s.image_cache = Some(cache.clone());
+    let img = cache.rgba(512, 512, vec![7u8; 512 * 512 * 4]);
+    let _ = img.wait();
+    for i in 0..48 {
+        s.cache_image(format!("take-{i:03}"), img.clone());
+    }
+    s.selected_result_id = Some("take-000".into());
+    s.visible_images.insert("take-005".into());
+    assert_eq!(s.result_images.len(), 48);
+
+    // Rest trim sheds off-screen cache entries down to the resting cap while preserving pinned/visible.
+    let dropped = s.trim_offscreen_media(false);
+    assert!(dropped > 0);
+    assert!(s.result_images.len() <= 16);
+    assert!(s.result_images.contains_key("take-000"));
+    assert!(s.result_images.contains_key("take-001"));
+    assert!(s.result_images.contains_key("take-005"));
+
+    // Memory warning drops remaining non-pinned off-screen entries, keeping visible while shown.
+    s.trim_offscreen_media(true);
+    assert!(s.result_images.contains_key("take-000"));
+    assert!(s.result_images.contains_key("take-001"));
+    assert!(s.result_images.contains_key("take-005"));
+    assert!(s.result_images.len() <= 4);
+
+    // When hidden under memory pressure, even previously visible tiles can be dropped.
+    s.window_visible = false;
+    s.trim_offscreen_media(true);
+    assert!(s.result_images.contains_key("take-000"));
+    assert!(!s.result_images.contains_key("take-005"));
+}

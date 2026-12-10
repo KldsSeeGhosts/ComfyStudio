@@ -278,13 +278,7 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
 }
 
 fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let modal_open = s.service_confirm_action.is_some()
-        || s.delete_confirm_id.is_some()
-        || s.rename_tab_id.is_some()
-        || s.shortcut_sheet_open
-        || s.save_dialog_open
-        || s.settings_open
-        || s.palette_open;
+    let modal_open = s.modal_open();
     if ev.key == Key::Escape {
         if tx.key_repeat() {
             return true;
@@ -1311,6 +1305,24 @@ fn poll(s: &mut StudioApp, now: f64, tx: &mut Tx) -> bool {
     s.poll(now, tx)
 }
 
+fn on_focus(s: &mut StudioApp, focused: bool, _tx: &mut Tx) {
+    s.window_focused = focused;
+}
+
+fn on_visibility(s: &mut StudioApp, visible: bool, _tx: &mut Tx) {
+    s.window_visible = visible;
+}
+
+fn on_rest(s: &mut StudioApp, _tx: &mut Tx) -> bool {
+    s.trim_offscreen_media(false);
+    false
+}
+
+fn on_memory_warning(s: &mut StudioApp, _tx: &mut Tx) -> bool {
+    s.trim_offscreen_media(true);
+    false
+}
+
 fn rgba_to_png(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
     use std::io::Write;
     fn crc32(data: &[u8]) -> u32 {
@@ -1399,6 +1411,10 @@ fn main() {
     }
     let mut app = App::new(spec)
         .on_modifiers(|s, mods, _| s.alt_held = mods.alt)
+        .on_focus(on_focus)
+        .on_visibility(on_visibility)
+        .on_rest(on_rest)
+        .on_memory_warning(on_memory_warning)
         .chrome(chrome)
         .titlebar(titlebar)
         .transparent(platform::translucent())

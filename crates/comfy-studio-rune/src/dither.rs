@@ -112,15 +112,22 @@ fn density(u: vec2<f32>, q: vec2<f32>, t: f32, look: f32, progress: f32, centre:
 
 @fragment
 fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
-    let colour = vec4<f32>(rune_param(0u), rune_param(1u), rune_param(2u), rune_param(3u));
     let cell = max(rune_param(4u), 2.0);
-    let look = rune_param(5u);
-    let progress = rune_param(6u);
-    let centre = rune_param(7u);
     let size = max(u_rune.size, vec2<f32>(1.0));
     let pt = in.uv * size;
     let ci = floor(pt / cell);
-    let u = (ci + vec2<f32>(0.5)) * cell / size;
+    let centre_pt = (ci + vec2<f32>(0.5)) * cell;
+    let dist = length(pt - centre_pt);
+    let max_radius = 0.5 * cell * 0.74;
+    // Outside a cell's maximum dot radius, cover is 0 regardless of density.
+    if ((max_radius - dist) * u_rune.scale + 0.5 <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    let colour = vec4<f32>(rune_param(0u), rune_param(1u), rune_param(2u), rune_param(3u));
+    let look = rune_param(5u);
+    let progress = rune_param(6u);
+    let centre = rune_param(7u);
+    let u = centre_pt / size;
     // Start a few seconds in, so a still frame already shows the field's shape.
     let t = u_rune.time + 21.5;
     // Small surfaces get a finer flow, so their dots never settle into a flat lattice.
@@ -129,7 +136,7 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     // A soft clearing keeps text over the field readable.
     let radii = vec2<f32>(rune_param(10u), rune_param(11u));
     if (radii.x > 0.0 && radii.y > 0.0) {
-        let k = ((ci + vec2<f32>(0.5)) * cell - vec2<f32>(rune_param(8u), rune_param(9u)) * size) / radii;
+        let k = (centre_pt - vec2<f32>(rune_param(8u), rune_param(9u)) * size) / radii;
         d = d * (1.0 - 0.85 * exp(-dot(k, k)));
     }
     let th = bayer8(vec2<u32>(ci));
@@ -137,9 +144,11 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     if (grow <= 0.0) {
         return vec4<f32>(0.0);
     }
-    let radius = 0.5 * cell * 0.74 * sqrt(grow);
-    let dist = length(pt - (ci + vec2<f32>(0.5)) * cell);
+    let radius = max_radius * sqrt(grow);
     let cover = clamp((radius - dist) * u_rune.scale + 0.5, 0.0, 1.0);
+    if (cover <= 0.0) {
+        return vec4<f32>(0.0);
+    }
     let a = cover * colour.a * (0.45 + 0.55 * min(d * 1.4, 1.0));
     return rune_from_srgb(vec4<f32>(rune_linear_to_srgb(colour.rgb), a));
 }
@@ -190,7 +199,7 @@ pub fn field(s: &StudioApp, t: &StudioTheme) -> El {
         .child(layer_with(
             t,
             Look::Band,
-            !s.reduced_motion.get(),
+            s.background_animations_active(),
             0.56,
             Some(([0.5, 0.41], [250.0, 50.0])),
             0.2,
@@ -221,7 +230,7 @@ pub fn banner(s: &StudioApp, t: &StudioTheme, live: bool) -> El {
     layer_with(
         t,
         if live { Look::Band } else { Look::Still },
-        live && !s.reduced_motion.get(),
+        live && s.background_animations_active(),
         0.55,
         Some(([0.0, 0.5], [420.0, 90.0])),
         0.42,
