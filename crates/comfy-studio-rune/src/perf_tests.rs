@@ -278,10 +278,12 @@ fn library_661_idle_frame() {
     // (`last_demo_mode = false`), median p95 of 7 interleaved Release
     // rounds on this Mac (design/create-workspace-perf.md). The historical
     // 16.3 us was measured after frame one cleared the library. The
-    // panel-open candidate still exceeds this gate: the delta is the
-    // panel subtree's layout cost, which the panel-less baseline never
-    // paid. Panel-closed, the candidate matches the baseline (perf doc).
-    let baseline_p95 = std::time::Duration::from_nanos(17_750);
+    // panel-open candidate still exceeds this gate: stable idle frames
+    // skip commit and layout, so the delta is the paint walk over the
+    // panel subtree's retained nodes, which the panel-less baseline
+    // (floating composer instead) never paid. Panel-closed, the
+    // candidate tracks the baseline (perf doc).
+    let baseline_p95 = std::time::Duration::from_nanos(14_380);
     assert!(
         p95 <= baseline_p95 * 11 / 10,
         "B1 p95 {p95:?} worse than baseline {baseline_p95:?} plus 10%"
@@ -542,8 +544,10 @@ fn cold_steps(delay_ms: u64) -> (Vec<std::time::Duration>, usize) {
 
     // Settle on take-000 first (its fetch and its neighbours' prefetches start).
     rt.update(|s, _| s.select_result("take-000"));
+    // With a real delay the fetch must still be in flight here, proving the
+    // 150 ms case is asynchronous. At 0 ms it may already have landed.
     assert!(
-        rt.state.fetching_assets.contains("take-000"),
+        delay_ms == 0 || rt.state.fetching_assets.contains("take-000"),
         "the delayed fetch is genuinely in flight, not synchronous"
     );
     let mut settled = false;
@@ -2055,4 +2059,5 @@ fn docked_pickers_match_workflow_popover_size() {
     assert_eq!(combined[2], 368.0, "combined picker unchanged");
     assert!(combined_seps >= 1, "combined picker keeps its separator");
 }
+
 
