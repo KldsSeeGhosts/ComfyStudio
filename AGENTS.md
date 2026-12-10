@@ -74,19 +74,14 @@ Run from the repo root.
 
 ## The server
 
-- kidsseeghosts, Windows 11 with an RTX 5090. ComfyUI 0.46.0 at
-  `http://<your-comfyui-host>:8188` (`<gpu-host>.<tailnet-name>.ts.net`) over Tailscale.
-  Single-user storage.
-- ComfyUI runs from `D:\AiStack\ComfyUI\run_comfyui.bat` with
-  `--use-sage-attention --fast fp16_accumulation autotune --listen 0.0.0.0
-  --port 8188 --preview-method auto`, and logs to
-  `D:\AiStack\ComfyUI\comfyui-studio.log`. Models stay on NVMe under
-  `D:\AiStack\ComfyUI\models`. It has no autostart. It is restarted detached, and
-  the Comfy Studio Windows controller in `docs/windows-comfyui-lifecycle.md` is
-  the planned path. Reach the host with `ssh <user>@<gpu-host>`
-  (pinned host keys).
+- Your GPU host runs ComfyUI and is reached over a private network such as Tailscale,
+  for example `http://<your-comfyui-host>:8188`. The app ships with no server address;
+  enter yours once in Server settings.
+- Host-specific values (address, SSH destination, install paths, launch flags) are in
+  `AGENTS.local.md` at the repo root. It is gitignored; read it when present and never
+  copy its values into tracked files.
 - Never bypass SSH host key verification. If it fails, stop and ask. Check `/queue` is
-  empty before restarting it.
+  empty before restarting ComfyUI.
 - Previews: every run sends `extra_data.preview_method` (Settings, Live previews), so
   they work without the launch flag. TAESD decoders are not installed, so Automatic
   gives basic color previews.
@@ -114,7 +109,7 @@ Run from the repo root.
   UI offers Delete only when `GET /comfy-studio/status` says the helper is installed.
 - Installing the helper changes the server and needs a restart, so confirm with the
   user first. Check `/queue` is empty, then copy `server/comfy-studio-files/` into
-  `D:\AiStack\ComfyUI\custom_nodes\comfy-studio-files\` on kidsseeghosts and restart
+  `custom_nodes/comfy-studio-files/` of the ComfyUI install on your GPU host and restart
   ComfyUI detached.
 - Theme: every color comes from `StudioTheme` and `Palette` in `theme.rs` so light and
   dark both work. Neutral grey canvas, single cobalt accent, Inter Variable only, no

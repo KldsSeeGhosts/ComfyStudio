@@ -551,7 +551,7 @@ details.sect:not([open]) { padding-bottom: 0; }
               <div class="actions"><button type="button" class="btn">Open server workflows</button></div></div><span class="size">832 × 1216</span></div>
           </div>
           <div class="state offline"><svg width="28" height="28" style="color:#BDBDBD;margin:0 auto 12px;display:block"><use href="#i-wifioff"/></svg>
-            <h2>Can’t reach kidsseeghosts</h2>
+            <h2>Can’t reach gpu-host</h2>
             <p>Your workflows and cached results are still here. Start ComfyUI on the desktop and check that this device is on the tailnet.</p>
             <div class="checks"><div><span class="dot ok"></span>Device network<span>Online</span></div><div><span class="dot fault"></span>ComfyUI API<span>Unavailable</span></div></div>
             <div class="actions"><button type="button" class="btn primary">Retry now</button><button type="button" class="btn">Connection settings</button></div>
@@ -605,7 +605,7 @@ details.sect:not([open]) { padding-bottom: 0; }
     <main class="page settings" aria-label="Settings"><div class="page-inner settings-list">
       <section class="set"><div><h2>Connections</h2><p>Saved on this device. Credentials are never stored in URLs.</p></div>
         <div><div class="profiles">
-          <div class="profile"><input type="radio" name="pr" checked aria-label="Use kidsseeghosts"><span><strong>kidsseeghosts</strong><small>http://<your-comfyui-host>:8188</small></span><button type="button" class="btn">Edit</button><button type="button" class="icon-btn" title="Remove connection" disabled><svg><use href="#i-trash"/></svg></button></div>
+          <div class="profile"><input type="radio" name="pr" checked aria-label="Use gpu-host"><span><strong>gpu-host</strong><small>http://gpu-host:8188</small></span><button type="button" class="btn">Edit</button><button type="button" class="icon-btn" title="Remove connection" disabled><svg><use href="#i-trash"/></svg></button></div>
         </div><button type="button" class="btn">Add connection</button></div></section>
       <section class="set"><div><h2>Image surround</h2><p>A hue-free background keeps the warm interface from tinting how you judge color.</p></div>
         <div class="surrounds"><button type="button" aria-pressed="true"><i style="background:#2C2C2C"></i>Neutral grey</button><button type="button" aria-pressed="false"><i style="background:#141414"></i>Dark</button><button type="button" aria-pressed="false"><i style="background:#BDBDBD"></i>Light</button></div></section>
@@ -681,7 +681,7 @@ function setState(st) {
   $('#gen').disabled = offline;
   $('#dock-note').textContent = offline ? 'Recipe stays editable while offline' : running ? '2 runs in queue' : app.dataset.demo === 'true' ? 'Simulated, no GPU job' : 'Runs on your server';
   $('#conn-dot').className = 'dot ' + (offline ? 'fault' : 'ok');
-  $('#conn-label').textContent = offline ? 'kidsseeghosts, offline' : app.dataset.demo === 'true' ? 'Demo workspace' : 'kidsseeghosts';
+  $('#conn-label').textContent = offline ? 'gpu-host, offline' : app.dataset.demo === 'true' ? 'Demo workspace' : 'gpu-host';
   $('#stage-title').style.visibility = st === 'result' ? 'visible' : 'hidden';
   $('#idle-text').textContent = st === 'result' ? 'Run complete' : offline ? 'Not connected' : 'Ready';
   $('#idle-sub').textContent = st === 'result' ? '4.2 s simulated' : offline ? 'Retry from the stage or open Server' : 'Preview frames appear as the image develops';

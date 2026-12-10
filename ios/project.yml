@@ -4,6 +4,10 @@ options:
   deploymentTarget:
     iOS: "26.0"
   createIntermediateGroups: true
+fileGroups:
+  - path: Config
+    excludes:
+      - "*.local.xcconfig"
 targets:
   comfy-studio:
     type: application
@@ -11,6 +15,9 @@ targets:
     sources:
       - path: Sources
       - path: Resources
+    configFiles:
+      Debug: Config/Signing.xcconfig
+      Release: Config/Signing.xcconfig
     settings:
       base:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -19,7 +26,6 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.kidsseeghosts.comfy-studio
         MARKETING_VERSION: "1.0"
         CURRENT_PROJECT_VERSION: "1"
-        DEVELOPMENT_TEAM: <apple-team-id>
         CODE_SIGN_STYLE: Automatic
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "6.0"

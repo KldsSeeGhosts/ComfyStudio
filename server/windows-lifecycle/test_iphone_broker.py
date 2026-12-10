@@ -24,7 +24,7 @@ class BrokerTests(unittest.TestCase):
         self.credential.touch(mode=0o600)
         self.credential.write_text(TOKEN + "\n", encoding="ascii")
         self.calls = self.enterContext(patch("subprocess.run"))
-        self.server = self.enterContext(broker["Broker"](0, self.credential))
+        self.server = self.enterContext(broker["Broker"](0, self.credential, "user@gpu-host"))
         thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         thread.start()
         self.addCleanup(thread.join)
@@ -73,7 +73,7 @@ class BrokerTests(unittest.TestCase):
         self.assertEqual(self.request("POST", "/v1/stop"), (200, {"state": "inactive"}))
         self.assertEqual(
             [call.args[0] for call in self.calls.call_args_list],
-            [[*broker["SSH"], f"{WINDOWS_WRAPPER} {action}"]
+            [[*broker["SSH"], "user@gpu-host", f"{WINDOWS_WRAPPER} {action}"]
              for action in ("status", "start", "stop", "status", "stop")],
         )
         self.assertIn("StrictHostKeyChecking=yes", self.calls.call_args.args[0])

@@ -19,6 +19,10 @@ on:
 permissions:
   contents: read
 
+# Hosted macos-latest (arm64) and windows-latest runners are the default and are free on a
+# public repository. MACOS_RUNNER and WINDOWS_RUNNER optionally name self-hosted runner
+# labels; they apply to pushes and manual runs only, so pull request code never runs on a
+# self-hosted machine.
 concurrency:
   group: builds-${{ github.ref }}
   # Main builds queue instead of cancelling, so a half-published release cannot happen.
@@ -66,7 +70,7 @@ jobs:
   macos:
     name: macOS arm64 (.dmg)
     needs: number
-    runs-on: ${{ vars.MACOS_RUNNER || 'macos-latest' }}
+    runs-on: ${{ github.event_name != 'pull_request' && vars.MACOS_RUNNER || 'macos-latest' }}
     timeout-minutes: 45
     env:
       COMFY_STUDIO_UPDATE_REPO: ${{ needs.number.outputs.repo }}
@@ -101,7 +105,7 @@ jobs:
   windows:
     name: Windows x64 (setup.exe)
     needs: number
-    runs-on: ${{ vars.WINDOWS_RUNNER || 'windows-latest' }}
+    runs-on: ${{ github.event_name != 'pull_request' && vars.WINDOWS_RUNNER || 'windows-latest' }}
     timeout-minutes: 45
     env:
       COMFY_STUDIO_UPDATE_REPO: ${{ needs.number.outputs.repo }}
@@ -150,7 +154,7 @@ jobs:
   ios:
     name: iPhone (unsigned .ipa)
     needs: number
-    runs-on: ${{ vars.MACOS_RUNNER || 'macos-latest' }}
+    runs-on: ${{ github.event_name != 'pull_request' && vars.MACOS_RUNNER || 'macos-latest' }}
     timeout-minutes: 30
     env:
       BUILD: ${{ needs.number.outputs.build }}

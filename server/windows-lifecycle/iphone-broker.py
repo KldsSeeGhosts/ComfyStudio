@@ -1,4 +1,4 @@
-"""Loopback broker for a dedicated tailnet HTTPS origin on the Mac Studio."""
+"""Loopback broker for a dedicated tailnet HTTPS origin on a Mac."""
 
 import argparse
 import http.server
@@ -26,7 +26,6 @@ SSH = (
     "-o", "ConnectionAttempts=1",
     "-o", "ClearAllForwardings=yes",
     "-o", "ForwardAgent=no",
-    "<user>@<gpu-host>",
 )
 CONTROLLER = r"cmd.exe /d /c C:\ProgramData\ComfyStudio\comfyui-control.cmd"
 PROTOCOL = "comfy-studio-windows-v1 "
@@ -52,11 +51,11 @@ def read_credential(path):
     return token
 
 
-def run_controller(action):
+def run_controller(target, action):
     command = {action: f"{CONTROLLER} {action}" for action in ROUTES.values()}[action]
     try:
         result = subprocess.run(
-            [*SSH, command], capture_output=True, timeout=125 if action == "start" else 20,
+            [*SSH, target, command], capture_output=True, timeout=125 if action == "start" else 20,
             encoding="utf-8", errors="replace", check=False,
         )
     except subprocess.TimeoutExpired as error:
@@ -81,9 +80,9 @@ def run_controller(action):
 
 class Broker(http.server.ThreadingHTTPServer):
     # HTTP is loopback only. Tailscale Serve terminates HTTPS on the dedicated tailnet origin.
-    def __init__(self, port, credential_file, controller=run_controller):
+    def __init__(self, port, credential_file, ssh_target, controller=run_controller):
         self.credential_file = credential_file
-        self.controller = controller
+        self.controller = lambda action: controller(ssh_target, action)
         self.operation = threading.Lock()
         super().__init__(("127.0.0.1", port), Handler)
 
@@ -143,10 +142,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8769, help="Loopback HTTP port for Tailscale Serve")
     parser.add_argument("--credential-file", type=Path, required=True)
+    parser.add_argument(
+        "--ssh-target", default=os.environ.get("COMFY_STUDIO_WINDOWS_SSH"),
+        help="SSH destination of the Windows GPU host, for example user@gpu-host "
+             "(default: $COMFY_STUDIO_WINDOWS_SSH)",
+    )
     args = parser.parse_args()
+    if not args.ssh_target or args.ssh_target.startswith("-"):
+        parser.error("Set --ssh-target or COMFY_STUDIO_WINDOWS_SSH to the Windows host's SSH destination.")
     try:
         read_credential(args.credential_file)
-        with Broker(args.port, args.credential_file) as server:
+        with Broker(args.port, args.credential_file, args.ssh_target) as server:
             print(f"Listening on 127.0.0.1:{server.server_port}. Use dedicated tailnet HTTPS for iPhone.", flush=True)
             server.serve_forever()
     except (OSError, ValueError) as error:

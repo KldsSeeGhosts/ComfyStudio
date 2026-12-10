@@ -10,3 +10,7 @@ __pycache__/
 
 # iOS deliverables
 dist-ios/
+
+# Host-specific agent notes and signing values (see AGENTS.md)
+AGENTS.local.md
+ios/Config/Signing.local.xcconfig

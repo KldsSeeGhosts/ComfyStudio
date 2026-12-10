@@ -92,7 +92,7 @@ zip -qry ../dist-ios/Comfy-Studio.ipa Payload && rm -rf Payload
 
 ## Install straight from this Mac
 
-With the iPhone paired, build for the device with automatic signing (team `<apple-team-id>`, set in `project.yml`) and install with `xcrun devicectl device install app --device <udid> <path to .app>`. A free personal team expires after 7 days, and the first launch needs Settings > General > VPN & Device Management > trust.
+With the iPhone paired, build for the device with automatic signing (put `DEVELOPMENT_TEAM = <your team ID>` in the gitignored `ios/Config/Signing.local.xcconfig`) and install with `xcrun devicectl device install app --device <udid> <path to .app>`. A free personal team expires after 7 days, and the first launch needs Settings > General > VPN & Device Management > trust.
 
 ## Running against the server
 

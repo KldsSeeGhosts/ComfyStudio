@@ -1,0 +1,5 @@
+// Signing for local device builds. CI builds the IPA unsigned and does not need a team.
+// Put your Apple development team in ios/Config/Signing.local.xcconfig (gitignored):
+//   DEVELOPMENT_TEAM = ABCDE12345
+DEVELOPMENT_TEAM =
+#include? "Signing.local.xcconfig"

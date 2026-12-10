@@ -1378,7 +1378,7 @@ fn panel_memo_covers_footer_and_details_inputs() {
 
     // Service control set up and the port closed: the verb becomes Start.
     flip(&mut rt, |s| {
-        s.profile_ssh_edit.replace_text("kidsseeghosts");
+        s.profile_ssh_edit.replace_text("gpu-host");
         s.profile_service_edit.replace_text("comfyui.service");
         s.port_open = Some(false);
     });

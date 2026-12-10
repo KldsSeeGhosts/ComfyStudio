@@ -267,10 +267,10 @@ body[data-state=idle] .stop{display:none}
     <div class="crumb">Studio / <b>SDXL</b></div>
     <button class="cmdk" aria-label="Open command palette">Search or run a command <span class="kbd">⌘K</span></button>
     <div class="host" aria-label="Server status">
-      <div class="host-live"><span class="dot" aria-hidden="true"></span><b>kidsseeghosts</b></div>
+      <div class="host-live"><span class="dot" aria-hidden="true"></span><b>gpu-host</b></div>
       <div class="host-live">GPU <span class="vram" aria-hidden="true"><i></i></span> 14.9 / 24 GB</div>
       <div class="host-live">Queue <b>2</b></div>
-      <div class="host-off"><span class="dot off" aria-hidden="true"></span><b>kidsseeghosts</b> unreachable, retry in 8s</div>
+      <div class="host-off"><span class="dot off" aria-hidden="true"></span><b>gpu-host</b> unreachable, retry in 8s</div>
     </div>
   </header>
 
@@ -375,7 +375,7 @@ body[data-state=idle] .stop{display:none}
 
     <div class="overlay empty">
       <div class="card">
-        <h2>Connected to kidsseeghosts</h2>
+        <h2>Connected to gpu-host</h2>
         <p>Pick a workflow to start. ComfyStudio found 6 saved workflows on the server and can load any API-format JSON you export from ComfyUI.</p>
         <div class="actions"><button class="btn-primary">Open server workflows</button><button class="btn-ghost">Import JSON file</button></div>
       </div>
@@ -383,8 +383,8 @@ body[data-state=idle] .stop{display:none}
 
     <div class="overlay offline">
       <div class="card">
-        <h2>Can't reach kidsseeghosts</h2>
-        <p>Your recipe and gallery are still here. Generate is paused until ComfyUI answers on <your-comfyui-host>:8188.</p>
+        <h2>Can't reach gpu-host</h2>
+        <p>Your recipe and gallery are still here. Generate is paused until ComfyUI answers on gpu-host:8188.</p>
         <ul class="checks">
           <li><span class="ok">✓</span><span>This device is online</span><small></small></li>
           <li><span class="bad">✕</span><span>Port 8188 answers</span><small>timed out after 4s</small></li>

@@ -99,8 +99,9 @@ download requests to a private repository return 404, and the app sends no token
 ways to keep tokens out of the app:
 
 1. Make `KldsSeeGhosts/ComfyStudio` public. Releases need no extra token and hosted
-   runners for public repositories cost nothing. Review the repo first: `AGENTS.md` names
-   the tailnet host, its Tailscale IP and SSH aliases.
+   runners for public repositories cost nothing. This is the chosen route;
+   [public-release-audit.md](public-release-audit.md) records the review and the
+   remaining manual steps.
 2. Keep the source private and publish to a separate public repository that holds only
    releases, for example `KldsSeeGhosts/ComfyStudio-releases`. The workflow uses a
    fine-grained personal access token limited to that one repository with Contents read
@@ -114,17 +115,21 @@ the binary could read it.
 
 - Runs 36 (2026-11-25) and 37 (2026-11-29) never started. GitHub reported failed
   payments or a spending limit.
-- Run 38 started 2026-12-10 at 10:25 AM EST. Linux passed, and at 10:40 AM the macOS
-  job was cancelled because no hosted macOS arm64 runner picked it up ("capacity
-  constraints").
+- Run 38 started 2026-12-10 at 10:25 AM EST. Windows and Linux passed, and at 10:40 AM
+  the macOS job was cancelled because no hosted macOS arm64 runner picked it up
+  ("capacity constraints").
 - On a private repository, macOS minutes are billed at a multiple of Linux minutes, and
-  each publishing run uses two macOS jobs (desktop and iPhone) and one Windows job.
+  each publishing run uses two macOS jobs (desktop and iPhone) and one Windows job. On a
+  public repository, standard GitHub-hosted runners, including `macos-latest` (arm64)
+  and `windows-latest`, are free.
 
-The workflow reads `MACOS_RUNNER` and `WINDOWS_RUNNER` repository variables as runner
-labels, so self-hosted runners can replace the hosted ones without editing YAML. A
-self-hosted runner on the production Mac Studio is not recommended because it runs CPA.
-The Windows GPU host already runs ComfyUI; a runner there competes with generation.
-A spare Mac is the better self-hosted choice.
+The jobs run on hosted `macos-latest` and `windows-latest` by default. The optional
+`MACOS_RUNNER` and `WINDOWS_RUNNER` repository variables replace them with
+self-hosted runner labels for pushes to `main` and manual runs only. Pull requests
+always use hosted runners, because on a public repository anyone can open a pull request
+and its code would otherwise run on your machine. Avoid a self-hosted runner on a
+machine that runs other production services, and on the GPU host, where a build
+competes with generation. A spare Mac is the better self-hosted choice.
 
 ## macOS Gatekeeper without notarization
 
@@ -170,8 +175,9 @@ Without the App Store, the options are:
 
 - TestFlight: needs a paid Apple Developer Program membership and App Store Connect API
   credentials in Actions secrets. Internal testers get updates automatically, builds
-  expire after 90 days, and it is the best experience. `ios/project.yml` names team
-  `<apple-team-id>`; if that team is a paid membership, TestFlight is the better route.
+  expire after 90 days, and it is the best experience. If your Apple team (set in the
+  gitignored `ios/Config/Signing.local.xcconfig`) is a paid membership, TestFlight is the
+  better route.
 - SideStore or AltStore with a free Apple ID: the phone re-signs the IPA with the
   user's own Apple ID. Apps expire after 7 days and need a refresh, and a free ID allows
   three sideloaded apps. Both read a source JSON and offer updates from it. The IPA and
@@ -183,8 +189,10 @@ Without the App Store, the options are:
   than a source feed, and certificates can be revoked.
 - AltStore PAL is EU only and needs a registered developer, so it does not apply.
 
-Recommendation: SideStore with the generated source now, and TestFlight if a paid
-membership is available. What is implemented needs no account: the workflow builds the
+Decision: the iPhone build installs through Signulous, which signs the unsigned IPA
+from the release assets. The AltStore source stays because it costs nothing: one script
+and one workflow step with no secrets, so SideStore remains an option. What is
+implemented needs no account: the workflow builds the
 unsigned IPA and `scripts/altstore-source.py` writes `altstore-source.json`, reading the
 version, build and minimum iOS from the IPA's own Info.plist because AltStore rejects a
 mismatch. The source URL is

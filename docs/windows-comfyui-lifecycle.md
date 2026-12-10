@@ -6,9 +6,9 @@ The desktop app supports Start, Check status, Stop and Restart for a Windows hos
 
 Schedule this one-time setup with the Windows host operator. The app packages do not install the controller.
 
-1. On kidsseeghosts, verify `D:\AiStack\ComfyUI\run_comfyui.bat` launches ComfyUI in the foreground and keeps port 8188. The controller uses this batch file as-is under the Windows account that starts it. Verify that account can run the launcher and access its Python environment and models. The SSH and local desktop actions must use the same account.
-2. Using an administrator account, create `C:\ProgramData\ComfyStudio`. Copy `comfyui-control.cmd` and `comfyui-control.py` from [server/windows-lifecycle](../server/windows-lifecycle/) into it. Keep the scripts writable by administrators only. Create the `state` subdirectory and give only the controller account, Administrators and SYSTEM access, with Modify permission for the controller account. The controller records its job identity and writes `state\comfyui.log` here. The supplied batch wrapper uses the kidsseeghosts install path and port.
-3. In the desktop app, open Server and set URL to `http://<gpu-host>.<tailnet-name>.ts.net:8188`, SSH host to `<user>@<gpu-host>` and Service to `windows-comfyui`. Use `local` as the SSH host if running on kidsseeghosts under the same Windows account. Select Connect to save the profile, then Check status. Remote clients need an existing authorized key and a pinned host key in their system OpenSSH configuration. Follow the existing SSH access policy when configuring a new client.
+1. On the Windows GPU host, verify that your ComfyUI launcher batch file (the wrapper expects `D:\AiStack\ComfyUI\run_comfyui.bat`) launches ComfyUI in the foreground and keeps port 8188. The controller uses this batch file as-is under the Windows account that starts it. Verify that account can run the launcher and access its Python environment and models. The SSH and local desktop actions must use the same account.
+2. Using an administrator account, create `C:\ProgramData\ComfyStudio`. Copy `comfyui-control.cmd` and `comfyui-control.py` from [server/windows-lifecycle](../server/windows-lifecycle/) into it. Keep the scripts writable by administrators only. Create the `state` subdirectory and give only the controller account, Administrators and SYSTEM access, with Modify permission for the controller account. The controller records its job identity and writes `state\comfyui.log` here. The supplied batch wrapper sets `COMFYUI_DIR=D:\AiStack\ComfyUI` and port 8188. Edit both in `comfyui-control.cmd` if your install differs.
+3. In the desktop app, open Server and set URL to `http://<your-comfyui-host>:8188`, SSH host to `<user>@<gpu-host>` and Service to `windows-comfyui`. Use `local` as the SSH host if the app runs on the GPU host under the same Windows account. Select Connect to save the profile, then Check status. Remote clients need an existing authorized key and a pinned host key in their system OpenSSH configuration. Follow the existing SSH access policy when configuring a new client.
 4. Use an idle maintenance window for the first start. Verify the existing queue is empty and stop any manually launched copy through its original console or launcher. Check that port 8188 is clear, then select Start. Verify the app connects and Check status reports Running. Select Stop while idle and verify Check status reports Stopped. The host must remain awake and reachable over the tailnet for remote control.
 
 Windows launches a worker outside the SSH session. It puts the launcher and its descendants in one Windows Job Object. Repeated Start checks the same instance, and overlapping actions return a busy error. Start checks that the managed listener answers `GET /queue` on loopback. Stop and Restart require a fresh, valid empty queue and refuse an unmanaged listener. The installed ComfyUI has no queue drain endpoint. Pause submissions from every client during the maintenance window because a prompt can arrive between the queue check and termination.
@@ -22,19 +22,20 @@ Check `C:\ProgramData\ComfyStudio\state\comfyui.log` if the launcher exits or ti
 
 ## Set up iPhone host control
 
-Get live approval for the Mac Studio broker, its dedicated tailnet HTTPS port and the enrolled phone before running these steps. The broker uses the Mac Studio account's existing pinned OpenSSH route to `<user>@<gpu-host>` and calls the same Windows controller. It runs independently of ComfyUI.
+Get live approval for the broker Mac, its dedicated tailnet HTTPS port and the enrolled phone before running these steps. The broker uses the broker Mac account's existing pinned OpenSSH route to `<user>@<gpu-host>` and calls the same Windows controller. It runs independently of ComfyUI.
 
-1. As the authorized Mac Studio account, confirm that the pinned SSH route reaches the installed controller with `ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8 <user>@<gpu-host> 'cmd.exe /d /c C:\ProgramData\ComfyStudio\comfyui-control.cmd status'`. Resolve any access or host key error with the operator before proceeding.
-2. Copy [iphone-broker.py](../server/windows-lifecycle/iphone-broker.py) into a service directory owned by that account. From that directory, issue one random credential for the approved iPhone and start the broker under the same account. Keep it running on the Mac Studio. The example starts it in the foreground. A later unattended installation should use an approved launchd job with the same account and absolute script and credential paths.
+1. As the authorized broker Mac account, confirm that the pinned SSH route reaches the installed controller with `ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8 <user>@<gpu-host> 'cmd.exe /d /c C:\ProgramData\ComfyStudio\comfyui-control.cmd status'`. Resolve any access or host key error with the operator before proceeding.
+2. Copy [iphone-broker.py](../server/windows-lifecycle/iphone-broker.py) into a service directory owned by that account. From that directory, issue one random credential for the approved iPhone and start the broker under the same account. Keep it running on the broker Mac. The example starts it in the foreground. A later unattended installation should use an approved launchd job with the same account and absolute script and credential paths.
 
    ```sh
    umask 077
    python3 -c 'import secrets; print(secrets.token_hex(32))' > device-token.new
    mv device-token.new device-token
-   python3 iphone-broker.py --port 8769 --credential-file "$PWD/device-token"
+   python3 iphone-broker.py --port 8769 --credential-file "$PWD/device-token" \
+     --ssh-target "<user>@<gpu-host>"
    ```
 
-3. The broker binds only to `127.0.0.1:8769`. After confirming an unused port and that tailnet access to it is limited to the approved phone, map a dedicated HTTPS port to it with Tailscale Serve. On the Mac Studio, the CLI is `/Applications/Tailscale.app/Contents/MacOS/Tailscale`. Use Serve with the approved policy and keep Funnel disabled.
+3. The broker binds only to `127.0.0.1:8769`. After confirming an unused port and that tailnet access to it is limited to the approved phone, map a dedicated HTTPS port to it with Tailscale Serve. On a Mac with the Tailscale app, the CLI is `/Applications/Tailscale.app/Contents/MacOS/Tailscale`. Use Serve with the approved policy and keep Funnel disabled.
 
    ```sh
    tailscale serve status

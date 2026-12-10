@@ -450,8 +450,8 @@ mod tests {
             },
             ServerProfile {
                 name: "Remote".into(),
-                url: "http://<your-comfyui-host>:8188".into(),
-                ssh_host: "kidsseeghosts".into(),
+                url: "http://gpu-host:8188".into(),
+                ssh_host: "gpu-host".into(),
                 service: "comfyui.service".into(),
             },
         ];

@@ -19,7 +19,7 @@ this spec names (`clip_rounded`, `outline`, `on_drag`, `on_hover_change`, `on_la
 `hover_group`, `group_opacity`, `focus_ring`, `anchored`, `aspect_fit`, `pixels_fit`,
 `linear_gradient`, `video`, `Player::file`, `set_app_icon`, colour icons with
 `currentColor`) are present at that rev too. Everything marked "check on the server" needs
-one live run on kidsseeghosts before merge.
+one live run on the GPU host before merge.
 
 ## 1. Product direction and deliberate departures
 
@@ -1037,7 +1037,7 @@ Five built-in workflows cover the loop. They are the demo fixtures and the templ
 live server. On a live server a starter is offered only when `missing_nodes` is empty; when
 its model file is not in the server's list, the Model chip shows "Pick a model" in `warn`
 and the primary action is disabled until one is chosen. Check on the server: compare each
-graph with `/object_info` on kidsseeghosts and adjust input names if the installed ComfyUI
+graph with `/object_info` on the GPU host and adjust input names if the installed ComfyUI
 differs.
 
 `starter_workflows() -> Vec<Workflow>` returns them in this order, all
@@ -1857,13 +1857,13 @@ Phase 3, actions on stills. `arm_action`, `detach_source`, `rerun`, `build_run`,
 by reference, the prompt bar, the tile, live and queued tiles, shortcuts, `studio-vary`.
 Done when: in Demo, Vary on a take adds a Variation whose `parent` is that take; the prompt
 bar lists only compatible workflows, models and controls for each action; Rerun adds a
-sibling without touching the prompt bar; on kidsseeghosts, Vary runs against an `output`
+sibling without touching the prompt bar; on the GPU host, Vary runs against an `output`
 take and a `temp` take with no file dialog and no upload.
 
 Phase 4, clips and Animate. The media cache, clip tiles, the upload fallback with its
 `AGENTS.md` line, `studio-animate`.
 Done when: in Demo, Animate adds an Animated clip that plays on hover with a frame readout;
-on kidsseeghosts the Image to video starter produces an MP4 that plays in the tile and the
+on the GPU host the Image to video starter produces an MP4 that plays in the tile and the
 detail view; a loader that is not the core `LoadImage` gets its source by upload once and
 from `input_ref` after that.
 
@@ -1895,7 +1895,7 @@ UI with the test runtime, in Demo, with no file dialog and without entering Grap
 5. Close the view. `state.workspace_mode` was `App` throughout, and all three takes are in
    the active project.
 
-The same five steps, by hand, on kidsseeghosts with the starters are the live acceptance
+The same five steps, by hand, on the GPU host with the starters are the live acceptance
 run for the milestone.
 
 ### Decisions for the owner before implementation

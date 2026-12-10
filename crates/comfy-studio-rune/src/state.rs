@@ -7182,13 +7182,13 @@ mod tests {
         app.server_profiles = vec![
             ServerProfile {
                 name: "Server A".into(),
-                url: "http://100.0.0.1:8188".into(),
+                url: "http://192.0.2.1:8188".into(),
                 ssh_host: String::new(),
                 service: String::new(),
             },
             ServerProfile {
                 name: "Server B".into(),
-                url: "http://100.0.0.2:8188".into(),
+                url: "http://192.0.2.2:8188".into(),
                 ssh_host: String::new(),
                 service: String::new(),
             },
