@@ -5197,26 +5197,35 @@ impl StudioApp {
                         }
                     }
                     if let Some(done) = decoded {
-                        done.map(|(image, full)| (image, full, crate::media::DiskCopy::None))
+                        done.map(|(image, full)| (image, full, crate::media::DiskCopy::None, None))
                     } else {
+                        // Register the pending write before fetching and publishing
+                        // AssetReady so a delete/evict cancels the deferred PNG write.
+                        let persist_key = key.clone();
+                        let pending = tokio::task::spawn_blocking(move || {
+                            crate::media::begin_still_persist(&persist_key)
+                        })
+                        .await
+                        .map_err(|e| e.to_string())?;
                         let bytes = c.fetch_asset(&s, &asset, &tid).await?;
-                        tokio::task::spawn_blocking(move || {
+                        let (image, full, disk_copy) = tokio::task::spawn_blocking(move || {
                             crate::media::load_for_screen(&cache, bytes)
                         })
                         .await
-                        .map_err(|e| e.to_string())?
+                        .map_err(|e| e.to_string())??;
+                        Ok((image, full, disk_copy, pending))
                     }
                 }
                 .await;
                 let (msg, disk_persist) = match result {
-                    Ok((image, full, disk_copy)) => (
+                    Ok((image, full, disk_copy, pending)) => (
                         WorkerMessage::AssetReady {
                             result_id: rid,
                             image,
                             full,
                             _permit: Some(permit),
                         },
-                        Some((crate::media::still_key(&s, &asset), disk_copy)),
+                        pending.map(|p| (p, disk_copy)),
                     ),
                     Err(e) => (WorkerMessage::AssetFailed(rid, e), None),
                 };
@@ -5224,11 +5233,11 @@ impl StudioApp {
                 wk();
                 // Re-encode and persist the metadata-free display copy after the UI
                 // already has the decoded image.
-                if let Some((store_key, disk_copy)) = disk_persist
+                if let Some((pending, disk_copy)) = disk_persist
                     && !matches!(disk_copy, crate::media::DiskCopy::None)
                 {
                     let _ = tokio::task::spawn_blocking(move || {
-                        crate::media::persist_disk_copy(&store_key, disk_copy);
+                        crate::media::persist_disk_copy(pending, disk_copy);
                     })
                     .await;
                 }

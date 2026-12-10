@@ -16,9 +16,61 @@ const LIMIT: u64 = 2 * 1024 * 1024 * 1024;
 pub const STILLS_LIMIT: u64 = 512 * 1024 * 1024;
 /// One display copy may not exceed this, whatever the source picture was.
 pub const MAX_STILL_BYTES: u64 = 64 * 1024 * 1024;
-/// Serializes disk cache writes and tracks cached per-directory byte totals so
-/// normal writes avoid scanning every cached file with `read_dir` + `stat`.
-static WRITES: LazyLock<Mutex<HashMap<PathBuf, u64>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+#[derive(Default)]
+struct WriteState {
+    totals: HashMap<PathBuf, u64>,
+    next_ticket: u64,
+    pending_stills: HashMap<PathBuf, u64>,
+}
+
+/// Serializes disk cache writes, tracks cached per-directory byte totals so
+/// normal writes avoid scanning every cached file with `read_dir` + `stat`, and
+/// cancels deferred still writes when the still is deleted or evicted.
+static WRITES: LazyLock<Mutex<WriteState>> = LazyLock::new(|| Mutex::new(WriteState::default()));
+
+/// Registration for a deferred still PNG write. Deleting or evicting the still
+/// clears its entry under `WRITES`, so a persist that runs afterward writes nothing.
+pub struct PendingStillWrite {
+    path: PathBuf,
+    ticket: u64,
+    consumed: bool,
+}
+
+impl PendingStillWrite {
+    fn is_active(&self) -> bool {
+        let state = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+        state.pending_stills.get(&self.path) == Some(&self.ticket)
+    }
+}
+
+impl Drop for PendingStillWrite {
+    fn drop(&mut self) {
+        if !self.consumed {
+            let mut state = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+            if state.pending_stills.get(&self.path) == Some(&self.ticket) {
+                state.pending_stills.remove(&self.path);
+            }
+        }
+    }
+}
+
+fn begin_persist_path(path: PathBuf) -> PendingStillWrite {
+    let mut state = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    state.next_ticket = state.next_ticket.wrapping_add(1).max(1);
+    let ticket = state.next_ticket;
+    state.pending_stills.insert(path.clone(), ticket);
+    PendingStillWrite {
+        path,
+        ticket,
+        consumed: false,
+    }
+}
+
+/// Register a pending deferred disk write for a still before publishing
+/// `AssetReady`, so a delete or eviction can cancel it before it lands.
+pub fn begin_still_persist(key: &str) -> Option<PendingStillWrite> {
+    Some(begin_persist_path(still_path(key)?))
+}
 
 fn cache_dir() -> Option<PathBuf> {
     #[cfg(windows)]
@@ -94,11 +146,12 @@ pub fn evict_still_disk(key: &str) {
 }
 
 fn evict_path(path: &Path) {
-    let mut totals = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    let mut state = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    state.pending_stills.remove(path);
     let old_len = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     if fs::remove_file(path).is_ok()
         && let Some(dir) = path.parent()
-        && let Some(total) = totals.get_mut(dir)
+        && let Some(total) = state.totals.get_mut(dir)
     {
         *total = total.saturating_sub(old_len);
     }
@@ -114,13 +167,29 @@ pub fn store(path: &Path, bytes: &[u8]) -> io::Result<()> {
     store_with_limit(path, bytes, LIMIT)
 }
 fn store_with_limit(path: &Path, bytes: &[u8], limit: u64) -> io::Result<()> {
+    store_with_limit_checked(path, bytes, limit, None)
+}
+fn store_with_limit_checked(
+    path: &Path,
+    bytes: &[u8],
+    limit: u64,
+    required_ticket: Option<u64>,
+) -> io::Result<()> {
     if bytes.len() as u64 > limit {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "Clip exceeds the media cache limit",
         ));
     }
-    let mut totals = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    let mut state = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(ticket) = required_ticket {
+        if state.pending_stills.get(path) != Some(&ticket) {
+            return Ok(());
+        }
+        state.pending_stills.remove(path);
+    } else {
+        state.pending_stills.remove(path);
+    }
     let dir = path.parent().unwrap();
     fs::create_dir_all(dir)?;
     let old_len = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
@@ -128,7 +197,7 @@ fn store_with_limit(path: &Path, bytes: &[u8], limit: u64) -> io::Result<()> {
     tmp.write_all(bytes)?;
     tmp.persist(path)?;
     let new_len = bytes.len() as u64;
-    if let Some(cached_total) = totals.get_mut(dir) {
+    if let Some(cached_total) = state.totals.get_mut(dir) {
         let next = cached_total.saturating_sub(old_len).saturating_add(new_len);
         if next <= limit {
             *cached_total = next;
@@ -164,7 +233,7 @@ fn store_with_limit(path: &Path, bytes: &[u8], limit: u64) -> io::Result<()> {
             }
         }
     }
-    totals.insert(dir.to_path_buf(), total);
+    state.totals.insert(dir.to_path_buf(), total);
     Ok(())
 }
 
@@ -629,15 +698,23 @@ pub fn load_for_screen(
     }
 }
 
-/// Encode and store a `DiskCopy` returned by `load_for_screen` into `stills-v2`.
-pub fn persist_disk_copy(key: &str, copy: DiskCopy) {
+/// Encode and store a `DiskCopy` returned by `load_for_screen` into `stills-v2`
+/// unless its pending write was cancelled by a delete or eviction.
+pub fn persist_disk_copy(mut pending: PendingStillWrite, copy: DiskCopy) {
+    if !pending.is_active() {
+        pending.consumed = true;
+        return;
+    }
     let png = match copy {
         DiskCopy::Rgba { w, h, rgba } => encode_display_png(w, h, &rgba),
         DiskCopy::Encoded(bytes) => display_png(&bytes),
         DiskCopy::None => None,
     };
-    if let Some(png) = png {
-        let _ = store_still_disk(key, &png);
+    if let Some(png) = png
+        && (png.len() as u64) <= MAX_STILL_BYTES
+    {
+        let _ = store_with_limit_checked(&pending.path, &png, STILLS_LIMIT, Some(pending.ticket));
+        pending.consumed = true;
     }
 }
 
@@ -799,5 +876,52 @@ mod still_tests {
         assert_eq!(cached_full, Some([64, 48]));
         assert_eq!(cached_img.size(), Some([64, 48]));
         assert!(load_cached_display(&cache, b"not a png".to_vec()).is_err());
+    }
+
+    #[test]
+    fn evicting_a_still_cancels_its_pending_deferred_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = "a".repeat(64);
+        let file = dir.path().join("stills-v2").join(format!("{key}.png"));
+        let rgba: Arc<[u8]> = vec![200u8; 16 * 16 * 4].into();
+
+        // Register before AssetReady, then delete/evict before the deferred persist runs.
+        let pending = begin_persist_path(file.clone());
+        evict_path(&file);
+        persist_disk_copy(
+            pending,
+            DiskCopy::Rgba {
+                w: 16,
+                h: 16,
+                rgba: rgba.clone(),
+            },
+        );
+        assert!(
+            !file.exists(),
+            "deferred write after eviction must not recreate the deleted image"
+        );
+
+        // Even if the ticket passes the initial check before encoding, an eviction before
+        // the locked store cancels the write under WRITES.
+        let racing = begin_persist_path(file.clone());
+        let png = encode_display_png(16, 16, &rgba).expect("png");
+        evict_path(&file);
+        store_with_limit_checked(&racing.path, &png, STILLS_LIMIT, Some(racing.ticket)).unwrap();
+        assert!(
+            !file.exists(),
+            "eviction during PNG encoding must prevent the locked store from writing"
+        );
+
+        // An uncancelled write still persists normally.
+        let fresh = begin_persist_path(file.clone());
+        persist_disk_copy(
+            fresh,
+            DiskCopy::Rgba {
+                w: 16,
+                h: 16,
+                rgba,
+            },
+        );
+        assert!(file.exists(), "active pending write persists the display copy");
     }
 }
