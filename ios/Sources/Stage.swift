@@ -963,6 +963,8 @@ struct DitherField: View {
         smoothstep(0, wx, u) * smoothstep(0, wx, 1 - u) * smoothstep(0, wy, v) * smoothstep(0, wy, 1 - v)
     }
 
+    private static func sq(_ x: Double) -> Double { x * x }
+
     /// How lit a cell is, 0 to 1, at `u`, `v` across the field.
     static func density(look: Look, u: Double, v: Double, qx: Double, qy: Double, t: Double) -> Double {
         let a = sin(qx * 1.6 + qy * 0.7 - t * 0.31)
@@ -972,10 +974,10 @@ struct DitherField: View {
         switch look {
         case .band:
             let line = 0.5 + 0.07 * sin(2 * .pi * u * 0.8 + t * 0.19) + 0.03 * sin(2 * .pi * u * 2.1 - t * 0.13)
-            let band = exp(-pow((v - line) / 0.22, 2))
+            let band = exp(-sq((v - line) / 0.22))
             return band * (0.35 + 0.75 * f) * edge(u, v, 0.2, 0.12)
         case .developing, .loading:
-            let r = (pow(u - 0.5, 2) + pow((v - 0.5) * 0.8, 2)).squareRoot()
+            let r = (sq(u - 0.5) + sq((v - 0.5) * 0.8)).squareRoot()
             let progress: Double
             if case .developing(let p) = look { progress = min(max(p, 0), 1) } else { progress = -1 }
             let reach = progress < 0 ? 0.35 : 0.18 + 0.55 * progress
@@ -983,10 +985,10 @@ struct DitherField: View {
             let base = progress < 0 ? 0.06 + 0.16 * bloom : 0.08 + 0.5 * bloom
             let s = (u + v * 0.6) / 1.6
             let w = (t * 0.3).truncatingRemainder(dividingBy: 1) * 1.7 - 0.35
-            let sweep = exp(-pow((s - w) / 0.11, 2))
+            let sweep = exp(-sq((s - w) / 0.11))
             return (base * (0.2 + 1.1 * f) + 0.5 * sweep) * edge(u, v, 0.08, 0.08)
         case .still:
-            let r = (pow(u - 0.5, 2) + pow((v - 0.5) * 1.25, 2)).squareRoot()
+            let r = (sq(u - 0.5) + sq((v - 0.5) * 1.25)).squareRoot()
             return (1 - smoothstep(0.1, 0.62, r)) * (0.4 + 0.6 * f)
         }
     }

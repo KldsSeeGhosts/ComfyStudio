@@ -1602,6 +1602,13 @@ impl StudioApp {
             .find(|w| w.id == self.active_workflow_id)
     }
 
+    /// The model family the active workflow runs, for family specific sizes.
+    pub fn active_family(&self) -> comfy_core::capabilities::ModelFamily {
+        self.active_workflow()
+            .map(|w| self.capabilities(w).family)
+            .unwrap_or(comfy_core::capabilities::ModelFamily::Unknown)
+    }
+
     pub fn active_workflow_mut(&mut self) -> Option<&mut Workflow> {
         self.graph_revision += 1;
         self.route_cache.get_mut().remove(&self.active_workflow_id);

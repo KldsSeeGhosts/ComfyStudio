@@ -87,7 +87,8 @@ fn density(u: vec2<f32>, q: vec2<f32>, t: f32, look: f32, progress: f32, centre:
         // Band: the centre line rides two slow waves, so it is never a flat stripe.
         let line = centre + 0.07 * sin(6.2832 * u.x * 0.8 + t * 0.19)
             + 0.03 * sin(6.2832 * u.x * 2.1 - t * 0.13);
-        let band = exp(-pow((u.y - line) / width, 2.0));
+        let bd = (u.y - line) / width;
+        let band = exp(-(bd * bd));
         return band * (0.35 + 0.75 * f) * edge(u, vec2<f32>(0.24, 0.12));
     }
     if (look < 2.5) {
@@ -100,7 +101,8 @@ fn density(u: vec2<f32>, q: vec2<f32>, t: f32, look: f32, progress: f32, centre:
         let base = select(0.08 + 0.5 * bloom, 0.06 + 0.16 * bloom, look > 1.5);
         let s = (u.x + u.y * 0.6) / 1.6;
         let w = fract(t * 0.3) * 1.7 - 0.35;
-        let sweep = exp(-pow((s - w) / 0.11, 2.0));
+        let sd = (s - w) / 0.11;
+        let sweep = exp(-(sd * sd));
         return (base * (0.2 + 1.1 * f) + 0.5 * sweep) * edge(u, vec2<f32>(0.08, 0.08));
     }
     // Still: a quiet pool in the middle.
@@ -237,6 +239,12 @@ mod tests {
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
             .validate(&module)
             .expect("validates");
+    }
+
+    #[test]
+    fn the_shader_never_raises_a_possibly_negative_base_to_a_power() {
+        // WGSL leaves pow(x, y) undefined for x < 0; squares are written as x * x.
+        assert!(!WGSL.contains("pow("), "use x * x instead of pow");
     }
 
     #[test]

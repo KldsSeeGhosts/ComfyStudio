@@ -962,7 +962,7 @@ fn build_size_section(s: &StudioApp, t: &StudioTheme) -> El {
     };
     let cur_w = wc.value.as_i64().unwrap_or(1024);
     let cur_h = hc.value.as_i64().unwrap_or(1024);
-    let presets = composer::size_presets(cur_w, cur_h);
+    let presets = composer::size_presets(cur_w, cur_h, s.active_family());
     let mut section = col().w_full().gap(8.0).child(ui::section_label("Size", t));
     for chunk in [0..3usize, 3..5] {
         let mut prow = row().w_full().gap(6.0);
