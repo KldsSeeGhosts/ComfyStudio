@@ -1971,11 +1971,44 @@ projects and moving takes between them, audio, and sharing project files between
   faint lit inner top edge in the dark theme and a tight ambient shadow in the light one. The
   composer shows an accent ring only while a prompt field has focus. Inputs keep their border.
 - A prompt has a head and a subject (`comfy-core/src/prompt_head.rs`, `PromptHead` on iPhone).
-  The head is the leading run of trigger, quality and rating tags. Switching workflows keeps
-  the subject and takes the target workflow's own head. Queued runs keep their own prompt.
-- Quick switcher: the workflows for the current action as quiet tabs above the prompt
-  (`quick-workflows`, tabs `quick-wf-{id}`) and in the Make panel. Mod+[ and Mod+] step them
-  in a fixed order and work while typing in the prompt. iPhone has the same row in the
-  composer.
-- Scenes added: `studio-empty-light`, `server-light`.
-
+  The head is the leading run of trigger, quality and rating tags. Tags split only at
+  top-level commas, so a weighted group such as "(masterpiece, red hair:1.2)" is one tag and
+  is head text only when every tag inside it is. A draft's head is read from the fixed
+  quality and rating tags plus tags that open some workflow's own prompt; a tag the person
+  wrote, such as "watercolor style", is never taken for a head. Style triggers ending in
+  " style" count only when reading a workflow's own prompt. Both apps test one case table,
+  `crates/comfy-core/testdata/prompt_head_cases.json`.
+- Each workflow's prompt as loaded (the server copy) is kept apart from the live draft
+  (`prompt_templates`). A switch builds the prompt from the target's stored head and the
+  draft's subject, so clearing or replacing a prompt on one visit never costs a workflow its
+  head, and "Use the workflow's prompt" brings back the loaded text. With nothing typed at
+  all, the target's own prompt comes in. Queued runs keep their own prompt.
+- Quick switcher: one row of quiet tabs above the prompt (`quick-workflows`, tabs
+  `quick-wf-{id}`) and in the Make panel. The set is the pinned workflows in their order, then
+  free slots filled by recent picks in a fixed order, five in all; pins and recent picks are
+  kept in settings. Stepping never changes the set, so Mod+[ then Mod+] comes back to the
+  same workflow. Long names shorten to their variant when several share a base ("JANIMA
+  Anima - BunnySlop HiRes" shows "BunnySlop HiRes"), else to their base. Tabs that don't fit
+  move to the overflow list (`quick-wf-more`), where workflows are pinned
+  (`quick-pin-{id}`) and reordered; an active workflow outside the row is named on the
+  overflow button. While the row shows, the model chip names only the model file.
+- LoRAs: the LoRA chip (`chip-lora`) by the model chip shows the workflow's LoRAs at a glance
+  and opens their switches and strengths. A switch applies to the next run, never touches
+  queued runs, and saves nothing: it lives in the bypass list, which a server workflow's
+  saved state leaves out. A LoRA with a known trigger takes it out of the prompt's head when
+  it goes off and puts it back when it comes on. Triggers come from a short table in
+  `prompt_head.rs` (`LORA_TRIGGERS`: a BunnySlop file brings "@sl0p"), since ComfyUI keeps no
+  trigger metadata the app can read. A switch to a workflow whose LoRA is off leaves its
+  trigger out of the head.
+- iPhone: the workflow row shows whole tabs only (44 pt targets), keeps the active one
+  visible, and its menu switches, pins and orders workflows. A switch still loading shows a
+  spinner on its tab; the active tab cancels it. A LoRA chip in the composer opens a LoRA
+  sheet with the same trigger rule. The prompt editor stops growing on a whole line and fades
+  at its scroll edge.
+- Krea 2 draws at its native 1664 x 1120 (about 1.86 MP) on a 32 px grid and upscales
+  after; its size presets are 1:1, 2:3, 3:2, 16:9 and 9:16 at that area.
+- The dither shader writes squares as `x * x`: WGSL leaves `pow` undefined for a negative base.
+- Scenes added: `studio-empty-light`, `server-light`, `studio-switcher`,
+  `studio-switcher-light`, `studio-switcher-more`, `studio-switcher-panel`, `studio-lora`,
+  `studio-lora-light` and `studio-lora-off`. The compact, minimum, detail and stage-failed
+  scenes carry the real long workflow names.

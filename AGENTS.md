@@ -26,6 +26,8 @@ Run from the repo root.
   `studio-viewer-loading`, `studio-offline`, `studio-stage-failed`, `studio-model-picker`,
   `studio-feed-panel`, `studio-inspect`, `studio-compact`, `settings-updates`,
   `studio-update-ready`,
+  `studio-switcher`, `studio-switcher-light`, `studio-switcher-more`, `studio-switcher-panel`,
+  `studio-lora`, `studio-lora-light`, `studio-lora-off`,
   `studio-minimum`, `studio-minimum-light`, `studio-viewer-minimum` (the last three plus
   `studio-compact` are captured at `--size 920x640`).
 - Windows installer: build the release exe, copy it to
