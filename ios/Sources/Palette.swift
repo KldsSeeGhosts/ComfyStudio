@@ -51,6 +51,8 @@ enum Palette {
     // On media, identical in both themes.
     static let glass = Color(uiColor: UIColor(hex: "#0000009E")!)
     static let glassInk = Color.white
+    /// Label ink on a white media pill: dark in both themes, so the label keeps 4.5:1 on white.
+    static let mediaButtonInk = Color(uiColor: UIColor(hex: "#141414")!)
     static let glassMuted = Color(uiColor: UIColor(hex: "#E0E0E0")!)
     static let tagGeneral = color(light: "#175F9E", dark: "#7FB6F5")
     static let tagCopyright = color(light: "#5E3BB5", dark: "#B79CF2")
@@ -128,6 +130,8 @@ struct SectionLabel: View {
                 Text(count).font(.footnote.monospacedDigit()).foregroundStyle(Palette.text3.opacity(0.8))
             }
         }
+        // Section labels are VoiceOver headings, so the rotor jumps Prompt, Avoid, Workflow...
+        .accessibilityAddTraits(.isHeader)
     }
 }
 

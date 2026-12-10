@@ -13,6 +13,8 @@ struct PromptEditor: View {
     var maxHeight: CGFloat? = nil
     var placeholder: String? = nil
     var onEditingChanged: ((Bool) -> Void)? = nil
+    /// Stable field key for caret and focus kept in the model across remounts.
+    var fieldKey: String? = nil
 
     /// Optional, so the editor still works when nothing injects the model: it then only loses suggestions.
     @Environment(StudioModel.self) private var model: StudioModel?
@@ -24,6 +26,7 @@ struct PromptEditor: View {
             PromptTextView(
                 text: $text,
                 negative: negative,
+                fieldKey: fieldKey ?? (negative ? "avoid" : "prompt"),
                 model: model,
                 tagAvailability: model?.tagAvailability,
                 tagStyle: model?.settings.tagStyle,
@@ -49,6 +52,7 @@ struct PromptEditor: View {
 private struct PromptTextView: UIViewRepresentable {
     @Binding var text: String
     var negative: Bool
+    var fieldKey: String
     var model: StudioModel?
     var tagAvailability: StudioModel.TagAvailability?
     var tagStyle: TagStyle?
@@ -60,7 +64,7 @@ private struct PromptTextView: UIViewRepresentable {
     var onEditingChanged: ((Bool) -> Void)?
 
     func makeCoordinator() -> PromptEditorCoordinator {
-        PromptEditorCoordinator(text: $text, negative: negative, suggestions: suggestions, model: model)
+        PromptEditorCoordinator(text: $text, negative: negative, fieldKey: fieldKey, suggestions: suggestions, model: model)
     }
 
     func makeUIView(context: Context) -> UITextView {
@@ -154,6 +158,7 @@ final class PromptEditorCoordinator: NSObject, UITextViewDelegate {
     var text: Binding<String>
     var onEditingChanged: ((Bool) -> Void)?
     private let negative: Bool
+    private let fieldKey: String
     private let suggestions: PromptSuggestionState
     private let haptics = UISelectionFeedbackGenerator()
 
@@ -171,9 +176,10 @@ final class PromptEditorCoordinator: NSObject, UITextViewDelegate {
     private var accessoryHeight: CGFloat?
     private var cleanupPaste = false
 
-    init(text: Binding<String>, negative: Bool, suggestions: PromptSuggestionState, model: StudioModel?) {
+    init(text: Binding<String>, negative: Bool, fieldKey: String, suggestions: PromptSuggestionState, model: StudioModel?) {
         self.text = text
         self.negative = negative
+        self.fieldKey = fieldKey
         self.suggestions = suggestions
         self.model = model
         super.init()
@@ -195,6 +201,11 @@ final class PromptEditorCoordinator: NSObject, UITextViewDelegate {
         accessory = host
         accessoryHeight = height
         view.inputAccessoryView = host.view
+        // Caret position survives remounts (workflow and model picks, layout changes).
+        if let offset = model?.promptCaretOffsets[fieldKey] {
+            let length = (text.wrappedValue as NSString).length
+            view.selectedRange = NSRange(location: min(offset, length), length: 0)
+        }
     }
 
     func updateTags(enabled: Bool, availability: StudioModel.TagAvailability?, style: TagStyle?) {
@@ -215,6 +226,15 @@ final class PromptEditorCoordinator: NSObject, UITextViewDelegate {
             if NSMaxRange(selection) <= (text as NSString).length { view.selectedRange = selection }
             view.typingAttributes = attributes
             scheduleSearch()
+        }
+        // A workflow switch that remounted this editor refocuses it once, caret restored.
+        if let model, model.pendingPromptFocusRestore == fieldKey {
+            model.pendingPromptFocusRestore = nil
+            if let offset = model.promptCaretOffsets[fieldKey] {
+                let length = (text as NSString).length
+                view.selectedRange = NSRange(location: min(offset, length), length: 0)
+            }
+            DispatchQueue.main.async { [weak view] in view?.becomeFirstResponder() }
         }
     }
 
@@ -275,18 +295,27 @@ final class PromptEditorCoordinator: NSObject, UITextViewDelegate {
 
     func textViewDidBeginEditing(_ textView: UITextView) {
         onEditingChanged?(true)
+        model?.focusedPromptField = fieldKey
+        storeCaret(textView)
         scheduleSearch()
     }
 
     func textViewDidEndEditing(_ textView: UITextView) {
         onEditingChanged?(false)
+        if model?.focusedPromptField == fieldKey { model?.focusedPromptField = nil }
+        storeCaret(textView)
         searchTask?.cancel()
         dismissedText = nil
         clearSuggestions()
     }
 
     func textViewDidChangeSelection(_ textView: UITextView) {
+        storeCaret(textView)
         scheduleSearch()
+    }
+
+    private func storeCaret(_ textView: UITextView) {
+        model?.promptCaretOffsets[fieldKey] = textView.selectedRange.location
     }
 
     // MARK: Suggestions

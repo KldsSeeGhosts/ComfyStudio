@@ -6,7 +6,9 @@ struct StudioView: View {
     @Bindable var model: StudioModel
     @Namespace private var zoom
     @State private var viewerResultId: String?
-    @State private var tuneOpen = false
+    @State private var editOpen = false
+    @State private var editFraction: CGFloat = 0.55
+    @State private var keyboardVisible = false
     /// The space Studio has, ignoring the keyboard, so typing never flips the layout.
     @State private var size: CGSize = .zero
 
@@ -43,8 +45,17 @@ struct StudioView: View {
             .navigationDestination(item: $viewerResultId) { id in
                 ViewerView(model: model, resultId: id, zoom: zoom)
             }
-            .sheet(isPresented: $tuneOpen) {
-                TuneSheet(model: model)
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { note in
+                withAnimation(Motion.snappy) { keyboardVisible = keyboardIsOnScreen(note) }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { note in
+                withAnimation(Motion.snappy) { keyboardVisible = keyboardIsOnScreen(note) }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+                withAnimation(Motion.snappy) { keyboardVisible = false }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
+                withAnimation(Motion.snappy) { keyboardVisible = false }
             }
             // One tap when your run or batch is done, none per image in Auto; a buzz if it fails.
             .sensoryFeedback(.success, trigger: model.finishedRuns) { _, _ in
@@ -52,8 +63,8 @@ struct StudioView: View {
             }
             .sensoryFeedback(.error, trigger: model.failedRuns)
             .onChange(of: StudioLayout(size: size)) { _, layout in
-                // Unfolding shows Tune beside the stage, so the sheet has nothing left to do.
-                if case .split = layout { tuneOpen = false }
+                // Unfolding shows Edit beside the stage, so the sheet has nothing left to do.
+                if case .split = layout { editOpen = false }
             }
         }
     }
@@ -61,33 +72,78 @@ struct StudioView: View {
     // MARK: Narrow: one column (iPhone, iPhone Duo folded)
 
     /// The stage fills the screen and the composer floats at the bottom, in thumb reach.
+    /// With Edit open the picture refits above the panel in the remaining height, whole
+    /// and interactive, with its progress; the panel is in layout, never over the picture.
     private var stacked: some View {
-        StageView(model: model, zoom: zoom, narrow: true, onOpenNewest: openViewer, onOpen: { viewerResultId = $0 })
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                Composer(model: model, onTune: { tuneOpen = true })
-                    .padding(.horizontal, 10)
-                    .padding(.bottom, 8)
-                    .padding(.top, 4)
-                    .background { ComposerFade() }
+        GeometryReader { proxy in
+            if editOpen {
+                let remaining = proxy.size.height
+                let topHeight = (keyboardVisible || editFraction >= 0.85) ? 0 : remaining * (1 - editFraction)
+                VStack(spacing: 0) {
+                    if topHeight > 0 {
+                        compactHero(width: proxy.size.width, height: topHeight)
+                    }
+                    EditPanelContent(
+                        model: model, fraction: $editFraction, keyboardVisible: $keyboardVisible,
+                        containerHeight: remaining
+                    ) { editOpen = false }
+                    .frame(height: remaining - topHeight)
+                }
+                .animation(Motion.snappy, value: editFraction)
+                .animation(Motion.snappy, value: keyboardVisible)
+            } else {
+                StageView(model: model, zoom: zoom, narrow: true, onOpenNewest: openViewer, onOpen: { viewerResultId = $0 })
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        Composer(model: model, onTune: {
+                            editFraction = 0.55
+                            editOpen = true
+                        })
+                            .padding(.horizontal, 10)
+                            .padding(.bottom, 8)
+                            .padding(.top, 4)
+                            .background { ComposerFade() }
+                    }
             }
-            .transition(.opacity)
+        }
+        .transition(.opacity)
+    }
+
+    /// Status, then the whole picture fitted into what the panel leaves above it.
+    private func compactHero(width: CGFloat, height: CGFloat) -> some View {
+        VStack(spacing: 10) {
+            StageHeader(model: model, imageCount: model.results.filter { $0.media == "image" }.count)
+                .padding(.horizontal, 12)
+            HeroTile(model: model, zoom: zoom, newestId: nil, onOpen: openViewer)
+                .frame(width: max(width - 24, 100), height: max(height - 44, 80))
+                .padding(.horizontal, 12)
+            Spacer(minLength: 0)
+        }
+        .padding(.top, 6)
+        .padding(.bottom, 10)
+        .frame(height: height)
     }
 
     // MARK: Wide: two panes (iPhone Duo unfolded, iPad, iPhone landscape)
 
     private func splitPanes(controlsWidth: CGFloat) -> some View {
+        // Picture pane leading, Edit pane trailing (brief 9.3). Size ignores the keyboard,
+        // so typing never flips this layout; the picture pane keeps its live line.
         HStack(spacing: 0) {
-            TunePane(model: model)
-                .frame(width: controlsWidth)
             StageView(model: model, zoom: zoom, narrow: false, onOpenNewest: openViewer, onOpen: { viewerResultId = $0 })
+            EditPane(model: model)
+                .frame(width: controlsWidth)
         }
         .transition(.opacity)
     }
 
-    /// Opens the newest finished image. During a run (Auto included) the hero shows a live
-    /// preview that is not a result yet, so the viewer opens on the newest result and then
-    /// follows each new one as it lands.
+    /// Opens the viewer on the live run while one develops (its first page, before any
+    /// finished image), and on the newest result otherwise, including when that picture
+    /// is still loading, offline, missing or failed. No take and no run: nothing to open.
     private func openViewer() {
+        if model.isRunning {
+            viewerResultId = StudioModel.livePageId
+            return
+        }
         guard let id = model.results.first(where: { $0.media == "image" })?.id else { return }
         viewerResultId = id
     }
@@ -98,7 +154,7 @@ struct StudioView: View {
                 Button {
                     Task { await model.loadWorkflow(name: name) }
                 } label: {
-                    if model.workflow?.serverFile == "workflows/\(name).json" {
+                    if model.workflowName == name {
                         Label(name, systemImage: "checkmark")
                     } else {
                         Text(name)
@@ -121,38 +177,6 @@ struct StudioView: View {
     }
 }
 
-// MARK: - Tune sheet (narrow)
-
-/// Avoid, Model and Sampling as a sheet over the stage. Half height first, so the image and the
-/// composer stay in view while you change a setting.
-struct TuneSheet: View {
-    @Bindable var model: StudioModel
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                TuneSections(model: model)
-                    .padding(.top, 4)
-                    .padding(.bottom, 24)
-            }
-            .scrollDismissesKeyboard(.interactively)
-            .background(Palette.ground)
-            .navigationTitle("Tune")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                }
-            }
-        }
-        .environment(model)
-        .presentationDetents([.medium, .large])
-        .presentationBackground(Palette.ground)
-        .presentationDragIndicator(.visible)
-    }
-}
-
 // MARK: - Connection button (nav bar trailing)
 
 /// Connected: a menu that names the server and offers Reconnect, so a stray tap never reloads
@@ -172,6 +196,8 @@ struct ConnectionButton: View {
                 }
             } label: {
                 Image(systemName: "circle.fill").font(.system(size: 10)).foregroundStyle(Palette.ok)
+                    .frame(width: 44, height: 44)
+                    .contentShape(.rect)
             }
             .accessibilityLabel("Server connection")
             .accessibilityValue("Connected to \(model.serverName)")
@@ -179,12 +205,16 @@ struct ConnectionButton: View {
             Button {
                 Task { await model.connect() }
             } label: {
-                if model.connection == .connecting {
-                    Image(systemName: "arrow.triangle.2.circlepath")
-                        .foregroundStyle(Palette.warn)
-                } else {
-                    Image(systemName: "wifi.slash").foregroundStyle(Palette.fault)
+                Group {
+                    if model.connection == .connecting {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .foregroundStyle(Palette.warn)
+                    } else {
+                        Image(systemName: "wifi.slash").foregroundStyle(Palette.fault)
+                    }
                 }
+                .frame(width: 44, height: 44)
+                .contentShape(.rect)
             }
             .accessibilityLabel("Server connection")
             .accessibilityValue(model.connection.rawValue)

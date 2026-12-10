@@ -5,8 +5,8 @@ A native SwiftUI client for the same remote ComfyUI server as the desktop app. I
 ## What it does
 
 - Connect to a server, then pick a workflow from `workflows/` on the server.
-- Edit Prompt and Avoid with Danbooru tag suggestions above the keyboard. Tap a suggestion or use the arrow keys and Tab or Return on a hardware keyboard. Escape dismisses suggestions, then closes the keyboard. Settings shows when the tag list is unavailable and lets you retry. Tune also has Model with searchable model and LoRA lists, and Sampling with size presets, steps, CFG, sampler, scheduler and seed controls.
-- Studio follows the desktop app: a neutral canvas with one cobalt accent, the newest image or the live run as the hero, the session's other images in a grid beside and below it, and a floating composer with the prompt, Tune, the run count, Stop, Auto and Generate.
+- Edit Prompt and Avoid with Danbooru tag suggestions above the keyboard. Tap a suggestion or use the arrow keys and Tab or Return on a hardware keyboard. Escape dismisses suggestions, then closes the keyboard. Settings shows when the tag list is unavailable and lets you retry. Edit also has Workflow, Model with searchable model and LoRA lists, and Sampling with size presets, steps, CFG, sampler, scheduler and seed controls.
+- Studio follows the desktop app: a neutral canvas with one cobalt accent, the newest image or the live run as the hero, the session's other images in a grid beside and below it, and a floating composer with the prompt, Edit, the run count, Stop, Auto and Generate. Switching workflow or model keeps the Prompt and Avoid drafts. The run row at the top of Edit says what is running and what the next run will change; Auto waits for a typing pause before it queues the next run.
 - Generate 1 to 16 runs at once, stop the current run or clear the queue (touch and hold Stop, or the "N waiting" chip), or let Auto keep generating: turning it on with nothing running starts the first run, and it requeues whenever the queue empties. Stop, Stop and clear queue, or a failed run turn Auto off.
 - Live preview frames while a run is going, with the step count and a progress line on the hero, replaced by the finished image when it completes. Outside Studio the run shows in the tab bar accessory (iOS 26.1 and later).
 - History shows the queue even before the first result. Search results by prompt or workflow. The image viewer supports paging, pinch and double-tap zoom, Save to Photos and Share. Open Compare from an image to put it beside another result or toggle between the two.
@@ -15,7 +15,7 @@ A native SwiftUI client for the same remote ComfyUI server as the desktop app. I
 - The viewer's prompt button and a Studio image's touch-and-hold menu offer Use this prompt and Reuse run settings. Use this prompt copies Prompt and Avoid into the active workflow where those fields are available. Reuse run settings loads the recorded workflow and seed into an editable draft and turns Auto off. Generate runs the draft using the current output setting. The Studio menu also has Save to Photos, Share and Delete.
 - A local notification when a run this device queued finishes while the app is in the background (Settings, Notifications). See the limits below.
 - The server address and settings are kept on the device, and a saved server reconnects on launch.
-- Reconnecting keeps the gallery and the prompt you were writing; only a different server starts fresh. When the WebSocket drops or the app comes back from the background, Studio reconnects at once and reads the queue and history again, so a run that finished meanwhile no longer reads as running and Auto carries on. A server that can't be reached shows why, with Retry, and pulling down on Studio or History tries again. Coming back to the app retries too. The connection dot in the nav bar opens a menu with the server and Reconnect.
+- Reconnecting keeps the gallery and the prompt you were writing; only a different server starts fresh. When the WebSocket drops or the app comes back from the background, Studio reconnects at once and reads the queue and history again, so a run that finished meanwhile no longer reads as running and Auto carries on. A server that can't be reached shows why, with Connect, and pulling down on Studio or History tries again. Coming back to the app retries too. The connection dot in the nav bar opens a menu with the server and Reconnect.
 - Delete generated files through the server helper node, only when `GET /comfy-studio/status` says it is installed.
 
 Desktop also has local projects and result lineage, source-aware Vary, Edit, Upscale and Animate, a four-image Compare tray with a split view and settings differences, clip playback, workflow and recipe saving, a graph view, and ComfyUI service control over SSH.
@@ -24,8 +24,10 @@ Desktop also has local projects and result lineage, source-aware Vary, Edit, Ups
 
 Studio picks its layout from the space its window has (`StudioLayout` in `StudioSplit.swift`), never from the device, orientation, idiom or size class, as Apple's iPhone Duo guidance asks:
 
-- Under 600pt wide (iPhone, iPhone Duo folded, Slide Over): one column. The status row, the hero at full width (at most half the stage tall) and a three-column grid of recent images scroll together, and the composer floats at the bottom. Tune opens as a sheet.
-- 600pt and wider (iPhone Duo unfolded, iPad, iPhone landscape): two panes. Leading, 340pt (380pt from 900pt): Avoid, Model and Sampling, with the composer pinned at the bottom. Trailing: the status row, then the hero spanning all but one column with the next newest images beside it, and the grid below. The grid shows at every height, so the default unfolded landscape pose shows recent results.
+- Under 600pt wide (iPhone, iPhone Duo folded, Slide Over): one column. The status row, the hero at full width (at most half the stage tall) and a three-column grid of recent images scroll together, and the composer floats at the bottom. Edit opens as a sheet at 0.55 height, so the picture stays visible above it while you edit, with its step pill and live line. At the large detent, or with the keyboard up, the picture becomes a 64pt monitoring strip under the sheet's grabber (48pt thumbnail, step count, Stop); tapping the thumbnail drops the sheet back to 0.55. Generate, Auto and Stop sit in a bottom bar above the keyboard, so typing never covers them.
+- 600pt and wider (iPhone Duo unfolded, iPad, iPhone landscape): two panes. Leading: the status row, then the hero spanning all but one column with the next newest images beside it, and the grid below. Trailing, 340pt (380pt from 900pt): the Edit sections (run row, Prompt, Avoid, Workflow, Model, sampling) with Auto, Stop and Generate pinned at the bottom. The grid shows at every height, so the default unfolded landscape pose shows recent results. Size is measured ignoring the keyboard, so the layout never flips while typing and the picture pane keeps its live line.
+
+Tapping the hero opens the viewer whenever there is a take or a run, finished or still developing: a live run is the viewer's first page. The hero and viewer pages name their state in words, offline, loading, couldn't load, file missing, run failed, previews off, with Connect, Try again or Remove from history where one applies. The viewer's bottom bar has an Edit button that opens the same sheet over the picture, beside Compare.
 
 Nothing uses `UIScreen.main`, orientation or size class checks, and no hinge API: Apple's page names none, and the hinge and point sizes on third-party sites are not in Apple's docs.
 
@@ -39,7 +41,7 @@ ComfyUI has no push, so notifications come from the app itself. When you leave t
 
 ## Layout
 
-- `ios/Sources/`: the app. `ComfyClient.swift` is the only HTTP path, `ComfySocket.swift` the WebSocket and binary previews, `PromptTransform.swift` and `EditorGraph.swift` mirror `src/workflows.ts`, `StudioModel.swift` holds app state, `StudioSplit.swift` the width-based layout and the Tune pane, `Stage.swift` the status row, hero and grid, `Composer.swift` the prompt and run controls, `RunNotifier.swift` run notifications and background time.
+- `ios/Sources/`: the app. `ComfyClient.swift` is the only HTTP path, `ComfySocket.swift` the WebSocket and binary previews, `PromptTransform.swift` and `EditorGraph.swift` mirror `src/workflows.ts`, `StudioModel.swift` holds app state, `StudioSplit.swift` the width-based layout, the Edit pane, run row and monitoring strip, `Stage.swift` the status row, hero and grid, `Composer.swift` the prompt and run controls, `RunNotifier.swift` run notifications and background time.
 - `ios/project.yml`: the xcodegen spec. The `.xcodeproj` is generated from it and also committed.
 - `ios/Resources/Assets.xcassets`: the app icon, the desktop ring and take mark (`design/studio-redesign.md`, section 2) rendered full-bleed at 1024 px with no alpha. iOS applies its own corner mask.
 - `ios/comfy-studio/Info.plist`: allows plain HTTP (`NSAllowsArbitraryLoads`) because the server is `http://` over Tailscale. That is fine for personal use and would not pass App Store review.
@@ -58,6 +60,14 @@ Simulator build:
 ```sh
 xcodebuild -project comfy-studio-ios.xcodeproj -scheme comfy-studio \
   -destination 'generic/platform=iOS Simulator' -configuration Debug build CODE_SIGNING_ALLOWED=NO
+```
+
+Fixture tests (stage state mapping over 661 items, draft diff, and a clock measure of
+the state mapping) run on a simulator with the tests scheme:
+
+```sh
+xcodebuild test -project comfy-studio-ios.xcodeproj -scheme comfy-studio-tests \
+  -destination 'id=<simulator-udid>' CODE_SIGNING_ALLOWED=NO
 ```
 
 Debug builds include simulator test hooks (`#if DEBUG` in `ConnectView.swift`). Launch with `SIMCTL_CHILD_SIM_COMFY_SERVER=<url>`, `SIMCTL_CHILD_SIM_COMFY_AUTOCONNECT=1` and optionally `SIMCTL_CHILD_SIM_COMFY_AUTOGENERATE=1` to connect and run unattended. Release builds do not contain them.

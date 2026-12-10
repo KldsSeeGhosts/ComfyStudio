@@ -84,6 +84,7 @@ final class ComfyClient: Sendable {
         do {
             return try await session.data(for: request)
         } catch let error as URLError {
+            if Task.isCancelled || error.code == .cancelled { throw CancellationError() }
             throw ComfyError.transport("Cannot reach ComfyUI. Check that the server is running and this device is connected to Tailscale. (\(error.localizedDescription))")
         }
     }
@@ -199,7 +200,12 @@ final class ComfyClient: Sendable {
             throw ComfyError.transport("The server did not answer with HTTP.")
         }
         guard (200..<300).contains(http.statusCode) else {
-            throw ComfyError.transport("The original is unavailable. Start the server or restore its output file.")
+            // Keep the status so callers can tell a missing file (404) from a server error.
+            throw ComfyError.server(
+                status: http.statusCode,
+                message: "The original is unavailable. Start the server or restore its output file.",
+                code: nil
+            )
         }
         guard data.count <= Self.maxAssetBytes else {
             throw ComfyError.transport("This original is too large to display (128 MiB maximum).")
