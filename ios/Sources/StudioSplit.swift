@@ -41,16 +41,18 @@ struct EditPane: View {
             }
             ScrollView {
                 EditSections(model: model)
-                    .padding(.top, 8)
+                    .padding(.top, 14)
                     .padding(.bottom, 16)
             }
             .scrollIndicators(.hidden)
             .scrollDismissesKeyboard(.interactively)
+            // No system edge line under the tabs; the fade below does that job.
+            .scrollEdgeEffectHidden(true, for: .vertical)
             // Rows soften into the tabs and the action bar instead of cutting off.
             .mask {
                 VStack(spacing: 0) {
                     LinearGradient(colors: [.black.opacity(0), .black], startPoint: .top, endPoint: .bottom)
-                        .frame(height: 10)
+                        .frame(height: 22)
                     Rectangle()
                     LinearGradient(colors: [.black, .black.opacity(0)], startPoint: .top, endPoint: .bottom)
                         .frame(height: 10)
