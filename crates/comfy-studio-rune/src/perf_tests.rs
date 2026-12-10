@@ -2055,3 +2055,4 @@ fn docked_pickers_match_workflow_popover_size() {
     assert_eq!(combined[2], 368.0, "combined picker unchanged");
     assert!(combined_seps >= 1, "combined picker keeps its separator");
 }
+

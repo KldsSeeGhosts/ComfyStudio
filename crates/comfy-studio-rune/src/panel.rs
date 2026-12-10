@@ -413,7 +413,7 @@ fn build_panel_body(s: &StudioApp, t: &StudioTheme, width: f32) -> El {
                 )
                 .a11y_hidden(),
         )
-        .child(el().w_full().px(16.0).pb(16.0).child(build_footer(s, t)));
+        .child(build_footer(s, t));
     panel
 }
 
@@ -1282,7 +1282,9 @@ fn build_all_controls(s: &StudioApp, t: &StudioTheme) -> El {
 }
 
 fn build_footer(s: &StudioApp, t: &StudioTheme) -> El {
-    let mut row_inner = row().w_full().center_y().gap(8.0);
+    // The footer carries its own padding (was a wrapper element): same
+    // insets, one fewer retained node for the paint walk.
+    let mut row_inner = row().w_full().center_y().gap(8.0).px(16.0).pb(16.0);
     if s.action == ActionKind::Create || s.auto_queue {
         let enabled = s.run_disabled().is_none() && composer::go_ready(s);
         row_inner = row_inner.child(composer::forever_button(s, t, enabled).size(36.0, 36.0));
