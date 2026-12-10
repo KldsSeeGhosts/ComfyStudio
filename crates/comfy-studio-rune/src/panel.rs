@@ -961,8 +961,9 @@ fn build_size_section(s: &StudioApp, t: &StudioTheme) -> El {
             let (hnid, hk) = (hc.node_id.clone(), hc.key.clone());
             prow = prow.child(
                 row()
-                    .role("button")
+                    .role("radio")
                     .label(format!("Aspect {label}"))
+                    .checked(active)
                     .focus_selected(active)
                     .cursor(Cursor::Pointer)
                     .grow(1.0)
@@ -1040,7 +1041,7 @@ fn build_settings_grid(s: &StudioApp, t: &StudioTheme) -> El {
             .min(full_steps.max(1));
         let mut seg = row()
             .key("chip-quality")
-            .role("group")
+            .role("radiogroup")
             .label(format!("Quality {}", s.quality.label()))
             .h(28.0)
             .padding(2.0)
@@ -1055,8 +1056,9 @@ fn build_settings_grid(s: &StudioApp, t: &StudioTheme) -> El {
             let on = s.quality == q;
             seg = seg.child(
                 el()
-                    .role("button")
+                    .role("radio")
                     .label(q.label())
+                    .checked(on)
                     .focus_selected(on)
                     .h_full()
                     .px(10.0)
@@ -1082,7 +1084,7 @@ fn build_settings_grid(s: &StudioApp, t: &StudioTheme) -> El {
     if matches!(s.action, ActionKind::Create | ActionKind::Vary | ActionKind::Edit) {
         let mut seg = row()
             .key("batch-runs-cycle")
-            .role("group")
+            .role("radiogroup")
             .label(format!("Images per run {}", s.batch_runs))
             .h(28.0)
             .padding(2.0)
@@ -1094,8 +1096,9 @@ fn build_settings_grid(s: &StudioApp, t: &StudioTheme) -> El {
             let on = s.batch_runs == n;
             seg = seg.child(
                 el()
-                    .role("button")
+                    .role("radio")
                     .label(format!("{n}"))
+                    .checked(on)
                     .focus_selected(on)
                     .h_full()
                     .px(10.0)

@@ -2016,8 +2016,10 @@ fn model_picker(
             let key = mc.key.clone();
             files = files.child(
                 row()
-                    .role("button")
+                    .role("menuitemradio")
                     .label(chosen.clone())
+                    .checked(is_cur)
+                    .focus_selected(is_cur)
                     .cursor(Cursor::Pointer)
                     .w_full()
                     .h(30.0)

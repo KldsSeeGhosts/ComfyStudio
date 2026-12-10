@@ -1217,6 +1217,249 @@ fn panel_memo_covers_footer_and_details_inputs() {
     );
 }
 
+/// Selection must reach the exported accessibility tree: Make/Details,
+/// Aspect, Quality, Images and the current workflow/model picker options
+/// expose a checked state (role button discards it), with full labels,
+/// and pointer picks keep working through the new roles.
+#[test]
+fn panel_selection_exports_checked_state() {
+    use comfy_core::models::Quality;
+    type A11yNode = (String, String, String, Vec<String>);
+    fn walk(v: &serde_json::Value, out: &mut Vec<A11yNode>) {
+        match v {
+            serde_json::Value::Object(map) => {
+                let key: String = map.get("key").and_then(|x| x.as_str()).unwrap_or("").into();
+                let name: String = map.get("name").and_then(|x| x.as_str()).unwrap_or("").into();
+                let role: String = map.get("role").and_then(|x| x.as_str()).unwrap_or("").into();
+                let states: Vec<String> = map
+                    .get("states")
+                    .and_then(|x| x.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !key.is_empty() || !states.is_empty() {
+                    // Clone the strings out before recursing into children.
+                    let entry = (
+                        key.clone(),
+                        name.clone(),
+                        role.clone(),
+                        states.clone(),
+                    );
+                    let _ = (&key, &name, &role, &states);
+                    out.push(entry);
+                }
+                for child in map.values() {
+                    walk(child, out);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    walk(item, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    fn exported_nodes(rt: &Runtime<StudioApp>) -> Vec<A11yNode> {
+        let mut out = Vec::new();
+        walk(&rt.accessibility_json(), &mut out);
+        out
+    }
+    fn by_key<'a>(nodes: &'a [A11yNode], key: &str) -> &'a A11yNode {
+        nodes
+            .iter()
+            .find(|(k, _, _, _)| k == key)
+            .unwrap_or_else(|| panic!("a11y node {key} missing from {:?}", nodes.iter().map(|n| &n.0).collect::<Vec<_>>()))
+    }
+    fn by_name<'a>(nodes: &'a [A11yNode], name: &str) -> Vec<&'a A11yNode> {
+        nodes.iter().filter(|(_, n, _, _)| n == name).collect()
+    }
+    fn states_of(node: &A11yNode) -> &[String] {
+        &node.3
+    }
+    fn click(rt: &mut Runtime<StudioApp>, x: f32, y: f32) {
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.frame(0.016);
+        rt.pointer_up(x, y);
+        rt.frame(0.016);
+    }
+    fn center_of(rt: &Runtime<StudioApp>, pred: impl Fn(&rune::ElementInfo) -> bool) -> (f32, f32) {
+        let els = rt.elements();
+        let e = els.iter().find(|e| pred(e)).expect("element to click");
+        (e.rect[0] + e.rect[2] / 2.0, e.rect[1] + e.rect[3] / 2.0)
+    }
+
+    let mut s = library_661();
+    s.panel_single = true;
+    cache_1x1(&mut s, &["take-000".into()]);
+    let mut rt = Runtime::new(s, crate::view, (1440., 900.), Env::new(true, 1.));
+    rt.poll = Some(crate::poll);
+    rt.frame(0.);
+    for _ in 0..6 {
+        rt.frame(0.05);
+    }
+
+    // Make/Details segmented: radio segments, Make checked, full names.
+    let exported = exported_nodes(&rt);
+    let make = by_key(&exported, "segment-Make");
+    assert!(make.2.contains("radio"), "Make role: {}", make.2);
+    assert_eq!(make.1, "Make");
+    assert!(states_of(make).iter().any(|x| x == "checked"), "Make checked");
+    let details = by_key(&exported, "segment-Details");
+    assert!(
+        states_of(details).iter().any(|x| x == "unchecked"),
+        "Details unchecked"
+    );
+
+    // Aspect presets: the 1024 square is the active radio.
+    let aspect = by_name(&exported, "Aspect 1:1");
+    assert_eq!(aspect.len(), 1, "one Aspect 1:1 node");
+    assert!(aspect[0].2.contains("radio"), "Aspect role: {}", aspect[0].2);
+    assert!(
+        states_of(aspect[0]).iter().any(|x| x == "checked"),
+        "Aspect 1:1 checked"
+    );
+
+    // Quality: exactly one of Fast/Full checked; clicking the other moves it.
+    let quality = |rt: &Runtime<StudioApp>| -> (bool, bool) {
+        let exported = exported_nodes(rt);
+        let checked = |name: &str| {
+            by_name(&exported, name)
+                .iter()
+                .any(|n| n.2.contains("radio") && states_of(n).iter().any(|x| x == "checked"))
+        };
+        (checked("Fast"), checked("Full"))
+    };
+    let (fast_on, full_on) = quality(&rt);
+    assert_ne!(fast_on, full_on, "exactly one quality checked");
+    let other_label = if fast_on { "Full" } else { "Fast" };
+    let (qx, qy) = center_of(&rt, |e| {
+        e.label.as_deref() == Some(other_label) && e.role == "radio"
+    });
+    click(&mut rt, qx, qy);
+    let want = if other_label == "Fast" {
+        Quality::Draft
+    } else {
+        Quality::Final
+    };
+    assert_eq!(rt.state.quality, want, "quality click still picks");
+    let (fast_on, full_on) = quality(&rt);
+    assert_eq!((fast_on, full_on), (other_label == "Fast", other_label == "Full"));
+
+    // Images: the checked radio name is the batch count; clicking 2 moves it.
+    let images = |rt: &Runtime<StudioApp>| -> String {
+        let exported = exported_nodes(rt);
+        ["1", "2", "4"]
+            .iter()
+            .find(|name| {
+                by_name(&exported, name).iter().any(|n| {
+                    n.2.contains("radio") && states_of(n).iter().any(|x| x == "checked")
+                })
+            })
+            .expect("one images radio checked")
+            .to_string()
+    };
+    assert_eq!(images(&rt), rt.state.batch_runs.to_string());
+    let (ix, iy) = center_of(&rt, |e| e.label.as_deref() == Some("2") && e.role == "radio");
+    click(&mut rt, ix, iy);
+    assert_eq!(rt.state.batch_runs, 2, "images click still picks");
+    assert_eq!(images(&rt), "2");
+
+    // Make/Details pointer picks still switch tabs.
+    let (dx, dy) = rt.find("segment-Details").expect("Details segment");
+    click(&mut rt, dx, dy);
+    assert!(rt.state.panel_details, "Details click still picks");
+    let (mx, my) = rt.find("segment-Make").expect("Make segment");
+    click(&mut rt, mx, my);
+    assert!(!rt.state.panel_details, "Make click still picks");
+
+    // Workflow picker options: current workflow checked, full names kept.
+    let active_before = rt.state.active_workflow_id.clone();
+    rt.update(|s, _| {
+        s.open_chip = Some("workflow".into());
+        s.chip_anchor = Some("panel-workflow".into());
+    });
+    for _ in 0..6 {
+        rt.frame(0.016);
+    }
+    let exported = exported_nodes(&rt);
+    let cur_key = format!("preset-{active_before}");
+    let cur = by_key(&exported, &cur_key);
+    assert!(
+        states_of(cur).iter().any(|x| x == "checked"),
+        "current workflow option checked (role {})",
+        cur.2
+    );
+    let other = exported
+        .iter()
+        .find(|(k, _, _, states)| {
+            k.starts_with("preset-") && k != &cur_key && states.iter().any(|x| x == "unchecked")
+        })
+        .expect("an unchecked workflow option");
+    let other_key = other.0.clone();
+    assert!(!other.1.is_empty(), "workflow option keeps its full name");
+    let (wx, wy) = rt.find(&other_key).expect("other workflow row");
+    click(&mut rt, wx, wy);
+    assert_ne!(rt.state.active_workflow_id, active_before, "workflow pick still works");
+    assert_eq!(rt.state.open_chip, None, "workflow picker closes on pick");
+
+    // Model picker options: current file checked under its full name.
+    let (model_node, model_key, current_model) = {
+        let wf = rt.state.active_workflow().unwrap().clone();
+        let c = rt
+            .state
+            .controls(&wf)
+            .iter()
+            .find(|c| matches!(c.key.as_str(), "ckpt_name" | "unet_name" | "model_name"))
+            .expect("model control")
+            .clone();
+        (
+            c.node_id.clone(),
+            c.key.clone(),
+            c.value.as_str().unwrap_or("").to_string(),
+        )
+    };
+    rt.update(|s, _| {
+        s.open_chip = Some("model-only".into());
+        s.chip_anchor = Some("chip-model".into());
+    });
+    for _ in 0..6 {
+        rt.frame(0.016);
+    }
+    let exported = exported_nodes(&rt);
+    let current = by_name(&exported, &current_model);
+    assert_eq!(current.len(), 1, "one a11y node for the current model file");
+    assert!(
+        states_of(current[0]).iter().any(|x| x == "checked"),
+        "current model option checked (role {})",
+        current[0].2
+    );
+    let other_name = exported
+        .iter()
+        .find(|(_, n, _, states)| {
+            n.ends_with(".safetensors")
+                && n != &current_model
+                && states.iter().any(|x| x == "unchecked")
+        })
+        .map(|n| n.1.clone())
+        .expect("an unchecked model option");
+    let (ox, oy) = center_of(&rt, |e| e.label.as_deref() == Some(other_name.as_str()));
+    click(&mut rt, ox, oy);
+    let wf = rt.state.active_workflow().unwrap().clone();
+    let picked = rt
+        .state
+        .controls(&wf)
+        .iter()
+        .find(|c| c.node_id == model_node && c.key == model_key)
+        .and_then(|c| c.value.as_str().map(str::to_string));
+    assert_eq!(picked.as_deref(), Some(other_name.as_str()), "model pick still works");
+    assert_eq!(rt.state.open_chip, None, "model picker closes on pick");
+}
+
 /// Long Workflow and Model names stay inside their rows at the 300 px and
 /// 320 px panel widths: the value truncates, the family and chevron fit,
 /// the accessible name keeps the full text, and the picture keeps its

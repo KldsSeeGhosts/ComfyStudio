@@ -389,8 +389,9 @@ pub fn menu_row<S: 'static>(
     pick: impl Fn(&mut S) + 'static,
 ) -> El {
     let mut r = row()
-        .role("button")
+        .role("menuitemradio")
         .label(label)
+        .checked(selected)
         .focus_selected(selected)
         .w_full()
         .h(32.)
@@ -479,6 +480,7 @@ pub fn segmented_options<S: 'static>(
     pick: impl Fn(&mut S, usize) + Clone + 'static,
 ) -> El {
     let mut r = row()
+        .role("segmented")
         .w_full()
         .h(28.)
         .padding(2.)
@@ -490,8 +492,9 @@ pub fn segmented_options<S: 'static>(
         let fg = if active { t.p.ink } else { t.p.muted };
         let mut seg = row()
             .key(format!("segment-{label}"))
-            .role("button")
+            .role("segment")
             .label(*label)
+            .checked(active)
             .focus_selected(active)
             .h(24.)
             .grow(1.)
