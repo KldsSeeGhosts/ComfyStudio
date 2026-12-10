@@ -6908,6 +6908,48 @@ mod tests {
     }
 
     #[test]
+    fn krea2_turbo_model_swap_sets_sampling_and_restores_it() {
+        let mut app = StudioApp::init();
+        app.switch_workflow_keeping_prompt("starter-krea2-create");
+        let (node, key) = app
+            .active_workflow()
+            .unwrap()
+            .prompt
+            .iter()
+            .find(|(_, n)| n.inputs.contains_key("unet_name"))
+            .map(|(id, _)| (id.clone(), "unet_name"))
+            .unwrap();
+        let sampler = app
+            .active_workflow()
+            .unwrap()
+            .prompt
+            .iter()
+            .find(|(_, n)| n.class_type.to_ascii_lowercase().contains("sampler"))
+            .map(|(id, _)| id.clone())
+            .unwrap();
+        let input = |app: &StudioApp, key: &str| {
+            app.active_workflow().unwrap().prompt[&sampler].inputs[key].clone()
+        };
+        // Start from values the Turbo profile does not use, so a restore is visible.
+        app.update_control_value(&sampler, "steps", json!(28));
+        app.update_control_value(&sampler, "cfg", json!(3.0));
+        app.update_control_value(&sampler, "sampler_name", json!("dpmpp_2m"));
+        app.update_control_value(&sampler, "scheduler", json!("karras"));
+
+        app.choose_model(&node, key, "krea2_turbo_fp8_scaled.safetensors");
+        assert_eq!(input(&app, "steps"), json!(8), "Krea 2 Turbo steps");
+        assert_eq!(input(&app, "cfg"), json!(1.0), "Krea 2 Turbo CFG");
+        assert_eq!(input(&app, "sampler_name"), json!("euler"), "Krea 2 Turbo sampler");
+        assert_eq!(input(&app, "scheduler"), json!("simple"), "Krea 2 Turbo scheduler");
+
+        app.choose_model(&node, key, "sick_ollie_krea2_mxfp8.safetensors");
+        assert_eq!(input(&app, "steps"), json!(28), "steps restored");
+        assert_eq!(input(&app, "cfg"), json!(3.0), "CFG restored");
+        assert_eq!(input(&app, "sampler_name"), json!("dpmpp_2m"), "sampler restored");
+        assert_eq!(input(&app, "scheduler"), json!("karras"), "scheduler restored");
+    }
+
+    #[test]
     fn reuse_brings_back_model_size_and_sampler_from_another_workflow() {
         let mut app = StudioApp::init();
         let take = app

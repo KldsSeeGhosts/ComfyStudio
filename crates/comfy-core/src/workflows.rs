@@ -2380,6 +2380,15 @@ pub fn starter_workflows() -> Vec<Workflow> {
             include_str!("../starters/anima.json"),
             &["4:width", "4:height", "7:steps", "7:cfg"],
         ),
+        // Krea 2 with the Sick Ollie checkpoint. Files and the 9 steps at CFG 1
+        // with euler and simple come from the saved workflow on the server,
+        // which matches the Sick Ollie model page guidance.
+        (
+            "starter-krea2-create",
+            "Krea 2",
+            include_str!("../starters/krea2.json"),
+            &["4:width", "4:height", "7:steps", "7:cfg"],
+        ),
         // H3 Image from a GGUF build, for when the int8 files don't fit in 32 GB.
         (
             "starter-h3-gguf-create",
@@ -2465,7 +2474,10 @@ pub fn starter_preference(id: &str) -> u8 {
         x if x.starts_with("starter-h3-gguf-") => 1,
         x if x.starts_with("starter-h3-") => 0,
         "starter-anima-dit" => 2,
-        "starter-flux3-create" | "starter-flux3-edit" | "starter-ltx-animate" => 3,
+        "starter-krea2-create"
+        | "starter-flux3-create"
+        | "starter-flux3-edit"
+        | "starter-ltx-animate" => 3,
         "starter-zimage-create" | "starter-qwen-edit" | "starter-wan22-animate" => 4,
         _ => 5,
     }
@@ -2496,7 +2508,16 @@ pub fn looks_anime(prompt: &Prompt) -> Option<bool> {
     }
     matches!(
         family,
-        MiniMaxH3Image | Flux | Flux3 | FluxKontext | QwenImage | QwenEdit | ZImage | Sd3 | Sdxl
+        MiniMaxH3Image
+            | Flux
+            | Flux3
+            | FluxKontext
+            | Krea2
+            | QwenImage
+            | QwenEdit
+            | ZImage
+            | Sd3
+            | Sdxl
     )
     .then_some(false)
 }

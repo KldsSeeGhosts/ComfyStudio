@@ -102,7 +102,9 @@ pub fn native_area(family: ModelFamily) -> Option<(u32, u32)> {
     use ModelFamily::*;
     match family {
         Sd15 => Some((512 * 512, 64)),
-        Sdxl | Sd3 | Flux | Flux3 | FluxKontext | Anima | ZImage => Some((1024 * 1024, 64)),
+        Sdxl | Sd3 | Flux | Flux3 | FluxKontext | Anima | ZImage | Krea2 => {
+            Some((1024 * 1024, 64))
+        }
         QwenImage | QwenEdit => Some((1328 * 1328, 32)),
         // H3 Image is tuned for 2048 x 2048 of area and works up to about 16 MP.
         MiniMaxH3Image => Some((2048 * 2048, 32)),
@@ -118,6 +120,7 @@ pub fn profile(family: ModelFamily) -> ModelProfile {
         Sd3 => ("SD 3", Section::Create, caps(true, true, false, false), 14),
         Flux => ("Flux", Section::Create, caps(true, true, false, false), 10),
         Flux3 => ("Flux 3", Section::Create, caps(true, true, false, false), 10),
+        Krea2 => ("Krea 2", Section::Create, caps(true, true, false, false), 8),
         MiniMaxH3Image => ("MiniMax H3 Image", Section::Create, caps(true, true, true, false), 6),
         MiniMaxH3 => ("MiniMax H3", Section::Video, caps(true, true, true, true), 8),
         Anima => ("Anima", Section::Create, caps(true, true, false, false), 12),
@@ -178,6 +181,12 @@ mod tests {
         assert_eq!(section("wan2.2_i2v_14B.safetensors"), Section::Video);
         assert_eq!(section("4x-UltraSharp.pth"), Section::Upscale);
         assert_eq!(profile(ModelFamily::QwenEdit).caps.tags(), ["Edits", "References"]);
+        let krea2 = profile(ModelFamily::Krea2);
+        assert_eq!(krea2.name, "Krea 2");
+        assert_eq!(krea2.section, Section::Create);
+        assert_eq!(krea2.caps.tags(), ["Text to image", "Edits"]);
+        assert_eq!(krea2.draft_steps, 8);
+        assert_eq!(native_area(ModelFamily::Krea2), Some((1024 * 1024, 64)));
     }
 
     #[test]

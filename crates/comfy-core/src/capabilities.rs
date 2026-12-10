@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 pub enum ModelFamily {
     FluxKontext,
     Flux3,
+    Krea2,
     MiniMaxH3Image,
     MiniMaxH3,
     Anima,
@@ -42,9 +43,15 @@ pub fn model_family(name: &str) -> ModelFamily {
         // Before Qwen: H3's text encoder is a Qwen3-VL build named for H3.
         x if x.contains("minimax") && x.contains("h3") && x.contains("image") => MiniMaxH3Image,
         x if x.contains("minimax") && x.contains("h3") => MiniMaxH3,
+        // Krea 2 checkpoints and LoRAs say krea2 (with a separator or not), before
+        // the Flux rule. Flux Krea dev says krea with no 2, so it stays Flux.
+        x if contains(x, &["krea2", "krea_2", "krea-2", "krea 2"]) => Krea2,
         // The encoders some newer models load by name, before the broad Qwen rules.
         x if contains(x, &["qwen_3_06b", "qwen3_06b", "qwen3-0.6b"]) => Anima,
         x if contains(x, &["qwen_3_4b", "qwen3_4b", "qwen3-4b"]) => ZImage,
+        // Krea 2 loads this Qwen3-VL 4B build with CLIP type krea2, before the
+        // broad Qwen3-VL 4B rule that Flux 3's int8 build falls under.
+        x if x.contains("qwen3vl_4b_fp8_scaled") => Krea2,
         x if x.contains("qwen3vl_4b") => Flux3,
         x if x.contains("kontext") => FluxKontext,
         x if x.contains("qwen") && x.contains("edit") => QwenEdit,
@@ -879,6 +886,7 @@ mod tests {
             ("starter-h3-edit", ActionKind::Edit),
             ("starter-h3-animate", ActionKind::Animate),
             ("starter-anima-dit", ActionKind::Create),
+            ("starter-krea2-create", ActionKind::Create),
             ("starter-h3-gguf-create", ActionKind::Create),
             ("starter-h3-gguf-edit", ActionKind::Edit),
             ("starter-flux3-create", ActionKind::Create),
@@ -911,6 +919,7 @@ mod tests {
         assert_eq!(family("starter-upscale-refine"), ModelFamily::Anima);
         assert_eq!(family("starter-upscale"), ModelFamily::Upscaler);
         assert_eq!(family("starter-anima-dit"), ModelFamily::Anima);
+        assert_eq!(family("starter-krea2-create"), ModelFamily::Krea2);
         assert_eq!(family("starter-h3-gguf-create"), ModelFamily::MiniMaxH3Image);
         assert_eq!(family("starter-zimage-create"), ModelFamily::ZImage);
         let w = &starter_workflows()[1];
@@ -983,6 +992,12 @@ mod tests {
             ("flux-3-klein-4b.safetensors", Flux3),
             ("FLUX.3-Klein", Flux3),
             ("flux1-dev.safetensors", Flux),
+            ("flux1-krea-dev.safetensors", Flux),
+            ("sick_ollie_krea2_mxfp8.safetensors", Krea2),
+            ("krea2_turbo_fp8_scaled.safetensors", Krea2),
+            ("Krea-2-Large.safetensors", Krea2),
+            ("anime-sketch-style-krea-krea-2-base-epoch-11.safetensors", Krea2),
+            ("qwen3vl_4b_fp8_scaled.safetensors", Krea2),
             ("minimax_h3_fl2va_pruned_int8_convrot.safetensors", MiniMaxH3),
             ("minimax_h3_ref2va_pruned_int8_convrot.safetensors", MiniMaxH3),
             ("qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors", MiniMaxH3),
@@ -1015,6 +1030,39 @@ mod tests {
         }
         assert_eq!(fit_dims(1024, 1024, 901120, 32), (960, 960));
         assert_eq!(fit_dims(896, 1152, 901120, 32), (832, 1088));
+    }
+    #[test]
+    fn krea2_img2img_graph_classifies_as_vary() {
+        let mut p = starter_workflows()
+            .into_iter()
+            .find(|w| w.id == "starter-krea2-create")
+            .unwrap()
+            .prompt;
+        p.insert(
+            "20".into(),
+            crate::types::PromptNode {
+                class_type: "LoadImage".into(),
+                inputs: [("image".into(), json!("source.png [output]"))].into(),
+                _meta: None,
+            },
+        );
+        p.insert(
+            "21".into(),
+            crate::types::PromptNode {
+                class_type: "VAEEncode".into(),
+                inputs: [
+                    ("pixels".into(), json!(["20", 0])),
+                    ("vae".into(), json!(["3", 0])),
+                ]
+                .into(),
+                _meta: None,
+            },
+        );
+        p.get_mut("7").unwrap().inputs.insert("latent_image".into(), json!(["21", 0]));
+        p.get_mut("7").unwrap().inputs.insert("denoise".into(), json!(0.6));
+        let c = classify(&p);
+        assert_eq!(c.family, ModelFamily::Krea2);
+        assert_eq!(c.actions, [ActionKind::Vary]);
     }
     #[test]
     fn diff_and_clip_metadata() {
