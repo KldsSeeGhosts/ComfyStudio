@@ -1411,6 +1411,50 @@ mod tests {
         assert!(endpoint("https://github.com", "/KldsSeeGhosts/ComfyStudio/releases", "GET").is_err());
     }
 
+    /// Live check of the GitHub flow against a public repository with release assets.
+    #[tokio::test]
+    #[ignore = "reaches api.github.com"]
+    async fn github_release_download_follows_only_asset_redirects() {
+        let repo = std::env::var("COMFY_STUDIO_LIVE_GITHUB_REPO")
+            .unwrap_or_else(|_| "BurntSushi/ripgrep".into());
+        let client = GithubReleaseClient::new().unwrap();
+        let release = client.latest_release(&repo).await.unwrap();
+        let tag = release["tag_name"].as_str().unwrap();
+        let asset = release["assets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a["size"].as_u64().is_some_and(|size| size > 0))
+            .min_by_key(|a| a["size"].as_u64())
+            .unwrap();
+        let (name, size) = (
+            asset["name"].as_str().unwrap(),
+            asset["size"].as_u64().unwrap(),
+        );
+        let url = asset["browser_download_url"].as_str().unwrap();
+        let mut bytes = Vec::new();
+        let written = client
+            .download_asset(&repo, tag, name, url, size, &mut bytes)
+            .await
+            .unwrap();
+        assert_eq!((written, bytes.len() as u64), (size, size));
+        let mut short = Vec::new();
+        assert!(
+            client
+                .download_asset(&repo, tag, name, url, size - 1, &mut short)
+                .await
+                .unwrap_err()
+                .contains("larger than")
+        );
+        assert!(
+            client
+                .latest_release("KldsSeeGhosts/no-such-repo-for-updates")
+                .await
+                .unwrap_err()
+                .contains("No public release")
+        );
+    }
+
     #[test]
     fn local_launcher_log_path_sits_beside_the_launcher() {
         // SSH unit names and missing files never resolve to a log path.

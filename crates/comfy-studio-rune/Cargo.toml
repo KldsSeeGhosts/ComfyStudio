@@ -19,6 +19,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "fs"] }
 uuid = { version = "1", features = ["v4"] }
 tempfile = "3"
 sha2 = "0.10"
+ring = "0.17"
+base64 = "0.22"
 flate2 = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 

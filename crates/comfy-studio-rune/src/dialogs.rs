@@ -2,7 +2,7 @@ use crate::icons;
 use crate::state::{Page, SaveMode, StudioApp};
 use crate::theme::{AppearanceMode, StudioTheme, Type};
 use crate::ui::{self, ButtonSize, ButtonVariant};
-use crate::updates::{self, Platform, UpdateStatus};
+use crate::updates::{self, Platform, UpdateSource, UpdateStatus};
 use comfy_core::tags::TagStyle;
 use comfy_core::types::PreviewMethod;
 use rune::{Color, Cursor, El, ScrollSpec, col, el, icon, row, scene_clock, spacer, text};
@@ -656,36 +656,56 @@ fn desktop_updates(s: &StudioApp, t: &StudioTheme) -> El {
     let installed = updates::installed_build();
     let status = &s.update_status;
     let busy = status.busy();
+    let source = s.update_source;
     let has_folder = s.update_folder.is_some();
-    let choose = ui::button_tx(
-        "Choose folder…",
-        ButtonVariant::Secondary,
-        ButtonSize::Sm,
-        busy,
+    let source_picker = ui::segmented(
+        &["GitHub releases", "Release folder"],
+        match source {
+            UpdateSource::Github => 0,
+            UpdateSource::Folder => 1,
+        },
         t,
-        StudioApp::pick_update_folder,
-    )
-    .key("updates-choose-folder");
-    let mut folder_actions = row().gap(6.0).child(choose);
-    if has_folder {
-        folder_actions = folder_actions.child(
-            ui::button(
-                "Clear folder",
-                ButtonVariant::Ghost,
+        |s: &mut StudioApp, idx| {
+            s.set_update_source(if idx == 1 {
+                UpdateSource::Folder
+            } else {
+                UpdateSource::Github
+            })
+        },
+    );
+    let mut actions = row().gap(6.0);
+    if source == UpdateSource::Folder {
+        actions = actions.child(
+            ui::button_tx(
+                "Choose folder…",
+                ButtonVariant::Secondary,
                 ButtonSize::Sm,
                 busy,
                 t,
-                |s: &mut StudioApp| s.set_update_folder(None),
+                StudioApp::pick_update_folder,
             )
-            .key("updates-clear-folder"),
+            .key("updates-choose-folder"),
         );
+        if has_folder {
+            actions = actions.child(
+                ui::button(
+                    "Clear folder",
+                    ButtonVariant::Ghost,
+                    ButtonSize::Sm,
+                    busy,
+                    t,
+                    |s: &mut StudioApp| s.set_update_folder(None),
+                )
+                .key("updates-clear-folder"),
+            );
+        }
     }
-    let mut actions = row().gap(6.0).child(
+    actions = actions.child(
         ui::button(
             "Check for updates",
             ButtonVariant::Secondary,
             ButtonSize::Sm,
-            busy || !has_folder || installed == 0,
+            busy || !s.update_check_ready(),
             t,
             StudioApp::check_for_updates,
         )
@@ -728,17 +748,24 @@ fn desktop_updates(s: &StudioApp, t: &StudioTheme) -> El {
                 .color(t.p.ink),
         );
     }
-    if let Some(folder) = &s.update_folder {
+    section = section.child(source_picker);
+    let location = match (source, &s.update_folder) {
+        (UpdateSource::Github, _) => Some(format!("github.com/{}", updates::UPDATE_REPO)),
+        (UpdateSource::Folder, Some(folder)) => Some(folder.display().to_string()),
+        (UpdateSource::Folder, None) => None,
+    };
+    if let Some(location) = location {
         section = section.child(
-            text(folder.display().to_string())
+            text(location)
+                .key("updates-location")
                 .w_full()
                 .font(Type::SMALL)
                 .color(t.p.muted)
                 .truncate_middle(),
         );
     }
-    section.child(folder_actions).child(actions).child(
-        text(status.message(has_folder))
+    section.child(actions).child(
+        text(status.message(source, has_folder))
             .key("updates-status")
             .w_full()
             .font(Type::SMALL)

@@ -133,6 +133,8 @@ pub struct AppSettings {
     /// How each workflow's Create runs end (upscaled or not), by workflow id.
     pub finishes: std::collections::BTreeMap<String, comfy_core::finish::Finish>,
     pub update_folder: Option<PathBuf>,
+    /// None in files saved before the GitHub source existed.
+    pub update_source: Option<crate::updates::UpdateSource>,
     // Create panel visibility per host (brief 3.3), appended so older files parse.
     #[serde(default = "default_true")]
     pub panel_single: bool,
@@ -177,6 +179,7 @@ impl Default for AppSettings {
             workflow_covers: Default::default(),
             finishes: Default::default(),
             update_folder: None,
+            update_source: None,
             panel_single: true,
             panel_feed: false,
             panel_viewer: true,
@@ -380,6 +383,7 @@ mod tests {
         s.profile.ssh = "gpu-box".into();
         s.profile.service = "comfyui.service".into();
         s.update_folder = Some(dir.join("Release share"));
+        s.update_source = Some(crate::updates::UpdateSource::Folder);
 
         s.save_to_path(&path).expect("save settings");
         let loaded = AppSettings::load_from_path(&path);
@@ -392,6 +396,7 @@ mod tests {
         assert_eq!(partial.appearance, AppearanceMode::System);
         assert_eq!(partial.profile.url, DEFAULT_SERVER_URL);
         assert_eq!(partial.update_folder, None);
+        assert_eq!(partial.update_source, None);
 
         // Corrupt JSON falls back to the last good copy and is moved aside, so a
         // save can't overwrite it.

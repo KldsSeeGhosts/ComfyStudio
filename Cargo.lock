@@ -624,9 +624,11 @@ dependencies = [
 name = "comfy-studio-rune"
 version = "0.2.0"
 dependencies = [
+ "base64 0.22.1",
  "comfy-core",
  "flate2",
  "image",
+ "ring",
  "rune",
  "rune-kit",
  "serde",
