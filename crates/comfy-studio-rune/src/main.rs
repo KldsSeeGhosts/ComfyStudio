@@ -739,6 +739,74 @@ fn scene_studio_live(s: &mut StudioApp) {
     };
 }
 
+/// The five workflows a real server switches between, with their real long names and
+/// heads, pinned in the quick switcher, and JANIMA BunnySlop active with its LoRA on.
+fn scene_server_workflows(s: &mut StudioApp) {
+    use comfy_core::workflows::{primary_prompt_target, remove_lora};
+    let subject = "1girl, solo, observatory dome, starlight, brass telescope, cel shading, crisp lineart";
+    let anima_head = "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe";
+    let specs: [(&str, &str, &str, Option<&str>, &str); 5] = [
+        (
+            "srv-janima-bunny",
+            "JANIMA Anima - BunnySlop HiRes",
+            "starter-anima",
+            Some("BunnySlop_anima_v1.safetensors"),
+            "@sl0p, masterpiece, highres, absurdres, newest, best quality, score_7, safe",
+        ),
+        ("srv-janima-clean", "JANIMA Anima - Clean HiRes", "starter-anima", None, anima_head),
+        ("srv-anima-aesthetic", "Anima Aesthetic v1.1 - Beach", "starter-anima", None, anima_head),
+        ("srv-one-obsession", "One Obsession Anima v5 Turbo - Beach", "starter-anima", None, anima_head),
+        (
+            "srv-krea2-ollie",
+            "Krea2 Sick Ollie - Manga Sketch",
+            // The demo server has no Krea 2 model, so the scene runs it on the Anima graph.
+            "starter-anima",
+            None,
+            "manga_sketch, full color illustration, vibrant colors",
+        ),
+    ];
+    let defs = s.definitions.clone();
+    for (id, name, from, lora, head) in specs {
+        let Some(mut w) = s.workflows.iter().find(|w| w.id == from).cloned() else {
+            continue;
+        };
+        w.id = id.into();
+        w.name = name.into();
+        w.source = comfy_core::types::WorkflowSource::Server;
+        w.server_file = Some(format!("workflows/{name}.json"));
+        w.pinned.clear();
+        match lora {
+            Some(file) => {
+                if let Some(n) = w.prompt.get_mut("8") {
+                    n.inputs.insert("lora_name".into(), serde_json::json!(file));
+                    n.inputs.insert("strength_model".into(), serde_json::json!(0.8));
+                }
+            }
+            None if w.prompt.contains_key("8") => {
+                if let Ok(next) = remove_lora(&w.prompt, "8", &defs) {
+                    w.prompt = next;
+                }
+            }
+            None => {}
+        }
+        if let Some((nid, key, _)) = primary_prompt_target(&w.prompt)
+            && let Some(n) = w.prompt.get_mut(&nid)
+        {
+            n.inputs.insert(key, serde_json::json!(format!("{head}, {subject}")));
+        }
+        s.workflows.push(w);
+    }
+    s.graph_revision += 1;
+    s.quick_pins = specs.iter().map(|(id, ..)| id.to_string()).collect();
+    s.select_workflow("srv-janima-bunny");
+}
+
+/// The live feed with the real workflow names in the switcher.
+fn scene_switcher(s: &mut StudioApp) {
+    scene_studio_live(s);
+    scene_server_workflows(s);
+}
+
 /// Every job state on the feed at once: running, two waiting, one failed, one stopped.
 fn scene_studio_states(s: &mut StudioApp) {
     use comfy_core::jobs::{JobFailure, JobState};
@@ -889,6 +957,7 @@ const SCENES: &[(&str, fn(&mut StudioApp))] = &[
         scene_tray(s, &["run-04", "run-05", "run-07"])
     }),
     ("studio-detail", |s| {
+        scene_server_workflows(s);
         scene_select(s, "run-05");
         s.viewer_fullscreen = true;
         s.follow_latest = false
@@ -998,7 +1067,7 @@ const SCENES: &[(&str, fn(&mut StudioApp))] = &[
         }
     }),
     ("studio-stage-failed", |s| {
-        scene_studio_live(s);
+        scene_switcher(s);
         s.queue.clear();
         s.run_phase = ActiveRunPhase::Idle;
         s.single_view = true;
@@ -1021,28 +1090,57 @@ const SCENES: &[(&str, fn(&mut StudioApp))] = &[
         s.inspect = true
     }),
     ("studio-compact", |s| {
-        scene_studio_live(s);
+        scene_switcher(s);
         s.single_view = true;
         s.auto_queue = true
     }),
     ("studio-minimum", |s| {
-        scene_studio_live(s);
+        scene_switcher(s);
         s.single_view = true;
         s.auto_queue = true
     }),
     ("studio-minimum-light", |s| {
-        scene_studio_live(s);
+        scene_switcher(s);
         s.single_view = true;
         s.auto_queue = true;
         s.appearance = AppearanceMode::Light
     }),
     ("studio-viewer-minimum", |s| {
         scene_studio_fullscreen(s);
+        scene_server_workflows(s);
         s.panel_viewer = true
     }),
     ("studio-upscale", |s| {
         scene_studio_live(s);
         s.finishes.insert("starter-anima".into(), comfy_core::finish::Finish::Upscale);
+    }),
+    ("studio-switcher", scene_switcher),
+    ("studio-switcher-light", |s| {
+        scene_switcher(s);
+        s.appearance = AppearanceMode::Light
+    }),
+    ("studio-switcher-more", |s| {
+        scene_switcher(s);
+        s.open_chip = Some("quick-more".into());
+        s.chip_anchor = Some("quick-wf-more".into())
+    }),
+    ("studio-switcher-panel", |s| {
+        scene_switcher(s);
+        s.single_view = true;
+        s.auto_queue = true
+    }),
+    ("studio-lora", |s| {
+        scene_switcher(s);
+        s.open_chip = Some("lora".into())
+    }),
+    ("studio-lora-light", |s| {
+        scene_switcher(s);
+        s.appearance = AppearanceMode::Light;
+        s.open_chip = Some("lora".into())
+    }),
+    ("studio-lora-off", |s| {
+        scene_switcher(s);
+        s.toggle_lora("8")
     }),
     ("studio-sidebar", scene_studio_sidebar),
     ("studio-fullscreen", scene_studio_fullscreen),
@@ -1482,6 +1580,60 @@ mod tests {
         click(&mut rt, &format!("quick-wf-{before}"), &mut now);
         assert_eq!(rt.state.active_workflow_id, before);
         assert!(rt.state.prompt_edit.text.ends_with("makima, red hair"));
+    }
+
+    #[test]
+    fn pins_reorder_and_a_lora_switches_from_the_composer() {
+        let mut rt = test_runtime();
+        let mut now = 0.01;
+        rt.update(|s, _| {
+            scene_server_workflows(s);
+            s.page = Page::Studio;
+            s.workspace_mode = WorkspaceMode::App;
+        });
+        rt.frame(now);
+        now += 0.1;
+        rt.frame(now);
+        let click = |rt: &mut Runtime<StudioApp>, key: &str, now: &mut f64| {
+            rt.frame(*now);
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("Missing {key}"));
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            *now += 0.1;
+            rt.frame(*now);
+        };
+        // Every pinned workflow is one press away; the long names fit one row.
+        for id in ["srv-janima-bunny", "srv-janima-clean", "srv-anima-aesthetic", "srv-krea2-ollie"] {
+            assert!(rt.find(&format!("quick-wf-{id}")).is_some(), "{id} shows");
+        }
+        // The workflow's name shows once: the model chip names only the model file.
+        assert!(composer::quick_row_shown(&rt.state));
+
+        // The LoRA chip opens the switches; turning BunnySlop off takes its trigger out.
+        assert!(rt.state.prompt_edit.text.starts_with("@sl0p, "));
+        click(&mut rt, "chip-lora", &mut now);
+        assert_eq!(rt.state.open_chip.as_deref(), Some("lora"));
+        assert!(rt.find("lora-popover").is_some());
+        rt.update(|s, _| s.toggle_lora("8"));
+        rt.frame(now);
+        assert!(!rt.state.prompt_edit.text.contains("@sl0p"), "{}", rt.state.prompt_edit.text);
+        rt.update(|s, _| s.open_chip = None);
+
+        // The overflow list reorders pins.
+        click(&mut rt, "quick-wf-more", &mut now);
+        assert_eq!(rt.state.open_chip.as_deref(), Some("quick-more"));
+        click(&mut rt, "quick-pin-left-srv-janima-clean", &mut now);
+        assert_eq!(rt.state.quick_pins[0], "srv-janima-clean");
+        click(&mut rt, "quick-pin-srv-krea2-ollie", &mut now);
+        assert!(!rt.state.quick_pins.contains(&"srv-krea2-ollie".to_string()));
+        rt.update(|s, _| s.open_chip = None);
+
+        // A tab press switches and keeps the subject under the new head.
+        click(&mut rt, "quick-wf-srv-janima-clean", &mut now);
+        assert_eq!(rt.state.active_workflow_id, "srv-janima-clean");
+        assert!(rt.state.prompt_edit.text.starts_with("masterpiece, best quality, amazing quality"));
+        assert!(rt.state.prompt_edit.text.ends_with("crisp lineart"));
     }
 
     #[test]
