@@ -642,6 +642,7 @@ dependencies = [
  "comfy-core",
  "flate2",
  "image",
+ "naga",
  "ring",
  "rune",
  "rune-kit",

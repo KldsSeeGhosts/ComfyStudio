@@ -573,28 +573,24 @@ fn build_live_tile(
                 ),
             )
     } else {
-        let mut placeholder = el()
-            .absolute(0.0, 0.0)
+        // No preview yet: the dither develops, a wave sweeping across a field that fills
+        // in as the steps go by.
+        el().absolute(0.0, 0.0)
             .w_full()
             .h_full()
             .fill(t.p.raised)
-            .linear_gradient(
-                std::f32::consts::FRAC_PI_4,
-                [
-                    (0.0, t.p.raised),
-                    (0.35, t.p.raised.mix(t.p.ink, 0.10)),
-                    (0.65, t.p.raised.mix(t.p.ink, 0.10)),
-                    (1.0, t.p.raised),
-                ],
-            );
-        if !reduced_motion {
-            placeholder = placeholder.looping(LoopSpec::opacity(3.6, 0.0, 0.70, 1.0));
-        }
-        placeholder.center().child(
-            text(job.action.running_label())
-                .font(Type::LABEL)
-                .color(t.p.muted),
-        )
+            .child(crate::dither::tile(
+                t,
+                crate::dither::Look::Developing(frac),
+                !reduced_motion,
+            ))
+            .child(
+                el().absolute(0.0, 0.0).w_full().h_full().center().child(
+                    text(job.action.running_label())
+                        .font(Type::LABEL)
+                        .color(t.p.muted),
+                ),
+            )
     };
 
     let scan = row()
@@ -648,30 +644,8 @@ fn build_live_tile(
         );
     }
 
-    // A soft band of light sweeps across while the picture is being made, and the
-    // edge breathes in the accent colour, so a running tile never looks stuck.
-    let sheen = if s.live_preview_image.is_some() {
-        t.p.glass_ink.alpha(0.16)
-    } else {
-        t.p.ink.alpha(0.07)
-    };
-    let shimmer = (!reduced_motion).then(|| {
-        el().absolute(0., 0.)
-            .w_full()
-            .h_full()
-            .a11y_hidden()
-            .linear_gradient(
-                std::f32::consts::FRAC_PI_2 + 0.35,
-                [
-                    (0.0, Color::TRANSPARENT),
-                    (0.38, Color::TRANSPARENT),
-                    (0.5, sheen),
-                    (0.62, Color::TRANSPARENT),
-                    (1.0, Color::TRANSPARENT),
-                ],
-            )
-            .looping(LoopSpec::slide(2.2, [-1.0, 0.0], [1.0, 0.0]).easing(rune::Easing::LINEAR))
-    });
+    // The edge breathes in the accent colour, so a running tile never looks stuck. The
+    // preview itself stays clean: nothing sweeps over the picture.
     let mut edge = el()
         .absolute(0., 0.)
         .w_full()
@@ -684,7 +658,7 @@ fn build_live_tile(
     }
 
     let pid = job.prompt_id.clone();
-    let mut tile = el()
+    let tile = el()
         .key(format!("filmstrip-{}", job.prompt_id))
         .label(job.workflow_name.clone())
         .hover_group()
@@ -697,9 +671,6 @@ fn build_live_tile(
         .shadow(8.0, 28.0, t.p.accent.alpha(0.18))
         .transition(tile_entrance())
         .child(art);
-    if let Some(shimmer) = shimmer {
-        tile = tile.child(shimmer);
-    }
     tile.child(edge)
         .child(scan)
         .child(pill)

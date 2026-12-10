@@ -1064,6 +1064,14 @@ const SCENES: &[(&str, fn(&mut StudioApp))] = &[
         s.chip_anchor = Some("chip-model".into())
     }),
     ("studio-empty", scene_studio_empty),
+    ("studio-empty-light", |s| {
+        scene_studio_empty(s);
+        s.appearance = AppearanceMode::Light;
+    }),
+    ("server-light", |s| {
+        scene_server(s);
+        s.appearance = AppearanceMode::Light;
+    }),
     ("studio-tune", scene_studio_tune),
     ("studio-chip", scene_studio_chip),
     ("studio-model", |s| {
