@@ -36,6 +36,34 @@ final class StudioModel {
     var errorText: String?
     var auto = false
     var runCount = 1
+    /// Page id of the live run in the viewer, ahead of every finished image.
+    static let livePageId = "live-preview"
+    /// Snapshot of the draft at submit time, so the run row can name what the next run changes.
+    private(set) var runningSnapshotPrompt: Prompt?
+    private(set) var runningSnapshotWorkflow = ""
+    private var runSnapshotRevision = 0
+    /// Bumped by every draft edit (prompt, Avoid, controls, workflow, reuse).
+    private(set) var draftRevision = 0
+    private var diffCacheKey = ""
+    private var diffCache: [String] = []
+    /// When the Prompt or Avoid field last changed, for the Auto typing pause.
+    private(set) var lastPromptEditAt: Date?
+    /// True while Auto waits for typing to pause before queuing the next run.
+    var autoWaitingForTyping = false
+    /// Avoid text kept aside while the active workflow has no negative prompt field.
+    private var storedAvoidDraft: String?
+
+    /// Why a result picture could not be loaded: the file is gone, or the fetch failed.
+    enum AssetFailure: Equatable, Sendable {
+        case missing
+        case failed(String)
+    }
+
+    private(set) var assetFailures: [String: AssetFailure] = [:]
+    private var retryTokens: [String: Int] = [:]
+    /// Results removed from local history ("File missing" state). The server file is untouched;
+    /// a refresh filters these out so the removal sticks.
+    private var removedResultIds: Set<String> = []
     /// Set by Stop and clear queue so a batch still being submitted stops submitting.
     private var batchCancelled = false
     var seedMode: PromptTransform.SeedMode = .random
@@ -299,8 +327,16 @@ final class StudioModel {
 
     /// Reads one server workflow JSON. Editor-format graphs convert to API prompts via the
     /// ported uiToPrompt; conversion issues mark the workflow unusable for running.
+    /// Prompt and Avoid carry over from the current draft (brief 4.4): switching workflow or
+    /// model never drops what the user typed. Avoid with nowhere to go is kept aside and
+    /// restored when a workflow with a negative prompt is selected again. The selected take
+    /// and the gallery are untouched.
     func loadWorkflow(name: String) async {
         guard let client, !name.isEmpty else { return }
+        let keptPrompt = promptText
+        let keptNegative = negativeText
+        let hasPromptDraft = !keptPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasAvoidDraft = !keptNegative.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         guard let value = try? await client.readServerFile("workflows/\(name).json") else { return }
         var prompt: Prompt?
         var issues: [String] = []
@@ -323,6 +359,20 @@ final class StudioModel {
         self.workflow = workflow
         self.workflowName = name
         controls = PromptTransform.controlsFor(prompt, definitions: definitions)
+        if hasPromptDraft, let control = ComposerPrompt.main(controls) {
+            setValue(control: control, value: .string(keptPrompt))
+        }
+        if let negative = controls.first(where: { $0.label == "Negative prompt" }) {
+            if hasAvoidDraft {
+                setValue(control: negative, value: .string(keptNegative))
+            } else if let stored = storedAvoidDraft, !stored.isEmpty {
+                setValue(control: negative, value: .string(stored))
+                storedAvoidDraft = nil
+            }
+        } else if hasAvoidDraft {
+            storedAvoidDraft = keptNegative
+        }
+        draftRevision += 1
         if !issues.isEmpty {
             NSLog("ComfySocket: workflow \(name) conversion issues: \(issues.joined(separator: "; "))")
         }
@@ -349,6 +399,7 @@ final class StudioModel {
 
     private func updateResults(_ history: [String: HistoryEntry], client: ComfyClient) {
         let results = PromptTransform.resultsFromHistory(history, server: client.server.absoluteString)
+            .filter { !removedResultIds.contains($0.id) }
         withAnimation(Motion.snappy) {
             self.results = results
         }
@@ -442,7 +493,27 @@ final class StudioModel {
         // The server can still list the finished run as active when it sends the event.
         if self.client === client, auto, connection == .connected, runState == .done,
            queue.queuePending.isEmpty, queue.queueRunning.allSatisfy({ $0.promptId == promptId }) {
-            await generate()
+            // Typing pause (brief 4.3): a half typed word never goes out. Wait until 1.0 s
+            // after the last Prompt or Avoid change, at most 4.0 s after this finish.
+            let finishedAt = Date()
+            autoWaitingForTyping = lastPromptEditAt.map { Date().timeIntervalSince($0) < 1.0 } ?? false
+            while auto, self.client === client, connection == .connected,
+                  let last = lastPromptEditAt, Date().timeIntervalSince(last) < 1.0,
+                  Date().timeIntervalSince(finishedAt) < 4.0 {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            autoWaitingForTyping = false
+            guard self.client === client, auto else { return }
+            if canGenerate {
+                await generate()
+            } else {
+                // Nothing can start the next run. Say so by turning Auto off (brief 4.3.3);
+                // errorText already names the connection problem when there is one.
+                auto = false
+                if errorText == nil, connection == .connected {
+                    errorText = generateDisabledReason
+                }
+            }
         }
         // After Auto has queued the next run, so its background time is not cut short.
         if !isRunning { notifier.endBackgroundTime() }
@@ -459,6 +530,10 @@ final class StudioModel {
         if settings.notifyWhenDone { Task { await notifier.requestAuthorization() } }
         runState = .queued
         batchCancelled = false
+        // The run is a snapshot of this draft. Later edits change only the next run.
+        runningSnapshotPrompt = workflow.prompt
+        runningSnapshotWorkflow = workflow.name
+        runSnapshotRevision += 1
         for iteration in 0..<count {
             if batchCancelled || Task.isCancelled || self.client !== client { break }
             var prompt = workflow.prompt
@@ -555,11 +630,44 @@ final class StudioModel {
     }
 
     /// The original file bytes, used for full-size viewing, Save to Photos and Share.
+    /// A failed fetch is recorded by kind (missing file vs other failure) for the stage
+    /// states; a later success clears it. A missing client (offline) records nothing.
     func originalData(for result: ResultItem) async -> Data? {
         if let cached = ResultImageCache.shared.data(for: result.id) { return cached }
-        guard let client, let data = try? await client.fetchAsset(result.asset) else { return nil }
-        ResultImageCache.shared.store(data, for: result.id)
-        return data
+        guard let client else { return nil }
+        do {
+            let data = try await client.fetchAsset(result.asset)
+            assetFailures[result.id] = nil
+            ResultImageCache.shared.store(data, for: result.id)
+            return data
+        } catch {
+            let status = (error as? ComfyError)?.httpStatus
+            assetFailures[result.id] = status == 404
+                ? .missing
+                : .failed(status.map { "Server error \($0)" } ?? "Timed out")
+            return nil
+        }
+    }
+
+    func assetFailure(for resultId: String) -> AssetFailure? { assetFailures[resultId] }
+
+    /// Clears a recorded failure and bumps the retry token, so tile and page loads run again.
+    func clearAssetFailure(for resultId: String) {
+        assetFailures[resultId] = nil
+        retryTokens[resultId, default: 0] += 1
+    }
+
+    func retryToken(for resultId: String) -> Int { retryTokens[resultId] ?? 0 }
+
+    /// Removes a result from local history only. The server file is never touched here;
+    /// "File missing" results offer this because the file is already gone on the server.
+    func removeFromHistory(_ resultId: String) {
+        removedResultIds.insert(resultId)
+        assetFailures[resultId] = nil
+        ResultImageCache.shared.remove(prefix: resultId)
+        withAnimation(Motion.snappy) {
+            results.removeAll { $0.id == resultId }
+        }
     }
 
     /// True when this result may be deleted through the server helper.
@@ -676,6 +784,72 @@ final class StudioModel {
         let prompt = PromptTransform.withInput(workflow.prompt, nodeId: control.nodeId, key: control.key, value: value)
         self.workflow?.prompt = prompt
         controls = PromptTransform.controlsFor(prompt, definitions: definitions)
+        draftRevision += 1
+        if control.group == .prompt { lastPromptEditAt = Date() }
+    }
+
+    /// Whether Generate can start now, and why not, in the words the controls carry.
+    var canGenerate: Bool { generateDisabledReason == nil }
+
+    var generateDisabledReason: String? {
+        if connection != .connected { return "Connect to a server first." }
+        if workflow == nil { return "Choose a workflow first." }
+        if client == nil { return "Connect to a server first." }
+        return nil
+    }
+
+    /// Field names whose draft value differs from the running job's snapshot (brief 4.2).
+    /// A random seed is not a change. Memoised on the draft and snapshot revisions.
+    var nextRunChanges: [String] {
+        let key = "\(runSnapshotRevision)-\(draftRevision)-\(workflowName)-\(seedMode.rawValue)"
+        if key == diffCacheKey { return diffCache }
+        defer { diffCacheKey = key }
+        diffCache = Self.computeNextRunChanges(
+            runningPrompt: runningSnapshotPrompt,
+            runningWorkflow: runningSnapshotWorkflow,
+            draftPrompt: workflow?.prompt,
+            draftWorkflow: workflowName,
+            seedMode: seedMode
+        )
+        return diffCache
+    }
+
+    static func computeNextRunChanges(
+        runningPrompt: Prompt?, runningWorkflow: String,
+        draftPrompt: Prompt?, draftWorkflow: String,
+        seedMode: PromptTransform.SeedMode
+    ) -> [String] {
+        guard let runningPrompt, let draftPrompt else { return [] }
+        func fields(_ prompt: Prompt) -> [String: [String]] {
+            var result: [String: [String]] = [:]
+            for control in PromptTransform.controlsFor(prompt, definitions: [:]) {
+                let field: String
+                switch control.key {
+                case "text", "prompt", "positive":
+                    field = control.label == "Negative prompt" ? "Avoid" : "Prompt"
+                case "negative": field = "Avoid"
+                case "ckpt_name", "unet_name", "model_name": field = "Model"
+                case "width", "height": field = "Size"
+                case "batch_size", "length", "frames": field = "Images"
+                case "seed", "noise_seed": field = "Seed"
+                case "lora_name": field = "LoRAs"
+                default: field = "Settings"
+                }
+                result[field, default: []].append(control.value.stringValue ?? "\(control.value.numberValue ?? 0)")
+            }
+            return result
+        }
+        let running = fields(runningPrompt)
+        let draft = fields(draftPrompt)
+        var changes: [String] = []
+        if runningWorkflow != draftWorkflow, !runningWorkflow.isEmpty, !draftWorkflow.isEmpty { changes.append("Workflow") }
+        for field in ["Prompt", "Avoid", "Model", "Size", "Images", "LoRAs", "Settings"] {
+            if (running[field] ?? []).sorted() != (draft[field] ?? []).sorted() { changes.append(field) }
+        }
+        if seedMode != .random, (running["Seed"] ?? []).sorted() != (draft["Seed"] ?? []).sorted() {
+            changes.append("Seed")
+        }
+        return changes
     }
 
     func control(id: String) -> Control? {
@@ -701,6 +875,8 @@ final class StudioModel {
         }
         self.workflow?.prompt = prompt
         controls = PromptTransform.controlsFor(prompt, definitions: definitions)
+        draftRevision += 1
+        lastPromptEditAt = Date()
         return true
     }
 
@@ -721,6 +897,8 @@ final class StudioModel {
             pinned: [], bypassed: [], updated: Date(), serverFile: nil
         )
         controls = PromptTransform.controlsFor(result.prompt, definitions: definitions)
+        draftRevision += 1
+        lastPromptEditAt = Date()
         return true
     }
 
