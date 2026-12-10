@@ -9,6 +9,8 @@ APP_NAME="Comfy Studio"
 BUNDLE_ID="com.kidsseeghosts.comfy-studio"
 EXE_NAME="comfy-studio"
 VERSION="0.2.0"
+# Finder shows the update build number; unnumbered local builds fall back to the version.
+BUNDLE_VERSION="${COMFY_STUDIO_BUILD_NUMBER:-$VERSION}"
 
 cd "$ROOT"
 cargo build --release --locked --bin "$EXE_NAME"
@@ -46,7 +48,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
   <key>CFBundleShortVersionString</key>
   <string>${VERSION}</string>
   <key>CFBundleVersion</key>
-  <string>${VERSION}</string>
+  <string>${BUNDLE_VERSION}</string>
   <key>LSMinimumSystemVersion</key>
   <string>13.0</string>
   <key>NSHighResolutionCapable</key>
