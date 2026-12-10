@@ -4,7 +4,7 @@ use crate::theme::{StudioTheme, Type};
 use crate::ui;
 use comfy_core::client::{WINDOWS_COMFYUI_SERVICE, is_managed_windows_service};
 use comfy_core::types::{ConnectionState, ServiceState};
-use rune::{Color, Cursor, El, ScrollSpec, col, el, icon, row, spacer, text};
+use rune::{Color, Cursor, El, col, el, icon, row, spacer, text};
 use rune_kit::TextInput;
 use serde_json::Value;
 
@@ -499,15 +499,7 @@ pub fn build_server_page(s: &StudioApp, t: &StudioTheme) -> El {
         .min_h(0.0)
         .fill(t.p.canvas)
         .child(page_header)
-        .child(
-            el().w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec {
-                    stick_bottom: false,
-                })
-                .child(page_body),
-        )
+        .child(ui::scroll_viewport("server-scroll", page_body))
 }
 
 pub fn build_manager_page(s: &StudioApp, t: &StudioTheme) -> El {
@@ -538,16 +530,7 @@ pub fn build_manager_page(s: &StudioApp, t: &StudioTheme) -> El {
             .min_h(0.0)
             .fill(t.p.canvas)
             .child(top)
-            .child(
-                el().key("manager-scroll")
-                    .w_full()
-                    .grow(1.0)
-                    .min_h(0.0)
-                    .scroll(ScrollSpec {
-                        stick_bottom: false,
-                    })
-                    .child(content),
-            );
+            .child(ui::scroll_viewport("manager-scroll", content));
     }
 
     let sec_idx = match s.manager_section {
@@ -607,16 +590,7 @@ pub fn build_manager_page(s: &StudioApp, t: &StudioTheme) -> El {
         .min_h(0.0)
         .fill(t.p.canvas)
         .child(top)
-        .child(
-            el().key("manager-scroll")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec {
-                    stick_bottom: false,
-                })
-                .child(content),
-        )
+        .child(ui::scroll_viewport("manager-scroll", content))
 }
 
 fn build_extensions_tab(s: &StudioApp, t: &StudioTheme) -> El {

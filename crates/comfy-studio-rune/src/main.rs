@@ -1811,6 +1811,86 @@ mod tests {
         assert!(rt.find("chip-upscale").is_none());
     }
 
+    fn frames(rt: &mut Runtime<StudioApp>, n: usize) {
+        for _ in 0..n {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    /// One wheel turn down over `key` through the public input path, settled.
+    fn wheel_down(rt: &mut Runtime<StudioApp>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+        rt.pointer_move(x, y);
+        rt.wheel(x, y, -600.0);
+        frames(rt, 30);
+    }
+
+    #[test]
+    fn server_page_scrolls_at_a_short_window() {
+        let mut rt = test_runtime();
+        rt.set_viewport((1280.0, 720.0), 1.0);
+        rt.update(|s, _| scene_server(s));
+        frames(&mut rt, 10);
+        // The page is taller than a 720 pt window: the logs sit below the fold.
+        assert_eq!(rt.scroll_at_bottom("server-scroll"), Some(false));
+        let hero_before = rt.presented("server-hero").unwrap().0;
+        let logs_before = rt.presented("server-refresh-logs").unwrap().0;
+        assert!(logs_before[1] + logs_before[3] > 720.0, "logs inside the window already: {logs_before:?}");
+        wheel_down(&mut rt, "server-hero");
+        let hero_after = rt.presented("server-hero").unwrap().0;
+        let logs_after = rt.presented("server-refresh-logs").unwrap().0;
+        assert!(hero_after[1] < hero_before[1], "wheel did not move the page: {hero_before:?} -> {hero_after:?}");
+        assert!(logs_after[1] + logs_after[3] <= 720.0, "logs still below the fold: {logs_after:?}");
+    }
+
+    #[test]
+    fn server_page_that_fits_does_not_scroll() {
+        let mut rt = test_runtime();
+        rt.set_viewport((1440.0, 1400.0), 1.0);
+        rt.update(|s, _| scene_server(s));
+        frames(&mut rt, 10);
+        assert_eq!(rt.scroll_at_bottom("server-scroll"), Some(true));
+        let hero_before = rt.presented("server-hero").unwrap().0;
+        wheel_down(&mut rt, "server-hero");
+        let hero_after = rt.presented("server-hero").unwrap().0;
+        assert_eq!(hero_after, hero_before, "a page that fits must not move");
+    }
+
+    #[test]
+    fn full_pages_scroll_at_the_minimum_window() {
+        let mut rt = test_runtime();
+        rt.set_viewport((1280.0, 640.0), 1.0);
+        let cases: [(&str, fn(&mut StudioApp, &mut Tx), &str, &str); 3] = [
+            ("gallery", (|s: &mut StudioApp, _tx: &mut Tx| scene_gallery(s)) as fn(&mut StudioApp, &mut Tx), "gallery-scroll", "gallery-grid"),
+            ("workflows", (|s: &mut StudioApp, _tx: &mut Tx| { s.appearance = AppearanceMode::Dark; s.page = Page::Workflows; }) as fn(&mut StudioApp, &mut Tx), "workflows-scroll", "workflows-scroll"),
+            ("tune", (|s: &mut StudioApp, _tx: &mut Tx| scene_studio_tune(s)) as fn(&mut StudioApp, &mut Tx), "inspector-scroll", "tune-drawer"),
+        ];
+        for (label, setup, scroll_key, wheel_key) in cases {
+            rt.update(setup);
+            frames(&mut rt, 10);
+            assert_eq!(rt.scroll_at_bottom(scroll_key), Some(false), "{label} fits a 640 pt window");
+            for _ in 0..6 {
+                if rt.scroll_at_bottom(scroll_key) == Some(true) {
+                    break;
+                }
+                wheel_down(&mut rt, wheel_key);
+            }
+            assert_eq!(rt.scroll_at_bottom(scroll_key), Some(true), "{label} wheel never reaches the bottom");
+        }
+        // The Settings sheet stays inside a short window and scrolls there.
+        rt.set_viewport((1280.0, 420.0), 1.0);
+        rt.update(|s, _| {
+            scene_server(s);
+            s.settings_open = true;
+        });
+        frames(&mut rt, 10);
+        let card = rt.presented("settings-sheet").unwrap().0;
+        assert!(card[1] >= 0.0 && card[1] + card[3] <= 420.0, "settings card outside the window: {card:?}");
+        assert_eq!(rt.scroll_at_bottom("settings-scroll"), Some(false));
+        wheel_down(&mut rt, "settings-sheet");
+        assert_eq!(rt.scroll_at_bottom("settings-scroll"), Some(true));
+    }
+
     fn test_runtime() -> Runtime<StudioApp> {
         let mut rt = Runtime::new(
             StudioApp::init(),

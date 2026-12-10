@@ -720,7 +720,7 @@ fn build_sidebar(s: &StudioApp, t: &StudioTheme) -> El {
         wf_list = wf_list.child(wf_row);
     }
 
-    let scroll_body = el()
+    let scroll_body = col()
         .w_full()
         .shrink()
         .min_h(0.0)
@@ -1079,7 +1079,7 @@ fn build_activity_capsule(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) -
             jobs = jobs.child(job_row.border(1.0, p.line));
         }
         pop_body = pop_body.child(
-            el().w_full()
+            col().w_full()
                 .shrink()
                 .min_h(0.0)
                 .max_h(280.0)

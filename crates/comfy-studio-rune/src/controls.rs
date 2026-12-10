@@ -4,7 +4,7 @@ use crate::theme::{StudioTheme, Type};
 use crate::ui;
 use comfy_core::types::{Control, ControlGroup, ControlKind, OutputMode, SeedMode};
 use comfy_core::workflows::{is_lora_class, lora_choices};
-use rune::{Cursor, El, Key, ScrollSpec, col, el, icon, row, spacer, text};
+use rune::{Cursor, El, Key, col, el, icon, row, spacer, text};
 use rune_kit::{Select, SelectAppearance};
 use serde_json::{Value, json};
 
@@ -580,16 +580,7 @@ fn drawer_frame(t: &StudioTheme, title: &str, body: El) -> El {
         .border_sides([0.0, 0.0, 0.0, 1.0], t.p.line)
         .box_shadow(t.large_shadow())
         .child(header)
-        .child(
-            el().key("inspector-scroll")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec {
-                    stick_bottom: false,
-                })
-                .child(body),
-        );
+        .child(crate::ui::scroll_viewport("inspector-scroll", body));
 
     el().key("tune-drawer")
         .pin(

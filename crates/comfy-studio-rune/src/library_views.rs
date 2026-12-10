@@ -4,7 +4,7 @@ use crate::state::{GalleryFilter, Page, StudioApp, WorkspaceMode};
 use crate::theme::{StudioTheme, Type};
 use crate::ui;
 use comfy_core::types::{ActionKind, GenerationResult};
-use rune::{Color, Cursor, El, ScrollSpec, col, el, icon, memo, row, spacer, text};
+use rune::{Color, Cursor, El, col, el, icon, memo, row, spacer, text};
 use rune_kit::TextInput;
 
 fn gallery_filter(s: &StudioApp) -> GalleryFilter {
@@ -262,14 +262,7 @@ pub fn build_gallery_page(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) 
             );
         }
 
-        el().key("gallery-scroll")
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .scroll(ScrollSpec {
-                stick_bottom: false,
-            })
-            .child(page_body)
+        ui::scroll_viewport("gallery-scroll", page_body)
     };
 
     col()
@@ -756,14 +749,7 @@ pub fn build_workflows_page(s: &StudioApp, t: &StudioTheme) -> El {
         .min_h(0.0)
         .fill(t.p.canvas)
         .child(header)
-        .child(
-            el().key("workflows-scroll")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec { stick_bottom: false })
-                .child(list),
-        )
+        .child(ui::scroll_viewport("workflows-scroll", list))
 }
 
 /// A quiet text button that shows a choice's current state, like "Used for create".

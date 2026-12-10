@@ -3,7 +3,7 @@
 use crate::icons;
 use crate::shortcuts::format_chord;
 use crate::theme::{StudioTheme, Type};
-use rune::{Color, Cursor, El, Icon, col, el, icon, row, spacer, text};
+use rune::{Color, Cursor, El, Icon, ScrollSpec, col, el, icon, row, spacer, text};
 
 // Toasts --------------------------------------------------------------------
 
@@ -36,6 +36,22 @@ pub struct ToastItem {
     pub message: String,
     /// Optional (button label, action) pair.
     pub action: Option<(String, ToastAction)>,
+}
+
+// Scrolling ------------------------------------------------------------------
+
+/// The one vertical scroll viewport for pages and sheets: a column that takes
+/// the height its parent leaves, with `min_h(0.0)` so it can shrink below its
+/// content, over one full width child. The viewport must be a column, not a
+/// plain box: a row stretches its column child to the viewport height, so the
+/// runtime measures no overflow and the wheel moves nothing.
+pub fn scroll_viewport(key: &str, child: El) -> El {
+    col().key(key.to_string())
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .child(child)
 }
 
 // Buttons -------------------------------------------------------------------

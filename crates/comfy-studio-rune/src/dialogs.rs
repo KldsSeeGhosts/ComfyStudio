@@ -5,7 +5,7 @@ use crate::ui::{self, ButtonSize, ButtonVariant};
 use crate::updates::{self, Platform, UpdateSource, UpdateStatus};
 use comfy_core::tags::TagStyle;
 use comfy_core::types::PreviewMethod;
-use rune::{Color, Cursor, El, ScrollSpec, col, el, icon, row, scene_clock, spacer, text};
+use rune::{Color, Cursor, El, col, el, icon, row, scene_clock, spacer, text};
 use rune_kit::TextInput;
 
 pub fn mount_dialogs(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) {
@@ -416,10 +416,10 @@ pub fn mount_dialogs(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) {
             "settings-sheet",
             "Studio preferences",
             480.0,
-            None,
+            Some(560.0),
             t,
             |s| s.settings_open = false,
-            body,
+            el_scroll("settings-scroll", body),
             layer,
         );
     }
@@ -825,6 +825,11 @@ fn mount_framed_dialog(
     if let Some(h) = height {
         card = card.h(h);
     }
+    // A short window caps the card, and a scrolling body takes the rest. The
+    // cap leaves 24 pt of scrim above and below the card.
+    if let Some(window_h) = rune::memo::window_layout_with("kit-root", |[_, _, _, h]| h) {
+        card = card.max_h((window_h - 48.0).max(160.0));
+    }
 
     let modal = el()
         .key(format!("{key}-scrim"))
@@ -841,12 +846,5 @@ fn mount_framed_dialog(
 }
 
 fn el_scroll(key: &str, child: El) -> El {
-    el().key(key)
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
-        .child(child)
+    ui::scroll_viewport(key, child)
 }
