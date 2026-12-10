@@ -104,6 +104,7 @@ impl StudioApp {
         self.result_images.remove(id);
         self.image_recency.retain(|i| i != id);
         self.visible_images.remove(id);
+        self.visible_image_holders.remove(id);
         self.players.remove(id);
         self.clip_paths.remove(id);
         self.missing_files.remove(id);

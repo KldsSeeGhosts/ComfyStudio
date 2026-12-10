@@ -3069,3 +3069,44 @@ fn visible_workflow_take_cover_is_pinned_across_rest_trim() {
         "scrolling a workflow cover off-screen must remove it from visible_images"
     );
 }
+
+#[test]
+fn shared_workflow_cover_stays_pinned_while_second_card_visible() {
+    let mut s = library_661();
+    let cover_id = "take-005".to_string();
+    let mut starters: Vec<String> = s
+        .workflows
+        .iter()
+        .filter(|w| w.source == comfy_core::types::WorkflowSource::Starter && s.workflow_blocker(w).is_none())
+        .map(|w| w.id.clone())
+        .collect();
+    assert!(starters.len() >= 2, "need at least two visible starter workflows");
+    let first = starters.remove(0);
+    let last = starters.pop().unwrap();
+    s.workflow_covers.insert(first.clone(), cover_id.clone());
+    s.workflow_covers.insert(last.clone(), cover_id.clone());
+    s.page = crate::state::Page::Workflows;
+
+    let mut rt = Runtime::new(s, crate::view, (1280., 640.), Env::new(true, 1.));
+    rt.frame(0.0);
+    rt.frame(0.016);
+    assert!(rt.state.visible_images.contains(&cover_id));
+
+    // Simulate both cards visible at once, then the first leaving view while the second stays.
+    let first_holder = format!("preset-cover-{first}");
+    let last_holder = format!("preset-cover-{last}");
+    rt.state.set_image_visible(&cover_id, &first_holder, true);
+    rt.state.set_image_visible(&cover_id, &last_holder, true);
+    rt.state.set_image_visible(&cover_id, &first_holder, false);
+    assert!(
+        rt.state.visible_images.contains(&cover_id),
+        "shared cover must remain pinned while another workflow card still displays it"
+    );
+
+    // Once the last visible card leaves view, the cover is unpinned.
+    rt.state.set_image_visible(&cover_id, &last_holder, false);
+    assert!(
+        !rt.state.visible_images.contains(&cover_id),
+        "shared cover must unpin once no card displays it"
+    );
+}

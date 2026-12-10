@@ -662,6 +662,9 @@ pub struct StudioApp {
     pub result_images: HashMap<String, Image>,
     pub image_recency: std::collections::VecDeque<String>,
     pub visible_images: HashSet<String>,
+    /// Per-take visibility holders (e.g. stage tile, workflow card) so sharing a take
+    /// across cards keeps it pinned in `visible_images` until every holder leaves view.
+    pub visible_image_holders: HashMap<String, HashSet<String>>,
     /// Images whose download failed for a reason other than "not found": how many
     /// tries so far and when the next one may start. A visible tile retries on its own.
     pub asset_retry: HashMap<String, (u8, f64)>,
@@ -1217,6 +1220,7 @@ impl StudioApp {
             result_images: HashMap::new(),
             image_recency: Default::default(),
             visible_images: Default::default(),
+            visible_image_holders: Default::default(),
             asset_retry: HashMap::new(),
             asset_permits: Arc::new(tokio::sync::Semaphore::new(4)),
             live_preview_image: None,
@@ -1509,6 +1513,7 @@ impl StudioApp {
         self.result_images.clear();
         self.image_recency.clear();
         self.visible_images.clear();
+        self.visible_image_holders.clear();
         self.load_demo_art();
         if self.favorites.is_empty() {
             self.favorites.insert(DEMO_FAVORITE_ID.to_string());
@@ -1566,6 +1571,7 @@ impl StudioApp {
         self.result_images.clear();
         self.image_recency.clear();
         self.visible_images.clear();
+        self.visible_image_holders.clear();
         self.asset_fetch_limit = 24;
         self.fetching_assets.clear();
         self.asset_retry.clear();
@@ -4755,6 +4761,28 @@ impl StudioApp {
             dropped += 1;
         }
         dropped
+    }
+
+    pub fn set_image_visible(&mut self, id: &str, holder: &str, on: bool) {
+        if on {
+            self.visible_image_holders
+                .entry(id.to_string())
+                .or_default()
+                .insert(holder.to_string());
+            self.visible_images.insert(id.to_string());
+        } else {
+            let empty = match self.visible_image_holders.get_mut(id) {
+                Some(holders) => {
+                    holders.remove(holder);
+                    holders.is_empty()
+                }
+                None => true,
+            };
+            if empty {
+                self.visible_image_holders.remove(id);
+                self.visible_images.remove(id);
+            }
+        }
     }
 
     pub fn cache_image(&mut self, id: String, image: Image) {

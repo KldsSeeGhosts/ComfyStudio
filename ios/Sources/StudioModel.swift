@@ -126,6 +126,11 @@ final class StudioModel {
     let notifier = RunNotifier()
     /// Prompt ids this device submitted, so notifications only cover its own runs.
     private var submittedPromptIds: Set<String> = []
+    /// Prompt ids confirmed cancelled or interrupted; excluded from history backfill.
+    private var cancelledPromptIds: Set<String> = []
+    /// Failed backfill attempt counts per prompt id so vanished jobs are forgotten.
+    private var backfillAttempts: [String: Int] = [:]
+    private static let maxBackfillAttempts = 2
     /// Internal (not private) so tests can inject a stub-session client.
     var client: ComfyClient?
     private var socket: ComfySocket?
@@ -193,6 +198,8 @@ final class StudioModel {
             workflow = nil
             controls = []
             latestImage = nil
+            cancelledPromptIds = []
+            backfillAttempts = [:]
         }
         tags = []
         tagAvailability = .idle
@@ -600,6 +607,18 @@ final class StudioModel {
 
     // MARK: Refresh
 
+    private func dropCancelledPrompt(_ promptId: String) {
+        cancelledPromptIds.insert(promptId)
+        backfillAttempts.removeValue(forKey: promptId)
+        forgetTrackedPrompt(promptId)
+    }
+
+    private func forgetTrackedPrompt(_ promptId: String) {
+        submittedPromptIds.remove(promptId)
+        pendingSnapshots.removeValue(forKey: promptId)
+        if activeSnapshotPromptId == promptId { activeSnapshotPromptId = nil }
+    }
+
     private func trackedPromptIds(extra: String? = nil) -> Set<String> {
         var ids = Set(queue.queueRunning.map(\.promptId))
         ids.formUnion(queue.queuePending.map(\.promptId))
@@ -610,6 +629,7 @@ final class StudioModel {
             ids.insert(current)
         }
         if let extra { ids.insert(extra) }
+        ids.subtract(cancelledPromptIds)
         return ids
     }
 
@@ -622,23 +642,55 @@ final class StudioModel {
         history: [String: HistoryEntry],
         client: ComfyClient
     ) async -> [String: HistoryEntry] {
+        for promptId in tracked where history[promptId] != nil {
+            backfillAttempts.removeValue(forKey: promptId)
+        }
         let live = Set(queue.queueRunning.map(\.promptId) + queue.queuePending.map(\.promptId))
-        let missing = tracked.filter { !live.contains($0) && history[$0] == nil }
+        let missing = tracked.filter {
+            !live.contains($0)
+                && history[$0] == nil
+                && !cancelledPromptIds.contains($0)
+                && (backfillAttempts[$0] ?? 0) < Self.maxBackfillAttempts
+        }
         guard !missing.isEmpty else { return history }
         var merged = history
-        var needsFullRetry = false
+        var fullRetryIds: [String] = []
         for promptId in missing {
+            guard !Task.isCancelled, self.client === client else { return merged }
+            guard !cancelledPromptIds.contains(promptId) else { continue }
             if !promptId.isEmpty,
                promptId.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }) {
                 if let entry = try? await client.historyEntry(promptId) {
                     merged[promptId] = entry
+                    backfillAttempts.removeValue(forKey: promptId)
+                } else if !Task.isCancelled, self.client === client, !cancelledPromptIds.contains(promptId) {
+                    let attempts = (backfillAttempts[promptId] ?? 0) + 1
+                    backfillAttempts[promptId] = attempts
+                    if attempts >= Self.maxBackfillAttempts {
+                        forgetTrackedPrompt(promptId)
+                    }
                 }
             } else {
-                needsFullRetry = true
+                fullRetryIds.append(promptId)
             }
         }
-        if needsFullRetry, let retried = try? await client.history(maxItems: 200) {
-            merged.merge(retried) { _, newer in newer }
+        if !fullRetryIds.isEmpty, !Task.isCancelled, self.client === client {
+            if let retried = try? await client.history(maxItems: 200) {
+                merged.merge(retried) { _, newer in newer }
+            }
+            if !Task.isCancelled, self.client === client {
+                for promptId in fullRetryIds where !cancelledPromptIds.contains(promptId) {
+                    if merged[promptId] != nil {
+                        backfillAttempts.removeValue(forKey: promptId)
+                    } else {
+                        let attempts = (backfillAttempts[promptId] ?? 0) + 1
+                        backfillAttempts[promptId] = attempts
+                        if attempts >= Self.maxBackfillAttempts {
+                            forgetTrackedPrompt(promptId)
+                        }
+                    }
+                }
+            }
         }
         return merged
     }
@@ -743,9 +795,7 @@ final class StudioModel {
         case "execution_interrupted":
             runState = .stopped
             if let id = event.data["prompt_id"]?.stringValue ?? progressPromptId {
-                if id == activeSnapshotPromptId { activeSnapshotPromptId = nil }
-                pendingSnapshots.removeValue(forKey: id)
-                submittedPromptIds.remove(id)
+                dropCancelledPrompt(id)
             }
             Task { await refresh() }
         case "status", "executed":
@@ -906,7 +956,9 @@ final class StudioModel {
                 // Stop and clear queue arrived while this submit was in flight.
                 if batchCancelled {
                     discardSnapshot()
-                    try? await client.deleteQueued(promptId: promptId)
+                    if (try? await client.deleteQueued(promptId: promptId)) != nil, self.client === client {
+                        dropCancelledPrompt(promptId)
+                    }
                 } else {
                     submittedPromptIds.insert(promptId)
                 }
@@ -934,9 +986,13 @@ final class StudioModel {
         guard let client else { return }
         auto = false
         if runState == .running, let id = progressPromptId {
-            try? await client.interrupt(promptId: id)
+            if (try? await client.interrupt(promptId: id)) != nil, self.client === client {
+                dropCancelledPrompt(id)
+            }
         } else if let id = queue.queuePending.first?.promptId {
-            try? await client.deleteQueued(promptId: id)
+            if (try? await client.deleteQueued(promptId: id)) != nil, self.client === client {
+                dropCancelledPrompt(id)
+            }
         }
     }
 
@@ -944,9 +1000,13 @@ final class StudioModel {
     func cancel(promptId: String) async {
         guard let client else { return }
         if queue.queueRunning.contains(where: { $0.promptId == promptId }) {
-            try? await client.interrupt(promptId: promptId)
+            if (try? await client.interrupt(promptId: promptId)) != nil, self.client === client {
+                dropCancelledPrompt(promptId)
+            }
         } else {
-            try? await client.deleteQueued(promptId: promptId)
+            if (try? await client.deleteQueued(promptId: promptId)) != nil, self.client === client {
+                dropCancelledPrompt(promptId)
+            }
         }
         refreshClock = .distantPast
         await refresh()
@@ -958,10 +1018,14 @@ final class StudioModel {
         batchCancelled = true
         auto = false
         for run in queue.queuePending {
-            try? await client.deleteQueued(promptId: run.promptId)
+            if (try? await client.deleteQueued(promptId: run.promptId)) != nil, self.client === client {
+                dropCancelledPrompt(run.promptId)
+            }
         }
         if let id = queue.queueRunning.first?.promptId ?? progressPromptId {
-            try? await client.interrupt(promptId: id)
+            if (try? await client.interrupt(promptId: id)) != nil, self.client === client {
+                dropCancelledPrompt(id)
+            }
         }
         refreshClock = .distantPast
         await refresh()

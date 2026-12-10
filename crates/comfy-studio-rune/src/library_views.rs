@@ -311,17 +311,16 @@ fn preset_card(s: &StudioApp, t: &StudioTheme, w: &comfy_core::types::Workflow, 
     let cover = match preset_art::cover(s, w) {
         Cover::Take(r) => {
             let rid = r.id.clone();
+            let holder = format!("preset-cover-{}", w.id);
             crate::compare::media(s, r, t, rune::SurfaceFit::Fill)
                 .key(format!("preset-cover-{}-{}", w.id, r.id))
                 .on_visible(move |s: &mut StudioApp, on, _| {
+                    s.set_image_visible(&rid, &holder, on);
                     if on {
-                        s.visible_images.insert(rid.clone());
                         if s.asset_retry.get(&rid).is_some_and(|r| r.0 >= 5) {
                             s.asset_retry.remove(&rid);
                         }
                         s.ensure_result_asset_loaded(&rid);
-                    } else {
-                        s.visible_images.remove(&rid);
                     }
                 })
         }

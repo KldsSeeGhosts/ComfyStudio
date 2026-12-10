@@ -100,7 +100,7 @@ private final class StubRefreshRaceStore: @unchecked Sendable {
 private final class StubRefreshRaceURLProtocol: URLProtocol {
     override class func canInit(with request: URLRequest) -> Bool {
         guard let path = request.url?.path else { return false }
-        return path == "/queue" || path == "/history" || path.hasPrefix("/history/")
+        return path == "/queue" || path == "/interrupt" || path == "/history" || path.hasPrefix("/history/")
     }
 
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -706,5 +706,37 @@ final class PromptHeadTests: XCTestCase {
         XCTAssertEqual(model.results.map(\.promptId), ["race-run-1"])
         XCTAssertEqual(model.results.first?.asset.filename, "race_0001.png")
         XCTAssertTrue(StubRefreshRaceStore.shared.paths.contains("/history/race-run-1"))
+    }
+
+    @MainActor
+    func testCancelledPromptSkipsBackfillAndMissingPromptIsForgotten() async throws {
+        StubRefreshRaceStore.shared.reset()
+        let configuration = URLSessionConfiguration.default
+        configuration.protocolClasses = [StubRefreshRaceURLProtocol.self]
+        configuration.urlCache = nil
+        let client = try ComfyClient(
+            server: "http://127.0.0.1:9", session: URLSession(configuration: configuration)
+        )
+        let model = StudioModel()
+        model.client = client
+        model.connection = .connected
+        model.queue = ComfyQueue(
+            queueRunning: [],
+            queuePending: [QueueItem(number: 1, promptId: "cancelled-run-1", prompt: [:], extra: [:])]
+        )
+
+        // Confirmed cancellation drops the prompt before refresh so /history/{id} is never queried.
+        await model.cancel(promptId: "cancelled-run-1")
+        XCTAssertFalse(StubRefreshRaceStore.shared.paths.contains("/history/cancelled-run-1"))
+
+        // An externally vanished prompt with no history entry is tried at most twice, then forgotten.
+        StubRefreshRaceStore.shared.reset()
+        model.runState = .running
+        model.progressPromptId = "vanished-run-1"
+        for _ in 0..<4 {
+            await model.refreshNow()
+        }
+        let backfillCalls = StubRefreshRaceStore.shared.paths.filter { $0 == "/history/vanished-run-1" }
+        XCTAssertEqual(backfillCalls.count, 2)
     }
 }
