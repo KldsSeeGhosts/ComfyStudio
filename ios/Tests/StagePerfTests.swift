@@ -145,4 +145,32 @@ final class StagePerfTests: XCTestCase {
             XCTAssertGreaterThan(checksum, 0)
         }
     }
+
+    /// Reproducible 661-result model-side workload. Times, per iteration: image
+    /// filtering with the prefix(60) limit StageView applies, the newest-image
+    /// lookup, and ViewerPaging id-list building plus a mid-list index lookup.
+    /// It does not time SwiftUI body evaluation, rendering, or image fetch/decode.
+    func testPerfModelSideWorkload661() {
+        let results: [ResultItem] = (0..<661).map { i in
+            ResultItem(
+                id: "take-\(i)", promptId: "run-\(i)", nodeId: "9",
+                asset: Asset(filename: "take-\(i).png", subfolder: "", type: "output"),
+                title: "Take \(i)", workflow: "Text to image", created: Date(timeIntervalSince1970: Double(i)),
+                duration: nil, media: "image", byStudio: true, prompt: [:])
+        }
+        XCTAssertEqual(results.count, 661)
+        measure(metrics: [XCTClockMetric(), XCTMemoryMetric()]) {
+            var checksum = 0
+            for _ in 0..<10 {
+                let images = Array(results.lazy.filter { $0.media == "image" }.prefix(60))
+                checksum += images.count
+                if let newest = results.first(where: { $0.media == "image" }) {
+                    checksum += newest.id.count
+                }
+                let ids = ViewerPaging.visibleIds(isRunning: true, pageIds: results.map(\.id), liveId: "live")
+                checksum += ViewerPaging.index(of: "take-330", in: ids)
+            }
+            XCTAssertGreaterThan(checksum, 0)
+        }
+    }
 }

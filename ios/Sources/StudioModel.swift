@@ -42,6 +42,10 @@ final class StudioModel {
     private(set) var runningSnapshotPrompt: Prompt?
     private(set) var runningSnapshotWorkflow = ""
     private var runSnapshotRevision = 0
+    /// Prompt id owning the active snapshot, and snapshots of runs queued behind it.
+    /// A queued run's snapshot promotes only when that job actually starts.
+    private var activeSnapshotPromptId: String?
+    private var pendingSnapshots: [String: (prompt: Prompt, workflow: String)] = [:]
     /// Bumped by every draft edit (prompt, Avoid, controls, workflow, reuse).
     private(set) var draftRevision = 0
     private var diffCacheKey = ""
@@ -507,7 +511,10 @@ final class StudioModel {
             progressMax = 0
             progressNodeTitle = nil
             frames = []
-            if let id = event.data["prompt_id"]?.stringValue { progressPromptId = id }
+            if let id = event.data["prompt_id"]?.stringValue {
+                progressPromptId = id
+                promoteSnapshot(promptId: id)
+            }
             // The submit-time status event used up the refresh window; the queue must show this run.
             refreshClock = .distantPast
             Task { await refresh() }
@@ -528,11 +535,17 @@ final class StudioModel {
         case "execution_success":
             runState = .done
             let finishedId = event.data["prompt_id"]?.stringValue ?? progressPromptId
+            if finishedId == activeSnapshotPromptId { activeSnapshotPromptId = nil }
+            if let finishedId { pendingSnapshots.removeValue(forKey: finishedId) }
             if let client { Task { await handleCompletion(promptId: finishedId, client: client) } }
         case "execution_error":
             runState = .failed
             // Auto would otherwise stay lit with nothing left to queue it.
             auto = false
+            if let id = event.data["prompt_id"]?.stringValue {
+                if id == activeSnapshotPromptId { activeSnapshotPromptId = nil }
+                pendingSnapshots.removeValue(forKey: id)
+            }
             if let id = event.data["prompt_id"]?.stringValue, submittedPromptIds.remove(id) != nil {
                 failedRuns += 1
             }
@@ -542,6 +555,10 @@ final class StudioModel {
             Task { await refresh() }
         case "execution_interrupted":
             runState = .stopped
+            if let id = event.data["prompt_id"]?.stringValue ?? progressPromptId {
+                if id == activeSnapshotPromptId { activeSnapshotPromptId = nil }
+                pendingSnapshots.removeValue(forKey: id)
+            }
             Task { await refresh() }
         case "status", "executed":
             Task { await refresh() }
@@ -553,12 +570,16 @@ final class StudioModel {
     /// Loads the newest finished image into `latestImage` (the hero's retry after a failure).
     func reloadNewestImage() async { await showNewestResult() }
 
-    /// Replaces the live preview with the finished image of the newest result.
+    /// Replaces the live preview with the finished image of the newest result, through the
+    /// shared asset path: hero, gallery and viewer agree on cached success vs 404/500
+    /// failure, and a cancelled fetch publishes nothing.
     private func showNewestResult() async {
         guard let client, let item = results.first(where: { $0.media == "image" && $0.promptId == progressPromptId })
                 ?? results.first(where: { $0.media == "image" }) else { return }
-        guard let data = try? await client.fetchAsset(item.asset), let image = UIImage(data: data) else { return }
-        guard !Task.isCancelled, self.client === client else { return }
+        let itemId = item.id
+        guard let data = await originalData(for: item), let image = UIImage(data: data) else { return }
+        guard !Task.isCancelled, self.client === client,
+              results.contains(where: { $0.id == itemId }) else { return }
         latestImage = image
     }
 
@@ -625,6 +646,15 @@ final class StudioModel {
         if !isRunning { notifier.endBackgroundTime() }
     }
 
+    /// Makes a queued run's submit snapshot the active one. Called when its job starts.
+    private func promoteSnapshot(promptId: String) {
+        guard let snapshot = pendingSnapshots.removeValue(forKey: promptId) else { return }
+        runningSnapshotPrompt = snapshot.prompt
+        runningSnapshotWorkflow = snapshot.workflow
+        activeSnapshotPromptId = promptId
+        runSnapshotRevision += 1
+    }
+
     // MARK: Generate (mirrors generate in src/useStudio.ts)
 
     func generate() async {
@@ -634,12 +664,13 @@ final class StudioModel {
         let count = max(1, runCount)
         // The permission prompt comes with the first Generate, where its purpose is clear.
         if settings.notifyWhenDone { Task { await notifier.requestAuthorization() } }
-        runState = .queued
         batchCancelled = false
-        // The run is a snapshot of this draft. Later edits change only the next run.
-        runningSnapshotPrompt = workflow.prompt
-        runningSnapshotWorkflow = workflow.name
-        runSnapshotRevision += 1
+        // Snapshot slots: an idle Generate claims the active slot now. A Generate queued
+        // behind a running job only registers its snapshot, promoted when that job starts,
+        // so the run row keeps describing the run actually executing and the active
+        // run state is preserved until then.
+        let slotFree = activeSnapshotPromptId == nil && !isRunning
+        if slotFree { runState = .queued }
         for iteration in 0..<count {
             if batchCancelled || Task.isCancelled || self.client !== client { break }
             var prompt = workflow.prompt
@@ -648,6 +679,15 @@ final class StudioModel {
             prompt = PromptTransform.applyOutputMode(prompt, mode: settings.outputMode, workflowName: workflow.name)
             // ComfyUI only accepts canonical lowercase UUIDs; Swift's uuidString is uppercase.
             let promptId = UUID().uuidString.lowercased()
+            // The run is a snapshot of this draft. Later edits change only the next run.
+            let snapshot = (prompt: workflow.prompt, workflow: workflow.name)
+            let claimsActive = slotFree && iteration == 0
+            if claimsActive {
+                runningSnapshotPrompt = snapshot.prompt
+                runningSnapshotWorkflow = snapshot.workflow
+                activeSnapshotPromptId = promptId
+                runSnapshotRevision += 1
+            }
             let extra: [String: JSONValue] = [
                 "studio_workflow": .string(workflow.name),
                 "create_time": .number(Date().timeIntervalSince1970 * 1000),
@@ -661,11 +701,15 @@ final class StudioModel {
                 guard !Task.isCancelled, self.client === client else { return }
                 // Stop and clear queue arrived while this submit was in flight.
                 if batchCancelled {
+                    if activeSnapshotPromptId == promptId { activeSnapshotPromptId = nil }
                     try? await client.deleteQueued(promptId: promptId)
                 } else {
                     submittedPromptIds.insert(promptId)
+                    if !claimsActive { pendingSnapshots[promptId] = snapshot }
                 }
             } catch {
+                if activeSnapshotPromptId == promptId { activeSnapshotPromptId = nil }
+                pendingSnapshots.removeValue(forKey: promptId)
                 guard !Task.isCancelled, self.client === client else { return }
                 runState = .failed
                 // Otherwise every reconnect and return to the app would submit again.
@@ -836,6 +880,8 @@ final class StudioModel {
         // Runs that finished while the socket was away are no longer this session's to report.
         let live = Set(queue.queueRunning.map(\.promptId) + queue.queuePending.map(\.promptId))
         submittedPromptIds.formIntersection(live)
+        pendingSnapshots = pendingSnapshots.filter { live.contains($0.key) }
+        if let active = activeSnapshotPromptId, !live.contains(active) { activeSnapshotPromptId = nil }
         // Auto waits for a finished event to queue the next run; if that event was missed,
         // the loop would stop here without a word.
         if auto, !isRunning {

@@ -32,7 +32,7 @@ struct WorkflowRow: View {
                 Button {
                     Task { await model.loadWorkflow(name: name) }
                 } label: {
-                    if model.workflow?.serverFile == "workflows/\(name).json" {
+                    if model.workflowName == name {
                         Label(name, systemImage: "checkmark")
                     } else {
                         Text(name)

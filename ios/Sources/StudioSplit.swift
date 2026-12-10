@@ -54,11 +54,14 @@ struct EditPane: View {
 /// draft, caret and suggestions carry across layouts.
 struct EditSections: View {
     @Bindable var model: StudioModel
+    /// True when the monitoring strip already shows progress and Stop: the run row
+    /// then carries only the next-run line, never a second progress card.
+    var compactRunRow = false
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
-            RunRow(model: model)
+            RunRow(model: model, compact: compactRunRow)
             if let control = ComposerPrompt.main(model.controls) {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 8) {
@@ -107,10 +110,16 @@ struct EditSections: View {
 /// One VoiceOver element with a Stop custom action. Hidden while nothing runs.
 struct RunRow: View {
     @Bindable var model: StudioModel
+    var compact = false
+
+    private var showsCompactLine: Bool {
+        model.autoWaitingForTyping || model.auto || !model.nextRunChanges.isEmpty
+    }
 
     var body: some View {
-        if model.isRunning || model.autoWaitingForTyping {
+        if (model.isRunning || model.autoWaitingForTyping) && (!compact || showsCompactLine) {
             VStack(alignment: .leading, spacing: 6) {
+                if !compact {
                 HStack(spacing: 6) {
                     LiveDot(color: Palette.accentSoft)
                     Text(model.isRunning ? "Running" : "Next run")
@@ -148,6 +157,7 @@ struct RunRow: View {
                     }
                 }
                 .frame(height: 3)
+                }
                 nextRunLine
             }
             .padding(12)
@@ -348,7 +358,7 @@ struct EditPanelContent: View {
                 .transition(.opacity)
             }
             ScrollView {
-                EditSections(model: model)
+                EditSections(model: model, compactRunRow: showsStrip)
                     .padding(.top, 8)
                     // Clear of the tag strip (44) and the caret line while the keyboard is up.
                     .padding(.bottom, keyboardVisible ? 76 : 24)
