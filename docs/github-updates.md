@@ -5,14 +5,16 @@ Status: publishing on since build 42. Automatic checks and in-place installs add
 
 ## Summary
 
-Every push to `main` builds the macOS DMG, the Windows installer and the unsigned iPhone
-IPA in GitHub Actions. When publishing is on, the workflow creates a numbered release
-`build-N` holding the installers, signed schema-1 manifests, an AltStore source file and
+GitHub Actions builds Windows and Linux on pushes to `main` and on pull requests.
+When publishing is on, CI creates a numbered `build-N` release and marks it latest
+with the Windows installer, its signed schema-1 manifest and `SHA256SUMS`. After each
+push to `main`, run `scripts/publish-apple-release.sh` on the Mac Studio to add the
+macOS DMG and signed manifest, unsigned iPhone IPA and AltStore source, and refresh
 `SHA256SUMS`. The desktop app reads the newest release through the GitHub Releases API,
 checks the Ed25519 signature on the manifest, downloads the installer, checks its size and
 SHA-256, and installs it when the user clicks Restart to update. GitHub is the only
 source the UI shows. A release folder feed remains for testing through the
-`COMFY_STUDIO_UPDATE_FOLDER` environment variable, and a CI release downloaded into a
+`COMFY_STUDIO_UPDATE_FOLDER` environment variable, and a GitHub release downloaded into a
 folder works with it unchanged.
 
 ## What existed
@@ -32,7 +34,7 @@ folder works with it unchanged.
 | | Release folder only | Rolling `main` prerelease | Numbered `build-N` releases (chosen) |
 | --- | --- | --- | --- |
 | How the app finds it | Folder the user picks | Fixed tag, assets replaced each build | `GET /repos/{repo}/releases/latest` |
-| Atomic publish | Yes (publisher renames into place) | No. Assets are deleted and re-uploaded one by one, so a check can see a new manifest with an old installer | Yes. A release appears with all its assets |
+| Asset availability | Publisher renames assets into place | Assets are replaced one by one | Windows assets appear with the release. Apple assets appear after the Mac publish |
 | History and rollback | Manual | None. Old installers are gone | Each build stays downloadable |
 | Needs GitHub | No | Yes | Yes |
 | Prerelease handling | n/a | `releases/latest` skips prereleases, so the app would need the tag endpoint | Normal releases, `--latest` on each |
@@ -89,14 +91,18 @@ is removed a day later.
 
 ## Release layout
 
-Each `build-N` release has:
+CI publishes:
 
-- `Comfy-Studio-macOS-arm64-build-N.dmg` and `update-macos-arm64.json` (+ `.sig`)
 - `Comfy-Studio-Windows-x64-build-N-setup.exe` and `update-windows-x64.json` (+ `.sig`)
-- `Comfy-Studio-iOS-build-N.ipa`, `Comfy-Studio-icon.png` and `altstore-source.json`,
-  when the iPhone build succeeded
 - `SHA256SUMS`
 
+The Mac publisher adds:
+
+- `Comfy-Studio-macOS-arm64-build-N.dmg` and `update-macos-arm64.json` (+ `.sig`)
+- `Comfy-Studio-iOS-build-N.ipa`, `Comfy-Studio-icon.png` and `altstore-source.json`
+
+It also replaces `SHA256SUMS` with checksums for all other release assets. The macOS
+update and the latest AltStore source become available once the Mac upload finishes.
 The manifests are unchanged schema 1, written by the same publisher script, so
 `gh release download build-N -D <folder>` produces a valid release folder.
 
@@ -111,17 +117,18 @@ one needs `BUILD_NUMBER_OFFSET` of 38 or more. Re-running a run reuses its numbe
 number that is not above the latest `build-*` release. Pull request runs build
 unnumbered apps.
 
-Manual builds after this point must use a number above the latest CI build, or installed
-apps will treat them as older.
+The Apple publisher uses the CI release's build number and requires the release tag
+to point to the checked-out commit.
 
 ## Integrity
 
 1. TLS to `api.github.com`, `github.com` and GitHub's asset host.
-2. Ed25519 signature over the exact manifest bytes. The workflow signs with
-   `openssl pkeyutl -sign -rawin` using the `UPDATE_SIGNING_KEY` secret and writes the
-   base64 signature to `update-<platform>.json.sig`. The app verifies it with `ring`
-   against `UPDATE_PUBLIC_KEY`, which is compiled in. The workflow checks that the secret
-   and the variable form a pair before it signs.
+2. Ed25519 signature over the exact manifest bytes. CI signs the Windows manifest
+   using the `UPDATE_SIGNING_KEY` secret. The Mac publisher signs the macOS manifest
+   using the local signing key. Both use `openssl pkeyutl -sign -rawin`, confirm the key
+   matches `UPDATE_PUBLIC_KEY`, verify the signature and write it in base64 to
+   `update-<platform>.json.sig`. The app verifies it with `ring` against the compiled-in
+   public key.
 3. The manifest's `build` must equal the tag number, its `platform` must match the
    computer, and the installer must be listed at the signed size.
 4. The installer download stops at the signed size and must match the signed SHA-256
@@ -141,42 +148,38 @@ every computer installs one build by hand.
 
 ## Repository visibility
 
-`gh repo view` reports `KldsSeeGhosts/ComfyStudio` as private. Unauthenticated API and
-download requests to a private repository return 404, and the app sends no token. Two
-ways to keep tokens out of the app:
-
-1. Make `KldsSeeGhosts/ComfyStudio` public. Releases need no extra token and hosted
-   runners for public repositories cost nothing. This is the chosen route;
-   [public-release-audit.md](public-release-audit.md) records the review and the
-   remaining manual steps.
-2. Keep the source private and publish to a separate public repository that holds only
-   releases, for example `KldsSeeGhosts/ComfyStudio-releases`. The workflow uses a
-   fine-grained personal access token limited to that one repository with Contents read
-   and write, stored as the `UPDATE_RELEASE_TOKEN` Actions secret. The app is built with
-   `COMFY_STUDIO_UPDATE_REPO` set to the public repository.
-
-Putting a read token in the app, its settings or the Keychain is ruled out: anyone with
-the binary could read it.
+`KldsSeeGhosts/ComfyStudio` is public so the apps and AltStore can download release assets
+without credentials. Both publishers use that repository for the standard release.
+CI can still publish Windows to a separate public repository using `UPDATE_RELEASE_REPO`
+and an `UPDATE_RELEASE_TOKEN` scoped to that repository with Contents read and write.
+The Apple publisher uses the public source repository because its release tag must
+resolve to the source commit.
 
 ## Running the builds
 
-- Runs 36 (2026-11-25) and 37 (2026-11-29) never started. GitHub reported failed
-  payments or a spending limit.
-- Run 38 started 2026-12-10 at 10:25 AM EST. Windows and Linux passed, and at 10:40 AM
-  the macOS job was cancelled because no hosted macOS arm64 runner picked it up
-  ("capacity constraints").
-- On a private repository, macOS minutes are billed at a multiple of Linux minutes, and
-  each publishing run uses two macOS jobs (desktop and iPhone) and one Windows job. On a
-  public repository, standard GitHub-hosted runners, including `macos-latest` (arm64)
-  and `windows-latest`, are free.
+CI uses GitHub-hosted Windows and Linux runners. The optional `WINDOWS_RUNNER`
+variable selects a self-hosted Windows runner for pushes and manual runs. Pull
+requests always use hosted runners. Apple builds run locally because hosted macOS
+jobs repeatedly stalled waiting for a runner.
 
-The jobs run on hosted `macos-latest` and `windows-latest` by default. The optional
-`MACOS_RUNNER` and `WINDOWS_RUNNER` repository variables replace them with
-self-hosted runner labels for pushes to `main` and manual runs only. Pull requests
-always use hosted runners, because on a public repository anyone can open a pull request
-and its code would otherwise run on your machine. Avoid a self-hosted runner on a
-machine that runs other production services, and on the GPU host, where a build
-competes with generation. A spare Mac is the better self-hosted choice.
+On the Mac Studio, check out the exact commit pushed to `main` and run:
+
+```sh
+./scripts/publish-apple-release.sh --wait
+```
+
+Use an Apple silicon Mac with Rust, Xcode with the iOS SDK, Homebrew `openssl@3`,
+Python 3 and an authenticated GitHub CLI with release upload access. The script reads
+`UPDATE_PUBLIC_KEY` from the repository. Set `COMFY_STUDIO_UPDATE_PUBLIC_KEY` to use
+the same value from the environment. The signing key defaults to
+`~/.local/share/comfystudio/keys/update-signing.pem`. Set `COMFY_STUDIO_SIGNING_KEY` to
+use a different key file.
+
+By default the script finds the published build for HEAD. Use `--build N` to pick
+the release explicitly, or `--wait` to poll while CI publishes it. Use `--skip-ios`
+or `--skip-macos` to publish one platform. `--dry-run` runs the builds and verification,
+then prints the proposed upload and checksum list. A rerun replaces the selected
+Apple assets and updates the checksums.
 
 ## macOS Gatekeeper without notarization
 
@@ -212,7 +215,8 @@ The app never installs an older build, so rollback moves forward:
 
 1. Stop the spread: `gh release edit build-N --prerelease` (or delete the release). The
    previous release becomes latest, and apps still on older builds stop seeing build N.
-2. Revert on `main`. The next run publishes build N+1 with the old code.
+2. Revert on `main`. CI publishes the Windows build from the reverted code. Run the
+   Mac publisher from that commit to attach its Apple builds.
 3. A computer that must go back right away reinstalls an older DMG or installer by hand.
    The installers themselves do not check numbers.
 
@@ -236,16 +240,11 @@ Without the App Store, the options are:
   than a source feed, and certificates can be revoked.
 - AltStore PAL is EU only and needs a registered developer, so it does not apply.
 
-Decision: the iPhone build installs through Signulous, which signs the unsigned IPA
-from the release assets. The AltStore source stays because it costs nothing: one script
-and one workflow step with no secrets, so SideStore remains an option. What is
-implemented needs no account: the workflow builds the
-unsigned IPA and `scripts/altstore-source.py` writes `altstore-source.json`, reading the
-version, build and minimum iOS from the IPA's own Info.plist because AltStore rejects a
-mismatch. The source URL is
-`https://github.com/{repo}/releases/latest/download/altstore-source.json`. The iPhone app
-makes no new network requests, so `ios/Sources/ComfyClient.swift` and
-`docs/ios-api-contract.md` are unchanged.
+Signulous signs the unsigned IPA from the GitHub release for installation. The Mac
+publisher builds the IPA and uses `scripts/altstore-source.py` to write
+`altstore-source.json` for SideStore and AltStore. The source takes the version, build,
+and minimum iOS version from the IPA's Info.plist. Its URL is
+`https://github.com/{repo}/releases/latest/download/altstore-source.json`.
 
 ## Network allowlist
 
@@ -265,27 +264,29 @@ Tests: `github_update_feed_allowlist_is_exact` and the ignored live check
 
 ## Turning it on
 
-1. Choose where releases live: make the repository public, or create a public releases
-   repository with one commit (a README is enough), set the `UPDATE_RELEASE_REPO`
-   variable to it, and store a fine-grained token for only that repository (Contents
-   read and write) as the `UPDATE_RELEASE_TOKEN` secret.
-2. Make sure Actions can run macOS jobs: billing in good standing, or a self-hosted
-   runner with its label in `MACOS_RUNNER` (and `WINDOWS_RUNNER` if wanted).
-3. Create the signing key on a trusted computer, outside the repository:
+1. Make the source repository public for desktop updates and the AltStore source.
+2. Set up the Windows runner and the Mac publisher as described under "Running the
+   builds".
+3. Use the current signing key for an existing feed. To set up a new feed, create the
+   key on the Mac Studio outside the repository:
 
    ```sh
-   openssl genpkey -algorithm ed25519 -out update-signing.pem
-   openssl pkey -in update-signing.pem -pubout -outform DER | tail -c 32 | base64
-   gh secret set UPDATE_SIGNING_KEY < update-signing.pem
+   umask 077
+   openssl="$(brew --prefix openssl@3)/bin/openssl"
+   key="$HOME/.local/share/comfystudio/keys/update-signing.pem"
+   mkdir -p "$(dirname "$key")"
+   (set -C; "$openssl" genpkey -algorithm ed25519 > "$key")
+   "$openssl" pkey -in "$key" -pubout -outform DER | tail -c 32 | "$openssl" base64 -A
+   gh secret set UPDATE_SIGNING_KEY < "$key"
    gh variable set UPDATE_PUBLIC_KEY --body "<the base64 line printed above>"
    ```
 
-   Keep an offline backup of `update-signing.pem` (a password manager works), then delete
-   the file.
+   Keep the local key for the Apple publisher and keep an offline backup.
 4. Releases: the publish job asks for `contents: write` itself, so the repository's
    read-only default workflow permission can stay as it is. No branch protection rule
    may block the workflow from creating `build-*` tags.
-5. `gh variable set UPDATES_ENABLED --body true`, then merge this branch to `main`.
+5. Run `gh variable set UPDATES_ENABLED --body true`. After the next push to `main`,
+   run the Apple publisher from that commit to complete the release.
 6. First install on each computer, once: download the DMG or setup exe from the
    `build-N` release in a browser and install it, accepting the Gatekeeper or SmartScreen
    prompt above. Builds 2 to 5 have no GitHub source, but their release folder source

@@ -36,6 +36,9 @@ Run from the repo root.
   `dist-installers\Comfy-Studio-Windows-x64-setup.exe`.
   `scripts/install-windows.ps1` installs a local build for testing.
 - macOS DMG, on a Mac: `./scripts/package-macos-dmg.sh dist-installers`.
+- CI publishes the Windows installer to `build-N`. After each push to `main`, run
+  `./scripts/publish-apple-release.sh --wait` on the Mac Studio from the released commit
+  to attach the macOS DMG and unsigned iPhone IPA.
 
 ## Where things are
 
@@ -43,8 +46,9 @@ Run from the repo root.
   including the read-only GitHub release feed for desktop updates.
 - `crates/comfy-studio-rune/src/updates.rs`: desktop updates from signed `build-N` GitHub
   releases: automatic checks, background download, Restart to update. A release folder
-  feed exists only through `COMFY_STUDIO_UPDATE_FOLDER`. `docs/github-updates.md` covers the feed, signing key and
-  rollback; `.github/workflows/rune-release.yml` publishes when `UPDATES_ENABLED` is true.
+  feed exists only through `COMFY_STUDIO_UPDATE_FOLDER`. `docs/github-updates.md` covers
+  the feed, signing and rollback. `.github/workflows/rune-release.yml` publishes Windows
+  when `UPDATES_ENABLED` is true. `scripts/publish-apple-release.sh` adds the Apple assets.
 - `crates/comfy-core/src/workflows.rs`: editor graph to run format conversion,
   `patch_editor_graph` write-back, controls, hashing, LoRA add and remove.
 - `crates/comfy-core/src/capabilities.rs`: offline workflow action classification

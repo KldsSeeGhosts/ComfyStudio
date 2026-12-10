@@ -60,9 +60,11 @@ The Mac app must run from a folder it can write to, such as `/Applications`. Ope
 straight from a downloaded DMG or from Downloads, macOS runs it from a read-only copy and
 the app asks you to move it first.
 
-CI numbers builds and publishes releases; `docs/github-updates.md` covers the feed,
-signing, rollback and turning publishing on. To test a build before it is published, put
-a release folder (`gh release download build-N -D <folder>`, or
+CI numbers builds and publishes the Windows installer. After each push to `main`, run
+`./scripts/publish-apple-release.sh --wait` on a Mac from the released commit to attach
+the macOS DMG and unsigned iPhone IPA. `docs/github-updates.md` covers the feed,
+signing and rollback. To test a build before it is published, put a release folder
+(`gh release download build-N -D <folder>`, or
 `scripts/publish-desktop-update.py`) in `COMFY_STUDIO_UPDATE_FOLDER` before launching the
 app. That folder feed checks the manifest's size and SHA-256 but has no signature, so
 use it only with folders you control.
