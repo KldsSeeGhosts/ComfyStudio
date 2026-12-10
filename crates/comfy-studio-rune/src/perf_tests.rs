@@ -1982,3 +1982,76 @@ fn auto_typing_pause_and_cap() {
     assert_eq!(rt.state.auto_due(), Some(210.0), "no stale cap after re-enabling");
 }
 
+
+/// The docked Workflow and Model pickers share one popover size (340
+/// total, brief section 5); the floating composer's combined picker keeps
+/// its own width. The model section's top hairline appears only when
+/// something sits above it.
+#[test]
+fn docked_pickers_match_workflow_popover_size() {
+    fn measure(vw: f32, open: &str, anchor: &str, running: bool) -> ([f32; 4], usize) {
+        let mut s = library_661();
+        s.panel_single = true;
+        cache_1x1(&mut s, &["take-000".into()]);
+        if running {
+            let wf = s.active_workflow().unwrap().clone();
+            s.queue.push(crate::state::QueuedJob {
+                prompt_id: "picker-probe".into(),
+                workflow_name: wf.name.clone(),
+                prompt: wf.prompt.clone(),
+                state: comfy_core::jobs::JobState::Running {
+                    step: 1,
+                    max: 4,
+                    node: None,
+                },
+                ..Default::default()
+            });
+        }
+        s.open_chip = Some(open.into());
+        s.chip_anchor = Some(anchor.into());
+        let mut rt = Runtime::new(s, crate::view, (vw, 900.), Env::new(true, 1.));
+        rt.poll = Some(crate::poll);
+        rt.frame(0.);
+        for _ in 0..6 {
+            rt.frame(0.016);
+        }
+        let els = rt.elements();
+        let card = els
+            .iter()
+            .find(|e| e.key.as_deref() == Some("chip-popover"))
+            .unwrap_or_else(|| panic!("{open} popover mounted at {vw}"));
+        let rect = card.rect;
+        // The model section is the one tall, full-body-width bordered
+        // element inside the card (rows are short). Count those.
+        let separators = els
+            .iter()
+            .filter(|e| e.border_color.is_some() && e.rect != rect)
+            .filter(|e| e.rect[2] >= 300.0 && e.rect[3] > 80.0)
+            .filter(|e| {
+                e.rect[0] >= rect[0] && e.rect[1] >= rect[1]
+                    && e.rect[0] + e.rect[2] <= rect[0] + rect[2]
+            })
+            .count();
+        (rect, separators)
+    }
+
+    for vw in [1440.0, 920.0] {
+        let (workflow, _) = measure(vw, "workflow", "panel-workflow", false);
+        let (model, model_seps) = measure(vw, "model-only", "chip-model", false);
+        assert_eq!(workflow[2], 340.0, "workflow popover width at {vw}");
+        assert_eq!(model[2], workflow[2], "docked model picker matches workflow at {vw}");
+        assert_eq!(model_seps, 0, "no orphan hairline in model-only picker at {vw}");
+        let (running_rect, running_seps) = measure(vw, "model-only", "chip-model", true);
+        assert_eq!(running_rect[2], 340.0, "running model picker width at {vw}");
+        assert!(
+            running_seps >= 1,
+            "hairline separates the run header from model files at {vw}"
+        );
+    }
+
+    // The floating composer's combined picker keeps its wider body and its
+    // separator between the workflow list and the model files.
+    let (combined, combined_seps) = measure(1440.0, "model", "chip-model", false);
+    assert_eq!(combined[2], 368.0, "combined picker unchanged");
+    assert!(combined_seps >= 1, "combined picker keeps its separator");
+}

@@ -1903,7 +1903,15 @@ fn model_picker(
     use comfy_core::types::WorkflowSource;
     let k = &t.kit;
     let picker_section = section;
-    let mut body = col().w(340.0).max_h(560.0).gap(6.0);
+    // The docked panel pickers (Workflow and Model rows) are 340 wide in
+    // total, card padding included, so the body is 312. The floating
+    // composer's combined picker keeps its wider body.
+    let body_w = if section == PickerSection::Both {
+        340.0
+    } else {
+        312.0
+    };
+    let mut body = col().w(body_w).max_h(560.0).gap(6.0);
 
     // Workflows that can run now. Built-in ones go by their model, yours by name.
     let choices = s.choices(s.action, s.source.as_deref());
@@ -2056,12 +2064,7 @@ fn model_picker(
             );
         }
         let profile = comfy_core::models::profile(family_of_current(s, wf, current));
-        let mut section = col()
-            .w_full()
-            .gap(6.0)
-            .pt(6.0)
-            .border_sides([1.0, 0.0, 0.0, 0.0], t.p.line)
-            .child(
+        let mut section = col().w_full().gap(6.0).pt(6.0).child(
                 row()
                     .w_full()
                     .center_y()
@@ -2097,9 +2100,8 @@ fn model_picker(
                 |s: &mut StudioApp| s.all_model_files = true,
             ));
         }
-        if picker_section == PickerSection::Model {
-            let running_model = s
-                .queue
+        let running_model = if picker_section == PickerSection::Model {
+            s.queue
                 .iter()
                 .find(|j| j.running())
                 .and_then(|j| {
@@ -2107,14 +2109,22 @@ fn model_picker(
                         .into_iter()
                         .find(|(k, _)| k == "Model")
                         .map(|(_, v)| v)
-                });
-            if let Some(name) = running_model {
-                body = body.child(
-                    text(format!("Running uses {name}"))
-                        .font(Type::SMALL)
-                        .color(t.p.muted),
-                );
-            }
+                })
+        } else {
+            None
+        };
+        // The top hairline separates the model files from what sits above
+        // them. In the docked Model-only picker with no run header nothing
+        // does, so it would float at the top of the card with nothing over it.
+        if picker_section != PickerSection::Model || running_model.is_some() {
+            section = section.border_sides([1.0, 0.0, 0.0, 0.0], t.p.line);
+        }
+        if let Some(name) = running_model {
+            body = body.child(
+                text(format!("Running uses {name}"))
+                    .font(Type::SMALL)
+                    .color(t.p.muted),
+            );
         }
         body = body.child(section);
     }
