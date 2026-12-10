@@ -487,6 +487,9 @@ pub struct StudioApp {
     pub demo_group: Vec<String>,
     pub autoplay_clip: Option<String>,
     pub focus_composer: bool,
+    /// Text waiting to go on the system clipboard. Poll hands it to Rune's
+    /// clipboard writer; tests read it here instead of the system clipboard.
+    pub pending_copy: Option<String>,
     /// A chip popover just opened: poll moves keyboard focus into it
     /// (the selected or first eligible option), once, then clears this.
     pub chip_focus: bool,
@@ -1083,6 +1086,7 @@ impl StudioApp {
             demo_group: vec![],
             autoplay_clip: None,
             focus_composer: false,
+            pending_copy: None,
             chip_focus: false,
             rail_open: false,
             clock: 0.,
@@ -3313,6 +3317,25 @@ impl StudioApp {
         }
     }
 
+    /// Put `text` on the system clipboard at the next poll.
+    pub fn copy_to_clipboard(&mut self, text: String) {
+        self.pending_copy = Some(text);
+    }
+
+    /// Copy a take's prompt, so it can be pasted into the panel while another take is open.
+    pub fn copy_result_prompt(&mut self, result_id: &str) {
+        let Some(res) = self.take(result_id) else {
+            return;
+        };
+        let pos = prompt_text(&res.prompt);
+        if pos.is_empty() {
+            self.push_toast(NoticeTone::Info, "This take has no prompt to copy.", None);
+            return;
+        }
+        self.copy_to_clipboard(pos);
+        self.push_toast(NoticeTone::Success, "Prompt copied", None);
+    }
+
     pub fn reuse_result_prompt(&mut self, result_id: &str) {
         let Some(res) = self.take(result_id) else {
             return;
@@ -3323,8 +3346,10 @@ impl StudioApp {
             self.push_toast(NoticeTone::Info, "This take has no prompt to reuse.", None);
             return;
         }
-        if !pos.is_empty() {
+        let copied = !pos.is_empty();
+        if copied {
             self.prompt_edit.replace_text(&pos);
+            self.copy_to_clipboard(pos);
         }
         self.negative_edit
             .replace_text(neg.as_deref().unwrap_or(""));
@@ -3340,7 +3365,12 @@ impl StudioApp {
             self.save_settings();
         }
         self.focus_composer = true;
-        self.push_toast(NoticeTone::Success, "Reused the prompt.", None);
+        let done = if copied {
+            "Reused and copied the prompt."
+        } else {
+            "Reused the prompt."
+        };
+        self.push_toast(NoticeTone::Success, done, None);
     }
 
     pub fn refresh_server_workflows(&mut self) {
@@ -5118,6 +5148,9 @@ impl StudioApp {
             tx.scroll_into_view("prompt-composer");
             tx.focus("positive-prompt-field", false);
             changed = true
+        }
+        if let Some(text) = self.pending_copy.take() {
+            tx.copy(text);
         }
         // A chip popover opened since the last poll: put keyboard focus
         // on its selected (or first eligible) option, ring showing.
@@ -7843,6 +7876,87 @@ mod tests {
         app.results.push(Arc::new(empty_take));
         app.reuse_result_prompt("empty-take");
         assert_eq!(app.prompt_edit.text, expected);
+    }
+
+    /// The app's first take with a prompt, and a copy of it named `empty-take` with none.
+    fn takes_with_and_without_prompt(app: &mut StudioApp) -> (String, String) {
+        let full = app.results.iter().find(|r| !prompt_text(&r.prompt).is_empty()).unwrap();
+        let (id, text) = (full.id.clone(), prompt_text(&full.prompt));
+        let mut empty = (**full).clone();
+        empty.id = "empty-take".into();
+        empty.prompt.clear();
+        app.results.push(Arc::new(empty));
+        app.invalidate_takes();
+        (id, text)
+    }
+
+    #[test]
+    fn copy_prompt_puts_the_takes_prompt_on_the_clipboard() {
+        let mut app = StudioApp::init();
+        let (id, text) = takes_with_and_without_prompt(&mut app);
+        app.page = Page::Gallery;
+        app.prompt_edit.replace_text("my draft");
+        crate::stage::run_tile_menu(&mut app, &id, "Copy prompt");
+        assert_eq!(app.pending_copy.as_deref(), Some(text.as_str()));
+        assert_eq!(app.toasts.last().unwrap().message, "Prompt copied");
+        // Copy only copies: the panel and page stay as they were.
+        assert_eq!(app.prompt_edit.text, "my draft");
+        assert_eq!(app.page, Page::Gallery);
+    }
+
+    #[test]
+    fn prompt_only_also_copies_the_prompt() {
+        let mut app = StudioApp::init();
+        let (id, text) = takes_with_and_without_prompt(&mut app);
+        crate::stage::run_tile_menu(&mut app, &id, "Prompt only");
+        assert_eq!(app.prompt_edit.text, text);
+        assert_eq!(app.pending_copy.as_deref(), Some(text.as_str()));
+        assert_eq!(app.toasts.last().unwrap().message, "Reused and copied the prompt.");
+    }
+
+    #[test]
+    fn a_take_without_a_prompt_copies_nothing() {
+        let mut app = StudioApp::init();
+        takes_with_and_without_prompt(&mut app);
+        app.copy_result_prompt("empty-take");
+        assert_eq!(app.pending_copy, None);
+        assert_eq!(app.toasts.last().unwrap().message, "This take has no prompt to copy.");
+        app.reuse_result_prompt("empty-take");
+        assert_eq!(app.pending_copy, None);
+    }
+
+    #[test]
+    fn the_take_menu_lists_copy_prompt_after_prompt_only() {
+        let mut app = StudioApp::init();
+        let (id, _) = takes_with_and_without_prompt(&mut app);
+        let take = app.take(&id).unwrap().clone();
+        let names: Vec<_> = crate::stage::tile_menu_entries(&app, &take)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        let at = names.iter().position(|n| *n == "Prompt only").unwrap();
+        assert_eq!(names.get(at + 1), Some(&"Copy prompt"), "{names:?}");
+    }
+
+    #[test]
+    fn a_copy_reaches_the_clipboard_and_mod_shift_c_copies_the_selected_take() {
+        use rune::{Env, Key, KeyEvent, Mods, Runtime};
+        let mut app = StudioApp::init();
+        let (id, text) = takes_with_and_without_prompt(&mut app);
+        app.page = Page::Studio;
+        app.workspace_mode = WorkspaceMode::App;
+        app.selected_result_id = Some(id);
+        let mut rt = Runtime::new(app, crate::view, (1440., 900.), Env::new(true, 1.));
+        rt.on_key = Some(crate::on_key);
+        rt.poll = Some(crate::poll);
+        rt.frame(0.);
+        rt.key(KeyEvent {
+            key: Key::Command('c'),
+            mods: Mods { cmd: true, shift: true, ..Default::default() },
+        });
+        rt.frame(0.016);
+        assert_eq!(rt.state.pending_copy, None, "poll hands the text to the clipboard");
+        assert_eq!(rt.take_copy_request().as_deref(), Some(text.as_str()));
     }
 
     #[test]

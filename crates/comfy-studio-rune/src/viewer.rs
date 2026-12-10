@@ -1815,7 +1815,7 @@ pub(crate) fn build_info_column_pub(s: &StudioApp, t: &StudioTheme, r: &Generati
     let prompt = prompt_text(&r.prompt);
     if !prompt.is_empty() {
         let id = r.id.clone();
-        let copied = prompt.to_string();
+        let copy_id = r.id.clone();
         body = body.child(
             col()
                 .gap(6.)
@@ -1829,14 +1829,7 @@ pub(crate) fn build_info_column_pub(s: &StudioApp, t: &StudioTheme, r: &Generati
                         .child(
                             ui::button(
                                 "Copy", Ghost, Sm, false, t,
-                                move |s: &mut StudioApp, tx: &mut Tx| {
-                                    tx.copy(copied.clone());
-                                    s.push_toast(
-                                        crate::state::NoticeTone::Success,
-                                        "Copied the prompt.",
-                                        None,
-                                    );
-                                },
+                                move |s: &mut StudioApp| s.copy_result_prompt(&copy_id),
                             )
                             .key("fullscreen-copy-text"),
                         )

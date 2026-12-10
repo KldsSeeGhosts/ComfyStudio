@@ -948,7 +948,15 @@ fn prompt_aspect(prompt: &Prompt) -> Option<f32> {
 /// no place on a clip, Delete none on a take this app can't remove.
 pub fn tile_menu_entries(s: &StudioApp, r: &GenerationResult) -> Vec<(&'static str, bool)> {
     let mut out = Vec::new();
-    for name in ["Upscale", "Reuse", "Prompt only", "Open in graph", "Use as workflow cover", "Delete"] {
+    for name in [
+        "Upscale",
+        "Reuse",
+        "Prompt only",
+        "Copy prompt",
+        "Open in graph",
+        "Use as workflow cover",
+        "Delete",
+    ] {
         if name == "Delete" && !s.can_delete_result(r) || name == "Upscale" && r.animated {
             continue;
         }
@@ -973,6 +981,7 @@ pub fn run_tile_menu(s: &mut StudioApp, id: &str, name: &str) {
         "Upscale" => s.arm_action(ActionKind::Upscale, id, true),
         "Reuse" => s.reuse_result_all(id),
         "Prompt only" => s.reuse_result_prompt(id),
+        "Copy prompt" => s.copy_result_prompt(id),
         "Open in graph" => s.open_result_in_graph(id),
         "Use as workflow cover" => {
             let workflow = s

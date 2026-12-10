@@ -67,6 +67,12 @@ pub fn all_shortcuts() -> &'static [ShortcutDef] {
             group: "Takes",
         },
         ShortcutDef {
+            id: "take-copy-prompt",
+            label: "Copy the selected take's prompt",
+            chord: "mod+shift+c",
+            group: "Takes",
+        },
+        ShortcutDef {
             id: "take-graph",
             label: "Open take in graph",
             chord: "g",
@@ -352,5 +358,15 @@ mod tests {
         ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), all_shortcuts().len());
+    }
+
+    #[test]
+    fn copy_prompt_has_a_chord_of_its_own() {
+        let copy = all_shortcuts().iter().find(|d| d.id == "take-copy-prompt").unwrap();
+        assert_eq!(copy.chord, "mod+shift+c");
+        let same: Vec<_> = all_shortcuts().iter().filter(|d| d.chord == copy.chord).collect();
+        assert_eq!(same.len(), 1, "{same:?}");
+        // Mod+C stays text copy in fields.
+        assert!(all_shortcuts().iter().all(|d| d.chord != "mod+c"));
     }
 }

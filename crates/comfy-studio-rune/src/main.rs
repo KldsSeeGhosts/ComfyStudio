@@ -420,6 +420,23 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.focus_composer = true;
         return true;
     }
+    // Mod+Shift+C copies the open or selected take's prompt. Mod+C stays text copy.
+    if ev.is_command('c')
+        && ev.mods.shift
+        && !ev.mods.alt
+        && !transient_open
+        && !typing
+        && matches!(s.page, Page::Studio | Page::Gallery)
+        && (s.viewer_fullscreen || s.workspace_mode == WorkspaceMode::App)
+        && let Some(id) = if s.viewer_fullscreen {
+            viewer::shown(s).res.map(|r| r.id.clone())
+        } else {
+            s.selected_result_id.clone()
+        }
+    {
+        s.copy_result_prompt(&id);
+        return true;
+    }
     if !transient_open
         && !typing
         && !ev.mods.cmd
