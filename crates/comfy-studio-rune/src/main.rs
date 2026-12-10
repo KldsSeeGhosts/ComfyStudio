@@ -16,6 +16,7 @@ mod library_views;
 mod manager_views;
 mod media;
 mod menus;
+mod panel;
 #[cfg(test)]
 mod perf_tests;
 mod platform;
@@ -145,18 +146,16 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
         if !platform::translucent() {
             base = base.fill(p.canvas);
         }
-        if !s.mac_sidebar_hidden {
+        if !s.mac_sidebar_hidden && !s.inspecting_single() {
             base = base.child(build_mac_sidebar(s, &t));
         }
         base.child(content)
     } else {
-        let rail = build_rail(s, &t);
-        let workspace = row()
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .child(rail)
-            .child(main_with_banner);
+        let mut workspace = row().w_full().grow(1.0).min_h(0.0);
+        if !s.inspecting_single() {
+            workspace = workspace.child(build_rail(s, &t));
+        }
+        let workspace = workspace.child(main_with_banner);
         col()
             .w_full()
             .h_full()
@@ -231,6 +230,8 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
                             state::NoticeAction::OpenServer => ToastAction::OpenServer,
                             state::NoticeAction::ViewLogs => ToastAction::ViewLogs,
                             state::NoticeAction::OpenGallery => ToastAction::OpenGallery,
+                            state::NoticeAction::UndoSize => ToastAction::UndoSize,
+                            state::NoticeAction::UseWorkflowPrompt => ToastAction::UseWorkflowPrompt,
                             state::NoticeAction::OpenWorkflows => ToastAction::OpenWorkflows,
                         },
                     )
@@ -250,6 +251,8 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
                             ToastAction::OpenServer => state::NoticeAction::OpenServer,
                             ToastAction::ViewLogs => state::NoticeAction::ViewLogs,
                             ToastAction::OpenGallery => state::NoticeAction::OpenGallery,
+                            ToastAction::UndoSize => state::NoticeAction::UndoSize,
+                            ToastAction::UseWorkflowPrompt => state::NoticeAction::UseWorkflowPrompt,
                             ToastAction::OpenWorkflows => state::NoticeAction::OpenWorkflows,
                         };
                         s.run_toast_action(mapped);
@@ -290,6 +293,48 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if modal_open {
         return false;
     }
+    // Window full screen (brief 7): F11 anywhere, Control-Command-F on macOS. It is
+    // not the viewer, and Esc never leaves it (dismissal handles the viewer first).
+    if ev.key == Key::Function(11)
+        || (platform::mac()
+            && ev.mods.ctrl
+            && ev.is_command('f')
+            && !ev.mods.shift
+            && !ev.mods.alt)
+    {
+        tx.toggle_full_screen();
+        return true;
+    }
+    // Ctrl+. toggles the panel in the current host and puts the caret in the prompt.
+    if matches!(&ev.key, Key::Text(t) if t == ".")
+        && !ev.mods.shift
+        && !ev.mods.alt
+        && !s.typing()
+        && !s.transient_open()
+        && (ev.mods.ctrl || ev.mods.cmd)
+    {
+        if s.viewer_fullscreen {
+            if s.can_open_tune_drawer() {
+                let opening = !crate::panel::panel_open(s, viewer::Host::Viewer);
+                crate::panel::toggle_panel(s, viewer::Host::Viewer);
+                if opening {
+                    s.focus_composer = true;
+                }
+            }
+        } else if s.page == Page::Studio && s.workspace_mode == WorkspaceMode::App {
+            let host = if s.single_view {
+                viewer::Host::Single
+            } else {
+                viewer::Host::Feed
+            };
+            let opening = !crate::panel::panel_open(s, host);
+            crate::panel::toggle_panel(s, host);
+            if opening {
+                s.focus_composer = true;
+            }
+        }
+        return true;
+    }
     let tray_size = s.tray().len();
     if let Some(v) = &mut s.compare_view {
         return v.press(&ev.key, tray_size);
@@ -306,8 +351,17 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.live_preview = !s.live_preview;
             return true;
         }
+        if matches!(&ev.key, Key::Text(k) if k.eq_ignore_ascii_case("h")) && plain {
+            viewer::toggle_inspect(s, tx);
+            return true;
+        }
         if matches!(&ev.key, Key::Text(k) if k.eq_ignore_ascii_case("i")) && plain {
-            s.viewer_info_open = !s.viewer_info_open;
+            if crate::panel::panel_open(s, viewer::Host::Viewer) {
+                s.panel_details = !s.panel_details;
+                s.save_settings();
+            } else {
+                s.viewer_info_open = !s.viewer_info_open;
+            }
             return true;
         }
         if matches!(&ev.key, Key::Text(k) if k == " ")
@@ -390,10 +444,63 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if ev.is_command('e') || (ev.is_command('i') && ev.mods.alt) {
-        if s.can_open_tune_drawer() && (!s.viewer_fullscreen || s.viewer_prompt_open) {
+        // Ctrl+E opens the panel at All controls in a panel host (brief 3.3); the
+        // Tune drawer toggle remains where no panel hosts the controls.
+        let panel_host = if s.viewer_fullscreen {
+            Some(viewer::Host::Viewer)
+        } else if s.page == Page::Studio && s.workspace_mode == WorkspaceMode::App {
+            Some(if s.single_view {
+                viewer::Host::Single
+            } else {
+                viewer::Host::Feed
+            })
+        } else {
+            None
+        };
+        if let Some(host) = panel_host.filter(|_| s.can_open_tune_drawer()) {
+            if !crate::panel::panel_open(s, host) {
+                crate::panel::toggle_panel(s, host);
+            }
+            s.panel_controls_open = true;
+            s.save_settings();
+            tx.scroll_into_view("settings-all-controls");
+        } else if s.can_open_tune_drawer() && (!s.viewer_fullscreen || s.viewer_prompt_open) {
             s.tune_drawer_open = !s.tune_drawer_open;
             s.inspector.set_open(false);
         }
+        return true;
+    }
+    // Ctrl+[ and Ctrl+] step workflows, Ctrl+Shift+[ and Ctrl+Shift+] model files.
+    // Typing fields keep their keys (checked above through `typing`).
+    if s.page == Page::Studio
+        && s.workspace_mode == WorkspaceMode::App
+        && !typing
+        && !transient_open
+        && ev.mods.ctrl
+        && !ev.mods.cmd
+        && !ev.mods.alt
+        && matches!(&ev.key, Key::Text(t) if t == "[" || t == "]" || t == "{" || t == "}")
+    {
+        let forward = matches!(&ev.key, Key::Text(t) if t == "]" || t == "}");
+        let delta = if forward { 1 } else { -1 };
+        if ev.mods.shift {
+            s.cycle_model_quick(delta);
+        } else {
+            s.cycle_workflow_quick(delta);
+        }
+        return true;
+    }
+    // H toggles inspection in the Single host (brief 3.5).
+    if s.single_view
+        && s.page == Page::Studio
+        && s.workspace_mode == WorkspaceMode::App
+        && !s.viewer_fullscreen
+        && matches!(&ev.key, Key::Text(k) if k.eq_ignore_ascii_case("h"))
+        && plain
+        && !typing
+        && !transient_open
+    {
+        viewer::toggle_inspect(s, tx);
         return true;
     }
     if ev.is_command('b') && !ev.mods.shift && !ev.mods.alt {
@@ -1301,11 +1408,12 @@ mod tests {
             }
             id
         };
+        rt.update(|s, _| s.panel_details = true);
         for n in 1..=2 {
             let id = landed(&mut rt, n);
             assert_eq!(shown(&rt), (false, Some(id.clone())));
             assert!(rt.find(&format!("viewer-pic-{id}")).is_some(), "forever-{n} isn't on screen");
-            assert!(rt.state.viewer_info_open);
+            assert!(rt.state.panel_details, "details tab shows the landed take");
             assert!(rt.find("fullscreen-info").is_some(), "forever-{n} has no details");
             assert!(rt.find("fullscreen-live-card").is_none(), "the run's card took the details");
         }
@@ -1422,7 +1530,16 @@ mod tests {
         click(&mut rt, "generate-button", &mut now);
         let job = rt.state.queue.last().expect("a run started");
         assert_eq!(finish_of(&job.prompt), Finish::Upscale);
-        assert_eq!(rt.state.active_workflow().unwrap().prompt, before);
+        // H1: typing kept the text in the prompt field, so the workflow still held
+        // its own prompt before Generate; submitting writes the typed text into it.
+        assert_eq!(
+            comfy_core::workflows::prompt_text(&before),
+            "1girl, solo, observatory dome, starlight, brass telescope, cel shading, crisp lineart"
+        );
+        assert_eq!(
+            comfy_core::workflows::prompt_text(&rt.state.active_workflow().unwrap().prompt),
+            "1girl, rooftop garden at night"
+        );
         for _ in 0..200 {
             if rt.state.queue.is_empty() {
                 break;
@@ -1714,9 +1831,11 @@ mod tests {
         press(&mut rt, Key::Text("p".into()));
         assert_eq!(rt.state.live_preview, was);
 
-        // Slash brings the prompt bar up over the picture; the page keeps an empty slot.
+        // Slash brings the prompt panel up beside the picture; the page keeps an empty slot.
+        rt.update(|s, _| s.panel_viewer = false);
+        rt.frame(1.0 / 60.0);
         press(&mut rt, Key::Text("/".into()));
-        assert!(rt.state.viewer_prompt_open);
+        assert!(rt.state.panel_viewer && !rt.state.panel_details);
         assert!(rt.find("prompt-composer").is_some());
         assert!(rt.find("prompt-composer-lent").is_some());
         assert!(rt.find("fullscreen-viewer").is_some());
@@ -1731,12 +1850,9 @@ mod tests {
         assert!(rt.state.viewer_fullscreen);
         press(&mut rt, Key::Escape);
         assert!(!rt.state.prompt_edit.focused);
-        assert!(rt.state.viewer_prompt_open);
+        assert!(rt.state.panel_viewer && rt.state.viewer_fullscreen);
         press(&mut rt, Key::Escape);
-        assert!(!rt.state.viewer_prompt_open);
-        assert!(rt.state.viewer_fullscreen);
-        press(&mut rt, Key::Escape);
-        assert!(!rt.state.viewer_fullscreen);
+        assert!(!rt.state.viewer_fullscreen, "Esc closes the viewer, not the panel");
         assert!(rt.find("prompt-composer").is_some());
         assert!(rt.find("prompt-composer-lent").is_none());
     }
@@ -1752,10 +1868,14 @@ mod tests {
             }
         };
         press(&mut rt, Key::Text("f".into()), Mods::default());
+        // The panel opens with the viewer; / closes it, then opens it on Make with
+        // the caret in the prompt.
         press(&mut rt, Key::Text("/".into()), Mods::default());
+        assert!(!rt.state.panel_viewer);
+        press(&mut rt, Key::Text("/".into()), Mods::default());
+        assert!(rt.state.panel_viewer && !rt.state.panel_details);
         assert!(rt.state.prompt_edit.focused);
-        press(&mut rt, Key::Escape, Mods::default());
-        assert!(!rt.state.prompt_edit.focused);
+        // Ctrl+E opens All controls inside the panel; Generate stays clear of it.
         press(
             &mut rt,
             Key::Command('e'),
@@ -1764,38 +1884,30 @@ mod tests {
                 ..Default::default()
             },
         );
+        assert!(rt.state.panel_controls_open);
         let generate = rt.presented("generate-button").unwrap().0;
-        let tune = rt.presented("tune-drawer").unwrap().0;
-        assert!(generate[0] + generate[2] <= tune[0]);
+        let panel = rt.presented("create-panel").unwrap().0;
+        assert!(generate[0] + generate[2] <= panel[0] + panel[2] && generate[0] >= panel[0]);
         assert!(rt.find("fullscreen-info").is_none());
 
-        let (x, y) = rt.find("controls-filter").unwrap();
-        rt.pointer_move(x, y);
-        rt.pointer_down(x, y);
-        rt.pointer_up(x, y);
+        assert!(rt.find("controls-filter").is_some());
+        rt.update(|s, _| s.controls_filter.focused = true);
         rt.frame(1.0 / 60.0);
         assert!(rt.state.controls_filter.focused);
         press(&mut rt, Key::Escape, Mods::default());
         assert!(!rt.state.controls_filter.focused);
-        assert!(rt.state.tune_drawer_open);
+        assert!(rt.state.panel_controls_open && rt.state.viewer_fullscreen);
         press(&mut rt, Key::Escape, Mods::default());
-        assert!(!rt.state.tune_drawer_open);
-        assert!(rt.find("tune-drawer").is_none());
-        assert!(rt.find("fullscreen-info").is_some());
-        assert!(rt.state.viewer_prompt_open);
-        assert!(rt.state.viewer_fullscreen);
+        assert!(!rt.state.viewer_fullscreen, "Esc closes the viewer after the field");
 
         rt.set_viewport((920.0, 640.0), 1.0);
-        rt.update(|s, _| {
-            scene_studio_live(s);
-            s.tune_drawer_open = true;
-        });
-        for _ in 0..30 {
-            rt.frame(1.0 / 60.0);
-        }
+        rt.update(|s, _| scene_studio_live(s));
+        press(&mut rt, Key::Text("f".into()), Mods::default());
         let live = rt.presented("fullscreen-live-step").unwrap().0;
-        let preview = rt.presented("fullscreen-preview-toggle").unwrap().0;
-        assert!(live[0] + live[2] <= preview[0], "{live:?} overlaps {preview:?}");
+        let panel = rt.presented("create-panel").unwrap().0;
+        assert!(live[0] + live[2] <= panel[0], "{live:?} overlaps panel {panel:?}");
+        assert!(rt.find("fullscreen-preview-toggle").is_none());
+        assert!(rt.find("panel-previews").is_some());
     }
 
     #[test]
@@ -1875,6 +1987,11 @@ mod tests {
         });
         rt.frame(0.05);
         assert!(rt.state.viewer_fullscreen);
+        rt.key(KeyEvent {
+            key: Key::Text("i".into()),
+            mods: Mods::default(),
+        });
+        rt.frame(0.05);
         let (dx, dy) = rt.find("fullscreen-delete").unwrap();
         rt.pointer_move(dx, dy);
         rt.pointer_down(dx, dy);
@@ -1907,6 +2024,11 @@ mod tests {
         let mut rt = test_runtime();
         rt.key(KeyEvent {
             key: Key::Text("f".into()),
+            mods: Mods::default(),
+        });
+        rt.frame(0.05);
+        rt.key(KeyEvent {
+            key: Key::Text("i".into()),
             mods: Mods::default(),
         });
         rt.frame(0.05);

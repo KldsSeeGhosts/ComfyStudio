@@ -16,9 +16,24 @@ pub fn build_studio_app_mode(
     reduced_motion: bool,
     layer: &mut Vec<El>,
 ) -> El {
+    let has_feed = s.feed_results().next().is_some()
+        || s.queue.iter().any(|j| s.job_in_project(j))
+        || s.settled.iter().any(|j| s.job_in_project(j));
+    // The docked panel (brief 3.3) holds the prompt in this host when open, so the
+    // floating composer is not drawn at all: one prompt field, one place.
+    let panel_host = if s.single_view {
+        crate::viewer::Host::Single
+    } else {
+        crate::viewer::Host::Feed
+    };
+    let panel_here = has_feed
+        && !s.viewer_fullscreen
+        && crate::panel::panel_open(s, panel_host);
+    let winw = rune::memo::window_layout_with("studio-panel", |[_, _, w, _]| w).unwrap_or(1440.0);
+    let panel_w = crate::panel::panel_width(crate::panel::content_width(s, winw));
     // While the prompt bar floats over the full screen viewer, the page keeps an empty
     // slot, so the bar flies up into the viewer and back down when it closes.
-    let composer_card = if crate::viewer::prompt_in_viewer(s) {
+    let composer_card = if crate::viewer::prompt_in_viewer(s) || panel_here || s.inspecting_single() {
         el().key("prompt-composer-lent").w_full().h(0.0)
     } else {
         let (card, overlay) = composer::build_composer(s, t);
@@ -29,29 +44,35 @@ pub fn build_studio_app_mode(
     };
     // The drawer goes in before its own dropdowns, so they paint and anchor above it.
     // With the prompt bar in the viewer, the drawer it opens goes above the viewer too.
-    if !crate::viewer::prompt_in_viewer(s) {
+    // An open panel shows All controls inline instead of the drawer.
+    if !crate::viewer::prompt_in_viewer(s) && !panel_here {
         let mut drawer_popups = Vec::new();
         if let Some(drawer) = controls::build_tune_drawer(s, t, &mut drawer_popups) {
             layer.push(drawer);
         }
         layer.extend(drawer_popups);
     }
+    if panel_here
+        && let Some(popups) = composer::build_panel_popovers(s, t)
+    {
+        layer.push(popups);
+    }
 
-    let inset = if s.tune_drawer_open && !s.viewer_fullscreen {
+    let inset = if panel_here {
+        panel_w
+    } else if s.tune_drawer_open && !s.viewer_fullscreen {
         controls::TUNE_DRAWER_WIDTH
     } else {
         0.0
     };
-    let has_feed = s.feed_results().next().is_some()
-        || s.queue.iter().any(|j| s.job_in_project(j))
-        || s.settled.iter().any(|j| s.job_in_project(j));
+    let root_pr = if panel_here { 0.0 } else { inset };
 
     if !has_feed {
         return with_image_drop(
             s,
             t,
             el().key("studio-app-mode")
-                .pr(inset)
+                .pr(root_pr)
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
@@ -128,6 +149,29 @@ pub fn build_studio_app_mode(
             ],
         );
 
+    // Inspection (brief 3.5): a run shows only as a 2 px line at the window bottom.
+    let inspect_line = if s.inspecting_single()
+        && let crate::state::ActiveRunPhase::Running {
+            step, max_steps, ..
+        } = &s.run_phase
+    {
+        let frac = if *max_steps > 0 {
+            (*step as f32 / *max_steps as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        row()
+            .key("inspect-live-line")
+            .pin(Some(0.0), None, Some(0.0), Some(0.0))
+            .w_full()
+            .h(2.0)
+            .fill(t.p.shadow.alpha(0.4))
+            .child(el().grow(frac.max(0.001)).h_full().fill(t.p.live))
+            .child(rune::spacer().grow((1.0 - frac).max(0.001)))
+    } else {
+        el()
+    };
+
     let floating_composer = el()
         .pin(Some(0.0), None, Some(inset), Some(20.0))
         .center()
@@ -143,18 +187,32 @@ pub fn build_studio_app_mode(
         s,
         t,
         el().key("studio-app-mode")
-            .pr(inset)
+            .pr(root_pr)
             .w_full()
             .grow(1.0)
             .min_h(0.0)
             .fill(t.p.canvas)
-            .child(if s.single_view {
+            .child(if panel_here {
+                row()
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .child(
+                        el().grow(1.0).min_w(0.0).h_full().min_h(0.0).child(if s.single_view {
+                            crate::viewer::build_single_stage(s, t)
+                        } else {
+                            stage::build_feed(s, t, reduced_motion)
+                        }),
+                    )
+                    .child(crate::panel::build_create_panel(s, t, panel_w, layer))
+            } else if s.single_view {
                 crate::viewer::build_single_stage(s, t)
             } else {
                 stage::build_feed(s, t, reduced_motion)
             })
             .child(scrim)
             .child(glow)
+            .child(inspect_line)
             .child(floating_composer),
     )
 }

@@ -3,7 +3,8 @@ use comfy_core::{
     capabilities::*,
     types::*,
     workflows::{
-        GraphEdge, GraphNodePosition, bypass_nodes, controls_for, graph_layout, prompt_text,
+        GraphEdge, GraphNodePosition, bypass_nodes, controls_for, graph_layout, negative_prompt_text,
+        prompt_text,
         starter_workflow,
     },
 };
@@ -113,42 +114,100 @@ impl StudioApp {
         self.mark_projects_changed()
     }
     pub fn pick_workflow(&mut self, id: &str) {
+        // Brief 4.4: every Create switch keeps a non-empty draft prompt and Avoid.
+        // The graph editor and empty drafts keep the old replace behaviour.
+        let keep = !self.prompt_edit.text.trim().is_empty()
+            || !self.negative_edit.text.trim().is_empty();
+        self.pick_workflow_inner(id, keep);
+    }
+
+    pub(crate) fn pick_workflow_inner(&mut self, id: &str, keep: bool) {
         let Some(w) = self.workflows.iter().find(|w| w.id == id) else {
             return;
         };
         let actions = self.allowed_actions(w);
         self.preferences_dirty = true;
+        // Capture the kept draft and the target workflow's own texts before switching.
+        let (pos, neg, own) = if keep {
+            self.sync_prompt_edits_to_workflow();
+            let own = self.workflows.iter().find(|w| w.id == id).map(|w| {
+                (
+                    prompt_text(&w.prompt),
+                    negative_prompt_text(&w.prompt)
+                        .map(|(_, _, t)| t)
+                        .unwrap_or_default(),
+                    negative_prompt_text(&w.prompt).is_some(),
+                )
+            });
+            (
+                self.prompt_edit.text.clone(),
+                self.negative_edit.text.clone(),
+                own,
+            )
+        } else {
+            (String::new(), String::new(), None)
+        };
+        let mut armed = false;
         if actions.contains(&self.action) {
             self.action_workflows.insert(self.action, id.into());
             self.select_workflow(id);
-            return;
-        }
-        let Some(action) = actions.first().copied() else {
-            self.select_workflow(id);
-            return;
-        };
-        self.action_workflows.insert(action, id.into());
-        if action == ActionKind::Create {
-            self.detach_source();
-            self.select_workflow(id)
-        } else if let Some(source) = self
-            .source
-            .clone()
-            .or_else(|| self.selected_result_id.clone())
-            .filter(|sid| {
-                self.results
-                    .iter()
-                    .any(|r| &r.id == sid && self.eligible_source(r))
-            })
-            && self
-                .choices(action, Some(&source))
-                .first()
-                .is_some_and(|w| w.id == id)
-        {
-            self.arm_action(action, &source, false)
+        } else if let Some(action) = actions.first().copied() {
+            self.action_workflows.insert(action, id.into());
+            if action == ActionKind::Create {
+                self.detach_source();
+                self.select_workflow(id)
+            } else if let Some(source) = self
+                .source
+                .clone()
+                .or_else(|| self.selected_result_id.clone())
+                .filter(|sid| {
+                    self.results
+                        .iter()
+                        .any(|r| &r.id == sid && self.eligible_source(r))
+                })
+                && self
+                    .choices(action, Some(&source))
+                    .first()
+                    .is_some_and(|w| w.id == id)
+            {
+                armed = true;
+                self.arm_action(action, &source, false)
+            } else {
+                self.select_workflow(id);
+                self.push_toast(NoticeTone::Info, "Pick a take to use this on", None);
+            }
         } else {
             self.select_workflow(id);
-            self.push_toast(NoticeTone::Info, "Pick a take to use this on", None);
+        }
+        // Restore the kept draft (never over an armed action's own draft handling).
+        if keep && !armed && self.active_workflow_id == id && !pos.trim().is_empty() {
+            self.prompt_edit.replace_text(&pos);
+            if let Some((own_pos, own_neg, has_neg)) = own {
+                if has_neg {
+                    if !neg.trim().is_empty() {
+                        self.negative_edit.replace_text(&neg);
+                    } else if let Some(aside) = self.aside_negative.take()
+                        && !aside.trim().is_empty()
+                    {
+                        self.negative_edit.replace_text(&aside);
+                    }
+                } else if !neg.trim().is_empty() {
+                    self.aside_negative = Some(neg.clone());
+                }
+                if own_pos != pos {
+                    self.workflow_prompt_restore =
+                        Some((id.to_string(), own_pos, own_neg));
+                    self.push_toast(
+                        NoticeTone::Info,
+                        "Kept your prompt",
+                        Some((
+                            "Use the workflow's prompt".into(),
+                            crate::state::NoticeAction::UseWorkflowPrompt,
+                        )),
+                    );
+                }
+            }
+            self.sync_prompt_edits_to_workflow();
         }
     }
     fn ensure_route(&self, w: &Workflow) {
@@ -442,9 +501,19 @@ impl StudioApp {
             })
         });
         if let Some((id, w, h)) = size {
-            let (w, h) = comfy_core::capabilities::fit_dims(w, h, area, multiple);
-            self.update_control_value(&id, "width", serde_json::json!(w));
-            self.update_control_value(&id, "height", serde_json::json!(h));
+            let (nw, nh) = comfy_core::capabilities::fit_dims(w, h, area, multiple);
+            if (nw, nh) != (w, h) {
+                self.undo_size = Some((id.clone(), u64::from(w), u64::from(h)));
+                self.update_control_value(&id, "width", serde_json::json!(nw));
+                self.update_control_value(&id, "height", serde_json::json!(nh));
+                let family_name =
+                    comfy_core::models::profile(model_family(name)).name;
+                self.push_toast(
+                    crate::state::NoticeTone::Info,
+                    format!("Size changed to {nw} × {nh} for {family_name}"),
+                    Some(("Undo".into(), crate::state::NoticeAction::UndoSize)),
+                );
+            }
         }
     }
 

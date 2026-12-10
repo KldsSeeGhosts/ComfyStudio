@@ -17,7 +17,6 @@ pub fn build_tune_drawer(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) ->
     if !s.tune_drawer_is_visible() {
         return None;
     }
-    let k = &t.kit;
 
     let Some(wf) = s.active_workflow() else {
         let body = col()
@@ -27,6 +26,21 @@ pub fn build_tune_drawer(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) ->
         return Some(drawer_frame(t, "Comfy Studio", body));
     };
 
+    let name = wf.name.clone();
+    let body = tune_sections(s, t, layer);
+    Some(drawer_frame(t, &name, body))
+}
+
+/// The Tune drawer sections as a plain column (brief 3.3): the panel's All controls
+/// disclosure shows these inline instead of asking for the drawer.
+pub fn tune_sections(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) -> El {
+    let k = &t.kit;
+    let Some(wf) = s.active_workflow() else {
+        return col()
+            .w_full()
+            .padding(14.0)
+            .child(text("No workflow open.").font(Type::SMALL).color(t.p.faint));
+    };
     let slot = s.capabilities(wf).source_slot;
     let cached = s.controls(wf);
     let controls: Vec<_> = cached
@@ -203,7 +217,7 @@ pub fn build_tune_drawer(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) ->
                 layer,
             ));
         }
-        return Some(drawer_frame(t, &wf.name, body));
+        return body;
     }
 
     // MODEL
@@ -503,8 +517,10 @@ pub fn build_tune_drawer(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) ->
         }
     }
 
-    Some(drawer_frame(t, &wf.name, body))
+    body
 }
+
+
 
 /// The drawer panel, pinned to the window's trailing edge below the title strip.
 fn drawer_frame(t: &StudioTheme, title: &str, body: El) -> El {

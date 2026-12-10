@@ -189,6 +189,8 @@ pub enum NoticeAction {
     OpenServer,
     ViewLogs,
     OpenGallery,
+    UndoSize,
+    UseWorkflowPrompt,
 }
 
 #[derive(Clone, Debug)]
@@ -538,6 +540,10 @@ pub struct StudioApp {
     pub panel_controls_open: bool,
     /// Avoid text kept aside while the active workflow has no negative prompt (4.4).
     pub aside_negative: Option<String>,
+    /// Previous size a model switch refitted, for the Undo toast action (brief 5).
+    pub undo_size: Option<(String, u64, u64)>,
+    /// A workflow's own prompt a kept-prompt switch set aside, for its toast (4.4).
+    pub workflow_prompt_restore: Option<(String, String, String)>,
     pub follow_latest: bool,
     /// The prompt bar floats over the full screen viewer, so a new picture can be
     /// queued without leaving it. It stays where it was left between openings.
@@ -592,6 +598,9 @@ pub struct StudioApp {
     // Popovers, sheets & modals
     pub open_select: Option<String>,
     pub open_chip: Option<String>,
+    /// Anchor key for the open chip popover when it is not `chip-{open_chip}`
+    /// (the panel opens the same popovers from its own rows).
+    pub chip_anchor: Option<String>,
     pub chip_search: TextEdit,
     /// The laid-out width of the prompt composer pill, for narrowing its control row.
     pub composer_width: f32,
@@ -1058,6 +1067,8 @@ impl StudioApp {
             panel_details: false,
             panel_controls_open: settings.panel_controls_open,
             aside_negative: None,
+            undo_size: None,
+            workflow_prompt_restore: None,
             follow_latest: true,
             viewer_prompt_open: false,
             viewer_info_open: settings.viewer_info_open,
@@ -1108,6 +1119,7 @@ impl StudioApp {
 
             open_select: None,
             open_chip: None,
+            chip_anchor: None,
             chip_search: TextEdit::new(""),
             composer_width: 0.0,
             controls_filter: TextEdit::new(""),
@@ -1482,6 +1494,7 @@ impl StudioApp {
         self.follow_latest = latest;
         self.selected_result_id = Some(id.to_string());
         self.ensure_result_asset_loaded(id);
+        crate::viewer::prefetch_neighbours(self);
     }
 
     pub fn select_workflow(&mut self, workflow_id: &str) {
@@ -1849,6 +1862,28 @@ impl StudioApp {
                 self.auto_queue = false;
             }
         }
+    }
+
+    /// When the next Auto run may start (brief 4.3): 1.0 s after the last Prompt or
+    /// Avoid edit, at most 4.0 s after the finish. `None` while Auto is off or a job
+    /// of ours is still queued or running.
+    pub fn auto_due(&self) -> Option<f64> {
+        if !self.auto_queue || !self.queue.is_empty() {
+            return None;
+        }
+        if self.auto_finished_at < 0.0 {
+            return Some(self.clock);
+        }
+        let typing_due = if self.last_draft_edit_at >= 0.0 {
+            self.last_draft_edit_at + 1.0
+        } else {
+            self.auto_finished_at
+        };
+        Some(
+            self.auto_finished_at
+                .max(typing_due)
+                .min(self.auto_finished_at + 4.0),
+        )
     }
 
     /// Generate forever ends when a run fails or the server goes away, with a word on why.
@@ -2710,6 +2745,21 @@ impl StudioApp {
                 self.page = Page::Gallery;
             }
             NoticeAction::OpenWorkflows => self.page = Page::Workflows,
+            NoticeAction::UndoSize => {
+                if let Some((node, w, h)) = self.undo_size.take() {
+                    self.update_control_value(&node, "width", json!(w));
+                    self.update_control_value(&node, "height", json!(h));
+                }
+            }
+            NoticeAction::UseWorkflowPrompt => {
+                if let Some((id, pos, neg)) = self.workflow_prompt_restore.take()
+                    && self.active_workflow_id == id
+                {
+                    self.prompt_edit.replace_text(&pos);
+                    self.negative_edit.replace_text(&neg);
+                    self.sync_prompt_edits_to_workflow();
+                }
+            }
         }
     }
 
@@ -2767,7 +2817,9 @@ impl StudioApp {
             return true;
         }
         if self.viewer_fullscreen {
-            if crate::viewer::prompt_in_viewer(self) {
+            // Esc order (brief 3.3): popovers, pickers, inspection, then the viewer.
+            // The panel is not dismissed by Esc; the legacy prompt pill still is.
+            if self.viewer_prompt_open {
                 self.viewer_prompt_open = false;
             } else {
                 self.close_viewer();
@@ -2775,6 +2827,16 @@ impl StudioApp {
             return true;
         }
         self.gallery_detail_id.take().is_some()
+    }
+
+    /// Inspection showing in the Single host (brief 3.5): the shell hides its rail,
+    /// sidebar and title-strip contents, keeping only the drag region.
+    pub fn inspecting_single(&self) -> bool {
+        self.inspect
+            && self.single_view
+            && self.page == Page::Studio
+            && self.workspace_mode == WorkspaceMode::App
+            && !self.viewer_fullscreen
     }
 
     /// Whether the Tune drawer is mounted on the current page.
@@ -3249,27 +3311,59 @@ impl StudioApp {
         self.push_toast(NoticeTone::Success, "Settings restored", None);
     }
 
-    /// Switch the prompt bar to another workflow or model and keep what you typed. Tabs
-    /// keep their own prompts; this is the model picker, where the prompt is yours.
+    /// Switch the prompt bar to another workflow or model and keep what you typed.
+    /// Every Create switch goes through here when the draft is not empty (brief 4.4);
+    /// `pick_workflow_inner` does the capture, restore, aside and toast together.
     pub fn switch_workflow_keeping_prompt(&mut self, workflow_id: &str) {
         if workflow_id == self.active_workflow_id {
             return;
         }
-        self.sync_prompt_edits_to_workflow();
-        let pos = self.prompt_edit.text.clone();
-        let neg = self.negative_edit.text.clone();
-        self.pick_workflow(workflow_id);
-        if self.active_workflow_id != workflow_id || pos.trim().is_empty() {
+        self.pick_workflow_inner(workflow_id, true);
+    }
+
+    /// Ctrl+[ and Ctrl+] step through compatible workflows without a picker (brief 5).
+    pub fn cycle_workflow_quick(&mut self, delta: isize) {
+        let ids: Vec<String> = self
+            .choices(self.action, self.source.as_deref())
+            .iter()
+            .map(|w| w.id.clone())
+            .collect();
+        if ids.len() < 2 {
             return;
         }
-        let has_neg = self
-            .active_workflow()
-            .is_some_and(|w| negative_prompt_text(&w.prompt).is_some());
-        self.prompt_edit.replace_text(&pos);
-        if has_neg && !neg.trim().is_empty() {
-            self.negative_edit.replace_text(&neg);
+        let cur = ids
+            .iter()
+            .position(|id| *id == self.active_workflow_id)
+            .unwrap_or(0);
+        let next = (cur as isize + delta).rem_euclid(ids.len() as isize) as usize;
+        let id = ids[next].clone();
+        self.pick_workflow(&id);
+    }
+
+    /// Ctrl+Shift+[ and Ctrl+Shift+] step through the workflow's model files (brief 5).
+    pub fn cycle_model_quick(&mut self, delta: isize) {
+        let Some(wf) = self.active_workflow().cloned() else {
+            return;
+        };
+        let controls = self.controls(&wf);
+        let Some(mc) = controls
+            .iter()
+            .find(|c| matches!(c.key.as_str(), "ckpt_name" | "unet_name" | "model_name"))
+            .cloned()
+        else {
+            return;
+        };
+        let family = self.capabilities(&wf).family;
+        let choices = self.model_choices(&wf, &mc, family);
+        if choices.len() < 2 {
+            return;
         }
-        self.sync_prompt_edits_to_workflow();
+        let cur_name = mc.value.as_str().unwrap_or_default();
+        let cur = choices.iter().position(|c| c == cur_name).unwrap_or(0);
+        let next =
+            (cur as isize + delta).rem_euclid(choices.len() as isize) as usize;
+        let name = choices[next].clone();
+        self.choose_model(&mc.node_id, &mc.key, &name);
     }
 
     /// Back to a new seed every run.
@@ -3568,6 +3662,19 @@ impl StudioApp {
             }
             return;
         }
+        // Offline, the disk cache is the picture (brief 7): no fetch can start, so a
+        // cached still shows instead of the Offline well.
+        if self.connection != ConnectionState::Connected {
+            let key = crate::media::still_key(&self.profile.url, &res.asset);
+            if let Some(bytes) = crate::media::load_still_disk(&key)
+                && let Some(cache) = self.image_cache.clone()
+                && let Ok((image, full)) = crate::media::load_still(&cache, bytes)
+            {
+                self.learn_dimensions(result_id, full.or(image.size()));
+                self.cache_image(result_id.to_string(), image);
+                return;
+            }
+        }
         #[cfg(test)]
         if let Some(fetch) = self.fetch_override.clone() {
             match fetch(&res.asset) {
@@ -3680,9 +3787,27 @@ impl StudioApp {
         self.image_recency.push_back(id.clone());
         self.result_images.insert(id, image);
         let mut bytes: u64 = self.result_images.values().map(footprint).sum();
+        // Neighbours of the selected take stay pinned too (brief H4): they are the
+        // next step's picture, prefetched on purpose.
+        let neighbours: Vec<String> = {
+            let mut v = Vec::new();
+            if let Some(sel) = self.selected_result_id.clone() {
+                let indices = self.shown_indices();
+                if let Some(pos) = crate::viewer::visible_position(self, &indices, &sel) {
+                    for step in [-1isize, 1] {
+                        let at = pos as isize + step;
+                        if at >= 0 && (at as usize) < indices.len() {
+                            v.push(self.results[indices[at as usize]].id.clone());
+                        }
+                    }
+                }
+            }
+            v
+        };
         while self.result_images.len() > LIMIT || bytes > TARGET_BYTES {
             let pinned = |id: &String| {
                 self.selected_result_id.as_ref() == Some(id)
+                    || neighbours.contains(id)
                     || self.source.as_ref() == Some(id)
                     || self.tray().contains(id)
             };
@@ -4058,7 +4183,28 @@ impl StudioApp {
                 }
                 let result = async {
                     let cache = cache.ok_or("Image cache is unavailable.")?;
-                    let bytes = c.fetch_asset(&s, &asset, &tid).await?;
+                    // Disk first (brief 7): a still cached on a previous run or while
+                    // online loads without a fetch; a fresh fetch refills the cache.
+                    let key = crate::media::still_key(&s, &asset);
+                    let disk_key = key.clone();
+                    let cached = tokio::task::spawn_blocking(move || {
+                        crate::media::load_still_disk(&disk_key)
+                    })
+                    .await
+                    .unwrap_or(None);
+                    let bytes = match cached {
+                        Some(bytes) => bytes,
+                        None => {
+                            let bytes = c.fetch_asset(&s, &asset, &tid).await?;
+                            let store_key = key.clone();
+                            let stored = bytes.clone();
+                            let _ = tokio::task::spawn_blocking(move || {
+                                crate::media::store_still_disk(&store_key, &stored)
+                            })
+                            .await;
+                            bytes
+                        }
+                    };
                     tokio::task::spawn_blocking(move || crate::media::load_still(&cache, bytes))
                     .await
                     .map_err(|e| e.to_string())?
@@ -4302,7 +4448,9 @@ impl StudioApp {
                 self.sync_run_phase(now);
                 self.fetch_prompt_history(Some(prompt_id));
                 if self.auto_queue && self.queue.is_empty() && !self.demo_mode {
-                    self.generate(now);
+                    // The typing pause (brief 4.3) decides in poll when the next
+                    // Auto run may start; a half-typed word must not go out.
+                    self.auto_finished_at = now;
                 }
             }
             Routed::Failed { prompt_id } | Routed::Cancelled { prompt_id } => {
@@ -4927,10 +5075,9 @@ impl StudioApp {
                             self.run_phase = ActiveRunPhase::Done {
                                 duration_secs: duration,
                             };
-                            self.generate(now);
-                            if self.demo_next_tick.is_some() {
-                                tx.wake_after(std::time::Duration::from_millis(80));
-                            }
+                            // Same typing pause as the live path (brief 4.3, B10).
+                            self.auto_finished_at = now;
+                            tx.wake_after(std::time::Duration::from_millis(50));
                         } else {
                             self.demo_next_tick = None;
                             self.run_phase = ActiveRunPhase::Done {
@@ -4983,6 +5130,29 @@ impl StudioApp {
             {
                 let wait_ms = ((earliest - now).max(0.05) * 1000.0) as u64;
                 tx.wake_after(Duration::from_millis(wait_ms));
+            }
+        }
+
+        // Generate forever: start the next run once the typing pause passes. If the
+        // next run cannot start, Auto turns off with the reason (brief 4.3) instead
+        // of staying on with nothing queued.
+        if let Some(due) = self.auto_due() {
+            if now >= due {
+                if let Some(reason) = self.run_disabled() {
+                    let why = format!("{reason}.");
+                    self.auto_finished_at = -1.0;
+                    self.end_generate_forever(&why);
+                    changed = true;
+                } else {
+                    self.auto_finished_at = -1.0;
+                    self.generate(now);
+                    if self.queue.is_empty() && self.auto_queue {
+                        self.end_generate_forever("A source image is still uploading.");
+                    }
+                    changed = true;
+                }
+            } else {
+                tx.wake_after(Duration::from_secs_f64((due - now).max(0.05)));
             }
         }
 

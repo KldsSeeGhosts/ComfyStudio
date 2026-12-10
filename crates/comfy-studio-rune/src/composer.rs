@@ -35,7 +35,7 @@ pub fn field_escape(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 /// Whether the active workflow has a negative prompt the Avoid field can edit.
-fn has_negative(s: &StudioApp) -> bool {
+pub(crate) fn has_negative(s: &StudioApp) -> bool {
     s.active_workflow()
         .is_some_and(|w| comfy_core::workflows::negative_prompt_text(&w.prompt).is_some())
 }
@@ -708,6 +708,21 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
     .help("More settings".to_string())
     .child(settings_icon);
     leading = leading.child(settings_btn);
+    // Feed host only: the panel toggle lives in the chip row (brief 3.1). In Single
+    // it is the capsule button; in the Viewer it is the / button.
+    if s.page == crate::state::Page::Studio && !s.single_view && !s.viewer_fullscreen {
+        leading = leading.child(
+            ui::icon_button(
+                &icons::SIDEBAR,
+                "Show or hide the panel (Ctrl+.)",
+                s.panel_feed,
+                false,
+                t,
+                |s: &mut StudioApp| crate::panel::toggle_panel(s, crate::viewer::Host::Feed),
+            )
+            .key("panel-toggle"),
+        );
+    }
 
     let is_running = matches!(s.run_phase, ActiveRunPhase::Running { .. });
     let queued = s.queue.len();
@@ -789,7 +804,50 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
 
 /// The width and height of the little outlined rectangle on the aspect button, at most
 /// 18 px on its long edge.
-fn aspect_box(w: i64, h: i64) -> (f32, f32) {
+/// The chip popovers for the Create panel: the same surfaces the floating composer
+/// mounts, anchored to the panel rows that opened them (brief 3.3).
+pub fn build_panel_popovers(s: &StudioApp, t: &StudioTheme) -> Option<El> {
+    let wf = s.active_workflow();
+    let controls = wf.as_ref().map(|w| s.controls(w)).unwrap_or_default();
+    let model_ctrl = controls
+        .iter()
+        .find(|c| matches!(c.key.as_str(), "ckpt_name" | "unet_name" | "model_name"));
+    let width_ctrl = controls.iter().find(|c| c.key == "width");
+    let height_ctrl = controls.iter().find(|c| c.key == "height");
+    let steps_ctrl = controls.iter().find(|c| c.key == "steps");
+    let cfg_ctrl = controls.iter().find(|c| c.key == "cfg");
+    let seed_ctrl = controls
+        .iter()
+        .find(|c| matches!(c.key.as_str(), "seed" | "noise_seed"));
+    let mut popups: Vec<El> = Vec::new();
+    if let Some(open_id) = s.open_chip.clone() {
+        mount_chip_popover(
+            s,
+            t,
+            &open_id,
+            model_ctrl,
+            width_ctrl,
+            height_ctrl,
+            steps_ctrl,
+            cfg_ctrl,
+            seed_ctrl,
+            &controls,
+            wf,
+            &mut popups,
+        );
+    }
+    if popups.is_empty() {
+        None
+    } else {
+        Some(
+            el().key("composer-overlays")
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .children(popups),
+        )
+    }
+}
+
+pub(crate) fn aspect_box(w: i64, h: i64) -> (f32, f32) {
     let (w, h) = (w.max(1) as f32, h.max(1) as f32);
     if w >= h {
         (18.0, (18.0 * h / w).max(8.0))
@@ -800,7 +858,7 @@ fn aspect_box(w: i64, h: i64) -> (f32, f32) {
 
 /// The ratio text on the aspect button: a named preset when the size matches one, else the
 /// raw dimensions.
-fn aspect_label(w: i64, h: i64) -> String {
+pub(crate) fn aspect_label(w: i64, h: i64) -> String {
     for (name, pw, ph) in size_presets(w, h) {
         if w == pw && h == ph {
             return name.to_string();
@@ -812,7 +870,7 @@ fn aspect_label(w: i64, h: i64) -> String {
 /// The aspect presets at about the current size's pixel count, so a model that works
 /// at 4 MP or 16 MP (MiniMax H3-Image) keeps its size when the shape changes. Near
 /// 1 MP they are the usual SDXL sizes. Edges stay multiples of 32.
-fn size_presets(w: i64, h: i64) -> [(&'static str, i64, i64); 5] {
+pub(crate) fn size_presets(w: i64, h: i64) -> [(&'static str, i64, i64); 5] {
     let base = [
         ("1:1", 1024, 1024),
         ("3:4", 896, 1152),
@@ -834,7 +892,7 @@ fn size_presets(w: i64, h: i64) -> [(&'static str, i64, i64); 5] {
 /// 10 px corners, Inter 13 `muted` text. The caller adds the icon and text children.
 /// A soft pill in the prompt bar: tinted when it is open or on, a shade darker under the
 /// pointer, and a small give when pressed.
-fn ghost_button(
+pub(crate) fn ghost_button(
     t: &StudioTheme,
     key: &str,
     label: &str,
@@ -869,7 +927,7 @@ fn ghost_button(
 /// The round Generate button at the end of the prompt. It says the action's name when an
 /// image is attached, so "Vary" or "Animate" is never a guess.
 /// Whether the server is there to take a run.
-fn go_ready(s: &StudioApp) -> bool {
+pub(crate) fn go_ready(s: &StudioApp) -> bool {
     s.demo_mode
         || !matches!(
             s.connection,
@@ -934,13 +992,20 @@ fn go_button(s: &StudioApp, t: &StudioTheme) -> El {
     }
 }
 
-fn toggle_chip(s: &mut StudioApp, id: &str) {
+pub(crate) fn toggle_chip(s: &mut StudioApp, id: &str) {
+    toggle_chip_at(s, id, None);
+}
+
+/// Toggle a chip popover opened from a panel row, anchored to that row's key.
+pub(crate) fn toggle_chip_at(s: &mut StudioApp, id: &str, anchor: Option<&str>) {
     s.open_select = None;
     s.all_model_files = false;
     if s.open_chip.as_deref() == Some(id) {
         s.open_chip = None;
+        s.chip_anchor = None;
     } else {
         s.open_chip = Some(id.to_string());
+        s.chip_anchor = anchor.map(str::to_string);
         s.chip_search.replace_text("");
         s.lora_add_open = false;
         // The seed field shows the active workflow's seed, never a value left over from
@@ -1081,7 +1146,7 @@ fn settings_number(s: &StudioApp, t: &StudioTheme, key: &str, ctrl: &Control) ->
 
 /// The LoRA list inside the settings popover: each LoRA with its switch, strength and
 /// remove, then the search box for adding one.
-fn settings_loras(s: &StudioApp, t: &StudioTheme) -> El {
+pub(crate) fn settings_loras(s: &StudioApp, t: &StudioTheme) -> El {
     let k = &t.kit;
     let mut items = col().w_full().gap(8.0);
 
@@ -1337,7 +1402,7 @@ fn settings_select(s: &StudioApp, t: &StudioTheme, ctrl: &Control, layer: &mut V
 }
 
 #[allow(clippy::too_many_arguments)]
-fn mount_chip_popover(
+pub(crate) fn mount_chip_popover(
     s: &StudioApp,
     t: &StudioTheme,
     open_id: &str,
@@ -1352,7 +1417,10 @@ fn mount_chip_popover(
     popups: &mut Vec<El>,
 ) {
     let k = &t.kit;
-    let mut anchor_key = format!("chip-{open_id}");
+    let mut anchor_key = s
+        .chip_anchor
+        .clone()
+        .unwrap_or_else(|| format!("chip-{open_id}"));
     // Select menus opened from inside the popover; mounted after the card.
     let mut menus: Vec<El> = Vec::new();
     let mut body: Option<El> = None;
@@ -1413,7 +1481,13 @@ fn mount_chip_popover(
                 }
             }
         }
-        "model" => body = Some(model_picker(s, t, model_ctrl, wf)),
+        "model" => body = Some(model_picker(s, t, model_ctrl, wf, PickerSection::Both)),
+        "workflow" => {
+            body = Some(model_picker(s, t, model_ctrl, wf, PickerSection::Workflow))
+        }
+        "model-only" => {
+            body = Some(model_picker(s, t, model_ctrl, wf, PickerSection::Model))
+        }
         "size" => {
             let cur_w = width_ctrl.and_then(|c| c.value.as_i64()).unwrap_or(1024);
             let cur_h = height_ctrl.and_then(|c| c.value.as_i64()).unwrap_or(1024);
@@ -1485,7 +1559,9 @@ fn mount_chip_popover(
             );
         }
         "settings" => {
-            anchor_key = "chip-settings".to_string();
+            if s.chip_anchor.is_none() {
+                anchor_key = "chip-settings".to_string();
+            }
             let mut sections = col().w_full().gap(12.0);
 
             // Steps and CFG.
@@ -1802,6 +1878,14 @@ fn mount_chip_popover(
     }
 }
 
+/// Which half of the combined picker a panel row opens (brief section 5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PickerSection {
+    Both,
+    Workflow,
+    Model,
+}
+
 /// The family of the model file the workflow loads now, else the workflow's own.
 /// The workflow and model picker: what can run in this mode, what could with one more
 /// thing installed, then the model files the workflow can load.
@@ -1810,15 +1894,24 @@ fn model_picker(
     t: &StudioTheme,
     model_ctrl: Option<&Control>,
     wf: Option<&comfy_core::types::Workflow>,
+    section: PickerSection,
 ) -> El {
     use comfy_core::types::WorkflowSource;
     let k = &t.kit;
+    let picker_section = section;
     let mut body = col().w(340.0).max_h(560.0).gap(6.0);
 
     // Workflows that can run now. Built-in ones go by their model, yours by name.
     let choices = s.choices(s.action, s.source.as_deref());
+    let wf_query = s.chip_search.text.trim().to_ascii_lowercase();
     let mut list = col().w_full().gap(2.0);
     for w in &choices {
+        if section == PickerSection::Workflow
+            && !wf_query.is_empty()
+            && !s.preset_name(w).to_ascii_lowercase().contains(&wf_query)
+        {
+            continue;
+        }
         let id = w.id.clone();
         let family = s.capabilities(w).family;
         let detail = if w.source == WorkflowSource::Starter {
@@ -1837,6 +1930,10 @@ fn model_picker(
                 move |s: &mut StudioApp| {
                     s.switch_workflow_keeping_prompt(&id);
                     s.chip_search.text.clear();
+                    if section == PickerSection::Workflow {
+                        s.open_chip = None;
+                        s.chip_anchor = None;
+                    }
                 },
             )
             .key(format!("preset-{}", w.id)),
@@ -1872,16 +1969,30 @@ fn model_picker(
             );
         }
     }
-    body = body.child(popover_label(t, "Workflow")).child(
-        col()
-            .w_full()
-            .min_h(0.0)
-            .max_h(240.0)
-            .scroll(ScrollSpec { stick_bottom: false })
-            .child(list),
-    );
+    if section != PickerSection::Model {
+        if section == PickerSection::Workflow && choices.len() > 8 {
+            body = body.child(
+                TextInput::new(&s.chip_search)
+                    .placeholder("Search workflows…")
+                    .width(None)
+                    .on_edit(|s: &mut StudioApp| &mut s.chip_search)
+                    .on_key(field_escape)
+                    .build(k),
+            );
+        }
+        body = body.child(popover_label(t, "Workflow")).child(
+            col()
+                .w_full()
+                .min_h(0.0)
+                .max_h(240.0)
+                .scroll(ScrollSpec { stick_bottom: false })
+                .child(list),
+        );
+    }
 
-    if let (Some(mc), Some(w)) = (model_ctrl, wf) {
+    if section != PickerSection::Workflow
+        && let (Some(mc), Some(w)) = (model_ctrl, wf)
+    {
         let query = s.chip_search.text.trim().to_ascii_lowercase();
         let current = mc.value.as_str().unwrap_or("");
         let family = if s.all_model_files {
@@ -1980,6 +2091,25 @@ fn model_picker(
                 |s: &mut StudioApp| s.all_model_files = true,
             ));
         }
+        if picker_section == PickerSection::Model {
+            let running_model = s
+                .queue
+                .iter()
+                .find(|j| j.running())
+                .and_then(|j| {
+                    comfy_core::capabilities::prompt_params(&j.prompt)
+                        .into_iter()
+                        .find(|(k, _)| k == "Model")
+                        .map(|(_, v)| v)
+                });
+            if let Some(name) = running_model {
+                body = body.child(
+                    text(format!("Running uses {name}"))
+                        .font(Type::SMALL)
+                        .color(t.p.muted),
+                );
+            }
+        }
         body = body.child(section);
     }
 
@@ -2028,7 +2158,7 @@ fn family_of_current(
 
 /// The row of tag pills, shared by the prompt and Avoid. A press on a pill keeps the caret
 /// in its field, so the tag lands where the word was.
-fn tag_row(s: &StudioApp, t: &StudioTheme, suggestions: &[comfy_core::tags::Suggestion]) -> El {
+pub(crate) fn tag_row(s: &StudioApp, t: &StudioTheme, suggestions: &[comfy_core::tags::Suggestion]) -> El {
     let mut strip = row().key("tag-suggestions").h(26.0).gap(6.0).center_y();
     for (idx, sug) in suggestions.iter().enumerate() {
         let active = idx == s.tag_index.min(suggestions.len() - 1);
@@ -2088,7 +2218,7 @@ pub fn run_keys(s: &mut StudioApp, ev: &rune::KeyEvent) -> bool {
 }
 
 /// The infinity button beside Generate: on, a new picture starts as each one finishes.
-fn forever_button(s: &StudioApp, t: &StudioTheme, enabled: bool) -> El {
+pub(crate) fn forever_button(s: &StudioApp, t: &StudioTheme, enabled: bool) -> El {
     let on = s.auto_queue;
     let keys = crate::shortcuts::format_chord("mod+shift+enter");
     let help = if on {
@@ -2136,7 +2266,7 @@ pub fn tags_follow_typing_pub(s: &mut StudioApp) {
 /// text stays in the edits while typing (brief H1): no workflow write, no graph or
 /// route-cache invalidation. The draft revision and edit time move instead, for the
 /// panel memo and the Auto typing pause.
-fn tags_follow_typing(s: &mut StudioApp) {
+pub(crate) fn tags_follow_typing(s: &mut StudioApp) {
     s.tag_index = 0;
     s.tags_dismissed = false;
     s.draft_revision = s.draft_revision.wrapping_add(1);
@@ -2146,7 +2276,7 @@ fn tags_follow_typing(s: &mut StudioApp) {
 /// The keys tag pills answer while they show: Tab or Return takes the highlighted one, Up
 /// and Down move the highlight, Esc puts them away. Left and Right still move the caret.
 /// `None` leaves the key to the field.
-fn tag_keys(s: &mut StudioApp, ev: &rune::KeyEvent, tx: &mut rune::Tx) -> Option<bool> {
+pub(crate) fn tag_keys(s: &mut StudioApp, ev: &rune::KeyEvent, tx: &mut rune::Tx) -> Option<bool> {
     let plain = !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt;
     let sugs = s.current_tag_suggestions();
     if !plain || sugs.is_empty() {

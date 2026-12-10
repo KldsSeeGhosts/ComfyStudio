@@ -45,21 +45,55 @@ pub fn open_fullscreen_viewer(s: &mut StudioApp, tx: &mut Tx) {
 /// Shows or hides the prompt bar over the full screen viewer. Opening it puts the
 /// caret in the prompt; closing it hands the keys back to the viewer.
 pub fn toggle_viewer_prompt(s: &mut StudioApp, tx: &mut Tx) {
-    s.viewer_prompt_open = !s.viewer_prompt_open;
-    if s.viewer_prompt_open {
-        s.focus_composer = true;
-    } else {
+    // The / button and key toggle the docked panel on Make (brief 3.3). Closing it
+    // also closes the popovers and drawer that lived inside it.
+    if crate::panel::panel_open(s, Host::Viewer) {
+        s.panel_viewer = false;
+        s.save_settings();
         s.open_chip = None;
         s.open_select = None;
         s.tune_drawer_open = false;
         tx.blur();
+    } else if s.can_open_tune_drawer() {
+        s.panel_viewer = true;
+        s.panel_details = false;
+        s.save_settings();
+        s.focus_composer = true;
     }
     tx.animated();
 }
 
 /// Whether the prompt bar is showing inside the full screen viewer rather than on the page.
 pub fn prompt_in_viewer(s: &StudioApp) -> bool {
-    s.viewer_fullscreen && s.viewer_prompt_open && s.can_open_tune_drawer()
+    // The prompt lives in the viewer panel now; the legacy pill field stays for
+    // the panel-closed case so old callers keep one meaning.
+    s.viewer_fullscreen
+        && s.can_open_tune_drawer()
+        && (s.viewer_prompt_open || crate::panel::panel_open(s, Host::Viewer))
+}
+
+/// Prefetch the selected take's immediate neighbours (brief H4, depth 1: a 4096
+/// decode measured 242 ms, over the 60 ms depth-2 bar). They decode ahead of the
+/// next step instead of after it, at lower fetch priority than the selected take.
+pub fn prefetch_neighbours(s: &mut StudioApp) {
+    let Some(id) = s.selected_result_id.clone() else {
+        return;
+    };
+    let indices = s.shown_indices();
+    let Some(pos) = visible_position(s, &indices, &id) else {
+        return;
+    };
+    for step in [-1isize, 1] {
+        let at = pos as isize + step;
+        if at < 0 || at as usize >= indices.len() {
+            continue;
+        }
+        let r = &s.results[indices[at as usize]];
+        if r.animated || s.missing_files.contains(&r.id) || s.result_images.contains_key(&r.id) {
+            continue;
+        }
+        s.ensure_result_asset_loaded(&r.id.clone());
+    }
 }
 
 pub fn step_fullscreen_result(s: &mut StudioApp, delta: isize) {
@@ -419,7 +453,7 @@ pub fn build_stage_picture(s: &StudioApp, t: &StudioTheme, host: Host) -> El {
                     img,
                     id_key,
                     false,
-                    if state == StageState::Developing { step } else { None },
+                    if state == StageState::Developing && !s.inspect { step } else { None },
                 )
             } else {
                 el().key(art_key).size(1.0, 1.0).fill(t.p.well)
@@ -552,7 +586,7 @@ pub fn build_stage_picture(s: &StudioApp, t: &StudioTheme, host: Host) -> El {
             if let Some(img) = sh.img {
                 frame = frame.child(
                     el()
-                        .key(format!("{pic_prefix}-dimmed"))
+                        .key(format!("{pic_prefix}-{}", sh.res.map_or("none", |r| r.id.as_str())))
                         .absolute(0.0, 0.0)
                         .w_full()
                         .h_full()
@@ -688,7 +722,7 @@ pub fn build_stage_picture(s: &StudioApp, t: &StudioTheme, host: Host) -> El {
             ),
     };
 
-    el().key(state.key()).label(label).child(inner)
+    el().key(state.key()).label(label).w_full().h_full().center().child(inner)
 }
 
 /// Toggle unobstructed inspection (brief 3.5). First time per session, say how to leave.
@@ -715,44 +749,59 @@ pub fn build_single_stage(s: &StudioApp, t: &StudioTheme) -> El {
     let sh = shown(s);
     let aspect = shown_aspect(&sh).unwrap_or(1.0);
     let total = sh.visible.len();
+    // Compact geometry (brief 8.1): side padding drops from 56 to 16 when the stage
+    // gets narrow, and the 196 px composer clearance goes once the panel is docked.
+    let panel_docked = !s.viewer_fullscreen && crate::panel::panel_open(s, Host::Single);
+    let winw = memo::window_layout_with("single-stage", |[_, _, w, _]| w).unwrap_or(1440.0);
+    let content_w = crate::panel::content_width(s, winw);
+    let stage_w = content_w
+        - if panel_docked {
+            crate::panel::panel_width(content_w)
+        } else {
+            0.0
+        };
+    let side_pad = if stage_w >= 760.0 { 56.0 } else { 16.0 };
+    let chev_pin = if stage_w >= 760.0 { 16.0 } else { 12.0 };
     let mut stage = col()
         .key("single-stage")
         .w_full()
         .h_full()
         .min_h(0.0)
         .center()
-        .px(72.0)
-        .pt(64.0)
-        // The prompt bar floats over the bottom of the page.
-        .pb(196.0);
+        .px(side_pad)
+        .pt(if panel_docked { 56.0 } else { 64.0 })
+        // The floating prompt bar needs clearance; the docked panel does not.
+        .pb(if panel_docked { 24.0 } else { 196.0 });
 
     let _ = aspect;
     stage = stage.child(build_stage_picture(s, t, Host::Single));
 
+    // Glass media-pill chevrons beside the picture (brief 3.4), over its edges when
+    // the stage is narrow. Disabled at the ends.
     let chevron = |glyph: &'static Icon, tip: &'static str, disabled: bool, delta: isize| {
         el().size(40.0, 40.0)
             .radius(20.0)
-            .fill(t.p.raised.alpha(0.55))
+            .fill(t.p.glass)
             .center()
             .child(
                 ui::icon_button(glyph, tip, false, disabled, t, move |s: &mut StudioApp| {
                     step_fullscreen_result(s, delta)
                 })
-                .hover(t.p.ink.alpha(0.08)),
+                .hover(t.p.glass_hover),
             )
     };
     let prev_disabled = sh.selected_idx.is_none_or(|i| i == 0);
     let next_disabled = sh.selected_idx.is_none_or(|i| i + 1 >= total);
-    if total > 1 {
+    if total > 1 && !s.inspect {
         stage = stage
             .child(
-                el().pin(Some(16.0), Some(0.0), None, Some(140.0))
+                el().pin(Some(chev_pin), Some(0.0), None, Some(140.0))
                     .center_y()
                     .key("single-prev")
                     .child(chevron(&icons::CHEVRON_LEFT, "Newer picture", prev_disabled, -1)),
             )
             .child(
-                el().pin(None, Some(0.0), Some(16.0), Some(140.0))
+                el().pin(None, Some(0.0), Some(chev_pin), Some(140.0))
                     .center_y()
                     .key("single-next")
                     .child(chevron(&icons::CHEVRON_RIGHT, "Older picture", next_disabled, 1)),
@@ -790,9 +839,15 @@ pub fn build_single_stage(s: &StudioApp, t: &StudioTheme) -> El {
         );
     }
     if !s.follow_latest && total > 0 {
+        let newer = sh.selected_idx.unwrap_or(0);
+        let latest_label = if newer > 0 {
+            format!("Latest · {newer} new")
+        } else {
+            "Latest".to_string()
+        };
         capsule = capsule.child(
             ui::button(
-                "Latest",
+                &latest_label,
                 ui::ButtonVariant::Ghost,
                 ui::ButtonSize::Sm,
                 false,
@@ -802,6 +857,17 @@ pub fn build_single_stage(s: &StudioApp, t: &StudioTheme) -> El {
             .key("single-latest"),
         );
     }
+    capsule = capsule.child(
+        ui::icon_button(
+            &icons::SIDEBAR,
+            "Show or hide the panel (Ctrl+.)",
+            panel_docked,
+            false,
+            t,
+            |s: &mut StudioApp| crate::panel::toggle_panel(s, Host::Single),
+        )
+        .key("panel-toggle"),
+    );
     // The eye leaves the capsule (brief 3.4): step previews are a labelled switch in
     // the panel run row, and P still toggles them. The viewer opens whenever there
     // is a take or a run, even while the shown picture is still loading (brief 7).
@@ -819,12 +885,18 @@ pub fn build_single_stage(s: &StudioApp, t: &StudioTheme) -> El {
         .key("single-fullscreen")
         .on_press_tx(open_fullscreen_viewer),
     );
-    stage.child(
-        el().pin(Some(0.0), Some(14.0), Some(0.0), None)
-            .w_full()
-            .center()
-            .child(capsule),
-    )
+    if s.inspect {
+        // Inspection: the capsule goes too; the run shows only as the picture's own
+        // live line in the Viewer, and not at all here (brief 3.5).
+        stage
+    } else {
+        stage.child(
+            el().pin(Some(0.0), Some(14.0), Some(0.0), None)
+                .w_full()
+                .center()
+                .child(capsule),
+        )
+    }
 }
 
 /// The in-window detail view: a column with the top bar, the artwork between its chevrons,
@@ -895,11 +967,19 @@ pub fn mount_fullscreen_viewer(
                 .color(t.p.glass_ink),
         );
     if !s.follow_latest && total > 0 {
+        // Brief 7: stepping back never moves your selection when new takes land;
+        // the pill counts them instead of following.
+        let newer = shown_idx.unwrap_or(0);
+        let latest_label = if newer > 0 {
+            format!("Latest · {newer} new")
+        } else {
+            "Latest".to_string()
+        };
         position = position.child(
             row()
                 .key("fullscreen-new-image")
                 .role("button")
-                .label("Latest")
+                .label(latest_label.clone())
                 .help("Show the newest take")
                 .cursor(rune::Cursor::Pointer)
                 .h(26.0)
@@ -910,7 +990,7 @@ pub fn mount_fullscreen_viewer(
                 .hover(t.p.glass_hover)
                 .focus_ring(2.0, 2.0, t.p.glass_ink)
                 .child(
-                    text("Latest")
+                    text(latest_label)
                         .font(Type::LABEL)
                         .color(t.p.glass_ink)
                         .group_color(t.p.glass_hover_ink),
@@ -972,18 +1052,29 @@ pub fn mount_fullscreen_viewer(
         );
     }
 
+    let panel_v = crate::panel::panel_open(s, Host::Viewer);
     let info_toggle = ui::icon_button(
         &icons::INFO,
-        if s.viewer_info_open {
+        if panel_v {
+            if s.panel_details {
+                "Panel on Make (I)"
+            } else {
+                "Panel on Details (I)"
+            }
+        } else if s.viewer_info_open {
             "Hide details (I)"
         } else {
             "Show details (I)"
         },
-        s.viewer_info_open,
+        if panel_v { s.panel_details } else { s.viewer_info_open },
         false,
         t,
         |s: &mut StudioApp| {
-            s.viewer_info_open = !s.viewer_info_open;
+            if crate::panel::panel_open(s, Host::Viewer) {
+                s.panel_details = !s.panel_details;
+            } else {
+                s.viewer_info_open = !s.viewer_info_open;
+            }
             s.save_settings();
         },
     )
@@ -1002,25 +1093,29 @@ pub fn mount_fullscreen_viewer(
         tx.animated();
     });
 
-    let prompt_open = prompt_in_viewer(s);
-    let tune_open = s.tune_drawer_open && prompt_open;
-    let preview_toggle = ui::icon_button(
-        &icons::EYE,
-        if s.live_preview {
-            "Hide step previews (P)"
-        } else {
-            "Show step previews (P)"
-        },
-        s.live_preview,
-        false,
-        t,
-        |s: &mut StudioApp| s.live_preview = !s.live_preview,
-    )
-    .key("fullscreen-preview-toggle");
-    let mut tools = row()
-        .gap(4.0)
-        .center_y()
-        .child(preview_toggle);
+    // The docked panel replaces the prompt pill here (brief 3.3); the old drawer
+    // and info column stay only for the panel-closed and Gallery cases.
+    let prompt_open = panel_v;
+    let pill_open = s.viewer_prompt_open && !panel_v;
+    let tune_open = s.tune_drawer_open && pill_open;
+    let mut tools = row().gap(4.0).center_y();
+    if !panel_v {
+        tools = tools.child(
+            ui::icon_button(
+                &icons::EYE,
+                if s.live_preview {
+                    "Hide step previews (P)"
+                } else {
+                    "Show step previews (P)"
+                },
+                s.live_preview,
+                false,
+                t,
+                |s: &mut StudioApp| s.live_preview = !s.live_preview,
+            )
+            .key("fullscreen-preview-toggle"),
+        );
+    }
     if s.can_open_tune_drawer() {
         tools = tools.child(
             ui::icon_button(
@@ -1030,7 +1125,7 @@ pub fn mount_fullscreen_viewer(
                 } else {
                     "Write a prompt (/)"
                 },
-                prompt_open,
+                prompt_open && !s.panel_details,
                 false,
                 t,
                 |_: &mut StudioApp| {},
@@ -1067,7 +1162,7 @@ pub fn mount_fullscreen_viewer(
         .w_full()
         .h(36.0)
         .pl(chrome.leading)
-        .pr(if s.viewer_info_open || tune_open {
+        .pr(if panel_v || s.viewer_info_open || tune_open {
             0.0
         } else {
             chrome.trailing
@@ -1206,10 +1301,13 @@ pub fn mount_fullscreen_viewer(
         );
     }
 
-    let mut composer_popups = None;
-    if prompt_open && !s.inspect {
+    // The legacy prompt pill stays only when the panel is closed in this viewer.
+    let mut layer_popups: Vec<El> = Vec::new();
+    if pill_open && !s.inspect {
         let (card, popups) = crate::composer::build_composer(s, t);
-        composer_popups = popups;
+        if let Some(p) = popups {
+            layer_popups.push(p);
+        }
         stage = stage.child(
             row().w_full().center().child(
                 el().w_full()
@@ -1219,25 +1317,36 @@ pub fn mount_fullscreen_viewer(
             ),
         );
     }
+    if panel_v
+        && let Some(p) = crate::composer::build_panel_popovers(s, t)
+    {
+        layer_popups.push(p);
+    }
 
     // Narrow windows keep the details in a slimmer column. While the Tune drawer is open it
     // occupies that right-hand slot so the stage and composer stay unobstructed.
     let info_width = if window_width >= 1100.0 { 360.0 } else { 300.0 };
-    let info = if s.inspect || !s.viewer_info_open || tune_open {
+    let info = if panel_v || s.inspect || !s.viewer_info_open || tune_open {
         None
     } else if following_live_run {
         live_run.as_ref().map(|(pid, step, max_steps, started)| {
             build_live_card(s, t, pid, *step, *max_steps, *started, info_width)
         })
     } else {
-        shown_res.map(|res| build_info_column(s, t, res, info_width))
+        shown_res.map(|res| build_info_column_pub(s, t, res, info_width))
     };
 
     let mut body = row().w_full().h_full().min_h(0.0).child(stage);
-    if tune_open {
+    if panel_v {
+        let pw = crate::panel::panel_width(window_width);
+        body = body.child(crate::panel::build_create_panel(s, t, pw, layer));
+    } else if tune_open {
         body = body.pr(crate::controls::TUNE_DRAWER_WIDTH);
     } else if let Some(info) = info {
         body = body.child(info);
+    }
+    for popup in layer_popups {
+        body = body.child(popup);
     }
 
     let mut viewer = el()
@@ -1283,7 +1392,7 @@ pub fn mount_fullscreen_viewer(
         }
         viewer = viewer.children(drawer_popups);
     }
-    layer.push(viewer.children(composer_popups));
+    layer.push(viewer);
 }
 
 fn build_viewer_artwork(
@@ -1394,7 +1503,7 @@ fn build_live_card(
     panel(t, width).child(card)
 }
 
-fn build_info_column(s: &StudioApp, t: &StudioTheme, r: &GenerationResult, width: f32) -> El {
+pub(crate) fn build_info_column_pub(s: &StudioApp, t: &StudioTheme, r: &GenerationResult, width: f32) -> El {
     use ui::{ButtonSize::*, ButtonVariant::*};
     let mut body = col().grow(1.).min_h(0.).gap(18.).scroll(ScrollSpec {
         stick_bottom: false,

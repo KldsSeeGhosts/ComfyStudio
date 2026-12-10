@@ -42,6 +42,17 @@ pub fn build_topbar(
     };
     let trail_pad = chrome.trailing.max(8.0);
     let compact = memo::layout_with("topbar", |[_, _, w, _]| w < 1180.0).unwrap_or(false);
+    // Inspection (brief 3.5): only the drag strip remains; window buttons are Rune
+    // chrome in the reserved insets, so they stay reachable untouched.
+    if s.inspecting_single() {
+        return row()
+            .key("topbar")
+            .instant_changes()
+            .window_drag()
+            .w_full()
+            .h(titlebar_height())
+            .center_y();
+    }
 
     let mut leading_content = row().h_full().center_y().gap(8.0).pl(lead_pad);
     if mac {

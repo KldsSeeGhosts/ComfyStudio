@@ -15,87 +15,100 @@ pub fn mount_dialogs(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) {
     // 1. Command Palette (Cmd+K)
     if s.palette_open {
         let query = s.palette_search.text.trim().to_ascii_lowercase();
-        let commands: Vec<(&str, &str, &str, Box<dyn Fn(&mut StudioApp)>)> = vec![
+        let mut commands: Vec<(String, String, String, Box<dyn Fn(&mut StudioApp)>)> = vec![
             (
-                "Generate",
-                "Actions",
-                "mod+enter",
+                "Generate".to_string(),
+                "Actions".to_string(),
+                "mod+enter".to_string(),
                 Box::new(|s| s.generate(scene_clock().now)),
             ),
             (
-                "Switch to Studio app mode",
-                "Workspace",
-                "mod+1",
+                "Switch to Studio app mode".to_string(),
+                "Workspace".to_string(),
+                "mod+1".to_string(),
                 Box::new(|s| {
                     s.page = Page::Studio;
                     s.workspace_mode = WorkspaceMode::App;
                 }),
             ),
             (
-                "Switch to node graph",
-                "Workspace",
-                "mod+g",
+                "Switch to node graph".to_string(),
+                "Workspace".to_string(),
+                "mod+g".to_string(),
                 Box::new(|s| {
                     s.page = Page::Studio;
                     s.workspace_mode = WorkspaceMode::Graph;
                 }),
             ),
             (
-                "Open gallery",
-                "Navigation",
-                "mod+2",
+                "Open gallery".to_string(),
+                "Navigation".to_string(),
+                "mod+2".to_string(),
                 Box::new(|s| s.page = Page::Gallery),
             ),
             (
-                "Open workflows",
-                "Navigation",
-                "mod+3",
+                "Open workflows".to_string(),
+                "Navigation".to_string(),
+                "mod+3".to_string(),
                 Box::new(|s| s.page = Page::Workflows),
             ),
             (
                 if s.demo_mode {
-                    "Open manager"
+                    "Open manager".to_string()
                 } else {
-                    "Open models"
+                    "Open models".to_string()
                 },
-                "Navigation",
-                "mod+4",
+                "Navigation".to_string(),
+                "mod+4".to_string(),
                 Box::new(|s| s.page = Page::Manager),
             ),
             (
-                "Open server",
-                "Navigation",
-                "mod+5",
+                "Open server".to_string(),
+                "Navigation".to_string(),
+                "mod+5".to_string(),
                 Box::new(|s| s.page = Page::Server),
             ),
             (
-                "New workflow tab",
-                "Workspace",
-                "mod+t",
+                "New workflow tab".to_string(),
+                "Workspace".to_string(),
+                "mod+t".to_string(),
                 Box::new(|s| s.new_workflow_tab()),
             ),
             (
-                "Toggle Tune drawer",
-                "Studio",
-                "mod+e",
+                "Toggle Tune drawer".to_string(),
+                "Studio".to_string(),
+                "mod+e".to_string(),
                 Box::new(|s| {
                     s.tune_drawer_open = !s.tune_drawer_open;
                     s.inspector.set_open(false);
                 }),
             ),
             (
-                "Save recipe or workflow",
-                "Actions",
-                "mod+s",
+                "Save recipe or workflow".to_string(),
+                "Actions".to_string(),
+                "mod+s".to_string(),
                 Box::new(|s| s.save_dialog_open = true),
             ),
             (
-                "Keyboard shortcuts",
-                "General",
-                "?",
+                "Keyboard shortcuts".to_string(),
+                "General".to_string(),
+                "?".to_string(),
                 Box::new(|s| s.shortcut_sheet_open = true),
             ),
         ];
+        for w in s.workflows.iter().cloned().collect::<Vec<_>>() {
+            let id = w.id.clone();
+            commands.push((
+                format!("Use workflow {}", s.preset_name(&w)),
+                "Workflows".to_string(),
+                String::new(),
+                Box::new(move |s: &mut StudioApp| {
+                    s.page = Page::Studio;
+                    s.workspace_mode = WorkspaceMode::App;
+                    s.switch_workflow_keeping_prompt(&id);
+                }),
+            ));
+        }
 
         let mut results_col = col().w_full().gap(4.0).px(12.0).pb(12.0);
         for (idx, (label, group, keybind, action)) in commands.into_iter().enumerate() {
@@ -109,7 +122,7 @@ pub fn mount_dialogs(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) {
                 row()
                     .key(format!("pal-item-{idx}"))
                     .role("button")
-                    .label(label)
+                    .label(&label)
                     .w_full()
                     .px(10.0)
                     .py(8.0)
@@ -129,7 +142,7 @@ pub fn mount_dialogs(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) {
                             .child(text(label).font(Type::LABEL).color(p.ink))
                             .child(text(group).font(Type::SMALL).color(p.faint)),
                     )
-                    .child(ui::keycap(keybind, t)),
+                    .child(ui::keycap(&keybind, t)),
             );
         }
 

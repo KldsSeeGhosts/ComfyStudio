@@ -8,12 +8,12 @@ use std::{
     time::SystemTime,
 };
 const LIMIT: u64 = 2 * 1024 * 1024 * 1024;
+/// Stills disk cache bound (brief 7): decoded pictures are cheap to refetch online,
+/// but a restart or an offline session would show empty wells without them.
+pub const STILLS_LIMIT: u64 = 512 * 1024 * 1024;
 static WRITES: Mutex<()> = Mutex::new(());
-pub fn path(id: &str, name: &str) -> Option<PathBuf> {
-    let ext = name.rsplit_once('.')?.1.to_ascii_lowercase();
-    if !matches!(ext.as_str(), "mp4" | "mov" | "webm" | "mkv") {
-        return None;
-    }
+
+fn cache_dir() -> Option<PathBuf> {
     #[cfg(windows)]
     let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
     #[cfg(target_os = "macos")]
@@ -22,10 +22,54 @@ pub fn path(id: &str, name: &str) -> Option<PathBuf> {
     let dir = std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".cache")))?;
+    Some(dir.join("comfy-studio/media"))
+}
+
+pub fn path(id: &str, name: &str) -> Option<PathBuf> {
+    let ext = name.rsplit_once('.')?.1.to_ascii_lowercase();
+    if !matches!(ext.as_str(), "mp4" | "mov" | "webm" | "mkv") {
+        return None;
+    }
     Some(
-        dir.join("comfy-studio/media")
+        cache_dir()?
             .join(format!("{:x}.{ext}", Sha256::digest(id.as_bytes()))),
     )
+}
+
+/// Disk key for one still: the server and file identity, never a bare filename, so
+/// two servers (or an output and a temp file) cannot collide.
+pub fn still_key(server: &str, asset: &comfy_core::types::Asset) -> String {
+    format!(
+        "{:x}",
+        Sha256::digest(
+            format!(
+                "{server}|{}|{}|{}|{}",
+                asset.filename,
+                asset.subfolder,
+                asset.kind,
+                asset.revision.as_deref().unwrap_or("")
+            )
+            .as_bytes()
+        )
+    )
+}
+
+pub fn still_path(key: &str) -> Option<PathBuf> {
+    Some(cache_dir()?.join("stills").join(format!("{key}.png")))
+}
+
+pub fn load_still_disk(key: &str) -> Option<Vec<u8>> {
+    let path = still_path(key)?;
+    let bytes = fs::read(&path).ok()?;
+    let _ = hit(&path);
+    Some(bytes)
+}
+
+pub fn store_still_disk(key: &str, bytes: &[u8]) -> io::Result<()> {
+    let path = still_path(key).ok_or_else(|| {
+        io::Error::new(io::ErrorKind::NotFound, "No cache directory")
+    })?;
+    store_with_limit(&path, bytes, STILLS_LIMIT)
 }
 pub fn hit(path: &Path) -> bool {
     fs::OpenOptions::new()
