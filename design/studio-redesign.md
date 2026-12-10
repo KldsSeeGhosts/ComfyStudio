@@ -1919,9 +1919,9 @@ projects and moving takes between them, audio, and sharing project files between
 ## 9. First screen, presets and the library pages (November 2026)
 
 - The first screen has a band of accent dots on an 8 x 8 Bayer grid behind the question
-  (`dither.rs`, key `dither-field`). Two tiles at different phases drift opposite ways and
-  breathe on their own beats; reduced motion holds them still. The Server page reuses the band
-  in its status banner (`server-hero`) while the server is reachable.
+  (`dither.rs`, key `dither-field`). The Server page reuses the band in its status banner
+  (`server-hero`) while the server is reachable, and holds it still when it isn't. See
+  section 11 for how the dither is drawn now.
 - The top bar reads mark, "ComfyStudio", a hairline, then the project as a folder icon and
   its name.
 - Workflows opens on ready-made tiles grouped as Pictures, Edit, Video and Upscale
@@ -1956,3 +1956,26 @@ projects and moving takes between them, audio, and sharing project files between
   drawn picture from `assets/presets` (`scripts/preset-art.py`, no outside art). A right-click
   on a card switches between the latest picture and the drawn one. The workflows that need
   setup fold into one line (`presets-needs-setup`).
+
+## 11. Polish pass: the dither, hairlines and the quick switcher (December 2026)
+
+- The dither is one WGSL element shader (`dither.rs`). A round dot grows from nothing as the
+  density under it passes its Bayer threshold, so the field swells and thins rather than
+  blinks, and every look fades out before its element's edge. Text over it gets a soft
+  clearing. Looks: `Band` (first screen, server banner), `Developing` (a running tile with no
+  preview: fills in from the middle as the steps go by), `Loading` (a picture on its way),
+  `Still` (offline wells, grey, no motion) and `Pool` (the mark of an empty page). Reduced
+  motion and the still looks keep the shader clock off. The iPhone app draws the same
+  density functions in `DitherField` (`Stage.swift`).
+- No hairline borders on surfaces. `StudioTheme::edge` gives floating surfaces and cards a
+  faint lit inner top edge in the dark theme and a tight ambient shadow in the light one. The
+  composer shows an accent ring only while a prompt field has focus. Inputs keep their border.
+- A prompt has a head and a subject (`comfy-core/src/prompt_head.rs`, `PromptHead` on iPhone).
+  The head is the leading run of trigger, quality and rating tags. Switching workflows keeps
+  the subject and takes the target workflow's own head. Queued runs keep their own prompt.
+- Quick switcher: the workflows for the current action as quiet tabs above the prompt
+  (`quick-workflows`, tabs `quick-wf-{id}`) and in the Make panel. Mod+[ and Mod+] step them
+  in a fixed order and work while typing in the prompt. iPhone has the same row in the
+  composer.
+- Scenes added: `studio-empty-light`, `server-light`.
+

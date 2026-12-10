@@ -20,6 +20,7 @@ Run from the repo root.
   Scenes: `studio-live`, `studio-light`, `studio-sidebar`, `studio-empty`, `studio-tune`,
   `studio-chip`, `studio-settings`, `studio-fullscreen`, `studio-fullscreen-prompt`, `studio-fullscreen-tune`, `studio-vary`, `studio-animate`,
   `studio-compare`, `studio-tray`, `studio-detail`, `studio-actions-light`, `icon-sheet`,
+  `studio-empty-light`, `server-light`,
   `studio-rail`, `studio-rail-light`, `node-graph`, `gallery`, `manager`, `server`,
   `studio-panel`, `studio-panel-light`, `studio-panel-details`, `studio-viewer-panel`,
   `studio-viewer-loading`, `studio-offline`, `studio-stage-failed`, `studio-model-picker`,
@@ -47,6 +48,8 @@ Run from the repo root.
 - `crates/comfy-core/src/capabilities.rs`: offline workflow action classification
   (Create, Vary, Edit, Upscale, Animate), model compatibility, source binding,
   clip metadata and take parameter diffs.
+- `crates/comfy-core/src/prompt_head.rs`: a prompt's head (trigger and quality tags) and
+  subject; switching workflows keeps the subject and takes the new workflow's head.
 - `crates/comfy-core/src/sampling.rs`: sampling profiles for distilled model
   files (such as Anima Turbo), matched by model file name.
 - `crates/comfy-core/src/`: also `tags.rs` (Danbooru CSV, ranking, insertion, prompt
@@ -65,7 +68,8 @@ Run from the repo root.
     composer), `composer.rs` (adaptive prompt bar, settings popover), `controls.rs` (Tune
     drawer) and `dialogs.rs` (palette, save, settings, confirmations).
   - `viewer.rs` (detail view), `library_views.rs`, `manager_views.rs`, `graph_view.rs`,
-    `brand.rs` and `icons.rs`.
+    `brand.rs`, `icons.rs` and `dither.rs` (the Bayer dot shader behind empty, loading and
+    offline states).
 - `design/studio-redesign.md` is the current design spec. The older files in `design/`
   are history.
 - `server/comfy-studio-files/`: the optional helper node. It adds
