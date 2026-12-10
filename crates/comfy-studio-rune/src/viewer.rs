@@ -155,6 +155,96 @@ pub fn shown(s: &StudioApp) -> Shown<'_> {
     }
 }
 
+/// Which host draws the stage (brief 3.1): one stage builder serves all three.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Host {
+    Single,
+    Viewer,
+    Feed,
+}
+
+/// The one stage decision (brief 6.1), shared by Single, Viewer and the feed tile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StageState {
+    Ready,
+    Developing,
+    Starting,
+    NoPreviews,
+    PreviewsOff,
+    Loading,
+    Offline,
+    Connecting,
+    Failed,
+    Missing,
+    RunFailed,
+    Empty,
+}
+
+impl StageState {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Ready => "stage-ready",
+            Self::Developing => "stage-developing",
+            Self::Starting => "stage-starting",
+            Self::NoPreviews => "stage-no-preview",
+            Self::PreviewsOff => "stage-previews-off",
+            Self::Loading => "stage-loading",
+            Self::Offline => "stage-offline",
+            Self::Connecting => "stage-connecting",
+            Self::Failed => "stage-failed",
+            Self::Missing => "stage-missing",
+            Self::RunFailed => "stage-run-failed",
+            Self::Empty => "stage-empty",
+        }
+    }
+}
+
+/// Decide what the stage shows. Offline never reads as loading: with no client no
+/// fetch can start, so an uncached picture offline is Offline, full stop.
+pub fn stage_state(s: &StudioApp, _host: Host) -> StageState {
+    let sh = shown(s);
+    if sh.live {
+        return StageState::Developing;
+    }
+    if let ActiveRunPhase::Running {
+        step, started_at, ..
+    } = &s.run_phase
+        && s.follow_latest
+    {
+        if !s.live_preview {
+            return StageState::PreviewsOff;
+        }
+        if *step >= 1 && *started_at > 0.0 && s.clock - *started_at > 3.0 {
+            return StageState::NoPreviews;
+        }
+        return StageState::Starting;
+    }
+    if s.follow_latest && matches!(s.run_phase, ActiveRunPhase::Failed { .. }) {
+        return StageState::RunFailed;
+    }
+    let Some(r) = sh.res else {
+        return StageState::Empty;
+    };
+    if s.missing_files.contains(&r.id) {
+        return StageState::Missing;
+    }
+    if r.animated || sh.img.is_some() {
+        return StageState::Ready;
+    }
+    if s.connection == comfy_core::types::ConnectionState::Connecting {
+        return StageState::Connecting;
+    }
+    if !s.demo_mode && s.connection != comfy_core::types::ConnectionState::Connected {
+        return StageState::Offline;
+    }
+    if let Some((tries, _)) = s.asset_retry.get(&r.id)
+        && (*tries >= 5 || (*tries >= 1 && !s.follow_latest))
+    {
+        return StageState::Failed;
+    }
+    StageState::Loading
+}
+
 /// The aspect of what [`shown`] picked, from the picture once loaded, else its recorded size.
 pub fn shown_aspect(sh: &Shown<'_>) -> Option<f32> {
     sh.img
@@ -167,6 +257,455 @@ pub fn shown_aspect(sh: &Shown<'_>) -> Option<f32> {
                 .filter(|d| d.width > 0 && d.height > 0)
                 .map(|d| d.width as f32 / d.height as f32)
         })
+}
+
+fn run_aspect(s: &StudioApp) -> f32 {
+    if let Some(wf) = s.active_workflow() {
+        let controls = s.controls(wf);
+        let num = |key: &str| {
+            controls
+                .iter()
+                .find(|c| c.key == key)
+                .and_then(|c| c.value.as_u64())
+        };
+        if let (Some(w), Some(h)) = (num("width"), num("height"))
+            && w > 0
+            && h > 0
+        {
+            return w as f32 / h as f32;
+        }
+    }
+    1.0
+}
+
+fn stage_a11y_label(_s: &StudioApp, state: StageState, sh: &Shown<'_>) -> String {
+    let total = sh.visible.len();
+    let pos = sh.idx.or(sh.selected_idx).map_or(0, |i| i + 1);
+    let what = match state {
+        StageState::Offline => "offline, loads when ComfyUI is back".to_string(),
+        StageState::Missing => "file missing on the server".to_string(),
+        StageState::Failed => "could not load".to_string(),
+        StageState::Loading => "loading".to_string(),
+        StageState::Empty => "no picture yet".to_string(),
+        StageState::Developing | StageState::Starting | StageState::NoPreviews | StageState::PreviewsOff => {
+            "developing".to_string()
+        }
+        StageState::RunFailed => "run failed".to_string(),
+        StageState::Connecting => "connecting".to_string(),
+        StageState::Ready => sh
+            .res
+            .map(|r| {
+                if r.title.trim().is_empty() {
+                    r.id.clone()
+                } else {
+                    r.title.clone()
+                }
+            })
+            .unwrap_or_default(),
+    };
+    if total == 0 {
+        what
+    } else {
+        format!("Picture {pos} of {total}, {what}")
+    }
+}
+
+/// The shared stage picture for Single and Viewer (brief 6): the decided state, drawn
+/// at the take's recorded aspect so stepping never jumps the layout. The wrapper
+/// carries the state key; the picture inside keeps its historic artwork key.
+pub fn build_stage_picture(s: &StudioApp, t: &StudioTheme, host: Host) -> El {
+    let sh = shown(s);
+    let state = stage_state(s, host);
+    let aspect = shown_aspect(&sh).unwrap_or(1.0);
+    let art_key = if host == Host::Viewer {
+        "fullscreen-artwork"
+    } else {
+        "single-artwork"
+    };
+    let pic_prefix = if host == Host::Viewer {
+        "viewer-pic"
+    } else {
+        "single-pic"
+    };
+    let label = stage_a11y_label(s, state, &sh);
+    let reduced = s.reduced_motion.get();
+
+    let picture = |img: &rune::Image, id_key: String, dimmed: bool, live_step: Option<(u32, u32)>| {
+        let mut frame = el();
+        if !sh.live && !dimmed {
+            if let Some(r) = sh.res {
+                frame = frame.matched(format!("art-{}", r.id));
+            }
+        }
+        let mut pic = el()
+            .key(id_key)
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .pixels_fit(img.pixels(), SurfaceFit::Fit);
+        if dimmed {
+            pic = pic.opacity(0.35);
+        }
+        if !reduced {
+            let fade =
+                rune::SpringPair::new(rune::tok::motion::DRIFT, rune::tok::motion::DRIFT);
+            pic = pic.transition(Transition::opacity().springs(fade));
+        }
+        frame = frame
+            .key(art_key)
+            .aspect_fit(aspect)
+            .radius(StudioTheme::R_MD)
+            .clip_rounded(StudioTheme::R_MD)
+            .fill(t.p.well)
+            .box_shadow(t.large_shadow())
+            .child(pic);
+        if let Some((step, max)) = live_step {
+            let frac = if max > 0 {
+                (step as f32 / max as f32).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            frame = frame.child(
+                row()
+                    .pin(Some(0.0), None, Some(0.0), Some(0.0))
+                    .h(3.0)
+                    .fill(t.p.shadow.alpha(0.4))
+                    .child(el().grow(frac.max(0.001)).h_full().fill(t.p.media_progress))
+                    .child(spacer().grow((1.0 - frac).max(0.001))),
+            );
+            if host == Host::Single {
+                frame = frame.child(
+                    el()
+                        .pin(Some(0.0), Some(8.0), Some(0.0), None)
+                        .w_full()
+                        .center()
+                        .child(ui::media_badge(
+                            &if max > 0 {
+                                format!("{step} / {max}")
+                            } else {
+                                "Developing".into()
+                            },
+                            Some(t.p.live),
+                            t,
+                        )),
+                );
+            }
+        }
+        frame
+    };
+
+    let inner: El = match state {
+        StageState::Ready | StageState::Developing => {
+            let step = match &s.run_phase {
+                ActiveRunPhase::Running {
+                    step, max_steps, ..
+                } => Some((*step, *max_steps)),
+                _ => None,
+            };
+            if let Some(r) = sh.res.filter(|r| r.animated && !sh.live) {
+                crate::compare::media(s, r, t, SurfaceFit::Fit)
+                    .matched(format!("art-{}", r.id))
+                    .key(art_key)
+                    .aspect_fit(aspect)
+                    .radius(StudioTheme::R_MD)
+                    .clip_rounded(StudioTheme::R_MD)
+            } else if let Some(img) = sh.img {
+                let id_key = if sh.live {
+                    format!("{pic_prefix}-live")
+                } else {
+                    format!("{pic_prefix}-{}", sh.res.map_or("none", |r| r.id.as_str()))
+                };
+                picture(
+                    img,
+                    id_key,
+                    false,
+                    if state == StageState::Developing { step } else { None },
+                )
+            } else {
+                el().key(art_key).size(1.0, 1.0).fill(t.p.well)
+            }
+        }
+        StageState::Starting
+        | StageState::NoPreviews
+        | StageState::PreviewsOff
+        | StageState::RunFailed => {
+            let raspect = run_aspect(s);
+            let (step, max) = match &s.run_phase {
+                ActiveRunPhase::Running {
+                    step, max_steps, ..
+                } => (*step, *max_steps),
+                _ => (0, 0),
+            };
+            let step_label = if max > 0 {
+                format!("{step} / {max}")
+            } else {
+                "Developing".to_string()
+            };
+            let mut plate = col().center().gap(6.0);
+            let (heading, reason): (String, Option<String>) = match state {
+                StageState::Starting => ("Starting".into(), Some(step_label.clone())),
+                StageState::NoPreviews => {
+                    (step_label.clone(), Some("No step previews from the server".into()))
+                }
+                StageState::PreviewsOff => {
+                    (step_label.clone(), Some("Step previews are off".into()))
+                }
+                _ => {
+                    let msg = match &s.run_phase {
+                        ActiveRunPhase::Failed { message } => message.clone(),
+                        _ => s
+                            .settled
+                            .iter()
+                            .find_map(|j| j.failure().map(|f| f.title.clone()))
+                            .unwrap_or_else(|| "The run did not finish".into()),
+                    };
+                    ("Run failed".into(), Some(msg))
+                }
+            };
+            if state == StageState::RunFailed {
+                plate = plate.child(icon(&icons::ALERT, 20.0).color(t.p.glass_ink));
+            }
+            plate = plate
+                .child(text(heading).font(Type::HEADING).color(t.p.glass_ink));
+            if let Some(reason) = &reason {
+                let mut rrow = row().center().gap(6.0).center_y();
+                rrow = rrow.child(
+                    text(reason.clone())
+                        .font(Type::SMALL)
+                        .color(t.p.glass_muted),
+                );
+                if state == StageState::PreviewsOff {
+                    rrow = rrow.child(ui::keycap("p", t));
+                }
+                plate = plate.child(rrow);
+            }
+            if state == StageState::PreviewsOff {
+                plate = plate.child(
+                    ui::media_pill(
+                        &icons::EYE,
+                        "Turn on",
+                        false,
+                        false,
+                        t,
+                        |s: &mut StudioApp| s.live_preview = true,
+                    )
+                    .key("stage-previews-turn-on"),
+                );
+            }
+            if state == StageState::RunFailed {
+                plate = plate.child(
+                    row()
+                        .center()
+                        .gap(6.0)
+                        .child(
+                            ui::media_pill(
+                                &icons::INFO,
+                                "Show details",
+                                false,
+                                false,
+                                t,
+                                |s: &mut StudioApp| {
+                                    let detail = s
+                                        .settled
+                                        .iter()
+                                        .find_map(|j| j.failure())
+                                        .map(|f| {
+                                            if f.hint.is_empty() {
+                                                f.title.clone()
+                                            } else {
+                                                format!("{}. {}", f.title.trim_end_matches('.'), f.hint)
+                                            }
+                                        });
+                                    match detail {
+                                        Some(d) => s.status_banner = Some(d),
+                                        None => {}
+                                    }
+                                },
+                            )
+                            .key("stage-run-failed-details"),
+                        )
+                        .child(
+                            ui::media_pill(
+                                &icons::SEND,
+                                "Try again",
+                                false,
+                                false,
+                                t,
+                                |s: &mut StudioApp| s.generate(rune::scene_clock().now),
+                            )
+                            .key("stage-run-failed-retry"),
+                        ),
+                );
+            }
+            let plate = el()
+                .radius(StudioTheme::R_MD)
+                .fill(t.p.glass)
+                .padding(16.0)
+                .child(plate);
+            let mut frame = el()
+                .key(art_key)
+                .aspect_fit(raspect)
+                .radius(StudioTheme::R_MD)
+                .clip_rounded(StudioTheme::R_MD)
+                .fill(t.p.well)
+                .box_shadow(t.large_shadow());
+            if let Some(img) = sh.img {
+                frame = frame.child(
+                    el()
+                        .key(format!("{pic_prefix}-dimmed"))
+                        .absolute(0.0, 0.0)
+                        .w_full()
+                        .h_full()
+                        .opacity(0.35)
+                        .pixels_fit(img.pixels(), SurfaceFit::Fit),
+                );
+            }
+            frame.child(el().w_full().h_full().center().child(plate))
+        }
+        StageState::Loading
+        | StageState::Offline
+        | StageState::Connecting
+        | StageState::Failed
+        | StageState::Missing => {
+            let (glyph, heading, reason): (&'static Icon, String, Option<String>) = match state {
+                StageState::Loading => (&icons::IMAGE, "Loading picture".into(), None),
+                StageState::Offline => (
+                    &icons::SERVER,
+                    "Offline".into(),
+                    Some("This picture loads when ComfyUI is back.".into()),
+                ),
+                StageState::Connecting => (
+                    &icons::SERVER,
+                    format!("Connecting to {}", s.profile.name),
+                    None,
+                ),
+                StageState::Failed => {
+                    let tries = sh
+                        .res
+                        .and_then(|r| s.asset_retry.get(&r.id))
+                        .map_or(0, |v| v.0);
+                    (
+                        &icons::ALERT,
+                        "Couldn't load this picture".into(),
+                        Some(if tries >= 5 {
+                            "Timed out after 5 tries".into()
+                        } else {
+                            "The server could not send this picture".into()
+                        }),
+                    )
+                }
+                _ => (
+                    &icons::ALERT,
+                    "File missing on the server".into(),
+                    Some("ComfyUI no longer has this file.".into()),
+                ),
+            };
+            let mut body = col()
+                .w_full()
+                .h_full()
+                .center()
+                .gap(8.0)
+                .child(icon(glyph, 20.0).color(t.p.faint))
+                .child(text(heading).font(Type::HEADING).color(t.p.ink));
+            if let Some(reason) = reason {
+                body = body.child(text(reason).font(Type::SMALL).color(t.p.muted));
+            }
+            let rid = sh.res.map(|r| r.id.clone());
+            match state {
+                StageState::Offline => {
+                    let verb = s.connect_verb();
+                    body = body.child(
+                        ui::button(
+                            verb,
+                            ui::ButtonVariant::Secondary,
+                            ui::ButtonSize::Sm,
+                            false,
+                            t,
+                            |s: &mut StudioApp| s.connect_action(),
+                        )
+                        .key("stage-connect"),
+                    );
+                }
+                StageState::Failed => {
+                    body = body.child(
+                        ui::button(
+                            "Try again",
+                            ui::ButtonVariant::Secondary,
+                            ui::ButtonSize::Sm,
+                            false,
+                            t,
+                            move |s: &mut StudioApp| {
+                                if let Some(id) = &rid {
+                                    s.asset_retry.remove(id);
+                                    s.ensure_result_asset_loaded(id);
+                                }
+                            },
+                        )
+                        .key("stage-retry"),
+                    );
+                }
+                StageState::Missing => {
+                    body = body.child(
+                        ui::button(
+                            "Remove from project",
+                            ui::ButtonVariant::Secondary,
+                            ui::ButtonSize::Sm,
+                            false,
+                            t,
+                            move |s: &mut StudioApp| {
+                                if let Some(id) = &rid {
+                                    s.remove_local_take(id);
+                                }
+                            },
+                        )
+                        .key("stage-remove-missing"),
+                    );
+                }
+                _ => {}
+            }
+            el()
+                .key(art_key)
+                .aspect_fit(aspect)
+                .radius(StudioTheme::R_MD)
+                .clip_rounded(StudioTheme::R_MD)
+                .fill(t.p.well)
+                .child(body)
+        }
+        StageState::Empty => col()
+            .key(art_key)
+            .center()
+            .gap(8.0)
+            .child(icon(&icons::IMAGE, 24.0).color(t.p.faint))
+            .child(
+                text("Your next picture shows here")
+                    .font(Type::HEADING)
+                    .color(t.p.ink),
+            )
+            .child(
+                text("Describe it in the panel, then press Generate.")
+                    .font(Type::SMALL)
+                    .color(t.p.muted),
+            ),
+    };
+
+    el().key(state.key()).label(label).child(inner)
+}
+
+/// Toggle unobstructed inspection (brief 3.5). First time per session, say how to leave.
+pub fn toggle_inspect(s: &mut StudioApp, tx: &mut Tx) {
+    s.inspect = !s.inspect;
+    if s.inspect && !s.inspect_toast_shown {
+        s.inspect_toast_shown = true;
+        s.push_toast(
+            crate::state::NoticeTone::Info,
+            "Press H to show the controls",
+            None,
+        );
+        if let Some(toast) = s.toasts.last_mut() {
+            toast.expires_at = Some(s.clock + 3.0);
+        }
+    }
+    tx.animated();
 }
 
 /// Create's single view: one picture fills the page above the prompt bar and follows each
@@ -187,54 +726,8 @@ pub fn build_single_stage(s: &StudioApp, t: &StudioTheme) -> El {
         // The prompt bar floats over the bottom of the page.
         .pb(196.0);
 
-    if let Some(r) = sh.res.filter(|r| r.animated && !sh.live) {
-        stage = stage.child(
-            crate::compare::media(s, r, t, SurfaceFit::Fit)
-                .matched(format!("art-{}", r.id))
-                .key("single-artwork")
-                .aspect_fit(aspect)
-                .radius(StudioTheme::R_MD)
-                .clip_rounded(StudioTheme::R_MD),
-        );
-    } else if let Some(img) = sh.img {
-        let mut frame = el();
-        if let Some(r) = sh.res.filter(|_| !sh.live) {
-            frame = frame.matched(format!("art-{}", r.id));
-        }
-        let pic = if sh.live {
-            "single-pic-live".to_string()
-        } else {
-            format!("single-pic-{}", sh.res.map_or("none", |r| r.id.as_str()))
-        };
-        let fade = rune::SpringPair::new(rune::tok::motion::DRIFT, rune::tok::motion::DRIFT);
-        stage = stage.child(
-            frame
-                .key("single-artwork")
-                .aspect_fit(aspect)
-                .radius(StudioTheme::R_MD)
-                .clip_rounded(StudioTheme::R_MD)
-                .fill(t.p.well)
-                .box_shadow(t.large_shadow())
-                .child(
-                    el().key(pic)
-                        .absolute(0.0, 0.0)
-                        .w_full()
-                        .h_full()
-                        .pixels_fit(img.pixels(), SurfaceFit::Fit)
-                        .transition(Transition::opacity().springs(fade)),
-                ),
-        );
-    } else {
-        let note = if total == 0 { "Your next picture shows here" } else { "Loading the picture" };
-        stage = stage.child(
-            col()
-                .key("single-artwork")
-                .center()
-                .gap(8.0)
-                .child(icon(&icons::IMAGE, 24.0).color(t.p.faint))
-                .child(text(note).font(Type::BODY).color(t.p.muted)),
-        );
-    }
+    let _ = aspect;
+    stage = stage.child(build_stage_picture(s, t, Host::Single));
 
     let chevron = |glyph: &'static Icon, tip: &'static str, disabled: bool, delta: isize| {
         el().size(40.0, 40.0)
@@ -309,21 +802,22 @@ pub fn build_single_stage(s: &StudioApp, t: &StudioTheme) -> El {
             .key("single-latest"),
         );
     }
+    // The eye leaves the capsule (brief 3.4): step previews are a labelled switch in
+    // the panel run row, and P still toggles them. The viewer opens whenever there
+    // is a take or a run, even while the shown picture is still loading (brief 7).
+    let can_open_viewer =
+        total > 0 || matches!(s.run_phase, ActiveRunPhase::Running { .. });
     capsule = capsule.child(
         ui::icon_button(
-            &icons::EYE,
-            if s.live_preview { "Hide step previews (P)" } else { "Show step previews (P)" },
-            s.live_preview,
+            &icons::EXPAND,
+            "Open viewer (F)",
             false,
+            !can_open_viewer,
             t,
-            |s: &mut StudioApp| s.live_preview = !s.live_preview,
+            |_: &mut StudioApp| {},
         )
-        .key("single-preview-toggle"),
-    );
-    capsule = capsule.child(
-        ui::icon_button(&icons::EXPAND, "Full screen", false, sh.res.is_none(), t, |_: &mut StudioApp| {})
-            .key("single-fullscreen")
-            .on_press_tx(open_fullscreen_viewer),
+        .key("single-fullscreen")
+        .on_press_tx(open_fullscreen_viewer),
     );
     stage.child(
         el().pin(Some(0.0), Some(14.0), Some(0.0), None)
@@ -340,6 +834,7 @@ pub fn mount_fullscreen_viewer(
     t: &StudioTheme,
     reduced_motion: bool,
     chrome: rune::ChromeInsets,
+    is_full_screen: bool,
     layer: &mut Vec<El>,
 ) {
     if !s.viewer_fullscreen {
@@ -544,6 +1039,29 @@ pub fn mount_fullscreen_viewer(
             .on_press_tx(toggle_viewer_prompt),
         );
     }
+    // Window full screen (brief 7): a different thing from this viewer, with its own
+    // button and keys. Esc never leaves it; this button or its key toggles it.
+    let window_fs = ui::icon_button(
+        if is_full_screen {
+            &icons::MINIMIZE
+        } else {
+            &icons::EXPAND
+        },
+        if is_full_screen {
+            "Exit full screen"
+        } else if cfg!(target_os = "macos") {
+            "Enter full screen (⌃⌘F)"
+        } else {
+            "Full screen (F11)"
+        },
+        is_full_screen,
+        false,
+        t,
+        |_: &mut StudioApp| {},
+    )
+    .key("viewer-window-full-screen")
+    .on_press_tx(|_: &mut StudioApp, tx: &mut Tx| tx.toggle_full_screen());
+    tools = tools.child(window_fs);
     let top_bar = row()
         .key("fullscreen-topbar")
         .w_full()
@@ -619,23 +1137,65 @@ pub fn mount_fullscreen_viewer(
 
     // The stage is what the modal focuses when it opens or loses its focused control, so
     // focus never falls into the prompt field and single-letter shortcuts keep working.
-    let mut stage = col()
-        .key("fullscreen-stage")
-        .focusable(true)
-        .autofocus()
-        .no_focus_ring()
-        .grow(1.0)
-        .min_w(0.0)
-        .h_full()
-        .min_h(0.0)
-        .px(20.0)
-        .pt(14.0)
-        .pb(20.0)
-        .gap(14.0)
-        .child(top_bar)
-        .child(artwork_row);
+    // Inspection (brief 3.5) drops the top bar and chevrons: picture only, with a run
+    // showing as a 2 px line along the bottom edge.
+    let mut stage = if s.inspect {
+        let mut st = col()
+            .key("fullscreen-stage")
+            .focusable(true)
+            .autofocus()
+            .no_focus_ring()
+            .grow(1.0)
+            .min_w(0.0)
+            .h_full()
+            .min_h(0.0)
+            .padding(16.0)
+            .child(
+                el().grow(1.0)
+                    .min_h(0.0)
+                    .w_full()
+                    .center()
+                    .child(build_stage_picture(s, t, Host::Viewer)),
+            );
+        if let Some((_, step, max_steps, _)) = &live_run {
+            let frac = if *max_steps > 0 {
+                (*step as f32 / *max_steps as f32).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            st = st.child(
+                row()
+                    .key("inspect-live-line")
+                    .w_full()
+                    .h(2.0)
+                    .mt(8.0)
+                    .fill(t.p.shadow.alpha(0.4))
+                    .child(el().grow(frac.max(0.001)).h_full().fill(t.p.live))
+                    .child(spacer().grow((1.0 - frac).max(0.001))),
+            );
+        }
+        st
+    } else {
+        col()
+            .key("fullscreen-stage")
+            .focusable(true)
+            .autofocus()
+            .no_focus_ring()
+            .grow(1.0)
+            .min_w(0.0)
+            .h_full()
+            .min_h(0.0)
+            .px(20.0)
+            .pt(14.0)
+            .pb(20.0)
+            .gap(14.0)
+            .child(top_bar)
+            .child(artwork_row)
+    };
 
-    if let Some(r) = shown_res.filter(|r| r.animated && !showing_preview) {
+    if !s.inspect
+        && let Some(r) = shown_res.filter(|r| r.animated && !showing_preview)
+    {
         stage = stage.child(
             row()
                 .key("fullscreen-transport")
@@ -647,7 +1207,7 @@ pub fn mount_fullscreen_viewer(
     }
 
     let mut composer_popups = None;
-    if prompt_open {
+    if prompt_open && !s.inspect {
         let (card, popups) = crate::composer::build_composer(s, t);
         composer_popups = popups;
         stage = stage.child(
@@ -663,7 +1223,7 @@ pub fn mount_fullscreen_viewer(
     // Narrow windows keep the details in a slimmer column. While the Tune drawer is open it
     // occupies that right-hand slot so the stage and composer stay unobstructed.
     let info_width = if window_width >= 1100.0 { 360.0 } else { 300.0 };
-    let info = if !s.viewer_info_open || tune_open {
+    let info = if s.inspect || !s.viewer_info_open || tune_open {
         None
     } else if following_live_run {
         live_run.as_ref().map(|(pid, step, max_steps, started)| {
@@ -729,64 +1289,14 @@ pub fn mount_fullscreen_viewer(
 fn build_viewer_artwork(
     s: &StudioApp,
     t: &StudioTheme,
-    shown_res: Option<&GenerationResult>,
-    active_img: Option<&rune::Image>,
-    showing_preview: bool,
-    aspect: Option<f32>,
+    _shown_res: Option<&GenerationResult>,
+    _active_img: Option<&rune::Image>,
+    _showing_preview: bool,
+    _aspect: Option<f32>,
 ) -> El {
-    if let Some(r) = shown_res.filter(|r| r.animated && !showing_preview) {
-        crate::compare::media(s, r, t, SurfaceFit::Fit)
-            .matched(format!("art-{}", r.id))
-            .key("fullscreen-artwork")
-            .aspect_fit(aspect.unwrap_or(1.))
-            .radius(16.)
-            .clip_rounded(16.)
-    } else if let Some(img) = active_img {
-        // The picture flies out of its tile into the viewer, and back on close.
-        let hero = (!showing_preview)
-            .then(|| shown_res.map(|r| format!("art-{}", r.id)))
-            .flatten();
-        let mut artwork = el();
-        if let Some(id) = hero {
-            artwork = artwork.matched(id);
-        }
-        // The frame stays put while the picture inside it changes: each new picture
-        // fades in over the last, so following a run never flashes to empty.
-        let pic = if showing_preview {
-            "viewer-pic-live".to_string()
-        } else {
-            format!("viewer-pic-{}", shown_res.map_or("none", |r| r.id.as_str()))
-        };
-        let fade = rune::SpringPair::new(rune::tok::motion::DRIFT, rune::tok::motion::DRIFT);
-        artwork
-            .key("fullscreen-artwork")
-            .aspect_fit(aspect.unwrap_or(1.0))
-            .radius(StudioTheme::R_MD)
-            .clip_rounded(StudioTheme::R_MD)
-            .fill(t.p.well)
-            .box_shadow(t.large_shadow())
-            .transition(Transition::scale(0.94).combined(Transition::opacity()))
-            .child(
-                el().key(pic)
-                    .absolute(0.0, 0.0)
-                    .w_full()
-                    .h_full()
-                    .pixels_fit(img.pixels(), SurfaceFit::Fit)
-                    .transition(Transition::opacity().springs(fade)),
-            )
-    } else if let Some(res) = shown_res {
-        col()
-            .center()
-            .gap(8.0)
-            .child(icon(&icons::IMAGE, 24.0).color(t.p.faint))
-            .child(text(res.title.clone()).font(Type::BODY).color(t.p.muted))
-    } else {
-        col()
-            .center()
-            .gap(8.0)
-            .child(icon(&icons::IMAGE, 24.0).color(t.p.faint))
-            .child(text("No image selected").font(Type::BODY).color(t.p.muted))
-    }
+    // One shared stage (brief 6): the viewer picture is the single-stage picture
+    // with the viewer artwork key.
+    build_stage_picture(s, t, Host::Viewer)
 }
 
 fn panel(t: &StudioTheme, width: f32) -> El {

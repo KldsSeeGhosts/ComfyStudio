@@ -84,6 +84,10 @@ fn default_batch_mode() -> String {
     "queue".into()
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -129,6 +133,15 @@ pub struct AppSettings {
     /// How each workflow's Create runs end (upscaled or not), by workflow id.
     pub finishes: std::collections::BTreeMap<String, comfy_core::finish::Finish>,
     pub update_folder: Option<PathBuf>,
+    // Create panel visibility per host (brief 3.3), appended so older files parse.
+    #[serde(default = "default_true")]
+    pub panel_single: bool,
+    #[serde(default)]
+    pub panel_feed: bool,
+    #[serde(default = "default_true")]
+    pub panel_viewer: bool,
+    #[serde(default)]
+    pub panel_controls_open: bool,
 }
 
 impl Default for AppSettings {
@@ -164,6 +177,10 @@ impl Default for AppSettings {
             workflow_covers: Default::default(),
             finishes: Default::default(),
             update_folder: None,
+            panel_single: true,
+            panel_feed: false,
+            panel_viewer: true,
+            panel_controls_open: false,
         }
     }
 }

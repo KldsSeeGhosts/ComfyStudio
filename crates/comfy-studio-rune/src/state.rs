@@ -526,6 +526,18 @@ pub struct StudioApp {
     // becomes the selected (and therefore displayed) image, including while the
     // viewer is open during a run.
     pub viewer_fullscreen: bool,
+    /// Unobstructed inspection (brief 3.5): picture only, toggled by H, not persisted.
+    pub inspect: bool,
+    pub inspect_toast_shown: bool,
+    /// Create panel visibility per host and tab (brief 3.3). Persisted in settings.
+    pub panel_single: bool,
+    pub panel_feed: bool,
+    pub panel_viewer: bool,
+    /// Panel is on Details (true) or Make (false).
+    pub panel_details: bool,
+    pub panel_controls_open: bool,
+    /// Avoid text kept aside while the active workflow has no negative prompt (4.4).
+    pub aside_negative: Option<String>,
     pub follow_latest: bool,
     /// The prompt bar floats over the full screen viewer, so a new picture can be
     /// queued without leaving it. It stays where it was left between openings.
@@ -1038,6 +1050,14 @@ impl StudioApp {
             selected_result_id,
             favorites,
             viewer_fullscreen: false,
+            inspect: false,
+            inspect_toast_shown: false,
+            panel_single: settings.panel_single,
+            panel_feed: settings.panel_feed,
+            panel_viewer: settings.panel_viewer,
+            panel_details: false,
+            panel_controls_open: settings.panel_controls_open,
+            aside_negative: None,
             follow_latest: true,
             viewer_prompt_open: false,
             viewer_info_open: settings.viewer_info_open,
@@ -1250,6 +1270,10 @@ impl StudioApp {
             active_profile: self.active_profile,
             prompt_history: self.prompt_history.clone(),
             update_folder: self.update_folder.clone(),
+            panel_single: self.panel_single,
+            panel_feed: self.panel_feed,
+            panel_viewer: self.panel_viewer,
+            panel_controls_open: self.panel_controls_open,
         }
     }
 
@@ -2493,6 +2517,51 @@ impl StudioApp {
         self.retry_until.is_some() && self.connection != ConnectionState::Connected
     }
 
+    /// Whether a service control is set up, so the one offline verb can be Start.
+    pub fn can_start_service(&self) -> bool {
+        !self.demo_mode
+            && !self.is_starting()
+            && self.connection == ConnectionState::Disconnected
+            && !self.profile_ssh_edit.text.trim().is_empty()
+            && !self.profile_service_edit.text.trim().is_empty()
+    }
+
+    /// The one verb for the current connection situation (brief 6.3), shared by the
+    /// title strip, the banner and the stage and footer actions.
+    pub fn connect_verb(&self) -> &'static str {
+        if self.can_start_service() {
+            "Start ComfyUI"
+        } else {
+            "Connect"
+        }
+    }
+
+    /// Do the thing `connect_verb` names.
+    pub fn connect_action(&mut self) {
+        if self.can_start_service() {
+            self.trigger_service_action("start");
+        } else if !self.demo_mode {
+            self.connect_live_server();
+        }
+    }
+
+    /// The banner sentence for the offline situations in brief 6.3.
+    pub fn offline_banner_text(&self) -> String {
+        let host = self.profile.url.clone();
+        let host = host
+            .strip_prefix("http://")
+            .or_else(|| host.strip_prefix("https://"))
+            .unwrap_or(&host);
+        let host = host.split('/').next().unwrap_or(host);
+        let host = host.rsplit('@').next().unwrap_or(host);
+        let host = host.split(':').next().unwrap_or(host);
+        if self.connect_verb() == "Start ComfyUI" {
+            format!("ComfyUI isn't running on {host}.")
+        } else {
+            format!("Can't reach ComfyUI at {host}.")
+        }
+    }
+
     pub fn trigger_service_action(&mut self, action: &'static str) {
         if matches!(action, "stop" | "restart") && !self.queue.is_empty() {
             self.service_confirm_action = Some(action);
@@ -2693,6 +2762,10 @@ impl StudioApp {
             self.tune_drawer_open = false;
             return true;
         }
+        if self.inspect {
+            self.inspect = false;
+            return true;
+        }
         if self.viewer_fullscreen {
             if crate::viewer::prompt_in_viewer(self) {
                 self.viewer_prompt_open = false;
@@ -2725,6 +2798,7 @@ impl StudioApp {
         }
         self.viewer_prompt_open = false;
         self.viewer_fullscreen = false;
+        self.inspect = false;
         self.stop_playback();
     }
 
@@ -4477,11 +4551,10 @@ impl StudioApp {
                     self.end_generate_forever("the connection to ComfyUI dropped.");
                     let retrying = self.retry_until.is_some_and(|until| now < until);
                     if retrying {
-                        self.status_banner = Some("Waiting for ComfyUI to start...".into());
+                        self.status_banner =
+                            Some("Starting ComfyUI. This can take a minute.".into());
                     } else if self.retry_until.is_none() && self.service_message.is_none() {
-                        self.status_banner = Some(format!(
-                            "{err} Start ComfyUI, or press Connect once it is running."
-                        ));
+                        self.status_banner = Some(self.offline_banner_text());
                     }
                     if !self.demo_mode && retrying && self.reconnect_at.is_none() {
                         self.reconnect_at = Some(now + 5.0);
@@ -4922,10 +4995,8 @@ impl StudioApp {
             if self.service_state == ServiceState::Activating {
                 self.service_state = ServiceState::Unknown;
             }
-            self.status_banner = Some(
-                "ComfyUI did not come up within two minutes. Check its console, then press Connect."
-                    .into(),
-            );
+            self.status_banner =
+                Some("ComfyUI didn't start within two minutes. Check its console.".into());
             changed = true;
         }
 

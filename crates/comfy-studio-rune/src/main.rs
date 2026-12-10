@@ -197,6 +197,7 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
         &t,
         cx.is_reduced_motion(),
         cx.chrome_insets(),
+        cx.is_full_screen(),
         &mut layer,
     );
     if !s.viewer_fullscreen

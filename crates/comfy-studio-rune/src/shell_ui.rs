@@ -949,12 +949,21 @@ fn build_activity_capsule(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) -
     let mut trigger = trigger_inner;
     if can_start {
         trigger = row().center_y().gap(6.0).child(trigger).child(ui::button(
-            "Start",
+            s.connect_verb(),
             ButtonVariant::Primary,
             ButtonSize::Sm,
             false,
             t,
-            |s: &mut StudioApp| s.trigger_service_action("start"),
+            |s: &mut StudioApp| s.connect_action(),
+        ));
+    } else if offline {
+        trigger = row().center_y().gap(6.0).child(trigger).child(ui::button(
+            "Connect",
+            ButtonVariant::Primary,
+            ButtonSize::Sm,
+            false,
+            t,
+            |s: &mut StudioApp| s.connect_action(),
         ));
     }
 
