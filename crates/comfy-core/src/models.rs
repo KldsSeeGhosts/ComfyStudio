@@ -196,4 +196,18 @@ mod tests {
         assert_eq!(apply_quality(&prompt, ModelFamily::Sdxl, Quality::Final), prompt);
         assert_eq!(apply_quality(&prompt, ModelFamily::Upscaler, Quality::Draft), prompt);
     }
+
+    #[test]
+    fn draft_never_raises_turbo_steps() {
+        // Anima Turbo runs at 10 steps. Draft (12 for Anima) may only lower
+        // steps, so a Turbo run at 10 stays at 10 instead of rising to 12.
+        let prompt: Prompt = serde_json::from_value(json!({
+            "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "Anima-Turbo-v1.1.safetensors"}},
+            "7": {"class_type": "KSampler", "inputs": {"steps": 10, "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple"}}
+        }))
+        .unwrap();
+        let draft = apply_quality(&prompt, ModelFamily::Anima, Quality::Draft);
+        assert_eq!(draft["7"].inputs["steps"], 10, "never raised");
+        assert_eq!(draft["7"].inputs["cfg"], 1.0, "Draft never touches CFG");
+    }
 }

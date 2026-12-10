@@ -41,6 +41,8 @@ Run from the repo root.
 - `crates/comfy-core/src/capabilities.rs`: offline workflow action classification
   (Create, Vary, Edit, Upscale, Animate), model compatibility, source binding,
   clip metadata and take parameter diffs.
+- `crates/comfy-core/src/sampling.rs`: sampling profiles for distilled model
+  files (such as Anima Turbo), matched by model file name.
 - `crates/comfy-core/src/`: also `tags.rs` (Danbooru CSV, ranking, insertion, prompt
   weight), `server_files.rs` (recipes, safe names, backup paths), `saved_state.rs`
   (canonical JSON), `demo.rs` and `types.rs`.
@@ -68,13 +70,19 @@ Run from the repo root.
 
 ## The server
 
-- kidsseeghosts, ComfyUI 0.40.0 at `http://<your-comfyui-host>:8188` over Tailscale.
+- kidsseeghosts, Windows 11 with an RTX 5090. ComfyUI 0.46.0 at
+  `http://<your-comfyui-host>:8188` (`<gpu-host>.<tailnet-name>.ts.net`) over Tailscale.
   Single-user storage.
-- It runs as the systemd user unit `comfyui.service`, started with
-  `--preview-method auto`. Reach it with `ssh kidsseeghosts` (pinned host keys). Its
-  login shell is fish, so send scripts with `ssh kidsseeghosts 'bash -s' <<'EOF'`.
+- ComfyUI runs from `D:\AiStack\ComfyUI\run_comfyui.bat` with
+  `--use-sage-attention --fast fp16_accumulation autotune --listen 0.0.0.0
+  --port 8188 --preview-method auto`, and logs to
+  `D:\AiStack\ComfyUI\comfyui-studio.log`. Models stay on NVMe under
+  `D:\AiStack\ComfyUI\models`. It has no autostart. It is restarted detached, and
+  the Comfy Studio Windows controller in `docs/windows-comfyui-lifecycle.md` is
+  the planned path. Reach the host with `ssh <user>@<gpu-host>`
+  (pinned host keys).
 - Never bypass SSH host key verification. If it fails, stop and ask. Check `/queue` is
-  empty before restarting the service.
+  empty before restarting it.
 - Previews: every run sends `extra_data.preview_method` (Settings, Live previews), so
   they work without the launch flag. TAESD decoders are not installed, so Automatic
   gives basic color previews.
@@ -101,9 +109,9 @@ Run from the repo root.
   is set), type `output` or `temp`, through the helper node, after a confirmation. The
   UI offers Delete only when `GET /comfy-studio/status` says the helper is installed.
 - Installing the helper changes the server and needs a restart, so confirm with the
-  user first. Check `/queue` is empty, then rsync `server/comfy-studio-files/` into
-  `AiStack/ComfyUI/custom_nodes/comfy-studio-files/` on kidsseeghosts and restart
-  `comfyui.service`.
+  user first. Check `/queue` is empty, then copy `server/comfy-studio-files/` into
+  `D:\AiStack\ComfyUI\custom_nodes\comfy-studio-files\` on kidsseeghosts and restart
+  ComfyUI detached.
 - Theme: every color comes from `StudioTheme` and `Palette` in `theme.rs` so light and
   dark both work. Neutral grey canvas, single cobalt accent, Inter Variable only, no
   hard frames or offset shadows; floating surfaces use `t.floating`.

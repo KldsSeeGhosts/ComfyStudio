@@ -404,4 +404,63 @@ final class AcceptanceRegressionTests: XCTestCase {
         XCTAssertNil(model.activeSnapshotPromptId)
         XCTAssertTrue(model.pendingSnapshots.isEmpty)
     }
+
+    /// Swapping the UNET file to Anima Turbo sets the sampler nodes fed by
+    /// the loader to 10 steps, CFG 1, euler and simple. Swapping back to a
+    /// full model restores the replaced values, unless a value was edited
+    /// by hand in between.
+    @MainActor
+    func testTurboModelSwapSetsSamplingRestoresAndRespectsHandEdits() {
+        let model = StudioModel()
+        let prompt: Prompt = [
+            "1": PromptNode(classType: "UNETLoader", inputs: [
+                "unet_name": .string("anima-base-v1.0.safetensors"),
+            ]),
+            "7": PromptNode(classType: "KSampler", inputs: [
+                "model": .array([.string("1"), .number(0)]),
+                "steps": .number(30),
+                "cfg": .number(4),
+                "sampler_name": .string("dpmpp_2m"),
+                "scheduler": .string("karras"),
+            ]),
+        ]
+        model.workflow = Workflow(
+            id: "test", name: "Anima", prompt: prompt,
+            pinned: [], bypassed: [], updated: Date(timeIntervalSince1970: 0), serverFile: nil)
+        model.workflowName = "Anima"
+        model.controls = PromptTransform.controlsFor(prompt, definitions: [:])
+
+        func input(_ key: String) -> JSONValue? {
+            model.workflow?.prompt["7"]?.inputs[key]
+        }
+        func setModel(_ name: String) {
+            let control = try! XCTUnwrap(model.control(id: "1:unet_name"))
+            model.setValue(control: control, value: .string(name))
+        }
+
+        setModel("One obsession_animaV5turbo.safetensors")
+        XCTAssertEqual(input("steps"), .number(10), "Turbo steps")
+        XCTAssertEqual(input("cfg"), .number(1), "Turbo CFG")
+        XCTAssertEqual(input("sampler_name"), .string("euler"), "Turbo sampler")
+        XCTAssertEqual(input("scheduler"), .string("simple"), "Turbo scheduler")
+
+        setModel("anima-base-v1.0.safetensors")
+        XCTAssertEqual(input("steps"), .number(30), "steps restored")
+        XCTAssertEqual(input("cfg"), .number(4), "CFG restored")
+        XCTAssertEqual(input("sampler_name"), .string("dpmpp_2m"), "sampler restored")
+        XCTAssertEqual(input("scheduler"), .string("karras"), "scheduler restored")
+
+        setModel("Anima-Turbo-v1.1.safetensors")
+        let steps = try! XCTUnwrap(model.control(id: "7:steps"))
+        model.setValue(control: steps, value: .number(20))
+        setModel("anima-base-v1.0.safetensors")
+        XCTAssertEqual(input("steps"), .number(20), "hand edit kept")
+        XCTAssertEqual(input("cfg"), .number(4), "untouched CFG still restored")
+
+        XCTAssertEqual(
+            PromptTransform.samplingProfile(forModelFile: "ANIMA_TURBO.safetensors"),
+            PromptTransform.animaTurboProfile)
+        XCTAssertNil(PromptTransform.samplingProfile(forModelFile: "anima-base-v1.0.safetensors"))
+        XCTAssertNil(PromptTransform.samplingProfile(forModelFile: "animagine-xl-turbo.safetensors"))
+    }
 }

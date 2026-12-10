@@ -50,6 +50,16 @@ final class StudioModel {
     private(set) var draftRevision = 0
     private var diffCacheKey = ""
     private var diffCache: [String] = []
+    /// Sampler values a distilled-model switch replaced, per workflow and
+    /// loader, so switching back to a full model restores them. A value the
+    /// person edited by hand no longer equals `applied` and is left alone.
+    private struct SamplerValueRestore {
+        var nodeId: String
+        var key: String
+        var original: JSONValue
+        var applied: JSONValue
+    }
+    private var samplerRestores: [String: [SamplerValueRestore]] = [:]
     /// When the Prompt or Avoid field last changed, for the Auto typing pause.
     private(set) var lastPromptEditAt: Date?
     /// True while Auto waits for typing to pause before queuing the next run.
@@ -437,6 +447,7 @@ final class StudioModel {
         )
         self.workflow = workflow
         self.workflowName = name
+        samplerRestores = [:]
         controls = newControls
         workflowDefaultPromptText = PromptTransform.promptText(prompt)
         workflowDefaultNegativeText = newControls.first { $0.label == "Negative prompt" }?.value.stringValue ?? ""
@@ -974,11 +985,55 @@ final class StudioModel {
 
     func setValue(control: Control, value: JSONValue) {
         guard let workflow else { return }
-        let prompt = PromptTransform.withInput(workflow.prompt, nodeId: control.nodeId, key: control.key, value: value)
+        var prompt = PromptTransform.withInput(workflow.prompt, nodeId: control.nodeId, key: control.key, value: value)
+        if ["ckpt_name", "unet_name", "model_name"].contains(control.key), let name = value.stringValue {
+            prompt = applyingModelSampling(to: prompt, control: control, name: name)
+        }
         self.workflow?.prompt = prompt
         controls = PromptTransform.controlsFor(prompt, definitions: definitions)
         draftRevision += 1
         if control.group == .prompt { lastPromptEditAt = Date() }
+    }
+
+    /// Follows a model switch at the sampler nodes fed by the loader. A
+    /// distilled file gets its recommended steps, CFG, sampler and scheduler,
+    /// and the values it replaced are remembered for this workflow and
+    /// loader. Switching back to a full model restores each remembered value
+    /// that still holds the profile value. A value edited by hand in between
+    /// no longer matches, so the hand edit wins. Loading a workflow clears
+    /// the remembered values, so its saved sampling stays as it is.
+    private func applyingModelSampling(to prompt: Prompt, control: Control, name: String) -> Prompt {
+        let restoreKey = "\(workflowName)|\(control.nodeId)|\(control.key)"
+        if let profile = PromptTransform.samplingProfile(forModelFile: name) {
+            var prompt = prompt
+            var stored = samplerRestores[restoreKey] ?? []
+            for nodeId in PromptTransform.samplerNodes(forModelNode: control.nodeId, in: prompt) {
+                guard var node = prompt[nodeId] else { continue }
+                for (key, value) in profile.values where node.inputs[key] != nil {
+                    let current = node.inputs[key]!
+                    if let index = stored.firstIndex(where: { $0.nodeId == nodeId && $0.key == key }) {
+                        if stored[index].applied == current {
+                            stored[index].applied = value
+                            node.inputs[key] = value
+                        }
+                    } else {
+                        stored.append(SamplerValueRestore(nodeId: nodeId, key: key, original: current, applied: value))
+                        node.inputs[key] = value
+                    }
+                }
+                prompt[nodeId] = node
+            }
+            samplerRestores[restoreKey] = stored
+            return prompt
+        }
+        guard let stored = samplerRestores.removeValue(forKey: restoreKey) else { return prompt }
+        var prompt = prompt
+        for entry in stored {
+            guard var node = prompt[entry.nodeId], node.inputs[entry.key] == entry.applied else { continue }
+            node.inputs[entry.key] = entry.original
+            prompt[entry.nodeId] = node
+        }
+        return prompt
     }
 
     /// Whether Generate can start now, and why not, in the words the controls carry.

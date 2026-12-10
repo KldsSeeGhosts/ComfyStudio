@@ -1,4 +1,4 @@
-use crate::state::{NoticeTone, Page, StudioApp, WorkspaceMode};
+use crate::state::{NoticeTone, Page, SamplerValueRestore, StudioApp, WorkspaceMode};
 use comfy_core::{
     capabilities::*,
     types::*,
@@ -508,7 +508,12 @@ impl StudioApp {
             .and_then(|n| n.inputs.get(key))
             .and_then(serde_json::Value::as_str)
             .map(model_family);
+        let workflow_id = self
+            .active_workflow()
+            .map(|w| w.id.clone())
+            .unwrap_or_default();
         self.update_control_value(node_id, key, serde_json::json!(name));
+        self.apply_model_sampling(&workflow_id, node_id, key, name);
         let after = native_area(model_family(name));
         let Some((area, multiple)) = after else {
             return;
@@ -536,6 +541,75 @@ impl StudioApp {
                     format!("Size changed to {nw} × {nh} for {family_name}"),
                     Some(("Undo".into(), crate::state::NoticeAction::UndoSize)),
                 );
+            }
+        }
+    }
+
+    /// Follows a model switch at the sampler nodes fed by the loader. A
+    /// distilled file (see `comfy_core::sampling`) gets its recommended
+    /// steps, CFG, sampler and scheduler, and the values it replaced are
+    /// remembered for this workflow and loader. Switching back to a full
+    /// model restores each remembered value that still holds the profile
+    /// value. A value edited by hand in between no longer matches, so the
+    /// hand edit wins and nothing restores over it.
+    fn apply_model_sampling(
+        &mut self,
+        workflow_id: &str,
+        node_id: &str,
+        key: &str,
+        name: &str,
+    ) {
+        use comfy_core::sampling::{sampling_profile_for_model, sampler_nodes_for_model};
+        let restore_key = format!("{workflow_id}|{node_id}|{key}");
+        if let Some(profile) = sampling_profile_for_model(name) {
+            let Some(prompt) = self.active_workflow().map(|w| w.prompt.clone()) else {
+                return;
+            };
+            let targets = sampler_nodes_for_model(&prompt, node_id);
+            let mut writes: Vec<(String, String, serde_json::Value)> = Vec::new();
+            {
+                let stored = self.sampler_restores.entry(restore_key).or_default();
+                for node in &targets {
+                    let Some(inputs) = prompt.get(node).map(|n| &n.inputs) else {
+                        continue;
+                    };
+                    for (input_key, value) in profile.values() {
+                        let Some(current) = inputs.get(input_key) else {
+                            continue;
+                        };
+                        if let Some(entry) = stored
+                            .iter_mut()
+                            .find(|e| e.node_id == *node && e.key == input_key)
+                        {
+                            if current == &entry.applied {
+                                entry.applied = value.clone();
+                                writes.push((node.clone(), input_key.to_string(), value));
+                            }
+                        } else {
+                            stored.push(SamplerValueRestore {
+                                node_id: node.clone(),
+                                key: input_key.to_string(),
+                                original: current.clone(),
+                                applied: value.clone(),
+                            });
+                            writes.push((node.clone(), input_key.to_string(), value));
+                        }
+                    }
+                }
+            }
+            for (node, input_key, value) in writes {
+                self.update_control_value(&node, &input_key, value);
+            }
+        } else if let Some(entries) = self.sampler_restores.remove(&restore_key) {
+            for entry in entries {
+                let current = self
+                    .active_workflow()
+                    .and_then(|w| w.prompt.get(&entry.node_id))
+                    .and_then(|n| n.inputs.get(&entry.key))
+                    .cloned();
+                if current.as_ref() == Some(&entry.applied) {
+                    self.update_control_value(&entry.node_id, &entry.key, entry.original);
+                }
             }
         }
     }

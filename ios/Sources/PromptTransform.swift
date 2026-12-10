@@ -308,6 +308,76 @@ enum PromptTransform {
         return results.sorted(by: ResultItem.newestFirst)
     }
 
+    /// Recommended sampler values for a distilled model file. Mirrors
+    /// `SamplingProfile` in `crates/comfy-core/src/sampling.rs`.
+    struct SamplingProfile: Equatable {
+        var steps: Double
+        var cfg: Double
+        var samplerName: String
+        var scheduler: String
+
+        var values: [(String, JSONValue)] {
+            [
+                ("steps", .number(steps)),
+                ("cfg", .number(cfg)),
+                ("sampler_name", .string(samplerName)),
+                ("scheduler", .string(scheduler)),
+            ]
+        }
+    }
+
+    /// Anima Turbo runs in 10 steps at CFG 1, where the full Anima model
+    /// takes about 30 steps at CFG 4.
+    static let animaTurboProfile = SamplingProfile(steps: 10, cfg: 1, samplerName: "euler", scheduler: "simple")
+
+    /// The recommended sampling for a model file name, when the file is a
+    /// distilled model with a known profile. The match is case-insensitive
+    /// and uses the file name only, so `One obsession_animaV5turbo.safetensors`
+    /// and `Anima-Turbo-v1.1.safetensors` both count as Anima Turbo. The
+    /// exclusions mirror the Anima rule in `model_family`: Animagine and
+    /// other "xl" names are SDXL, and AnimateDiff is a motion module.
+    static func samplingProfile(forModelFile name: String) -> SamplingProfile? {
+        let fileName = name
+            .split(whereSeparator: { $0 == "/" || $0 == "\\" })
+            .last
+            .map(String.init) ?? name
+        let lower = fileName.lowercased()
+        guard lower.contains("anima"), lower.contains("turbo"),
+              !lower.contains("animagine"), !lower.contains("animate"),
+              !lower.contains("animation"), !lower.contains("xl") else { return nil }
+        return animaTurboProfile
+    }
+
+    /// The sampler nodes fed by the model loader at `modelNode`: every
+    /// sampler downstream of it, through any nodes in between. When no
+    /// sampler is downstream, every sampler in the graph is returned.
+    static func samplerNodes(forModelNode modelNode: String, in prompt: Prompt) -> [String] {
+        func isSampler(_ id: String) -> Bool {
+            prompt[id]?.classType.lowercased().contains("sampler") ?? false
+        }
+        var seen: Set<String> = [modelNode]
+        var queue = [modelNode]
+        var samplers: [String] = []
+        while !queue.isEmpty {
+            let current = queue.removeFirst()
+            for (id, node) in prompt where !seen.contains(id) {
+                let fedByCurrent = node.inputs.values.contains { value in
+                    guard case .array(let link) = value, let source = link.first?.stringValue else { return false }
+                    return source == current && isLink(value, prompt: prompt)
+                }
+                if fedByCurrent {
+                    seen.insert(id)
+                    if isSampler(id) { samplers.append(id) }
+                    queue.append(id)
+                }
+            }
+        }
+        if samplers.isEmpty {
+            samplers = prompt.keys.filter(isSampler)
+        }
+        return samplers.sorted()
+    }
+
     static func withInput(_ prompt: Prompt, nodeId: String, key: String, value: JSONValue) -> Prompt {
         var result = prompt
         guard var node = result[nodeId] else { return result }

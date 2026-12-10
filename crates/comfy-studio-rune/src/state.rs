@@ -429,6 +429,16 @@ pub enum TagField {
     Avoid,
 }
 
+/// One sampler input a distilled-model switch replaced: the value before the
+/// switch and the profile value it set.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SamplerValueRestore {
+    pub node_id: String,
+    pub key: String,
+    pub original: Value,
+    pub applied: Value,
+}
+
 pub struct StudioApp {
     pub sources: crate::source::Sources,
     pub action: ActionKind,
@@ -574,6 +584,10 @@ pub struct StudioApp {
     pub aside_negative: Option<String>,
     /// Previous size a model switch refitted, for the Undo toast action (brief 5).
     pub undo_size: Option<(String, u64, u64)>,
+    /// Sampler values a distilled-model switch replaced, per workflow and
+    /// loader, so switching back to a full model restores them. A value the
+    /// person edited by hand no longer equals `applied` and is left alone.
+    pub sampler_restores: HashMap<String, Vec<SamplerValueRestore>>,
     /// A workflow's own prompt a kept-prompt switch set aside, for its toast (4.4).
     pub workflow_prompt_restore: Option<(String, String, String)>,
     pub follow_latest: bool,
@@ -1113,6 +1127,7 @@ impl StudioApp {
             panel_controls_open: settings.panel_controls_open,
             aside_negative: None,
             undo_size: None,
+            sampler_restores: HashMap::new(),
             workflow_prompt_restore: None,
             follow_latest: true,
             viewer_info_open: settings.viewer_info_open,
@@ -6836,6 +6851,54 @@ mod tests {
         assert!(area(&app) < before / 2, "SD 1.5 works at about 512 square");
         app.choose_model(&node, key, "animagine-xl-4.0.safetensors");
         assert!((900_000..1_200_000).contains(&area(&app)), "back to about 1 MP");
+    }
+
+    #[test]
+    fn turbo_model_swap_sets_sampling_restores_it_and_respects_hand_edits() {
+        let mut app = StudioApp::init();
+        app.switch_workflow_keeping_prompt("starter-anima-dit");
+        let (node, key) = app
+            .active_workflow()
+            .unwrap()
+            .prompt
+            .iter()
+            .find(|(_, n)| n.inputs.contains_key("unet_name"))
+            .map(|(id, _)| (id.clone(), "unet_name"))
+            .unwrap();
+        let sampler = app
+            .active_workflow()
+            .unwrap()
+            .prompt
+            .iter()
+            .find(|(_, n)| n.class_type.to_ascii_lowercase().contains("sampler"))
+            .map(|(id, _)| id.clone())
+            .unwrap();
+        let input = |app: &StudioApp, key: &str| {
+            app.active_workflow().unwrap().prompt[&sampler].inputs[key].clone()
+        };
+        // Start from values the Turbo profile does not use, so a restore is visible.
+        app.update_control_value(&sampler, "sampler_name", json!("dpmpp_2m"));
+        app.update_control_value(&sampler, "scheduler", json!("karras"));
+        assert_eq!(input(&app, "steps"), json!(30));
+
+        app.choose_model(&node, key, "One obsession_animaV5turbo.safetensors");
+        assert_eq!(input(&app, "steps"), json!(10), "Turbo steps");
+        assert_eq!(input(&app, "cfg"), json!(1.0), "Turbo CFG");
+        assert_eq!(input(&app, "sampler_name"), json!("euler"), "Turbo sampler");
+        assert_eq!(input(&app, "scheduler"), json!("simple"), "Turbo scheduler");
+
+        app.choose_model(&node, key, "anima-base-v1.0.safetensors");
+        assert_eq!(input(&app, "steps"), json!(30), "steps restored");
+        assert_eq!(input(&app, "cfg"), json!(4.0), "CFG restored");
+        assert_eq!(input(&app, "sampler_name"), json!("dpmpp_2m"), "sampler restored");
+        assert_eq!(input(&app, "scheduler"), json!("karras"), "scheduler restored");
+
+        // A hand edit after the Turbo switch wins over the restore.
+        app.choose_model(&node, key, "Anima-Turbo-v1.1.safetensors");
+        app.update_control_value(&sampler, "steps", json!(20));
+        app.choose_model(&node, key, "anima-base-v1.0.safetensors");
+        assert_eq!(input(&app, "steps"), json!(20), "hand edit kept");
+        assert_eq!(input(&app, "cfg"), json!(4.0), "untouched CFG still restored");
     }
 
     #[test]
