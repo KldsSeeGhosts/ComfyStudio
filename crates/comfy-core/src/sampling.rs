@@ -42,6 +42,15 @@ pub const ANIMA_TURBO: SamplingProfile = SamplingProfile {
     scheduler: "simple",
 };
 
+/// Krea 2 Turbo runs in 8 steps at CFG 1, the values in ComfyUI's own
+/// Krea 2 Turbo template subgraph.
+pub const KREA2_TURBO: SamplingProfile = SamplingProfile {
+    steps: 8,
+    cfg: 1.0,
+    sampler_name: "euler",
+    scheduler: "simple",
+};
+
 struct SamplingRule {
     family: ModelFamily,
     name_matches: fn(&str) -> bool,
@@ -52,12 +61,19 @@ fn is_turbo(file_name: &str) -> bool {
     file_name.contains("turbo")
 }
 
-/// The only rule for now. Add a row here when another distilled family lands.
-const SAMPLING_RULES: &[SamplingRule] = &[SamplingRule {
-    family: ModelFamily::Anima,
-    name_matches: is_turbo,
-    profile: ANIMA_TURBO,
-}];
+/// One row per distilled family. Add a row here when another one lands.
+const SAMPLING_RULES: &[SamplingRule] = &[
+    SamplingRule {
+        family: ModelFamily::Anima,
+        name_matches: is_turbo,
+        profile: ANIMA_TURBO,
+    },
+    SamplingRule {
+        family: ModelFamily::Krea2,
+        name_matches: is_turbo,
+        profile: KREA2_TURBO,
+    },
+];
 
 /// The recommended sampling for `name`, when the file is a distilled model
 /// with a rule above. The match is case-insensitive and uses the file name
@@ -142,6 +158,27 @@ mod tests {
     }
 
     #[test]
+    fn krea2_turbo_files_get_the_turbo_profile() {
+        for name in [
+            "krea2_turbo_fp8_scaled.safetensors",
+            "Krea2-Turbo.safetensors",
+            "krea_2_turbo_int8.safetensors",
+            "models/diffusion_models/SickOllie_Krea2Turbo.safetensors",
+        ] {
+            assert_eq!(
+                sampling_profile_for_model(name),
+                Some(KREA2_TURBO),
+                "{name}"
+            );
+        }
+        let values = KREA2_TURBO.values();
+        assert_eq!(values[0], ("steps", json!(8)));
+        assert_eq!(values[1], ("cfg", json!(1.0)));
+        assert_eq!(values[2], ("sampler_name", json!("euler")));
+        assert_eq!(values[3], ("scheduler", json!("simple")));
+    }
+
+    #[test]
     fn other_files_get_no_profile() {
         // The full Anima model keeps the workflow's own values.
         assert_eq!(
@@ -157,6 +194,16 @@ mod tests {
         // Animagine is SDXL, not Anima, even with turbo in the name.
         assert_eq!(
             sampling_profile_for_model("animagine-xl-turbo.safetensors"),
+            None
+        );
+        // The Sick Ollie checkpoint keeps the workflow's own values.
+        assert_eq!(
+            sampling_profile_for_model("sick_ollie_krea2_mxfp8.safetensors"),
+            None
+        );
+        // Flux Krea dev is Flux, not Krea 2, even with turbo in the name.
+        assert_eq!(
+            sampling_profile_for_model("flux1-krea-dev-turbo.safetensors"),
             None
         );
     }

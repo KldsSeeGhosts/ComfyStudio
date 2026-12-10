@@ -40,6 +40,7 @@ pub fn art_for(id: &str) -> &'static str {
         "starter-h3-gguf-create" => "photo-dusk",
         "starter-flux3-create" => "photo-sign",
         "starter-zimage-create" => "photo-city",
+        "starter-krea2-create" => "photo-city",
         "starter-vary" => "vary",
         "starter-upscale" => "upscale",
         "starter-upscale-refine" => "upscale-refine",
@@ -96,6 +97,7 @@ mod tests {
             assert!(names.contains(&art_for(&w.id)), "{} has no art", w.id);
         }
         assert_eq!(art_for("starter-anima-dit"), "anime");
+        assert_eq!(art_for("starter-krea2-create"), "photo-city");
         assert_eq!(art_for("starter-h3-edit"), "edit");
         assert_eq!(art_for("starter-h3-animate"), "clip");
         for (name, bytes) in ART {

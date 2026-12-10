@@ -330,18 +330,29 @@ enum PromptTransform {
     /// takes about 30 steps at CFG 4.
     static let animaTurboProfile = SamplingProfile(steps: 10, cfg: 1, samplerName: "euler", scheduler: "simple")
 
+    /// Krea 2 Turbo runs in 8 steps at CFG 1, the values in ComfyUI's own
+    /// Krea 2 Turbo template subgraph.
+    static let krea2TurboProfile = SamplingProfile(steps: 8, cfg: 1, samplerName: "euler", scheduler: "simple")
+
     /// The recommended sampling for a model file name, when the file is a
     /// distilled model with a known profile. The match is case-insensitive
     /// and uses the file name only, so `One obsession_animaV5turbo.safetensors`
     /// and `Anima-Turbo-v1.1.safetensors` both count as Anima Turbo. The
     /// exclusions mirror the Anima rule in `model_family`: Animagine and
     /// other "xl" names are SDXL, and AnimateDiff is a motion module.
+    /// Krea 2 names mirror the `krea2` rule in `model_family`, so Flux Krea
+    /// dev, which says krea with no 2, gets no profile.
     static func samplingProfile(forModelFile name: String) -> SamplingProfile? {
         let fileName = name
             .split(whereSeparator: { $0 == "/" || $0 == "\\" })
             .last
             .map(String.init) ?? name
         let lower = fileName.lowercased()
+        let isKrea2 = lower.contains("krea2") || lower.contains("krea_2")
+            || lower.contains("krea-2") || lower.contains("krea 2")
+        if isKrea2, lower.contains("turbo") {
+            return krea2TurboProfile
+        }
         guard lower.contains("anima"), lower.contains("turbo"),
               !lower.contains("animagine"), !lower.contains("animate"),
               !lower.contains("animation"), !lower.contains("xl") else { return nil }

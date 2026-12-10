@@ -305,6 +305,7 @@ fn preset_blurb(id: &str, profile: &str) -> String {
         "starter-anima-dit" => "Anime and illustration".into(),
         "starter-flux3-create" => "Photoreal pictures and clean text".into(),
         "starter-zimage-create" => "Fast photoreal pictures".into(),
+        "starter-krea2-create" => "Expressive pictures in 9 steps".into(),
         "starter-vary" => "New takes on a picture you made".into(),
         "starter-upscale" => "Four times bigger, quick".into(),
         "starter-upscale-refine" => "Bigger, then redrawn for fine detail".into(),

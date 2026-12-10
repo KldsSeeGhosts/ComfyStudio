@@ -462,5 +462,14 @@ final class AcceptanceRegressionTests: XCTestCase {
             PromptTransform.animaTurboProfile)
         XCTAssertNil(PromptTransform.samplingProfile(forModelFile: "anima-base-v1.0.safetensors"))
         XCTAssertNil(PromptTransform.samplingProfile(forModelFile: "animagine-xl-turbo.safetensors"))
+
+        XCTAssertEqual(
+            PromptTransform.samplingProfile(forModelFile: "krea2_turbo_fp8_scaled.safetensors"),
+            PromptTransform.krea2TurboProfile)
+        XCTAssertEqual(
+            PromptTransform.samplingProfile(forModelFile: "Krea2-Turbo.safetensors"),
+            PromptTransform.krea2TurboProfile)
+        XCTAssertNil(PromptTransform.samplingProfile(forModelFile: "sick_ollie_krea2_mxfp8.safetensors"))
+        XCTAssertNil(PromptTransform.samplingProfile(forModelFile: "flux1-krea-dev-turbo.safetensors"))
     }
 }
