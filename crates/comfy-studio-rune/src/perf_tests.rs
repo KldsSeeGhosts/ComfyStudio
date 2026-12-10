@@ -2703,7 +2703,7 @@ fn docked_pickers_keyboard_switching() {
 }
 
 #[test]
-fn animations_pause_when_unfocused_hidden_or_covered() {
+fn pause_animations_when_unfocused_hidden_or_covered() {
     let settle = |rt: &mut Runtime<StudioApp>| {
         for _ in 0..40 {
             rt.frame(0.05);
