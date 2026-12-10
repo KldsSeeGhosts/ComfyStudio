@@ -1,6 +1,6 @@
 //! Which platform's conventions the window follows. On macOS the shell is a Mac window: a
-//! sidebar that runs the full height with the traffic lights in it, a toolbar beside it, the
-//! system font, a menu bar and native context menus. Elsewhere it keeps the rail and top bar.
+//! sidebar that runs the full height with the traffic lights in it, a toolbar beside it,
+//! a menu bar and native context menus. Elsewhere it keeps the rail and top bar.
 //!
 //! `COMFY_MAC_PREVIEW=1` lays a run out as macOS does on any platform, so headless scenes can
 //! show the Mac shell (add `--chrome` to draw where the traffic lights go).

@@ -1256,7 +1256,7 @@ fn main() {
     };
     let spec = AppSpec {
         fonts: theme::FONTS,
-        families: (theme::SANS_FAMILIES, theme::MONO_FAMILIES),
+        families: (theme::FONT_FAMILY, theme::FONT_FAMILY),
         min_size: Some((920.0, 640.0)),
         scenes: SCENES,
         setup: Some(setup),
@@ -1274,12 +1274,10 @@ fn main() {
         .on_modifiers(|s, mods, _| s.alt_held = mods.alt)
         .chrome(chrome)
         .titlebar(titlebar)
+        .transparent(platform::translucent())
         .standard_menus();
     for item in menus::items() {
         app = app.menu_item(item);
-    }
-    if platform::translucent() {
-        app = app.window_options(rune::WindowOptions { transparent: true, ..Default::default() });
     }
     app.run();
 }

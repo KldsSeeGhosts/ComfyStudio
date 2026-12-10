@@ -8,7 +8,8 @@ use comfy_core::types::ActionKind;
 use comfy_core::types::{Control, ControlKind, SeedMode};
 use comfy_core::workflows::{is_lora_class, lora_choices};
 use rune::{
-    Color, Cursor, El, Key, KeyEvent, ScrollSpec, Tx, col, el, icon, row, scene_clock, spacer, text,
+    Color, Cursor, El, IntoPressHandler, Key, KeyEvent, ScrollSpec, Tx, col, el, icon, row,
+    scene_clock, spacer, text,
 };
 use rune_kit::{Placement, TextInput, popover, scrim};
 use serde_json::{Value, json};
@@ -97,7 +98,7 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
                     .cursor(Cursor::Pointer)
                     .press_scale(0.94)
                     .transition(rune::Transition::scale(0.8).combined(rune::Transition::opacity()))
-                    .on_press_tx(move |s: &mut StudioApp, tx| {
+                    .on_press(move |s: &mut StudioApp, tx: &mut Tx| {
                         s.select_result(&id);
                         crate::viewer::open_fullscreen_viewer(s, tx)
                     }),
@@ -259,7 +260,7 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
                 .cursor(Cursor::Pointer)
                 .press_scale(0.94)
                 .focus_ring(2., 2., t.p.accent_text)
-                .on_press_tx(|_: &mut StudioApp, tx| StudioApp::pick_images(tx))
+                .on_press(rune::TxHandler::any(StudioApp::pick_images))
                 .child(if adding {
                     rune_kit::Spinner::new().size(14.).color(t.p.muted).build(k)
                 } else {
@@ -655,14 +656,13 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
             "chip-avoid",
             "Avoid",
             s.show_negative,
-            |_: &mut StudioApp| {},
+            |s: &mut StudioApp, tx: &mut Tx| {
+                s.show_negative = !s.show_negative;
+                if s.show_negative {
+                    tx.focus("negative-prompt-field", true);
+                }
+            },
         )
-        .on_press_tx(|s: &mut StudioApp, tx| {
-            s.show_negative = !s.show_negative;
-            if s.show_negative {
-                tx.focus("negative-prompt-field", true);
-            }
-        })
         .help("Things to leave out".to_string())
         .child(text("Avoid").font(Type::LABEL).color(if s.show_negative {
             t.p.accent_text
@@ -895,12 +895,12 @@ pub(crate) fn size_presets(w: i64, h: i64) -> [(&'static str, i64, i64); 5] {
 /// 10 px corners, Inter 13 `muted` text. The caller adds the icon and text children.
 /// A soft pill in the prompt bar: tinted when it is open or on, a shade darker under the
 /// pointer, and a small give when pressed.
-pub(crate) fn ghost_button(
+pub(crate) fn ghost_button<M>(
     t: &StudioTheme,
     key: &str,
     label: &str,
     active: bool,
-    on_click: impl Fn(&mut StudioApp) + 'static,
+    on_click: impl IntoPressHandler<M>,
 ) -> El {
     row()
         .key(key)

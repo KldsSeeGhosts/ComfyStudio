@@ -3,7 +3,7 @@
 use crate::icons;
 use crate::shortcuts::format_chord;
 use crate::theme::{StudioTheme, Type};
-use rune::{Color, Cursor, El, Icon, ScrollSpec, col, el, icon, row, spacer, text};
+use rune::{Color, Cursor, El, Icon, IntoPressHandler, ScrollSpec, col, el, icon, row, spacer, text};
 
 // Toasts --------------------------------------------------------------------
 
@@ -74,48 +74,37 @@ pub enum ButtonSize {
     Md,
 }
 
-pub fn button<S: 'static>(
+pub fn button<M>(
     label: &str,
     variant: ButtonVariant,
     size: ButtonSize,
     disabled: bool,
     t: &StudioTheme,
-    on_press: impl Fn(&mut S) + 'static,
-) -> El {
-    button_tx(label, variant, size, disabled, t, move |s, _| on_press(s))
-}
-
-pub fn button_tx<S: 'static>(
-    label: &str,
-    variant: ButtonVariant,
-    size: ButtonSize,
-    disabled: bool,
-    t: &StudioTheme,
-    on_press: impl Fn(&mut S, &mut rune::Tx) + 'static,
+    on_press: impl IntoPressHandler<M>,
 ) -> El {
     button_content(None, label, variant, size, disabled, t, on_press)
 }
-pub fn button_icon<S: 'static>(
+
+pub fn button_icon<M>(
     glyph: &'static Icon,
     label: &str,
     variant: ButtonVariant,
     size: ButtonSize,
     disabled: bool,
     t: &StudioTheme,
-    on_press: impl Fn(&mut S) + 'static,
+    on_press: impl IntoPressHandler<M>,
 ) -> El {
-    button_content(Some(glyph), label, variant, size, disabled, t, move |s, _| {
-        on_press(s)
-    })
+    button_content(Some(glyph), label, variant, size, disabled, t, on_press)
 }
-fn button_content<S: 'static>(
+
+fn button_content<M>(
     glyph: Option<&'static Icon>,
     label: &str,
     variant: ButtonVariant,
     size: ButtonSize,
     disabled: bool,
     t: &StudioTheme,
-    on_press: impl Fn(&mut S, &mut rune::Tx) + 'static,
+    on_press: impl IntoPressHandler<M>,
 ) -> El {
     let p = &t.p;
     let (h, px) = match size {
@@ -174,19 +163,19 @@ fn button_content<S: 'static>(
     if disabled {
         el.opacity(0.45).cursor(Cursor::NotAllowed).disabled(true)
     } else {
-        el.cursor(Cursor::Pointer).on_press_tx(on_press)
+        el.cursor(Cursor::Pointer).on_press(on_press)
     }
 }
 
 /// A round-cornered ghost icon button with a 32x32 hit area, a hover fill, a tooltip and an
 /// accessibility label. `active` gives it a `card` pill and an ink icon.
-pub fn icon_button<S: 'static>(
+pub fn icon_button<M>(
     glyph: &'static Icon,
     tip: &str,
     active: bool,
     disabled: bool,
     t: &StudioTheme,
-    on_press: impl Fn(&mut S) + 'static,
+    on_press: impl IntoPressHandler<M>,
 ) -> El {
     let p = &t.p;
     let fg = if std::ptr::eq(glyph, &crate::icons::STAR) {
@@ -341,13 +330,13 @@ pub fn section_label(label: &str, t: &StudioTheme) -> El {
     text(label.to_string()).font(Type::SECTION).color(t.p.faint)
 }
 
-pub fn media_pill<S: 'static>(
+pub fn media_pill<M>(
     g: &'static Icon,
     label: &str,
     icon_only: bool,
     disabled: bool,
     t: &StudioTheme,
-    press: impl Fn(&mut S) + 'static,
+    press: impl IntoPressHandler<M>,
 ) -> El {
     let hover_fg = t.p.glass_hover_ink;
     let mut e = row()

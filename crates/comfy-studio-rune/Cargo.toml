@@ -11,8 +11,8 @@ path = "src/main.rs"
 
 [dependencies]
 comfy-core = { path = "../comfy-core" }
-rune = { git = "https://github.com/anomalyco/rune.git", rev = "4bed5951c5b6c5f6e452f372b554c1dfc9d67cf6", features = ["native-file-dialog"] }
-rune-kit = { git = "https://github.com/anomalyco/rune.git", rev = "4bed5951c5b6c5f6e452f372b554c1dfc9d67cf6", features = ["markdown"] }
+rune = { git = "https://github.com/anomalyco/rune.git", rev = "d2238cf3abe390af3d22695b8b091aae1b71e8ca", features = ["native-file-dialog"] }
+rune-kit = { git = "https://github.com/anomalyco/rune.git", rev = "d2238cf3abe390af3d22695b8b091aae1b71e8ca", features = ["markdown"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "fs"] }

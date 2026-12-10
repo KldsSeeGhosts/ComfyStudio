@@ -757,7 +757,7 @@ fn build_stage_picture_with(
         .child(inner);
     if host == Host::Single {
         // Double-clicking the stage picture opens the viewer, as on a feed tile.
-        wrap = wrap.on_double_press_tx(open_fullscreen_viewer);
+        wrap = wrap.on_double_press(open_fullscreen_viewer);
     }
     wrap
 }
@@ -984,10 +984,9 @@ pub fn build_single_stage(s: &StudioApp, t: &StudioTheme) -> El {
             false,
             !can_open_viewer,
             t,
-            |_: &mut StudioApp| {},
+            open_fullscreen_viewer,
         )
-        .key("single-fullscreen")
-        .on_press_tx(open_fullscreen_viewer),
+        .key("single-fullscreen"),
     );
     if s.inspect {
         // Inspection: the capsule goes too; the run shows only as the picture's own
@@ -1189,13 +1188,12 @@ pub fn mount_fullscreen_viewer(
         false,
         false,
         t,
-        |_: &mut StudioApp| {},
+        |s: &mut StudioApp, tx: &mut Tx| {
+            s.close_viewer();
+            tx.animated();
+        },
     )
-    .key("fullscreen-close")
-    .on_press_tx(|s: &mut StudioApp, tx| {
-        s.close_viewer();
-        tx.animated();
-    });
+    .key("fullscreen-close");
 
     // The docked panel is the only prompt home in the viewer (brief 3.3); the
     // old drawer and info column stay only for the panel-closed and Gallery cases.
@@ -1227,10 +1225,9 @@ pub fn mount_fullscreen_viewer(
                 prompt_open && !s.panel_details,
                 false,
                 t,
-                |_: &mut StudioApp| {},
+                show_prompt_panel,
             )
-            .key("fullscreen-prompt-toggle")
-            .on_press_tx(show_prompt_panel),
+            .key("fullscreen-prompt-toggle"),
         );
     }
     // Window full screen (brief 7): a different thing from this viewer, with its own
@@ -1251,10 +1248,9 @@ pub fn mount_fullscreen_viewer(
         is_full_screen,
         false,
         t,
-        |_: &mut StudioApp| {},
+        rune::TxHandler::any(|tx| tx.toggle_full_screen()),
     )
-    .key("viewer-window-full-screen")
-    .on_press_tx(|_: &mut StudioApp, tx: &mut Tx| tx.toggle_full_screen());
+    .key("viewer-window-full-screen");
     tools = tools.child(window_fs);
     let top_bar = row()
         .key("fullscreen-topbar")
@@ -1771,7 +1767,10 @@ pub(crate) fn build_info_column_pub(s: &StudioApp, t: &StudioTheme, r: &Generati
                     Md,
                     disabled,
                     t,
-                    |_: &mut StudioApp| {},
+                    move |s: &mut StudioApp, tx: &mut Tx| {
+                        s.arm_action_in_viewer(a, &id, true);
+                        tx.animated();
+                    },
                 )
                 .grow(1.)
                 .key(format!("fullscreen-{}", a.label().to_lowercase()));
@@ -1779,12 +1778,7 @@ pub(crate) fn build_info_column_pub(s: &StudioApp, t: &StudioTheme, r: &Generati
                     btn = btn.help(why);
                 }
                 if !disabled {
-                    btn = btn
-                        .press_scale(0.97)
-                        .on_press_tx(move |s: &mut StudioApp, tx| {
-                            s.arm_action_in_viewer(a, &id, true);
-                            tx.animated();
-                        })
+                    btn = btn.press_scale(0.97);
                 }
                 line = line.child(btn)
             }
@@ -1809,16 +1803,18 @@ pub(crate) fn build_info_column_pub(s: &StudioApp, t: &StudioTheme, r: &Generati
                         .child(ui::section_label("Prompt", t))
                         .child(spacer())
                         .child(
-                            ui::button("Copy", Ghost, Sm, false, t, |_: &mut StudioApp| {})
-                                .key("fullscreen-copy-text")
-                                .on_press_tx(move |s: &mut StudioApp, tx| {
+                            ui::button(
+                                "Copy", Ghost, Sm, false, t,
+                                move |s: &mut StudioApp, tx: &mut Tx| {
                                     tx.copy(copied.clone());
                                     s.push_toast(
                                         crate::state::NoticeTone::Success,
                                         "Copied the prompt.",
                                         None,
                                     );
-                                }),
+                                },
+                            )
+                            .key("fullscreen-copy-text"),
                         )
                         .child(
                             ui::button("Use", Ghost, Sm, false, t, move |s: &mut StudioApp| {

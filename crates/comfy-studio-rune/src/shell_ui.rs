@@ -305,7 +305,7 @@ pub fn build_topbar(
                 |_: &mut StudioApp| {},
             )
             .key("window-exit-full-screen")
-            .on_press_tx(|_: &mut StudioApp, tx: &mut rune::Tx| tx.toggle_full_screen()),
+            .on_press(|_: &mut StudioApp, tx: &mut rune::Tx| tx.toggle_full_screen()),
         );
     }
 

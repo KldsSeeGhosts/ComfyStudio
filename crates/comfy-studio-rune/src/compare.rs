@@ -597,17 +597,18 @@ pub fn view(s: &StudioApp, t: &StudioTheme, chrome: rune::ChromeInsets) -> Optio
                     let empty = copied.is_empty();
                     let id = r.id.clone();
                     let letter = letter(*i);
-                    let mut copy_btn =
-                        ui::button("Copy", Ghost, Sm, empty, t, |_: &mut StudioApp| {})
-                            .key(format!("compare-copy-{letter}"))
-                            .on_press_tx(move |s: &mut StudioApp, tx| {
-                                tx.copy(copied.clone());
-                                s.push_toast(
-                                    crate::state::NoticeTone::Success,
-                                    "Copied the prompt.",
-                                    None,
-                                );
-                            });
+                    let mut copy_btn = ui::button(
+                        "Copy", Ghost, Sm, empty, t,
+                        move |s: &mut StudioApp, tx: &mut rune::Tx| {
+                            tx.copy(copied.clone());
+                            s.push_toast(
+                                crate::state::NoticeTone::Success,
+                                "Copied the prompt.",
+                                None,
+                            );
+                        },
+                    )
+                    .key(format!("compare-copy-{letter}"));
                     let mut use_btn =
                         ui::button("Use", Ghost, Sm, empty, t, move |s: &mut StudioApp| {
                             s.reuse_result_prompt(&id)

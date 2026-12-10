@@ -1071,7 +1071,7 @@ pub(crate) fn number_field(
         .cursor(Cursor::Text)
         .border(1.0, t.p.line_strong)
         .hover(t.p.raised)
-        .on_press_tx(move |s: &mut StudioApp, tx| {
+        .on_press(move |s: &mut StudioApp, tx: &mut rune::Tx| {
             s.begin_number_edit(target.clone(), &current);
             tx.focus(format!("num-input-{}", target.id), false);
         })

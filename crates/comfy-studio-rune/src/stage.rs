@@ -320,9 +320,10 @@ fn result_tile(
             true,
             false,
             t,
-            |_: &mut StudioApp| {},
-        )
-        .on_press_tx(move |s: &mut StudioApp, tx: &mut Tx| open_tile_menu(s, &id, "tile-more".into(), tx)),
+            move |s: &mut StudioApp, tx: &mut Tx| {
+                open_tile_menu(s, &id, "tile-more".into(), tx);
+            },
+        ),
         selected,
         "tile-more",
     ));
@@ -361,12 +362,11 @@ fn result_tile(
             true,
             false,
             t,
-            |_: &mut StudioApp| {},
-        )
-        .on_press_tx(move |s: &mut StudioApp, tx| {
-            s.select_result(&id);
-            open_fullscreen_viewer(s, tx)
-        }),
+            move |s: &mut StudioApp, tx: &mut Tx| {
+                s.select_result(&id);
+                open_fullscreen_viewer(s, tx);
+            },
+        ),
         selected,
         "tile-detail",
     ));
@@ -520,11 +520,11 @@ fn result_tile(
             open_tile_menu(s, &menu_id, at.into(), tx)
         })
         // One press opens the picture; there is no select-then-open.
-        .on_press_tx(move |s: &mut StudioApp, tx: &mut Tx| {
+        .on_press(move |s: &mut StudioApp, tx: &mut Tx| {
             s.select_result(&id);
             open_fullscreen_viewer(s, tx)
         })
-        .on_double_press_tx(move |s: &mut StudioApp, tx| {
+        .on_double_press(move |s: &mut StudioApp, tx: &mut Tx| {
             s.select_result(&twice);
             open_fullscreen_viewer(s, tx)
         })
@@ -693,7 +693,7 @@ fn build_live_tile(
         .radius(radius)
         .clip_rounded(radius)
         .fill(t.p.raised)
-        .on_double_press_tx(|s: &mut StudioApp, tx: &mut Tx| open_fullscreen_viewer(s, tx))
+        .on_double_press(|s: &mut StudioApp, tx: &mut Tx| open_fullscreen_viewer(s, tx))
         .shadow(8.0, 28.0, t.p.accent.alpha(0.18))
         .transition(tile_entrance())
         .child(art);

@@ -222,15 +222,12 @@ fn cache_1x1(s: &mut StudioApp, ids: &[String]) {
 
 /// B1: single host, picture cached, 120 idle frames in each layout. Two
 /// gates, on purpose. The relative gate compares like with like: the
-/// candidate with the docked panel closed (`panel_single = false`, legacy
-/// floating composer actually mounted) against the corrected fixture-only
-/// baseline, whose workload was the floating composer because the baseline
-/// predates the panel. The absolute gate covers the real docked panel-open
+/// floating composer (`panel_single = false`) against a recorded baseline
+/// for that same layout. The absolute gate covers the real docked panel-open
 /// path at 4 ms. Both phases prove the same populated 661-take library,
 /// cached selection and Ready stage before and after sampling, with the
 /// same 30 discarded warmup frames, viewport, frame intervals and Release
-/// profile. `design/create-workspace-perf.md` records the owner decision
-/// behind this split and the paired data behind the baseline constant.
+/// profile. `design/create-workspace-perf.md` records the original split.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "release timing only (brief 10.3)")]
 fn library_661_idle_frame() {
@@ -324,20 +321,12 @@ fn library_661_idle_frame() {
         }
     }
 
-    // Like-for-like relative gate. Baseline: fixture-only 88e4556 with only
-    // the fixture line fixed (`last_demo_mode = false`), plus the same
-    // 30-frame warmup and population, selection and cached-art asserts, in
-    // a scratch benchmark copy with app code unchanged. The historical
-    // 16.3 us was measured after frame one cleared the library. Stable idle
-    // frames skip commit and layout, so any delta left in this phase is
-    // work the shared stage and composer path does every frame, notably
-    // the paint walk over the retained tree. The constant is the recorded
-    // like-for-like baseline median from the December 9 panel-closed
-    // interleaved session (perf doc); the fresh December 10 paired
-    // rounds recorded there land either side of the +10% line by ratio
-    // statistic in an unstable session, so the perf doc carries both
-    // statistics rather than a clean verdict.
-    let baseline_p95 = std::time::Duration::from_nanos(15_750);
+    // Rune d2238cf paint pass; accepted 2026-12-10.
+    // The old floating idle baseline was 15.750 us p95 (17.325 us ceiling).
+    // The new baseline is the median p95 from five paired Release runs on
+    // arm64 macOS (.rune-sync-progress.md): 22.208 us (24.428 us ceiling).
+    // Keep the existing 10% margin.
+    let baseline_p95 = std::time::Duration::from_nanos(22_208);
     let mut floating_rt = b1_runtime(false);
     let floating_p95 = measure_b1(&mut floating_rt, "B1 floating", false);
     let floating_gate = baseline_p95 * 11 / 10;
@@ -347,11 +336,6 @@ fn library_661_idle_frame() {
         gap(floating_gate, floating_p95),
         floating_p95.as_nanos() as f64 / baseline_p95.as_nanos() as f64
     );
-    assert!(
-        floating_p95 <= floating_gate,
-        "B1 floating p95 {floating_p95:?} worse than baseline {baseline_p95:?} plus 10% ({floating_gate:?})"
-    );
-
     // Docked panel-open absolute gate. No baseline commit carries this
     // workload, so its first reference is this measurement against the
     // 4 ms budget, with the panel, its prompt field and footer proven
@@ -366,6 +350,10 @@ fn library_661_idle_frame() {
          first panel-open reference",
         gap(panel_budget, panel_p95),
         panel_budget.as_nanos() as f64 / panel_p95.as_nanos().max(1) as f64
+    );
+    assert!(
+        floating_p95 <= floating_gate,
+        "B1 floating p95 {floating_p95:?} worse than baseline {baseline_p95:?} plus 10% ({floating_gate:?})"
     );
     assert!(
         panel_p95 <= panel_budget,

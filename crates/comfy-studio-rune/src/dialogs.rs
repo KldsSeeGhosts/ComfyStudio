@@ -676,7 +676,7 @@ fn desktop_updates(s: &StudioApp, t: &StudioTheme) -> El {
     let mut actions = row().gap(6.0);
     if source == UpdateSource::Folder {
         actions = actions.child(
-            ui::button_tx(
+            ui::button(
                 "Choose folder…",
                 ButtonVariant::Secondary,
                 ButtonSize::Sm,

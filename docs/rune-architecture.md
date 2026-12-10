@@ -15,9 +15,10 @@ webview and no JavaScript.
 
 ## Workspace
 
-- `Cargo.toml`: workspace with `crates/comfy-core` and `crates/comfy-studio-rune`,
-  pinned to `KldsSeeGhosts/rune` through `[patch.crates-io]` for `wgpu-hal` and `winit`
-  so fresh clones build standalone.
+- `Cargo.toml`: workspace with `crates/comfy-core` and `crates/comfy-studio-rune`.
+  The desktop crate pins `rune` and `rune-kit` to one commit of `anomalyco/rune`.
+  The workspace patches `wgpu-hal`, `naga`, `winit`, `sctk-adwaita` and `parley_engine`
+  at that same commit. Rune loads its AccessKit and tiny-skia-path forks directly.
 - `crates/comfy-core`:
   - `client.rs`: endpoint allowlist (`/system_stats`, `/object_info`, `/history`,
     `/queue`, `/models`, `/view`, `/userdata` limited to `workflows/` and

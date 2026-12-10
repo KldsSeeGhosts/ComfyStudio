@@ -19,12 +19,7 @@ impl AppearanceMode {
     }
 }
 
-pub const SANS_FAMILY: &str = "Inter Variable";
-/// The sans slot: San Francisco on macOS, as every Mac app draws its interface, with Inter
-/// behind it; Inter everywhere else.
-pub const SANS_FAMILIES: &str = if cfg!(target_os = "macos") { "System Font, Inter Variable" } else { SANS_FAMILY };
-/// The mono slot: SF Mono on macOS, Cascadia Mono or Consolas on Windows.
-pub const MONO_FAMILIES: &str = if cfg!(target_os = "macos") { "ui-monospace, Menlo" } else { "Cascadia Mono, Consolas" };
+pub const FONT_FAMILY: &str = "Inter Variable";
 pub const FONTS: &[&[u8]] = &[include_bytes!("../assets/fonts/InterVariable.ttf")];
 
 /// The band the window's own controls sit in: 52 points on a Mac, where it is the toolbar
@@ -33,21 +28,15 @@ pub fn titlebar_height() -> f32 {
     if crate::platform::mac() { 52.0 } else { 44.0 }
 }
 
-/// Letter spacing tuned for Inter. San Francisco tracks itself by size, so on macOS it
-/// takes none.
-const fn tr(points: f32) -> f32 {
-    if cfg!(target_os = "macos") { 0.0 } else { points }
-}
-
 pub struct Type;
 impl Type {
-    pub const TITLE: TextStyle = TextStyle::new(22.0, 600.0).lh(28.0).tracking(tr(-0.30));
-    pub const HEADING: TextStyle = TextStyle::new(15.0, 600.0).lh(22.0).tracking(tr(-0.10));
-    pub const PROMPT: TextStyle = TextStyle::new(16.0, 400.0).lh(24.0).tracking(tr(-0.12));
-    pub const BODY: TextStyle = TextStyle::new(14.0, 400.0).lh(21.0).tracking(tr(-0.10));
-    pub const LABEL: TextStyle = TextStyle::new(13.0, 500.0).lh(18.0).tracking(tr(-0.08));
+    pub const TITLE: TextStyle = TextStyle::new(22.0, 600.0).lh(28.0).tracking(-0.30);
+    pub const HEADING: TextStyle = TextStyle::new(15.0, 600.0).lh(22.0).tracking(-0.10);
+    pub const PROMPT: TextStyle = TextStyle::new(16.0, 400.0).lh(24.0).tracking(-0.12);
+    pub const BODY: TextStyle = TextStyle::new(14.0, 400.0).lh(21.0).tracking(-0.10);
+    pub const LABEL: TextStyle = TextStyle::new(13.0, 500.0).lh(18.0).tracking(-0.08);
     pub const SMALL: TextStyle = TextStyle::new(12.0, 450.0).lh(16.0).tracking(0.0);
-    pub const SECTION: TextStyle = TextStyle::new(12.0, 500.0).lh(16.0).tracking(tr(0.10));
+    pub const SECTION: TextStyle = TextStyle::new(12.0, 500.0).lh(16.0).tracking(0.10);
     pub const NUM: TextStyle = TextStyle::new(12.0, 500.0)
         .lh(16.0)
         .tracking(0.0)
