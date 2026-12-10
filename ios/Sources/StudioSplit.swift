@@ -289,6 +289,7 @@ struct MonitoringStrip: View {
     private var newestId: String? { model.results.first { $0.media == "image" }?.id }
 
     private var stepText: String {
+        guard model.isRunning else { return "" }
         if model.progressMax > 0 { return "\(Int(model.progressValue)) / \(Int(model.progressMax))" }
         return model.runState == .queued ? "Queued" : ""
     }
