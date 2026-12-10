@@ -2687,7 +2687,7 @@ impl StudioApp {
     }
 
     fn update_demo_preview(&mut self, step: u32, max_steps: u32) {
-        if !self.live_preview {
+        if !self.live_preview || !self.window_visible {
             return;
         }
         let Some(cache) = &self.image_cache else {
@@ -2769,6 +2769,9 @@ impl StudioApp {
         let tx_ws = tx.clone();
         let waker_ws = waker.clone();
         if let Ok(handle) = spawn_socket_listener(rt.handle(), &server, &client_id, move |ev| {
+            if matches!(ev, SocketEvent::StatusChanged) {
+                return;
+            }
             let _ = tx_ws.send(WorkerMessage::Scoped(
                 epoch,
                 Box::new(WorkerMessage::Socket(ev)),
@@ -5354,8 +5357,11 @@ impl StudioApp {
     }
 
     /// Route one execution event to the job it belongs to. Events for prompts that
-    /// are not ours change nothing.
-    fn route_job_event(&mut self, ev: SocketEvent, now: f64) {
+    /// are not ours change nothing and return false.
+    fn route_job_event(&mut self, ev: SocketEvent, now: f64) -> bool {
+        if self.queue.is_empty() && self.settled.is_empty() {
+            return false;
+        }
         let mut book = JobBook {
             jobs: self
                 .queue
@@ -5383,7 +5389,7 @@ impl StudioApp {
             job_prompt.as_ref().and_then(|p| node_label(p, defs, node))
         });
         if routed == Routed::Ignore {
-            return;
+            return false;
         }
         for job in self.queue.iter_mut().chain(self.settled.iter_mut()) {
             if let Some(b) = book.get(&job.prompt_id) {
@@ -5435,6 +5441,7 @@ impl StudioApp {
                 self.sync_run_phase(now);
             }
         }
+        true
     }
 
     /// A job the server no longer has and whose history never arrived.
@@ -5539,7 +5546,9 @@ impl StudioApp {
         }
         self.poll_updates(now, tx);
 
-        // Drain background worker messages
+        // Drain background worker messages. Coalesce preview frames so only the newest
+        // frame in a burst is hashed and decoded, and skip commits on ignored socket events.
+        let mut latest_preview: Option<Vec<u8>> = None;
         while let Some(msg) = self.rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             let msg = match msg {
                 WorkerMessage::Scoped(epoch, inner) => {
@@ -5553,7 +5562,7 @@ impl StudioApp {
             if matches!(msg, WorkerMessage::Socket(SocketEvent::StatusChanged)) {
                 continue;
             }
-            changed = true;
+            let mut msg_changed = true;
             match msg {
                 WorkerMessage::Update(event) => self.apply_update_event(event, tx),
                 WorkerMessage::DemoPixels(id, frame, image) => {
@@ -5850,6 +5859,8 @@ impl StudioApp {
                 }
                 WorkerMessage::Socket(ev) => match ev {
                     SocketEvent::Connection { state, message } => {
+                        let prev_conn = self.connection;
+                        let prev_banner = self.status_banner.clone();
                         if !(self.connection == ConnectionState::Disconnected
                             && state == ConnectionState::Connecting)
                         {
@@ -5869,15 +5880,12 @@ impl StudioApp {
                         if let Some(m) = message {
                             self.status_banner = Some(m);
                         }
+                        msg_changed =
+                            self.connection != prev_conn || self.status_banner != prev_banner;
                     }
                     SocketEvent::Preview { bytes, .. } => {
-                        // Previews carry no prompt id; show them only while a job of
-                        // ours is the one running.
-                        if self.live_preview && self.queue.iter().any(|j| j.running()) {
-                            if let Some(cache) = &self.image_cache {
-                                self.live_preview_image = Some(cache.load(bytes));
-                            }
-                        }
+                        latest_preview = Some(bytes);
+                        msg_changed = false;
                     }
                     ev @ (SocketEvent::ExecutionStart { .. }
                     | SocketEvent::Executing { .. }
@@ -5885,9 +5893,20 @@ impl StudioApp {
                     | SocketEvent::ExecutionSuccess { .. }
                     | SocketEvent::ExecutionError { .. }
                     | SocketEvent::ExecutionInterrupted { .. }) => {
-                        self.route_job_event(ev, now);
+                        let terminal = matches!(
+                            ev,
+                            SocketEvent::ExecutionSuccess { .. }
+                                | SocketEvent::ExecutionError { .. }
+                                | SocketEvent::ExecutionInterrupted { .. }
+                        );
+                        msg_changed = self.route_job_event(ev, now);
+                        if msg_changed && terminal {
+                            latest_preview = None;
+                        }
                     }
-                    SocketEvent::StatusChanged => {}
+                    SocketEvent::StatusChanged => {
+                        msg_changed = false;
+                    }
                 },
                 WorkerMessage::ServiceStatus { request, result }
                     if request == self.service_request =>
@@ -5932,7 +5951,9 @@ impl StudioApp {
                 {
                     self.service_failed(error);
                 }
-                WorkerMessage::ServiceStatus { .. } | WorkerMessage::LauncherFailed { .. } => {}
+                WorkerMessage::ServiceStatus { .. } | WorkerMessage::LauncherFailed { .. } => {
+                    msg_changed = false;
+                }
                 WorkerMessage::SavedMessage(msg) => {
                     self.push_toast(NoticeTone::Success, msg, None);
                 }
@@ -5971,6 +5992,18 @@ impl StudioApp {
                     }
                 }
             }
+            changed |= msg_changed;
+        }
+        // Previews carry no prompt id; decode only the newest frame in the batch,
+        // and only while a job of ours is running in a visible window.
+        if let Some(bytes) = latest_preview
+            && self.live_preview
+            && self.window_visible
+            && self.queue.iter().any(|j| j.running())
+            && let Some(cache) = &self.image_cache
+        {
+            self.live_preview_image = Some(cache.load(bytes));
+            changed = true;
         }
 
         changed |= self.refill_visible_assets(now, tx);

@@ -2812,3 +2812,127 @@ fn rest_and_memory_warning_trim_offscreen_images() {
     assert!(s.result_images.contains_key("take-000"));
     assert!(!s.result_images.contains_key("take-005"));
 }
+
+#[test]
+fn preview_burst_coalesces_and_ignored_socket_events_skip_commits() {
+    use crate::state::WorkerMessage;
+    use comfy_core::types::SocketEvent;
+
+    let mut s = library_661();
+    let cache = Arc::new(rune::ImageCache::new(Arc::new(|| {})));
+    s.image_cache = Some(cache.clone());
+    let (tx, rx) = std::sync::mpsc::channel();
+    s.tx = Some(tx.clone());
+    s.rx = Some(rx);
+    s.queue.push(crate::state::QueuedJob {
+        prompt_id: "live-01".into(),
+        workflow_name: "Krea2".into(),
+        state: comfy_core::jobs::JobState::Running {
+            step: 1,
+            max: 24,
+            node: Some("5".into()),
+        },
+        ..Default::default()
+    });
+    s.run_phase = crate::state::ActiveRunPhase::Running {
+        prompt_id: "live-01".into(),
+        step: 1,
+        max_steps: 24,
+        node_id: Some("5".into()),
+        started_at: 0.0,
+    };
+
+    let make_jpg = |tag: u8| {
+        let mut img = image::RgbaImage::new(64, 64);
+        for px in img.pixels_mut() {
+            *px = image::Rgba([tag, 40, 80, 255]);
+        }
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .to_rgb8()
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Jpeg)
+            .unwrap();
+        out
+    };
+    let frames: Vec<Vec<u8>> = (0u8..10).map(make_jpg).collect();
+    let expected_last = cache.load(frames[9].clone()).id();
+
+    let mut rt = Runtime::new(s, crate::view, (1440., 900.), Env::new(true, 1.));
+    rt.poll = Some(crate::poll);
+    for _ in 0..40 {
+        rt.frame(0.05);
+    }
+
+    // 10 queued preview frames coalesce to the last frame in a single commit.
+    let before_burst = rune::commit_generation();
+    for jpg in &frames {
+        let _ = tx.send(WorkerMessage::Socket(SocketEvent::Preview {
+            mime: "image/jpeg".into(),
+            bytes: jpg.clone(),
+        }));
+    }
+    rt.frame(0.016);
+    assert_eq!(rune::commit_generation() - before_burst, 1);
+    assert_eq!(
+        rt.state.live_preview_image.as_ref().map(|i| i.id()),
+        Some(expected_last),
+        "burst keeps only the newest preview frame"
+    );
+
+    // 20 foreign Progress events must trigger zero commits.
+    let before_foreign = rune::commit_generation();
+    for step in 1..=20 {
+        let _ = tx.send(WorkerMessage::Socket(SocketEvent::Progress {
+            value: step,
+            max: 20,
+            prompt_id: Some("other-client-prompt".into()),
+            node_id: Some("5".into()),
+        }));
+        rt.frame(0.016);
+    }
+    assert_eq!(rune::commit_generation() - before_foreign, 0);
+
+    // Previews while live_preview is off or the window is hidden trigger zero commits.
+    rt.update(|s, _| s.live_preview = false);
+    rt.frame(0.016);
+    let before_off = rune::commit_generation();
+    for jpg in &frames {
+        let _ = tx.send(WorkerMessage::Socket(SocketEvent::Preview {
+            mime: "image/jpeg".into(),
+            bytes: jpg.clone(),
+        }));
+        rt.frame(0.016);
+    }
+    assert_eq!(rune::commit_generation() - before_off, 0);
+
+    rt.update(|s, tx| {
+        s.live_preview = true;
+        crate::on_visibility(s, false, tx);
+    });
+    rt.frame(0.016);
+    let before_hidden = rune::commit_generation();
+    for jpg in &frames {
+        let _ = tx.send(WorkerMessage::Socket(SocketEvent::Preview {
+            mime: "image/jpeg".into(),
+            bytes: jpg.clone(),
+        }));
+        rt.frame(0.016);
+    }
+    assert_eq!(rune::commit_generation() - before_hidden, 0);
+
+    // A preview arriving before ExecutionSuccess in the same batch must not resurrect after finish.
+    rt.update(|s, tx| crate::on_visibility(s, true, tx));
+    rt.frame(0.016);
+    let _ = tx.send(WorkerMessage::Socket(SocketEvent::Preview {
+        mime: "image/jpeg".into(),
+        bytes: frames[5].clone(),
+    }));
+    let _ = tx.send(WorkerMessage::Socket(SocketEvent::ExecutionSuccess {
+        prompt_id: Some("live-01".into()),
+    }));
+    rt.frame(0.016);
+    assert!(
+        rt.state.live_preview_image.is_none(),
+        "stale preview before completion must be discarded"
+    );
+}
