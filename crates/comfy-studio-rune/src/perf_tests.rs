@@ -918,6 +918,159 @@ fn panel_select_menu_survives_idle_and_preview_frames() {
     assert!(rt.find(&content_key).is_some(), "menu back with the row");
 }
 
+/// The panel memo must cover everything the footer and the Details body
+/// read. Each case below flips one background input through a real commit
+/// (`rt.update` plus a frame) and checks the panel body rebuilt and the
+/// rendered footer or Details content followed. A clock-only update must
+/// not rebuild: the counters stay honest in both directions.
+#[test]
+fn panel_memo_covers_footer_and_details_inputs() {
+    use comfy_core::types::ActionKind;
+    let mut s = library_661();
+    s.panel_single = true;
+    cache_1x1(&mut s, &["take-000".into()]);
+    let mut rt = Runtime::new(s, crate::view, (1440., 900.), Env::new(true, 1.));
+    rt.poll = Some(crate::poll);
+    rt.frame(0.);
+    // Connected, model present: the footer Generate button is live.
+    rt.update(|s, _| {
+        s.connection = ConnectionState::Connected;
+        s.helper_installed = false;
+        // Make take-000 deletable once the helper reports installed.
+        let i = s.result_index("take-000").unwrap();
+        let mut r = (*s.results[i]).clone();
+        r.by_studio = true;
+        r.asset.kind = "output".into();
+        s.results[i] = Arc::new(r);
+        s.invalidate_takes();
+    });
+    for _ in 0..4 {
+        rt.frame(1.0 / 60.0);
+    }
+
+    fn footer(rt: &Runtime<StudioApp>) -> (Option<String>, Vec<String>) {
+        let els = rt.elements();
+        let at = els
+            .iter()
+            .position(|e| e.key.as_deref() == Some("generate-button"))
+            .expect("footer button mounted");
+        let texts = els
+            .iter()
+            .enumerate()
+            .filter(|(i, e)| *i != at && e.parent == Some(at))
+            .filter_map(|(_, e)| e.text.clone())
+            .collect();
+        (els[at].help.clone(), texts)
+    }
+    fn flip(rt: &mut Runtime<StudioApp>, what: impl FnOnce(&mut StudioApp)) {
+        let builds = crate::panel::panel_build_count();
+        rt.update(|s, _| what(s));
+        rt.frame(1.0 / 60.0);
+        assert!(
+            crate::panel::panel_build_count() > builds,
+            "a background input changed without rebuilding the panel body"
+        );
+    }
+
+    let (help, texts) = footer(&rt);
+    assert!(texts.iter().any(|t| t == "Generate"), "live Generate: {texts:?}");
+    assert!(help.is_some(), "Generate help present");
+
+    // A clock-only change is not a panel input: no rebuild.
+    let builds = crate::panel::panel_build_count();
+    rt.update(|s, _| s.clock += 1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        crate::panel::panel_build_count() - builds,
+        0,
+        "a clock tick rebuilt the panel body"
+    );
+
+    // Offline: the footer action becomes the connect verb.
+    flip(&mut rt, |s| s.connection = ConnectionState::Disconnected);
+    let (_, texts) = footer(&rt);
+    assert!(texts.iter().any(|t| t == "Connect"), "offline Connect: {texts:?}");
+
+    // Service control set up and the port closed: the verb becomes Start.
+    flip(&mut rt, |s| {
+        s.profile_ssh_edit.replace_text("kidsseeghosts");
+        s.profile_service_edit.replace_text("comfyui.service");
+        s.port_open = Some(false);
+    });
+    let (_, texts) = footer(&rt);
+    assert!(
+        texts.iter().any(|t| t == "Start ComfyUI"),
+        "service Start verb: {texts:?}"
+    );
+
+    // A start in flight (the retry window) drops the verb back to Connect.
+    flip(&mut rt, |s| s.retry_until = Some(s.clock + 60.0));
+    let (_, texts) = footer(&rt);
+    assert!(texts.iter().any(|t| t == "Connect"), "starting Connect: {texts:?}");
+
+    // Demo mode makes the server unnecessary again: Generate returns.
+    flip(&mut rt, |s| {
+        s.retry_until = None;
+        s.demo_mode = true;
+        s.last_demo_mode = true;
+    });
+    let (_, texts) = footer(&rt);
+    assert!(texts.iter().any(|t| t == "Generate"), "demo Generate: {texts:?}");
+
+    // Source blocker: a Vary source missing on the server disables Generate
+    // with that reason as its help. Clearing the missing flag re-enables it.
+    flip(&mut rt, |s| {
+        s.demo_mode = false;
+        s.last_demo_mode = false;
+        s.connection = ConnectionState::Connected;
+        s.switch_workflow_keeping_prompt("starter-vary");
+        s.action = ActionKind::Vary;
+        s.source = Some("take-100".into());
+    });
+    let (help, _) = footer(&rt);
+    assert_eq!(
+        help.as_deref(),
+        rt.state.run_disabled(),
+        "footer help carries the source blocker"
+    );
+    assert!(help.is_some(), "missing source disables Generate");
+    flip(&mut rt, |s| {
+        s.missing_files.remove("take-100");
+    });
+    let (help2, texts) = footer(&rt);
+    assert_ne!(help, help2, "clearing the blocker reaches the footer");
+    assert!(texts.iter().any(|t| t == "Vary"), "re-enabled Vary: {texts:?}");
+    assert_eq!(rt.state.run_disabled(), None, "blocker cleared in state");
+    assert!(
+        help2.as_deref().is_some_and(|h| h.starts_with("Vary")),
+        "enabled help names the action: {help2:?}"
+    );
+
+    // Details: Delete appears only when the helper is installed for a
+    // studio-made output take.
+    flip(&mut rt, |s| {
+        s.action = ActionKind::Create;
+        s.source = None;
+        s.panel_details = true;
+        s.selected_result_id = Some("take-000".into());
+    });
+    assert!(rt.find("create-panel").is_some(), "Details body mounted");
+    assert!(
+        rt.find("fullscreen-delete").is_none(),
+        "no Delete without the helper"
+    );
+    flip(&mut rt, |s| s.helper_installed = true);
+    assert!(
+        rt.find("fullscreen-delete").is_some(),
+        "Delete appears with the helper installed"
+    );
+    flip(&mut rt, |s| s.helper_installed = false);
+    assert!(
+        rt.find("fullscreen-delete").is_none(),
+        "Delete leaves without the helper"
+    );
+}
+
 /// Long Workflow and Model names stay inside their rows at the 300 px and
 /// 320 px panel widths: the value truncates, the family and chevron fit,
 /// the accessible name keeps the full text, and the picture keeps its

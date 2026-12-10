@@ -197,6 +197,26 @@ fn panel_version(s: &StudioApp, width: f32, t: &StudioTheme) -> u64 {
     }
     s.queue.len().hash(&mut h);
     (s.connection as u8).hash(&mut h);
+    // The footer reads these directly: demo mode and the port/service state
+    // pick the offline verb, the retry window says whether a start is in
+    // flight, and run_disabled carries the Generate help text (model and
+    // control availability, the source blocker). The source status covers
+    // upload and source error states the footer surfaces through it.
+    s.demo_mode.hash(&mut h);
+    s.port_open.hash(&mut h);
+    (s.service_state as u8).hash(&mut h);
+    s.is_starting().hash(&mut h);
+    s.connect_verb().hash(&mut h);
+    s.helper_installed.hash(&mut h);
+    s.run_disabled().hash(&mut h);
+    match s.source_status() {
+        Some((message, retry)) => {
+            1u8.hash(&mut h);
+            message.hash(&mut h);
+            retry.hash(&mut h);
+        }
+        None => 0u8.hash(&mut h),
+    }
     s.active_workflow_id.hash(&mut h);
     s.action.label().hash(&mut h);
     s.source.as_deref().hash(&mut h);
@@ -227,12 +247,19 @@ fn panel_version(s: &StudioApp, width: f32, t: &StudioTheme) -> u64 {
     s.open_select.as_deref().hash(&mut h);
     s.selected_result_id.as_deref().hash(&mut h);
     // The Details body reads the shown take; Make does not, and computing it
-    // scans the take index, so only pay for it on that tab.
+    // scans the take index, so only pay for it on that tab. Deletability
+    // rides along: it flips with the helper state and the take's own flags,
+    // with no other version input moving.
     if s.panel_details {
-        crate::viewer::shown(s)
-            .res
-            .map(|r| r.id.clone())
-            .hash(&mut h);
+        match crate::viewer::shown(s).res {
+            Some(r) => {
+                r.id.hash(&mut h);
+                s.can_delete_result(r).hash(&mut h);
+                s.favorites.contains(&r.id).hash(&mut h);
+                s.tray().iter().any(|id| id == &r.id).hash(&mut h);
+            }
+            None => 0u8.hash(&mut h),
+        }
     }
     if let Some(sel) = s.selected_result_id.as_deref() {
         s.favorites.contains(sel).hash(&mut h);
