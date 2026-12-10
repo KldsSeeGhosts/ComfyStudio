@@ -102,12 +102,30 @@ pub fn native_area(family: ModelFamily) -> Option<(u32, u32)> {
     use ModelFamily::*;
     match family {
         Sd15 => Some((512 * 512, 64)),
-        Sdxl | Sd3 | Flux | Flux3 | FluxKontext | Anima | ZImage | Krea2 => {
-            Some((1024 * 1024, 64))
-        }
+        Sdxl | Sd3 | Flux | Flux3 | FluxKontext | Anima | ZImage => Some((1024 * 1024, 64)),
+        // Krea 2 draws at 1664 x 1120 (about 1.86 MP) and upscales after. 1120 is not a
+        // multiple of 64, so its edges snap to 32.
+        Krea2 => Some((1664 * 1120, 32)),
         QwenImage | QwenEdit => Some((1328 * 1328, 32)),
         // H3 Image is tuned for 2048 x 2048 of area and works up to about 16 MP.
         MiniMaxH3Image => Some((2048 * 2048, 32)),
+        _ => None,
+    }
+}
+
+/// A family's own sizes for the five aspect presets (square, portrait, landscape, tall and
+/// wide), when its native shape is not one of the usual SDXL ratios. Krea 2's landscape is
+/// its native 1664 x 1120, so its presets are 2:3 and 3:2 instead of 3:4 and 4:3, each at
+/// about its 1.86 MP.
+pub fn native_presets(family: ModelFamily) -> Option<[(&'static str, u32, u32); 5]> {
+    match family {
+        ModelFamily::Krea2 => Some([
+            ("1:1", 1376, 1376),
+            ("2:3", 1120, 1664),
+            ("3:2", 1664, 1120),
+            ("16:9", 1824, 1024),
+            ("9:16", 1024, 1824),
+        ]),
         _ => None,
     }
 }
@@ -186,7 +204,7 @@ mod tests {
         assert_eq!(krea2.section, Section::Create);
         assert_eq!(krea2.caps.tags(), ["Text to image", "Edits"]);
         assert_eq!(krea2.draft_steps, 8);
-        assert_eq!(native_area(ModelFamily::Krea2), Some((1024 * 1024, 64)));
+        assert_eq!(native_area(ModelFamily::Krea2), Some((1664 * 1120, 32)));
     }
 
     #[test]
@@ -218,5 +236,23 @@ mod tests {
         let draft = apply_quality(&prompt, ModelFamily::Anima, Quality::Draft);
         assert_eq!(draft["7"].inputs["steps"], 10, "never raised");
         assert_eq!(draft["7"].inputs["cfg"], 1.0, "Draft never touches CFG");
+    }
+
+    #[test]
+    fn krea2_sizes_sit_at_its_native_area_in_every_shape() {
+        use crate::capabilities::fit_dims;
+        let (area, m) = native_area(ModelFamily::Krea2).unwrap();
+        // A switch from a 1 MP model refits to Krea 2's own sizes.
+        assert_eq!(fit_dims(1216, 832, area, m), (1664, 1120));
+        assert_eq!(fit_dims(832, 1216, area, m), (1120, 1664));
+        assert_eq!(fit_dims(1024, 1024, area, m), (1376, 1376));
+        let presets = native_presets(ModelFamily::Krea2).unwrap();
+        assert!(presets.contains(&("3:2", 1664, 1120)) && presets.contains(&("2:3", 1120, 1664)));
+        for (name, w, h) in presets {
+            assert_eq!((w % m, h % m), (0, 0), "{name}");
+            let ratio = (w * h) as f64 / area as f64;
+            assert!((0.95..1.05).contains(&ratio), "{name} {w}x{h} is {ratio} of native");
+        }
+        assert_eq!(native_presets(ModelFamily::Sdxl), None);
     }
 }

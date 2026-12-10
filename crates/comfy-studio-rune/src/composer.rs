@@ -3,6 +3,7 @@ use crate::icons;
 use crate::state::{ActiveRunPhase, StudioApp};
 use crate::theme::{StudioTheme, Type};
 use crate::ui;
+use comfy_core::capabilities::ModelFamily;
 use comfy_core::tags::{adjust_prompt_weight, category_name, format_count};
 use comfy_core::types::ActionKind;
 use comfy_core::types::{Control, ControlKind, SeedMode};
@@ -455,7 +456,7 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
             .child(if narrow {
                 el()
             } else {
-                text(aspect_label(w, h)).font(Type::LABEL).color(fg)
+                text(aspect_label(w, h, s.active_family())).font(Type::LABEL).color(fg)
             }),
         );
     }
@@ -869,8 +870,8 @@ pub(crate) fn aspect_box(w: i64, h: i64) -> (f32, f32) {
 
 /// The ratio text on the aspect button: a named preset when the size matches one, else the
 /// raw dimensions.
-pub(crate) fn aspect_label(w: i64, h: i64) -> String {
-    for (name, pw, ph) in size_presets(w, h) {
+pub(crate) fn aspect_label(w: i64, h: i64, family: ModelFamily) -> String {
+    for (name, pw, ph) in size_presets(w, h, family) {
         if w == pw && h == ph {
             return name.to_string();
         }
@@ -880,8 +881,15 @@ pub(crate) fn aspect_label(w: i64, h: i64) -> String {
 
 /// The aspect presets at about the current size's pixel count, so a model that works
 /// at 4 MP or 16 MP (MiniMax H3-Image) keeps its size when the shape changes. Near
-/// 1 MP they are the usual SDXL sizes. Edges stay multiples of 32.
-pub(crate) fn size_presets(w: i64, h: i64) -> [(&'static str, i64, i64); 5] {
+/// 1 MP they are the usual SDXL sizes. A family with its own native shape (Krea 2) gets
+/// its own presets near its native area. Edges stay multiples of 32.
+pub(crate) fn size_presets(w: i64, h: i64, family: ModelFamily) -> [(&'static str, i64, i64); 5] {
+    if let Some(native) = comfy_core::models::native_presets(family)
+        && let Some((area, _)) = comfy_core::models::native_area(family)
+        && (0.7..1.4).contains(&((w.max(1) * h.max(1)) as f64 / area as f64))
+    {
+        return native.map(|(name, pw, ph)| (name, i64::from(pw), i64::from(ph)));
+    }
     let base = [
         ("1:1", 1024, 1024),
         ("3:4", 896, 1152),
@@ -1548,7 +1556,7 @@ pub(crate) fn mount_chip_popover(
             let cur_w = width_ctrl.and_then(|c| c.value.as_i64()).unwrap_or(1024);
             let cur_h = height_ctrl.and_then(|c| c.value.as_i64()).unwrap_or(1024);
             let glyphs = [(18.0, 18.0), (15.0, 20.0), (20.0, 15.0), (24.0, 14.0), (14.0, 24.0)];
-            let presets: Vec<(&str, i64, i64, f32, f32)> = size_presets(cur_w, cur_h)
+            let presets: Vec<(&str, i64, i64, f32, f32)> = size_presets(cur_w, cur_h, s.active_family())
                 .into_iter()
                 .zip(glyphs)
                 .map(|((lbl, pw, ph), (rw, rh))| (lbl, pw, ph, rw, rh))
@@ -2495,12 +2503,24 @@ mod size_tests {
 
     #[test]
     fn presets_keep_the_pixel_count() {
-        assert_eq!(size_presets(1024, 1024)[3], ("16:9", 1344, 768));
-        assert_eq!(size_presets(2048, 2048)[0], ("1:1", 2048, 2048));
-        assert_eq!(size_presets(2048, 2048)[3], ("16:9", 2688, 1536));
-        assert_eq!(aspect_label(2048, 2048), "1:1");
-        for (_, w, h) in size_presets(4096, 4096) {
+        let sdxl = ModelFamily::Sdxl;
+        assert_eq!(size_presets(1024, 1024, sdxl)[3], ("16:9", 1344, 768));
+        assert_eq!(size_presets(2048, 2048, sdxl)[0], ("1:1", 2048, 2048));
+        assert_eq!(size_presets(2048, 2048, sdxl)[3], ("16:9", 2688, 1536));
+        assert_eq!(aspect_label(2048, 2048, sdxl), "1:1");
+        for (_, w, h) in size_presets(4096, 4096, sdxl) {
             assert_eq!((w % 32, h % 32), (0, 0));
         }
+    }
+
+    #[test]
+    fn krea2_presets_are_its_native_sizes() {
+        let k = ModelFamily::Krea2;
+        assert_eq!(aspect_label(1664, 1120, k), "3:2");
+        assert_eq!(aspect_label(1120, 1664, k), "2:3");
+        assert_eq!(aspect_label(1376, 1376, k), "1:1");
+        assert_eq!(size_presets(1664, 1120, k)[2], ("3:2", 1664, 1120));
+        // Far from its native area (a hand-set 4 MP size) the presets scale as usual.
+        assert_eq!(size_presets(2048, 2048, k)[0], ("1:1", 2048, 2048));
     }
 }
