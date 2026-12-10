@@ -2012,3 +2012,38 @@ projects and moving takes between them, audio, and sharing project files between
   `studio-switcher-light`, `studio-switcher-more`, `studio-switcher-panel`, `studio-lora`,
   `studio-lora-light` and `studio-lora-off`. The compact, minimum, detail and stage-failed
   scenes carry the real long workflow names.
+
+## 12. Create makes, Gallery keeps (December 2026)
+
+Create had become a second Gallery: a masonry of every take under the prompt bar. Now
+each page has one job. Create is where pictures are made and compared. The Gallery
+holds the whole history with its filters, compare tray and bulk actions. Section 6's
+feed layout no longer applies to Create. See `design/create-page.md`.
+
+- The page is one column: the stage, the take bar, the strip, then the prompt bar. The
+  prompt bar sits in the column, not over it, so nothing hides behind it. With the
+  panel docked the prompt lives in the panel and the column ends at the strip.
+- The stage has two views, switched in the title strip (`create-view-feed`,
+  `create-view-single`) or with Mod+Shift+G. Side by side (`create-sbs`) shows the
+  newest take of each workflow for this prompt in its own column, up to four, in the
+  quick switcher's order so a column stays put as takes land. Pictures keep their shape
+  and stand on one shelf, with the workflow and size centred under each, and the shelf
+  is centred in the stage. A run on its way fills its workflow's column with the
+  dither, or with its source at 35% for Vary and Edit. The active workflow gets an empty
+  column with the dither pool when there is room. A press on a column's name
+  (`sbs-use-{i}`) switches to that workflow and keeps the subject. One picture is the
+  single stage from section 7.
+- The take bar (`create-take-bar`) acts on the take on the stage or the selected column:
+  Reuse (`take-reuse`), Vary, Edit, Animate, Rerun (`tile-*`), Favourite, Compare,
+  Show in Gallery (`take-in-gallery`), Viewer (`tile-detail`) and More (`tile-more`).
+  Labels drop to icons under 880 pt.
+- The strip (`create-strip`, thumbnails `filmstrip-{prompt_id}` in `filmstrip`) holds
+  runs on their way, then the takes whose subject matches the prompt being written. The
+  match leaves out the prompt head and folds case and spacing, so one character prompt
+  matches across workflows with different trigger and quality tags. With no match the
+  strip shows the newest takes as "Recent". It holds at most 40, and "Gallery" leads to
+  the rest. Pages shorter than 660 pt give the strip's height to the picture.
+- A failed or stopped run is one line above the take bar with Retry and Dismiss.
+- iPhone, to mirror later: the newest take large, this prompt's takes in a short row
+  under it, the workflow row above the prompt, and the full history in the Gallery.
+
