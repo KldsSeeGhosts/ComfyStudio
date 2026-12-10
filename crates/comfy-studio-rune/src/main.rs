@@ -1260,6 +1260,9 @@ fn setup(s: &mut StudioApp, waker: rune::Waker) {
         for image in s.result_images.values() {
             let _ = image.wait();
         }
+        if s.page == Page::Workflows {
+            s.preload_preset_art();
+        }
         // Scene functions run before setup, and setup renders the demo art.
         // The loading and failed fixtures clear that art again here so the
         // captured frame shows the state they name.

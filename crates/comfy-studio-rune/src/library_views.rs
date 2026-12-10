@@ -317,7 +317,7 @@ fn preset_card(s: &StudioApp, t: &StudioTheme, w: &comfy_core::types::Workflow, 
                 }
             })
         }
-        Cover::Drawn(name) => match s.preset_art.get(name) {
+        Cover::Drawn(name) => match s.preset_art_image(name) {
             Some(img) => el().fill(t.p.well).pixels_fit(img.pixels(), rune::SurfaceFit::Fill),
             None => el().fill(t.p.well).center().child(icon(glyph, 22.0).color(t.p.faint)),
         },

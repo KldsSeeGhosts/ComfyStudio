@@ -549,8 +549,8 @@ pub struct StudioApp {
     pub workflow_covers: std::collections::BTreeMap<String, String>,
     /// How each workflow's Create runs end (see `AppSettings::finishes`).
     pub finishes: std::collections::BTreeMap<String, comfy_core::finish::Finish>,
-    /// The drawn cover pictures, decoded once at start.
-    pub preset_art: HashMap<&'static str, Image>,
+    /// The drawn cover pictures, decoded lazily when Workflows renders a card.
+    pub preset_art: std::cell::RefCell<HashMap<&'static str, Image>>,
     /// Whether Workflows lists the built-in workflows that need setup.
     pub workflows_setup_open: bool,
     pub inspector: PaneState,
@@ -1172,7 +1172,7 @@ impl StudioApp {
             quality: settings.quality,
             workflow_covers: settings.workflow_covers.clone(),
             finishes: settings.finishes.clone(),
-            preset_art: HashMap::new(),
+            preset_art: std::cell::RefCell::new(HashMap::new()),
             workflows_setup_open: false,
 
             run_phase: ActiveRunPhase::Idle,
@@ -1346,9 +1346,6 @@ impl StudioApp {
 
     pub fn setup_runtime(&mut self, waker: Waker) {
         let cache = ImageCache::new(waker.clone());
-        for (name, bytes) in crate::preset_art::ART {
-            self.preset_art.insert(name, cache.load(*bytes));
-        }
         self.image_cache = Some(Arc::new(cache));
 
         let (tx, rx) = mpsc::channel();
@@ -2818,29 +2815,31 @@ impl StudioApp {
                     return;
                 }
             };
-            let (defs, node_list_problem) =
-                match client.request_json(&server, "/object_info", "GET", None).await {
-                    Ok(v) => {
-                        let (defs, skipped) = comfy_core::types::parse_node_definitions(v);
-                        let problem = if defs.is_empty() {
-                            Some("ComfyUI sent an empty node list".to_string())
-                        } else {
-                            (skipped > 0).then(|| {
-                                format!("{skipped} custom nodes couldn't be read and are left out")
-                            })
-                        };
-                        (defs, problem)
-                    }
-                    Err(e) => (NodeDefinitions::new(), Some(format!("Couldn't read the node list: {e}"))),
-                };
-            let history = client
-                .request_json(&server, "/history?max_items=200", "GET", None)
-                .await
-                .unwrap_or_else(|_| json!({}));
+            let (object_info_res, history_res, helper_res) = tokio::join!(
+                client.request_json(&server, "/object_info", "GET", None),
+                client.request_json(&server, "/history?max_items=200", "GET", None),
+                client.request_json(&server, "/comfy-studio/status", "GET", None),
+            );
+            let (defs, node_list_problem) = match object_info_res {
+                Ok(v) => {
+                    let (defs, skipped) = comfy_core::types::parse_node_definitions(v);
+                    let problem = if defs.is_empty() {
+                        Some("ComfyUI sent an empty node list".to_string())
+                    } else {
+                        (skipped > 0).then(|| {
+                            format!("{skipped} custom nodes couldn't be read and are left out")
+                        })
+                    };
+                    (defs, problem)
+                }
+                Err(e) => (
+                    NodeDefinitions::new(),
+                    Some(format!("Couldn't read the node list: {e}")),
+                ),
+            };
+            let history = history_res.unwrap_or_else(|_| json!({}));
             let results = results_from_history(&history, &server);
-            let helper_installed = client
-                .request_json(&server, "/comfy-studio/status", "GET", None)
-                .await
+            let helper_installed = helper_res
                 .ok()
                 .and_then(|v| v.get("delete").and_then(Value::as_bool))
                 .unwrap_or(false);
@@ -2857,74 +2856,120 @@ impl StudioApp {
             ));
             waker();
 
-            // Load Danbooru tags if Autocomplete-Plus is installed
-            if let Ok(Some(csv)) = client.fetch_text(&server, TAG_CSV_ROUTE).await {
-                let parsed = parse_tag_csv(&csv);
-                if !parsed.is_empty() {
-                    let _ = tx.send(WorkerMessage::Scoped(
-                        epoch,
-                        Box::new(WorkerMessage::TagsLoaded(parsed)),
-                    ));
-                    waker();
+            // Hydrate tags, server workflows, and model folders concurrently so
+            // slow endpoints do not stall the others.
+            let tags_fut = async {
+                if let Ok(Some(csv)) = client.fetch_text(&server, TAG_CSV_ROUTE).await {
+                    let parsed = parse_tag_csv(&csv);
+                    if !parsed.is_empty() {
+                        let _ = tx.send(WorkerMessage::Scoped(
+                            epoch,
+                            Box::new(WorkerMessage::TagsLoaded(parsed)),
+                        ));
+                        waker();
+                    }
                 }
-            }
+            };
 
-            // Load server workflows & recipes using the live node definitions so editor
-            // graphs map their widget values instead of landing with empty inputs.
-            let sync = fetch_server_workflows(&client, &server, &defs).await;
-            let _ = tx.send(WorkerMessage::Scoped(
-                epoch,
-                Box::new(WorkerMessage::WorkflowsLoaded {
-                    sync,
-                    announce: false,
-                }),
-            ));
-            waker();
-
-            if let Ok(Value::Array(folders_val)) =
-                client.request_json(&server, "/models", "GET", None).await
-            {
-                let folders: Vec<String> = folders_val
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(ToOwned::to_owned)
-                    .collect();
-                // Read every folder, then open the first one that holds something,
-                // so the page never opens on an empty folder when models exist.
-                let mut library = BTreeMap::new();
-                for folder in &folders {
-                    let files: Vec<String> = client
-                        .request_json(&server, &format!("/models/{folder}"), "GET", None)
-                        .await
-                        .ok()
-                        .and_then(|v| v.as_array().cloned())
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(Value::as_str)
-                                .map(ToOwned::to_owned)
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    library.insert(folder.clone(), files);
-                }
-                let first = crate::manager_views::first_model_folder(&folders, &library)
-                    .unwrap_or_else(|| "checkpoints".into());
-                let files = library.get(&first).cloned().unwrap_or_default();
+            let workflows_fut = async {
+                // Load server workflows & recipes using the live node definitions so editor
+                // graphs map their widget values instead of landing with empty inputs.
+                let sync = fetch_server_workflows(&client, &server, &defs).await;
                 let _ = tx.send(WorkerMessage::Scoped(
                     epoch,
-                    Box::new(WorkerMessage::ModelLibraryLoaded(library)),
-                ));
-                let _ = tx.send(WorkerMessage::Scoped(
-                    epoch,
-                    Box::new(WorkerMessage::ModelsLoaded {
-                        folders,
-                        folder: first,
-                        files,
+                    Box::new(WorkerMessage::WorkflowsLoaded {
+                        sync,
+                        announce: false,
                     }),
                 ));
                 waker();
-            }
+            };
+
+            let models_fut = async {
+                if let Ok(Value::Array(folders_val)) =
+                    client.request_json(&server, "/models", "GET", None).await
+                {
+                    let folders: Vec<String> = folders_val
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(ToOwned::to_owned)
+                        .collect();
+                    // Read every folder with bounded concurrency, then open the first
+                    // non-empty folder so the page never opens empty when models exist.
+                    let sem = Arc::new(tokio::sync::Semaphore::new(6));
+                    let mut set = tokio::task::JoinSet::new();
+                    for folder in &folders {
+                        let sem = Arc::clone(&sem);
+                        let client = Arc::clone(&client);
+                        let server = server.clone();
+                        let folder = folder.clone();
+                        set.spawn(async move {
+                            let _permit = sem.acquire_owned().await;
+                            let files: Vec<String> = client
+                                .request_json(&server, &format!("/models/{folder}"), "GET", None)
+                                .await
+                                .ok()
+                                .and_then(|v| v.as_array().cloned())
+                                .map(|arr| {
+                                    arr.iter()
+                                        .filter_map(Value::as_str)
+                                        .map(ToOwned::to_owned)
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            (folder, files)
+                        });
+                    }
+                    let mut library = BTreeMap::new();
+                    while let Some(res) = set.join_next().await {
+                        if let Ok((folder, files)) = res {
+                            library.insert(folder, files);
+                        }
+                    }
+                    let first = crate::manager_views::first_model_folder(&folders, &library)
+                        .unwrap_or_else(|| "checkpoints".into());
+                    let files = library.get(&first).cloned().unwrap_or_default();
+                    let _ = tx.send(WorkerMessage::Scoped(
+                        epoch,
+                        Box::new(WorkerMessage::ModelLibraryLoaded(library)),
+                    ));
+                    let _ = tx.send(WorkerMessage::Scoped(
+                        epoch,
+                        Box::new(WorkerMessage::ModelsLoaded {
+                            folders,
+                            folder: first,
+                            files,
+                        }),
+                    ));
+                    waker();
+                }
+            };
+
+            tokio::join!(tags_fut, workflows_fut, models_fut);
         });
+    }
+
+    /// Returns a bundled preset cover image, decoding it on first use so app
+    /// startup skips 12 eager JPEG decodes when Workflows is not open.
+    pub fn preset_art_image(&self, name: &'static str) -> Option<Image> {
+        if let Some(img) = self.preset_art.borrow().get(name) {
+            return Some(img.clone());
+        }
+        let cache = self.image_cache.as_ref()?;
+        let (_, bytes) = crate::preset_art::ART.iter().find(|(n, _)| *n == name)?;
+        let img = cache.load(*bytes);
+        self.preset_art.borrow_mut().insert(name, img.clone());
+        Some(img)
+    }
+
+    /// Preloads and waits for all bundled preset cover art (used by headless
+    /// `--scene` captures that render the Workflows page on their only frame).
+    pub fn preload_preset_art(&self) {
+        for (name, _) in crate::preset_art::ART {
+            if let Some(img) = self.preset_art_image(name) {
+                let _ = img.wait();
+            }
+        }
     }
 
     /// Put a number field into edit mode with its current value selected.

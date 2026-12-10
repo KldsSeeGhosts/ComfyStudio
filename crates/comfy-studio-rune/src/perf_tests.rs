@@ -2936,3 +2936,27 @@ fn preview_burst_coalesces_and_ignored_socket_events_skip_commits() {
         "stale preview before completion must be discarded"
     );
 }
+
+#[test]
+fn preset_art_loads_lazily_on_workflows_page() {
+    let mut s = StudioApp::init();
+    s.persist_settings = false;
+    s.demo_mode = false;
+    s.setup_runtime(std::sync::Arc::new(|| {}));
+    assert!(
+        s.preset_art.borrow().is_empty(),
+        "startup must not eagerly decode all bundled preset cover JPEGs"
+    );
+    let mut rt = Runtime::new(s, crate::view, (1440., 900.), Env::new(true, 1.));
+    rt.frame(0.);
+    assert!(
+        rt.state.preset_art.borrow().is_empty(),
+        "Studio create page does not decode workflow preset art"
+    );
+    rt.update(|s, _| s.page = crate::state::Page::Workflows);
+    rt.frame(0.016);
+    assert!(
+        !rt.state.preset_art.borrow().is_empty(),
+        "opening Workflows lazily decodes visible preset art"
+    );
+}
