@@ -10,6 +10,13 @@ enum ViewerPaging {
         (isRunning ? [liveId] : []) + pageIds
     }
 
+    /// The images limited to `scope`, in their own newest-first order; nil keeps them all.
+    static func scoped(_ images: [ResultItem], to scope: [String]?) -> [ResultItem] {
+        guard let scope else { return images }
+        let allowed = Set(scope)
+        return images.filter { allowed.contains($0.id) }
+    }
+
     static func index(of currentId: String?, in ids: [String]) -> Int {
         guard let currentId, let index = ids.firstIndex(of: currentId) else { return 0 }
         return index
@@ -68,6 +75,9 @@ struct ViewerView: View {
     @Bindable var model: StudioModel
     var resultId: String?
     var zoom: Namespace.ID
+    /// The ids to page through, newest first, when opened from a filtered gallery. Nil
+    /// pages every image and leads with the live run while one develops.
+    var scope: [String]?
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -81,6 +91,7 @@ struct ViewerView: View {
     @State private var banner: String?
     @State private var deletions = 0
     @State private var promptActions = 0
+    @State private var favorites = 0
     @State private var comparing: ResultItem?
     /// The newest image you have seen. Anything in front of it landed while you looked elsewhere.
     @State private var seenNewest: String?
@@ -89,18 +100,19 @@ struct ViewerView: View {
     /// until you page forward to the newest again.
     @State private var following: Bool
 
-    init(model: StudioModel, resultId: String? = nil, zoom: Namespace.ID) {
+    init(model: StudioModel, resultId: String? = nil, zoom: Namespace.ID, scope: [String]? = nil) {
         self.model = model
         self.resultId = resultId
         self.zoom = zoom
-        let images = model.results.filter { $0.media == "image" }
+        self.scope = scope
+        let images = ViewerPaging.scoped(model.results.filter { $0.media == "image" }, to: scope)
         // The live run is the first page while it develops, before any finished image.
         let start: String?
         if resultId == StudioModel.livePageId {
             start = StudioModel.livePageId
         } else if images.contains(where: { $0.id == resultId }) {
             start = resultId
-        } else if model.isRunning, images.isEmpty {
+        } else if scope == nil, model.isRunning, images.isEmpty {
             start = StudioModel.livePageId
         } else {
             start = images.first?.id
@@ -119,7 +131,9 @@ struct ViewerView: View {
     /// one to one, then settle on the selection change.
     @GestureState private var dragTranslation: CGFloat = 0
 
-    private var pages: [ResultItem] { model.results.filter { $0.media == "image" } }
+    private var pages: [ResultItem] {
+        ViewerPaging.scoped(model.results.filter { $0.media == "image" }, to: scope)
+    }
     private var isLivePage: Bool { currentId == StudioModel.livePageId }
     private var current: ResultItem? {
         if isLivePage { return nil }
@@ -168,6 +182,7 @@ struct ViewerView: View {
         .photoSave(photoSave)
         .sensoryFeedback(.warning, trigger: deletions)
         .sensoryFeedback(.selection, trigger: promptActions)
+        .sensoryFeedback(.impact(weight: .light), trigger: favorites)
         .onChange(of: currentId) {
             zoomed = false
             preview = nil
@@ -218,7 +233,7 @@ struct ViewerView: View {
     /// Selection repair for page-list changes (see the pagingIds onChange).
     private func repairPaging(_ ids: [String]) {
         let repaired = ViewerPaging.repairedSelection(
-            selectedId: currentId, ids: ids, isRunning: model.isRunning,
+            selectedId: currentId, ids: ids, isRunning: model.isRunning && scope == nil,
             following: following, liveId: StudioModel.livePageId)
         guard repaired != currentId else { return }
         if currentId != nil, ids.contains(currentId ?? "") {
@@ -237,7 +252,7 @@ struct ViewerView: View {
     // MARK: Pager
 
     private var pagingIds: [String] {
-        ViewerPaging.visibleIds(isRunning: model.isRunning, pageIds: pages.map(\.id), liveId: StudioModel.livePageId)
+        ViewerPaging.visibleIds(isRunning: model.isRunning && scope == nil, pageIds: pages.map(\.id), liveId: StudioModel.livePageId)
     }
 
     /// Offset paging by whole pages, with only the selected page and its immediate
@@ -347,6 +362,16 @@ struct ViewerView: View {
             }
 
             if let current {
+                let favorite = model.isFavorite(current)
+                Button {
+                    model.toggleFavorite(current)
+                    favorites += 1
+                } label: {
+                    Image(systemName: favorite ? "heart.fill" : "heart")
+                        .contentTransition(.symbolEffect(.replace))
+                }
+                .accessibilityLabel(favorite ? "Remove from favorites" : "Favorite")
+
                 Button {
                     Task { await saveToPhotos(current) }
                 } label: {
@@ -387,6 +412,11 @@ struct ViewerView: View {
                                 reuse(current, settings: true)
                             } label: {
                                 Label("Reuse run settings", systemImage: "slider.horizontal.3")
+                            }
+                            Button {
+                                vary(current)
+                            } label: {
+                                Label("Vary", systemImage: "dice")
                             }
                         }
                     } label: {
@@ -487,6 +517,14 @@ struct ViewerView: View {
     /// Back to Studio with this image's prompt in the composer.
     private func reuse(_ result: ResultItem, settings: Bool) {
         guard settings ? model.reuseSettings(of: result) : model.reusePrompt(of: result) else { return }
+        promptActions += 1
+        dismiss()
+        model.selectedTab = 0
+    }
+
+    /// Back to Create with this take's settings and a new seed each run.
+    private func vary(_ result: ResultItem) {
+        guard model.vary(result) else { return }
         promptActions += 1
         dismiss()
         model.selectedTab = 0

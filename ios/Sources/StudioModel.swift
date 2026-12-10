@@ -26,6 +26,11 @@ final class StudioModel {
     // Runs
     var queue = ComfyQueue()
     var results: [ResultItem] = []
+    /// Takes marked as favorites on this device, by result id.
+    var favoriteIds: Set<String> = FavoriteStore().load() {
+        didSet { favoriteStore.save(favoriteIds) }
+    }
+    @ObservationIgnored var favoriteStore = FavoriteStore()
     var progressPromptId: String?
     var progressValue: Double = 0
     var progressMax: Double = 0

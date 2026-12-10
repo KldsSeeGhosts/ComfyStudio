@@ -5,20 +5,27 @@ import SwiftUI
 struct SettingsView: View {
     @Bindable var model: StudioModel
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var showsServers = false
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
+                    // Opens Connect to change the address or check it again (spec 4.6).
                     Button {
-                        Task { await model.connect() }
+                        showsServers = true
                     } label: {
-                        HStack {
+                        HStack(spacing: 12) {
+                            Image(systemName: "server.rack")
+                                .foregroundStyle(Palette.text3)
+                                .frame(width: 24)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(model.serverName).font(.body).foregroundStyle(Palette.text1)
                                 Text(model.serverURL)
                                     .font(.footnote.monospaced())
                                     .foregroundStyle(Palette.text3)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
                             }
                             Spacer()
                             switch model.connection {
@@ -26,8 +33,16 @@ struct SettingsView: View {
                             case .connecting: ProgressView()
                             case .offline: Image(systemName: "wifi.slash").foregroundStyle(Palette.fault)
                             }
+                            Image(systemName: "chevron.right")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(Palette.text4)
                         }
+                        .contentShape(.rect)
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Server, \(model.serverName)")
+                    .accessibilityValue(model.connection.rawValue)
+                    .accessibilityHint("Change the address or connect again")
                     if let stats = model.stats {
                         valueRow("ComfyUI") {
                             Text(stats.system?.comfyuiVersion ?? "")
@@ -155,6 +170,9 @@ struct SettingsView: View {
             .background(Palette.ground)
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.large)
+            .sheet(isPresented: $showsServers) {
+                ConnectView(model: model, fullScreen: false)
+            }
         }
     }
 

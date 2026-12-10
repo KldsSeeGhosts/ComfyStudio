@@ -43,11 +43,11 @@ struct MainTabs: View {
     @ViewBuilder
     private var tabs: some View {
         let tabs = TabView(selection: $model.selectedTab) {
-            Tab("Studio", systemImage: "camera.filters", value: 0) {
+            Tab("Create", systemImage: "sparkles", value: 0) {
                 StudioView(model: model)
             }
-            Tab("History", systemImage: "photo.stack", value: 1) {
-                HistoryView(model: model)
+            Tab("Gallery", systemImage: "photo.on.rectangle.angled", value: 1) {
+                GalleryView(model: model)
             }
             Tab("Settings", systemImage: "gearshape", value: 2) {
                 SettingsView(model: model)
@@ -94,7 +94,7 @@ private struct DevelopingAccessory: View {
         .buttonStyle(.plain)
         .overlay(alignment: .bottom) { progressLine }
         .accessibilityLabel("Generating, \(stepText)")
-        .accessibilityHint("Opens Studio")
+        .accessibilityHint("Opens Create")
     }
 
     @ViewBuilder
@@ -157,9 +157,15 @@ struct ConnectView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     if fullScreen {
+                        // The desktop first screen's band of accent dots behind the question.
+                        DitherField(look: .band)
+                            .frame(height: 120)
+                            .padding(.horizontal, -20)
+                            .overlay(alignment: .leading) {
+                                StudioMark()
+                                    .frame(width: 44, height: 44)
+                            }
                         VStack(alignment: .leading, spacing: 8) {
-                            StudioMark()
-                                .frame(width: 44, height: 44)
                             Text("Connect to your studio")
                                 .font(.displayL)
                                 .foregroundStyle(Palette.text1)

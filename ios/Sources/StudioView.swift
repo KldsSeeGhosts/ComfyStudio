@@ -14,34 +14,32 @@ struct StudioView: View {
 
     var body: some View {
         NavigationStack {
-            Group {
-                if size == .zero {
-                    // Nothing until the first measurement, so an unfolded iPhone Duo never
-                    // flashes the one-column layout before the two panes.
-                    Color.clear
-                } else {
-                    switch StudioLayout(size: size) {
-                    case .stacked: stacked
-                    case .split(let controlsWidth): splitPanes(controlsWidth: controlsWidth)
+            // A fixed header over both columns instead of the system bar: no scroll view
+            // drives it, so scrolling either column never blurs it over the other column or
+            // hides it and shifts the stage (the unfolded scroll bugs).
+            VStack(spacing: 0) {
+                CreateHeader(model: model)
+                Group {
+                    if size == .zero {
+                        // Nothing until the first measurement, so an unfolded iPhone Duo never
+                        // flashes the one-column layout before the two panes.
+                        Color.clear
+                    } else {
+                        switch StudioLayout(size: size) {
+                        case .stacked: stacked
+                        case .split(let controlsWidth): splitPanes(controlsWidth: controlsWidth)
+                        }
                     }
                 }
-            }
-            .background {
-                Color.clear
-                    .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
-                    .ignoresSafeArea(.keyboard)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background {
+                    Color.clear
+                        .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+                        .ignoresSafeArea(.keyboard)
+                }
             }
             .background(Palette.ground)
-            .navigationTitle(model.workflowName.isEmpty ? "Comfy Studio" : model.workflowName)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .principal) {
-                    workflowMenu
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    ConnectionButton(model: model)
-                }
-            }
+            .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(item: $viewerResultId) { id in
                 ViewerView(model: model, resultId: id, zoom: zoom)
             }
@@ -71,7 +69,7 @@ struct StudioView: View {
 
     // MARK: Narrow: one column (iPhone, iPhone Duo folded)
 
-    /// The stage fills the screen and the composer floats at the bottom, in thumb reach.
+    /// The take fills the space above the recent strip and the composer, in thumb reach.
     /// With Edit open the picture refits above the panel in the remaining height, whole
     /// and interactive, with its progress; the panel is in layout, never over the picture.
     private var stacked: some View {
@@ -92,48 +90,52 @@ struct StudioView: View {
                 .animation(Motion.snappy, value: editFraction)
                 .animation(Motion.snappy, value: keyboardVisible)
             } else {
-                StageView(model: model, zoom: zoom, narrow: true, onOpenNewest: openViewer, onOpen: { viewerResultId = $0 })
-                    .safeAreaInset(edge: .bottom, spacing: 0) {
-                        Composer(model: model, onTune: {
-                            editFraction = 0.55
-                            editOpen = true
-                        })
-                            .padding(.horizontal, 10)
-                            .padding(.bottom, 8)
-                            .padding(.top, 4)
-                            .background { ComposerFade() }
-                    }
+                VStack(spacing: 0) {
+                    stage(narrow: true)
+                    Composer(model: model, onTune: {
+                        editFraction = 0.55
+                        editOpen = true
+                    })
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 8)
+                    .padding(.top, 2)
+                }
             }
         }
         .transition(.opacity)
     }
 
-    /// Status, then the whole picture fitted into what the panel leaves above it.
+    /// The whole picture fitted into what the panel leaves above it.
     private func compactHero(width: CGFloat, height: CGFloat) -> some View {
-        VStack(spacing: 10) {
-            StageHeader(model: model, imageCount: model.results.filter { $0.media == "image" }.count)
-                .padding(.horizontal, 12)
-            HeroTile(model: model, zoom: zoom, newestId: nil, onOpen: openViewer)
-                .frame(width: max(width - 24, 100), height: max(height - 44, 80))
-                .padding(.horizontal, 12)
-            Spacer(minLength: 0)
-        }
-        .padding(.top, 6)
-        .padding(.bottom, 10)
-        .frame(height: height)
+        HeroTile(model: model, zoom: zoom, newestId: nil, onOpen: openViewer)
+            .frame(width: max(width - 24, 100), height: max(height - 14, 80))
+            .padding(.horizontal, 12)
+            .padding(.top, 2)
+            .padding(.bottom, 12)
+            .frame(height: height, alignment: .top)
     }
 
     // MARK: Wide: two panes (iPhone Duo unfolded, iPad, iPhone landscape)
 
     private func splitPanes(controlsWidth: CGFloat) -> some View {
-        // Picture pane leading, Edit pane trailing (brief 9.3). Size ignores the keyboard,
-        // so typing never flips this layout; the picture pane keeps its live line.
+        // Picture pane leading, Edit pane trailing (brief 9.3). Each scrolls (or not) on
+        // its own under the fixed header. Size ignores the keyboard, so typing never flips
+        // this layout; the picture pane keeps its live line.
         HStack(spacing: 0) {
-            StageView(model: model, zoom: zoom, narrow: false, onOpenNewest: openViewer, onOpen: { viewerResultId = $0 })
+            stage(narrow: false)
             EditPane(model: model)
                 .frame(width: controlsWidth)
         }
         .transition(.opacity)
+    }
+
+    private func stage(narrow: Bool) -> some View {
+        StageView(
+            model: model, zoom: zoom, narrow: narrow,
+            onOpenNewest: openViewer,
+            onOpen: { viewerResultId = $0 },
+            onOpenGallery: { model.selectedTab = 1 }
+        )
     }
 
     /// Opens the viewer on the live run while one develops (its first page, before any
@@ -146,6 +148,31 @@ struct StudioView: View {
         }
         guard let id = model.results.first(where: { $0.media == "image" })?.id else { return }
         viewerResultId = id
+    }
+}
+
+// MARK: - Header
+
+/// The Create page's own header, fixed above both columns: the workflow (a menu with every
+/// workflow) over what Create is doing, then the queue and the server connection.
+struct CreateHeader: View {
+    @Bindable var model: StudioModel
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 8) {
+            VStack(alignment: .leading, spacing: 0) {
+                workflowMenu
+                StageHeader(model: model, imageCount: 0, compact: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            ConnectionButton(model: model)
+        }
+        .padding(.leading, 16)
+        .padding(.trailing, 6)
+        .padding(.top, 2)
+        .padding(.bottom, 4)
+        .background(Palette.ground)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
     }
 
     private var workflowMenu: some View {
@@ -162,16 +189,20 @@ struct StudioView: View {
                 }
             }
         } label: {
-            HStack(spacing: 4) {
+            HStack(spacing: 5) {
                 Text(model.workflowName.isEmpty ? "Choose workflow" : model.workflowName)
                     .font(.headline)
                     .foregroundStyle(Palette.text1)
                     .lineLimit(1)
+                    .truncationMode(.middle)
                 Image(systemName: "chevron.down")
-                    .font(.caption2.weight(.semibold))
+                    .font(.caption2.weight(.bold))
                     .foregroundStyle(Palette.text3)
             }
+            .frame(minHeight: 30)
+            .contentShape(.rect)
         }
+        .disabled(model.workflowList.isEmpty)
         .accessibilityLabel("Workflow")
         .accessibilityValue(model.workflowName)
     }

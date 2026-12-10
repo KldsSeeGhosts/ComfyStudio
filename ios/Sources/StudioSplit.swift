@@ -33,13 +33,30 @@ struct EditPane: View {
     @Bindable var model: StudioModel
 
     var body: some View {
-        ScrollView {
-            EditSections(model: model)
-                .padding(.top, 8)
-                .padding(.bottom, 16)
+        VStack(spacing: 0) {
+            // The workflow tabs stay at hand above the form, the same row as the composer's.
+            if model.workflowList.count >= 2 {
+                WorkflowSwitcher(model: model)
+                    .padding(.horizontal, 16)
+            }
+            ScrollView {
+                EditSections(model: model)
+                    .padding(.top, 8)
+                    .padding(.bottom, 16)
+            }
+            .scrollIndicators(.hidden)
+            .scrollDismissesKeyboard(.interactively)
+            // Rows soften into the tabs and the action bar instead of cutting off.
+            .mask {
+                VStack(spacing: 0) {
+                    LinearGradient(colors: [.black.opacity(0), .black], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 10)
+                    Rectangle()
+                    LinearGradient(colors: [.black, .black.opacity(0)], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 10)
+                }
+            }
         }
-        .scrollIndicators(.hidden)
-        .scrollDismissesKeyboard(.interactively)
         .background(Palette.ground)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             EditActionBar(model: model)
