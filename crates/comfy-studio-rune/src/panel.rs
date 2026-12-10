@@ -218,6 +218,9 @@ fn panel_version(s: &StudioApp, width: f32, t: &StudioTheme) -> u64 {
         None => 0u8.hash(&mut h),
     }
     s.active_workflow_id.hash(&mut h);
+    // The quick switcher's set follows pins and recent picks.
+    s.quick_pins.hash(&mut h);
+    s.quick_recent.hash(&mut h);
     s.action.label().hash(&mut h);
     s.source.as_deref().hash(&mut h);
     s.quality.label().hash(&mut h);
@@ -403,7 +406,7 @@ fn build_panel_body(s: &StudioApp, t: &StudioTheme, width: f32) -> El {
             stick_bottom: false,
         });
     scroll = scroll.child(build_panel_head(s, t, width));
-    scroll = scroll.child(build_prompt_section(s, t));
+    scroll = scroll.child(build_prompt_section(s, t, width));
     scroll = scroll.child(build_panel_tail(s, t));
     panel = panel.child(scroll);
 
@@ -739,15 +742,15 @@ fn field_box(t: &StudioTheme, focused: bool, child: El) -> El {
         .child(child)
 }
 
-fn build_prompt_section(s: &StudioApp, t: &StudioTheme) -> El {
+fn build_prompt_section(s: &StudioApp, t: &StudioTheme, width: f32) -> El {
     let k = &t.kit;
     let suggestions = s.current_tag_suggestions();
     let avoid_focused = s.tag_field() == Some(crate::state::TagField::Avoid);
     let mut section = col().w_full().gap(6.0);
     if s.source.is_none()
-        && let Some(strip) = composer::quick_switcher(s, t, true)
+        && let Some(strip) = composer::quick_switcher(s, t, width - 32.0)
     {
-        section = section.child(strip.pb(6.0));
+        section = section.child(strip);
     }
     section = section.child(ui::section_label("Prompt", t));
     let has_prompt = s
