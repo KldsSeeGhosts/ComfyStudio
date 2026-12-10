@@ -106,6 +106,20 @@ For each history entry: `prompt = entry.prompt[2]`, `extra = entry.prompt[3]`; d
 
 JSON max 8 MiB, depth 128, values 250k. Uploads max 64 MiB, assets max 128 MiB and tag CSV max 8 MiB. Server errors HTTP 401 and 403 indicate an authentication denial.
 
+## Windows host control
+
+An optional, separately enrolled HTTPS origin accepts an `Authorization: Bearer <device credential>` header. The iPhone sends it only through `WindowsHostClient`, which uses the system trust store and refuses all redirects. The configured ComfyUI API address is independent of this enrollment. Each action has an empty body.
+
+| Action | Method + path |
+|---|---|
+| Check status | `GET /v1/status` |
+| Start server | `POST /v1/start` |
+| Stop server | `POST /v1/stop` |
+
+Success is HTTP 200 with `{"state":"active" | "inactive" | "activating"}`. Errors carry `{"error":"message"}`. HTTP 401 means the broker denied the credential, 409 means the controller refused the action or another action is in progress, 502 means the controller could not be reached or returned an invalid protocol response, 503 means the credential file is unavailable, and 504 means the controller timed out. Check status after a timeout before retrying a mutation.
+
+The iPhone waits up to 25 seconds for status or stop and 135 seconds for start. The broker bounds Windows SSH connection setup to 8 seconds and controller calls to 20 seconds for status or stop and 125 seconds for start. The Windows controller checks listener ownership and the live queue before stopping. See the [deployment and enrollment procedure](windows-comfyui-lifecycle.md).
+
 ## What iOS v1 skips
 
-SSH service control, editor-graph write-back and demo mode are desktop-only. iOS reads API-format workflows and converts supported editor graphs for running. It can reload the API prompt and exact unsigned seed from server history into an editable draft.
+Direct SSH service control, editor-graph write-back and demo mode are desktop-only. iOS reads API-format workflows and converts supported editor graphs for running. It can reload the API prompt and exact unsigned seed from server history into an editable draft.

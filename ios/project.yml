@@ -29,6 +29,7 @@ targets:
       path: comfy-studio/Info.plist
       properties:
         CFBundleDisplayName: Comfy Studio
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait

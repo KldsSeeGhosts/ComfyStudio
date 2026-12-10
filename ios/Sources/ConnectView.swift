@@ -216,6 +216,13 @@ struct ConnectView: View {
                             .updating($connectPressed) { _, pressed, _ in pressed = true }
                     )
                     .disabled((!canConnect && !testing) || committing)
+                    if fullScreen {
+                        NavigationLink {
+                            WindowsHostControls()
+                        } label: {
+                            Label("Windows host control", systemImage: "power")
+                        }
+                    }
                     if testing || checks.contains(where: { $0 != .waiting }) {
                         VStack(spacing: 0) {
                             checkRow(0, title: "Device network", detail: "Your iPhone has a network path", symbol: "wifi")

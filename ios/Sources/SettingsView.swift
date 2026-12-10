@@ -47,6 +47,11 @@ struct SettingsView: View {
                             }
                         }
                     }
+                    NavigationLink {
+                        WindowsHostControls()
+                    } label: {
+                        Label("Windows host control", systemImage: "power")
+                    }
                 } header: {
                     SectionLabel(text: "Server")
                 }

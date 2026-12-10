@@ -105,6 +105,8 @@ for example `myserver` and `comfyui.service`. The client uses your existing SSH
 configuration, keys and trusted host key. For native Windows, use `windows-comfyui`
 after installing the [Windows lifecycle controller](docs/windows-comfyui-lifecycle.md).
 On Windows, `local` with a full path to a `.bat` or `.cmd` also supports a local launcher.
+On iPhone, **Windows host control** uses a separately enrolled HTTPS broker. See the
+[controller setup and iPhone enrollment](docs/windows-comfyui-lifecycle.md).
 
 ## Saving and deleting
 
