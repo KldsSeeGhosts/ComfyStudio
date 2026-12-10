@@ -1,7 +1,7 @@
-# Builds the desktop installers and the unsigned iPhone IPA on every push to main and every
-# pull request. When the UPDATES_ENABLED repository variable is "true", a push to main also
-# publishes a numbered GitHub release ("build-N") with signed schema-1 update manifests that
-# the desktop app reads. See docs/github-updates.md.
+# Builds Windows and Linux on pushes to main and on pull requests. When UPDATES_ENABLED
+# is "true", main builds publish a numbered GitHub release ("build-N") with the Windows
+# installer and its signed schema-1 manifest. Run scripts/publish-apple-release.sh on a Mac
+# after CI publishes. See docs/github-updates.md.
 #
 # The file keeps its original name so github.run_number, which sets the build number,
 # keeps counting up.
@@ -19,10 +19,8 @@ on:
 permissions:
   contents: read
 
-# Hosted macos-latest (arm64) and windows-latest runners are the default and are free on a
-# public repository. MACOS_RUNNER and WINDOWS_RUNNER optionally name self-hosted runner
-# labels; they apply to pushes and manual runs only, so pull request code never runs on a
-# self-hosted machine.
+# WINDOWS_RUNNER optionally replaces windows-latest on pushes and manual runs. Pull
+# request code always runs on GitHub-hosted runners.
 concurrency:
   group: builds-${{ github.ref }}
   # Main builds queue instead of cancelling, so a half-published release cannot happen.
@@ -66,41 +64,6 @@ jobs:
             echo "publish=$PUBLISH"
           } >> "$GITHUB_OUTPUT"
           echo "Build $build of $version, publish: $PUBLISH, release repository: $RELEASE_REPO"
-
-  macos:
-    name: macOS arm64 (.dmg)
-    needs: number
-    runs-on: ${{ github.event_name != 'pull_request' && vars.MACOS_RUNNER || 'macos-latest' }}
-    timeout-minutes: 45
-    env:
-      COMFY_STUDIO_UPDATE_REPO: ${{ needs.number.outputs.repo }}
-      COMFY_STUDIO_UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
-      BUILD: ${{ needs.number.outputs.build }}
-      VERSION: ${{ needs.number.outputs.version }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Number published builds
-        if: needs.number.outputs.publish == 'true'
-        run: echo "COMFY_STUDIO_BUILD_NUMBER=$BUILD" >> "$GITHUB_ENV"
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Run workspace tests
-        run: cargo test --workspace --locked
-      - name: Build the app and DMG
-        run: |
-          ./scripts/package-macos-dmg.sh dist-installers
-          hdiutil verify dist-installers/Comfy-Studio-macOS-arm64.dmg
-      - name: Write the update manifest
-        run: |
-          COMFY_STUDIO_BUILD_NUMBER="$BUILD" python3 scripts/publish-desktop-update.py \
-            feed macos-arm64 dist-installers/Comfy-Studio-macOS-arm64.dmg --version "$VERSION"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: feed-macos-arm64
-          path: feed/
-          if-no-files-found: error
 
   windows:
     name: Windows x64 (setup.exe)
@@ -151,43 +114,10 @@ jobs:
           path: feed/
           if-no-files-found: error
 
-  ios:
-    name: iPhone (unsigned .ipa)
-    needs: number
-    runs-on: ${{ github.event_name != 'pull_request' && vars.MACOS_RUNNER || 'macos-latest' }}
-    timeout-minutes: 30
-    env:
-      BUILD: ${{ needs.number.outputs.build }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Build the unsigned IPA
-        run: |
-          derived="$RUNNER_TEMP/ios"
-          xcodebuild -project ios/comfy-studio-ios.xcodeproj -scheme comfy-studio \
-            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
-            -derivedDataPath "$derived" ARCHS=arm64 CURRENT_PROJECT_VERSION="$BUILD" \
-            CODE_SIGNING_ALLOWED=NO build
-          stage="$RUNNER_TEMP/ipa"
-          mkdir -p "$stage/Payload" feed
-          cp -R "$derived/Build/Products/Release-iphoneos/Comfy Studio.app" "$stage/Payload/"
-          (cd "$stage" && zip -qry "$GITHUB_WORKSPACE/feed/Comfy-Studio-iOS-build-$BUILD.ipa" Payload)
-          unzip -tq "feed/Comfy-Studio-iOS-build-$BUILD.ipa"
-          cp crates/comfy-studio-rune/assets/icons/icon.png feed/Comfy-Studio-icon.png
-      - uses: actions/upload-artifact@v4
-        with:
-          name: feed-ios
-          path: feed/
-          if-no-files-found: error
-
   publish:
     name: Publish build release
-    needs: [number, macos, windows, ios]
-    # The iPhone build is optional: a failed IPA build does not hold back desktop updates.
-    if: >-
-      !cancelled() && needs.number.outputs.publish == 'true' &&
-      needs.macos.result == 'success' && needs.windows.result == 'success'
+    needs: [number, windows]
+    if: needs.number.outputs.publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -208,9 +138,8 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          pattern: feed-*
+          name: feed-windows-x64
           path: feed
-          merge-multiple: true
       - name: Refuse a build that is not newer than the published one
         run: |
           latest=$(gh release view --repo "$RELEASE_REPO" --json tagName --jq .tagName 2>/dev/null || true)
@@ -222,7 +151,7 @@ jobs:
               fi
               ;;
           esac
-      - name: Sign the update manifests
+      - name: Sign the Windows update manifest
         env:
           SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
           PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
@@ -241,23 +170,12 @@ jobs:
             exit 1
           fi
           openssl pkey -in "$key" -pubout -out "$RUNNER_TEMP/update-signing.pub"
-          for manifest in feed/update-*.json; do
-            raw="$RUNNER_TEMP/$(basename "$manifest").raw"
-            openssl pkeyutl -sign -inkey "$key" -rawin -in "$manifest" -out "$raw"
-            openssl pkeyutl -verify -pubin -inkey "$RUNNER_TEMP/update-signing.pub" \
-              -rawin -in "$manifest" -sigfile "$raw"
-            { base64 -w0 "$raw"; echo; } > "$manifest.sig"
-          done
-          ls feed/update-macos-arm64.json.sig feed/update-windows-x64.json.sig
-      - name: Write the AltStore source
-        run: |
-          ipa="feed/Comfy-Studio-iOS-build-$BUILD.ipa"
-          if [ -f "$ipa" ]; then
-            python3 scripts/altstore-source.py feed/altstore-source.json "$ipa" \
-              --repo "$RELEASE_REPO" --tag "build-$BUILD"
-          else
-            echo "::warning::No iPhone build in this release"
-          fi
+          manifest=feed/update-windows-x64.json
+          raw="$RUNNER_TEMP/update-windows-x64.json.raw"
+          openssl pkeyutl -sign -inkey "$key" -rawin -in "$manifest" -out "$raw"
+          openssl pkeyutl -verify -pubin -inkey "$RUNNER_TEMP/update-signing.pub" \
+            -rawin -in "$manifest" -sigfile "$raw"
+          { base64 -w0 "$raw"; echo; } > "$manifest.sig"
       - name: Write checksums
         run: (cd feed && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
       - name: Create the release
