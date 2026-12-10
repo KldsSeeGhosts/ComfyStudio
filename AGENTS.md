@@ -35,7 +35,11 @@ Run from the repo root.
 
 ## Where things are
 
-- `crates/comfy-core/src/client.rs`: the endpoint allowlist and the only network path.
+- `crates/comfy-core/src/client.rs`: the endpoint allowlist and the only network path,
+  including the read-only GitHub release feed for desktop updates.
+- `crates/comfy-studio-rune/src/updates.rs`: desktop updates from signed `build-N` GitHub
+  releases or a release folder. `docs/github-updates.md` covers the feed, signing key and
+  rollback; `.github/workflows/rune-release.yml` publishes when `UPDATES_ENABLED` is true.
 - `crates/comfy-core/src/workflows.rs`: editor graph to run format conversion,
   `patch_editor_graph` write-back, controls, hashing, LoRA add and remove.
 - `crates/comfy-core/src/capabilities.rs`: offline workflow action classification
