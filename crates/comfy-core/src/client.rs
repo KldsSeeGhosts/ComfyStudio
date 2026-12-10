@@ -1060,6 +1060,183 @@ pub fn spawn_socket_listener(
     }))
 }
 
+// Desktop update feed on GitHub Releases. Read-only, unauthenticated and HTTPS only: the
+// app sends no token, so the release repository must be public.
+pub const GITHUB_API_HOST: &str = "api.github.com";
+pub const GITHUB_HOST: &str = "github.com";
+/// Hosts GitHub redirects release downloads to. Nothing else is followed.
+pub const GITHUB_ASSET_HOSTS: [&str; 2] = [
+    "release-assets.githubusercontent.com",
+    "objects.githubusercontent.com",
+];
+pub const MAX_RELEASE_JSON_BYTES: usize = 1024 * 1024;
+const GITHUB_USER_AGENT: &str = "comfy-studio-updater";
+const MAX_ASSET_REDIRECTS: usize = 3;
+
+fn github_part(value: &str, max: usize, extra: &[u8]) -> bool {
+    !value.is_empty()
+        && value.len() <= max
+        && !value.starts_with('.')
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || extra.contains(&b))
+}
+
+/// Validates an `owner/name` repository slug.
+pub fn github_repo(slug: &str) -> Option<(&str, &str)> {
+    let (owner, name) = slug.split_once('/')?;
+    (github_part(owner, 39, b"") && github_part(name, 100, b"_.")).then_some((owner, name))
+}
+
+/// Release tags and asset names the updater may request.
+pub fn github_release_name(value: &str) -> bool {
+    github_part(value, 128, b"_.+")
+}
+
+pub fn github_latest_release_url(repo: &str) -> Result<Url, String> {
+    let (owner, name) = github_repo(repo).ok_or("The update repository name is invalid.")?;
+    Url::parse(&format!(
+        "https://{GITHUB_API_HOST}/repos/{owner}/{name}/releases/latest"
+    ))
+    .map_err(|e| e.to_string())
+}
+
+/// The only asset URL the updater downloads: the release's own `browser_download_url`,
+/// which must match this exact shape for the configured repository.
+pub fn github_asset_url(repo: &str, tag: &str, asset: &str, offered: &str) -> Result<Url, String> {
+    let (owner, name) = github_repo(repo).ok_or("The update repository name is invalid.")?;
+    if !github_release_name(tag) || !github_release_name(asset) {
+        return Err("The release lists an invalid asset name.".into());
+    }
+    let expected = format!("https://{GITHUB_HOST}/{owner}/{name}/releases/download/{tag}/{asset}");
+    if offered != expected {
+        return Err("The release lists an asset outside the update repository.".into());
+    }
+    Url::parse(&expected).map_err(|e| e.to_string())
+}
+
+/// Redirect targets for a release download: GitHub's asset storage over HTTPS only.
+pub fn github_redirect_allowed(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+        && url
+            .host_str()
+            .is_some_and(|host| GITHUB_ASSET_HOSTS.contains(&host))
+}
+
+fn github_status_error(status: reqwest::StatusCode) -> String {
+    match status.as_u16() {
+        404 => "No public release was found. The repository may be private or have no releases."
+            .into(),
+        403 | 429 => "GitHub is limiting requests. Try again later.".into(),
+        _ => format!("GitHub returned {status}."),
+    }
+}
+
+pub struct GithubReleaseClient {
+    api: Client,
+    assets: Client,
+}
+
+impl GithubReleaseClient {
+    pub fn new() -> Result<Self, String> {
+        let api = Client::builder()
+            .user_agent(GITHUB_USER_AGENT)
+            .https_only(true)
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|e| e.to_string())?;
+        let assets = Client::builder()
+            .user_agent(GITHUB_USER_AGENT)
+            .https_only(true)
+            .connect_timeout(Duration::from_secs(10))
+            .read_timeout(Duration::from_secs(60))
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() <= MAX_ASSET_REDIRECTS
+                    && github_redirect_allowed(attempt.url())
+                {
+                    attempt.follow()
+                } else {
+                    attempt.stop()
+                }
+            }))
+            .build()
+            .map_err(|e| e.to_string())?;
+        Ok(Self { api, assets })
+    }
+
+    /// `GET /repos/{repo}/releases/latest`: the newest published, non-prerelease release.
+    pub async fn latest_release(&self, repo: &str) -> Result<Value, String> {
+        let url = github_latest_release_url(repo)?;
+        let response = self
+            .api
+            .get(url)
+            .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .send()
+            .await
+            .map_err(|_| "Cannot reach GitHub. Check your internet connection.".to_string())?;
+        if !response.status().is_success() {
+            return Err(github_status_error(response.status()));
+        }
+        let bytes = response_bytes(
+            response,
+            MAX_RELEASE_JSON_BYTES,
+            "GitHub returned a release that is too large.",
+        )
+        .await?;
+        serde_json::from_slice(&bytes).map_err(|_| "GitHub returned an invalid release.".into())
+    }
+
+    /// Streams one release asset into `out`, refusing more than `limit` bytes.
+    pub async fn download_asset<W: std::io::Write + ?Sized>(
+        &self,
+        repo: &str,
+        tag: &str,
+        asset: &str,
+        offered: &str,
+        limit: u64,
+        out: &mut W,
+    ) -> Result<u64, String> {
+        let url = github_asset_url(repo, tag, asset, offered)?;
+        let too_large = || format!("{asset} is larger than the release says.");
+        let mut response = self
+            .assets
+            .get(url)
+            .header(reqwest::header::ACCEPT, "application/octet-stream")
+            .send()
+            .await
+            .map_err(|_| "Cannot reach GitHub. Check your internet connection.".to_string())?;
+        if response.status().is_redirection() {
+            return Err("GitHub redirected the download to an unexpected host.".into());
+        }
+        if !response.status().is_success() {
+            return Err(github_status_error(response.status()));
+        }
+        if response.content_length().is_some_and(|len| len > limit) {
+            return Err(too_large());
+        }
+        let mut written = 0u64;
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|e| format!("The download stopped. {e}"))?
+        {
+            written += chunk.len() as u64;
+            if written > limit {
+                return Err(too_large());
+            }
+            out.write_all(&chunk)
+                .map_err(|e| format!("Could not write {asset}. {e}"))?;
+        }
+        Ok(written)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[tokio::test]
@@ -1173,6 +1350,65 @@ mod tests {
         assert!(endpoint(base, HELPER_STATUS_ROUTE, "GET").is_ok());
         assert!(endpoint(base, HELPER_DELETE_ROUTE, "POST").is_ok());
         assert!(server_url("https://user:pass@example.com").is_err());
+    }
+
+    #[test]
+    fn github_update_feed_allowlist_is_exact() {
+        let repo = "KldsSeeGhosts/ComfyStudio";
+        assert_eq!(
+            github_latest_release_url(repo).unwrap().as_str(),
+            "https://api.github.com/repos/KldsSeeGhosts/ComfyStudio/releases/latest"
+        );
+        for bad in [
+            "",
+            "owner",
+            "owner/",
+            "/name",
+            "a/b/c",
+            "../name",
+            "owner/..",
+            "owner/.hidden",
+            "own er/name",
+            "owner/name?x=1",
+            "owner/name#x",
+            "user:pass@owner/name",
+        ] {
+            assert!(github_latest_release_url(bad).is_err(), "{bad}");
+        }
+
+        let asset = "update-macos-arm64.json";
+        let url = format!("https://github.com/{repo}/releases/download/build-7/{asset}");
+        assert_eq!(
+            github_asset_url(repo, "build-7", asset, &url).unwrap().as_str(),
+            url
+        );
+        for offered in [
+            format!("http://github.com/{repo}/releases/download/build-7/{asset}"),
+            format!("https://github.com/Other/ComfyStudio/releases/download/build-7/{asset}"),
+            format!("https://github.com/{repo}/releases/download/build-8/{asset}"),
+            format!("https://github.com/{repo}/releases/download/build-7/{asset}?x=1"),
+            format!("https://evil.example/{repo}/releases/download/build-7/{asset}"),
+            format!("https://user@github.com/{repo}/releases/download/build-7/{asset}"),
+        ] {
+            assert!(github_asset_url(repo, "build-7", asset, &offered).is_err(), "{offered}");
+        }
+        for (tag, name) in [("../build-7", asset), ("build-7", "../x.dmg"), ("build-7", "a/b")] {
+            let offered = format!("https://github.com/{repo}/releases/download/{tag}/{name}");
+            assert!(github_asset_url(repo, tag, name, &offered).is_err());
+        }
+
+        let allowed = |u: &str| github_redirect_allowed(&Url::parse(u).unwrap());
+        assert!(allowed("https://release-assets.githubusercontent.com/github-production-release-asset/1?sig=x"));
+        assert!(allowed("https://objects.githubusercontent.com/x"));
+        assert!(!allowed("http://release-assets.githubusercontent.com/x"));
+        assert!(!allowed("https://release-assets.githubusercontent.com:8443/x"));
+        assert!(!allowed("https://user@objects.githubusercontent.com/x"));
+        assert!(!allowed("https://evil.githubusercontent.com/x"));
+        assert!(!allowed("https://github.com/x"));
+        assert!(!allowed("https://api.github.com/x"));
+
+        // The ComfyUI allowlist never reaches GitHub routes.
+        assert!(endpoint("https://github.com", "/KldsSeeGhosts/ComfyStudio/releases", "GET").is_err());
     }
 
     #[test]
