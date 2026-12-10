@@ -84,10 +84,14 @@ struct StudioView: View {
         .transition(.opacity)
     }
 
-    /// Opens the newest finished image. During a run (Auto included) the hero shows a live
-    /// preview that is not a result yet, so the viewer opens on the newest result and then
-    /// follows each new one as it lands.
+    /// Opens the viewer on the live run while one develops (its first page, before any
+    /// finished image), and on the newest result otherwise, including when that picture
+    /// is still loading, offline, missing or failed. No take and no run: nothing to open.
     private func openViewer() {
+        if model.isRunning {
+            viewerResultId = StudioModel.livePageId
+            return
+        }
         guard let id = model.results.first(where: { $0.media == "image" })?.id else { return }
         viewerResultId = id
     }

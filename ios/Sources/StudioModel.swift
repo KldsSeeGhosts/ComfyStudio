@@ -470,6 +470,9 @@ final class StudioModel {
         }
     }
 
+    /// Loads the newest finished image into `latestImage` (the hero's retry after a failure).
+    func reloadNewestImage() async { await showNewestResult() }
+
     /// Replaces the live preview with the finished image of the newest result.
     private func showNewestResult() async {
         guard let client, let item = results.first(where: { $0.media == "image" && $0.promptId == progressPromptId })
