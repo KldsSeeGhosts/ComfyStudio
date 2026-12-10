@@ -506,6 +506,9 @@ pub struct StudioApp {
     pub demo_next_tick: Option<f64>,
 
     pub results: Vec<Arc<GenerationResult>>,
+    /// Bumped by prompt, Avoid and control edits only (brief H1). Typing must not bump
+    /// `graph_revision` or drop the route cache; the panel memo keys on this.
+    pub draft_revision: u64,
     pub takes_revision: u64,
     pub take_index: crate::take_index::LazyIndex,
     pub graph_revision: u64,
@@ -615,6 +618,10 @@ pub struct StudioApp {
     prompt_history_draft: Option<String>,
     pub asset_fetch_limit: usize,
     fetching_assets: HashSet<String>,
+    /// Test seam (brief section 10.3): replaces the network fetch for stills, so cold
+    /// stepping measures decode plus prefetch with no server and no loopback mock.
+    #[cfg(test)]
+    pub fetch_override: Option<std::rc::Rc<dyn Fn(&comfy_core::types::Asset) -> Result<Vec<u8>, String>>>,
     pub reference_image_uploading: bool,
     pub local_log_lines: Vec<String>,
 
@@ -1014,6 +1021,7 @@ impl StudioApp {
             demo_next_tick: None,
 
             results: results.into_iter().map(Arc::new).collect(),
+            draft_revision: 0,
             takes_revision: 0,
             take_index: Default::default(),
             graph_revision: 0,
@@ -1110,6 +1118,8 @@ impl StudioApp {
             prompt_history_draft: None,
             asset_fetch_limit: 24,
             fetching_assets: HashSet::new(),
+            #[cfg(test)]
+            fetch_override: None,
             reference_image_uploading: false,
             local_log_lines: Vec::new(),
 
@@ -3372,6 +3382,27 @@ impl StudioApp {
         if self.demo_mode {
             if let Some(art) = self.demo_art.get(result_id).copied() {
                 self.render_demo_poster(&res, art)
+            }
+            return;
+        }
+        #[cfg(test)]
+        if let Some(fetch) = self.fetch_override.clone() {
+            match fetch(&res.asset) {
+                Ok(bytes) => {
+                    if let Some(cache) = self.image_cache.clone()
+                        && let Ok((image, full)) = crate::media::load_still(&cache, bytes)
+                    {
+                        self.learn_dimensions(result_id, full.or(image.size()));
+                        self.cache_image(result_id.to_string(), image);
+                    }
+                }
+                Err(e) => {
+                    let tries = self.asset_retry.get(result_id).map_or(0, |r| r.0) + 1;
+                    let wait = f64::from(1u32 << (tries - 1).min(4));
+                    self.asset_retry
+                        .insert(result_id.to_string(), (tries, self.clock + wait));
+                    let _ = e;
+                }
             }
             return;
         }

@@ -2127,6 +2127,11 @@ fn forever_button(s: &StudioApp, t: &StudioTheme, enabled: bool) -> El {
     b
 }
 
+/// Benchmark entry point for the typing path (perf_tests B3).
+pub fn tags_follow_typing_pub(s: &mut StudioApp) {
+    tags_follow_typing(s);
+}
+
 /// Typing in either field brings the pills back with the first one highlighted.
 fn tags_follow_typing(s: &mut StudioApp) {
     s.tag_index = 0;
