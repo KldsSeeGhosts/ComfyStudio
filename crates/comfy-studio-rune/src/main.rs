@@ -802,6 +802,59 @@ fn scene_server_workflows(s: &mut StudioApp) {
     s.select_workflow("srv-janima-bunny");
 }
 
+/// The comparison loop: one character prompt run on JANIMA BunnySlop and Anima
+/// Aesthetic, then a switch to Krea2 and a run on it still going, side by side.
+fn scene_create_compare(s: &mut StudioApp) {
+    // Enter the demo first: it would otherwise reset the takes on the first poll.
+    if s.demo_mode {
+        s.enter_demo();
+    }
+    scene_server_workflows(s);
+    let subject = "1girl, solo, observatory dome, starlight, brass telescope, cel shading, crisp lineart";
+    let base = s.results.iter().find(|r| r.prompt_id == "run-02").map(|r| (**r).clone());
+    let Some(base) = base else { return };
+    let takes = [
+        ("cmp-01", "JANIMA Anima - BunnySlop HiRes", "@sl0p, masterpiece, highres, best quality", 896, 1152),
+        ("cmp-02", "Anima Aesthetic v1.1 - Beach", "masterpiece, best quality, very aesthetic", 832, 1216),
+    ];
+    for (n, (pid, workflow, head, w, h)) in takes.into_iter().enumerate() {
+        let mut r = base.clone();
+        r.id = format!("demo|{pid}|9|/{pid}.png");
+        r.prompt_id = pid.into();
+        r.workflow = workflow.into();
+        r.title = format!("{head}, {subject}");
+        r.dimensions = Some(comfy_core::types::Dimensions { width: w, height: h });
+        r.created = base.created + 60_000 * (n as u64 + 1);
+        r.duration_secs = Some(3.1 + n as f64);
+        s.results.insert(0, std::sync::Arc::new(r.clone()));
+        s.render_demo_take(&r, 20 + n * 3);
+    }
+    s.invalidate_takes();
+    s.select_workflow("srv-krea2-ollie");
+    s.note_quick_use("srv-krea2-ollie");
+    s.queue.push(state::QueuedJob {
+        prompt_id: "cmp-live".into(),
+        workflow_name: "Krea2 Sick Ollie - Manga Sketch".into(),
+        summary: subject.into(),
+        state: comfy_core::jobs::JobState::Running {
+            step: 6,
+            max: 8,
+            node: Some("5".into()),
+        },
+        ..Default::default()
+    });
+    s.run_phase = ActiveRunPhase::Running {
+        prompt_id: "cmp-live".into(),
+        step: 6,
+        max_steps: 8,
+        node_id: Some("5".into()),
+        started_at: 0.0,
+    };
+    s.single_view = false;
+    s.follow_latest = false;
+    s.selected_result_id = Some("demo|cmp-01|9|/cmp-01.png".into());
+}
+
 /// The live feed with the real workflow names in the switcher.
 fn scene_switcher(s: &mut StudioApp) {
     scene_studio_live(s);
@@ -1116,6 +1169,17 @@ const SCENES: &[(&str, fn(&mut StudioApp))] = &[
         s.finishes.insert("starter-anima".into(), comfy_core::finish::Finish::Upscale);
     }),
     ("studio-switcher", scene_switcher),
+    ("studio-create-compare", scene_create_compare),
+    ("studio-create-compare-light", |s| {
+        scene_create_compare(s);
+        s.appearance = AppearanceMode::Light
+    }),
+    ("studio-create-compact", scene_create_compare),
+    ("studio-create-one", |s| {
+        scene_create_compare(s);
+        s.single_view = true;
+        s.panel_single = false
+    }),
     ("studio-switcher-light", |s| {
         scene_switcher(s);
         s.appearance = AppearanceMode::Light
@@ -2518,6 +2582,36 @@ mod tests {
             rt.frame(1.0 / 60.0);
         }
         assert!(rt.state.viewer_fullscreen, "double-click opens the viewer");
+    }
+
+    #[test]
+    fn create_compares_workflows_side_by_side_and_keeps_the_switcher_inside_the_bar() {
+        let mut rt = test_runtime();
+        rt.set_viewport((920.0, 640.0), 1.0);
+        rt.update(|s, _| scene_create_compare(s));
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        // One column per workflow for this prompt, the live run in its own.
+        for i in 0..4 {
+            assert!(rt.find(&format!("sbs-cell-{i}")).is_some(), "column {i}");
+        }
+        assert!(rt.find("sbs-live").is_some());
+        assert!(rt.find("filmstrip").is_none(), "a short page gives the strip's height to the picture");
+        // Create mounts no gallery grid.
+        assert!(rt.find("gallery-grid").is_none());
+        let bar = rt.presented("prompt-composer").unwrap().0;
+        let more = rt.presented("quick-wf-more").expect("five tabs do not fit here").0;
+        assert!(more[0] + more[2] <= bar[0] + bar[2], "overflow outside the bar: {more:?} in {bar:?}");
+        // A press on a column's name switches to that workflow, keeping the subject.
+        let before = rt.state.active_workflow_id.clone();
+        let (x, y) = rt.find("sbs-use-0").unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert_ne!(rt.state.active_workflow_id, before);
+        assert!(rt.state.prompt_edit.text.contains("observatory dome"));
     }
 
     #[test]

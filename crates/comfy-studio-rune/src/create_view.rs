@@ -514,7 +514,14 @@ pub fn strip(s: &StudioApp, t: &StudioTheme, width: f32) -> El {
                         .child(el().h_full().grow(live_frac(s).max(0.001)).fill(t.p.accent))
                         .child(el().grow((1.0 - live_frac(s)).max(0.001))),
                 )
-                .outline(2.0, 2.0, t.p.accent_text.alpha(0.6));
+                .child(
+                    el().absolute(0.0, 0.0)
+                        .w_full()
+                        .h_full()
+                        .radius(StudioTheme::R_SM)
+                        .border(1.5, t.p.accent.alpha(0.7))
+                        .a11y_hidden(),
+                );
         } else {
             th = th.child(icon(&icons::CLOCK, 16.0).color(t.p.faint));
         }
@@ -552,7 +559,14 @@ pub fn strip(s: &StudioApp, t: &StudioTheme, width: f32) -> El {
                 open_fullscreen_viewer(s, tx)
             });
         if on {
-            th = th.outline(2.0, 2.0, t.p.accent_text);
+            th = th.child(
+                el().absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .radius(StudioTheme::R_SM)
+                    .border(2.0, t.p.accent_text)
+                    .a11y_hidden(),
+            );
         }
         if s.favorites.contains(&r.id) {
             th = th.child(
@@ -744,7 +758,7 @@ pub fn side_by_side(s: &StudioApp, t: &StudioTheme) -> El {
         .min_h(0.0)
         .gap(12.0)
         .px(side_pad)
-        .pt(16.0);
+        .pt(4.0);
     for (i, cell) in cells.iter().enumerate() {
         let is_active = active.as_deref() == Some(cell.workflow.as_str());
         let is_selected = cell.take.is_some_and(|r| Some(&r.id) == selected.as_ref());
@@ -759,13 +773,21 @@ pub fn side_by_side(s: &StudioApp, t: &StudioTheme) -> El {
                     } => (*step, *max_steps),
                     _ => (0, 0),
                 };
-                let art = match &s.live_preview_image {
-                    Some(img) => el()
+                let parent = job.parent.as_deref().and_then(|id| s.take(id));
+                let art = match (&s.live_preview_image, parent) {
+                    (Some(img), _) => el()
                         .absolute(0.0, 0.0)
                         .w_full()
                         .h_full()
                         .pixels_fit(img.pixels(), SurfaceFit::Fill),
-                    None => el().absolute(0.0, 0.0).w_full().h_full().child(
+                    // Working from a take: that take, dimmed, until the first preview.
+                    (None, Some(p)) => el().absolute(0.0, 0.0).w_full().h_full().child(
+                        crate::compare::media(s, p, t, SurfaceFit::Fill)
+                            .w_full()
+                            .h_full()
+                            .opacity(0.35),
+                    ),
+                    (None, None) => el().absolute(0.0, 0.0).w_full().h_full().child(
                         crate::dither::well(t, crate::dither::Look::Developing(frac), !reduced),
                     ),
                 };
@@ -893,10 +915,25 @@ pub fn side_by_side(s: &StudioApp, t: &StudioTheme) -> El {
                 .matched_if(!s.viewer_fullscreen && cell.job.is_none_or(|(_, live)| !live), format!("art-{}", r.id))
                 .key(if s.viewer_fullscreen { "stage-artwork-lent" } else { "stage-artwork" });
             if cells.len() > 1 {
-                frame = frame.outline(2.0, 2.0, t.p.accent_text);
+                // Drawn inside the frame: an outline outside it would be clipped.
+                frame = frame.child(
+                    el().absolute(0.0, 0.0)
+                        .w_full()
+                        .h_full()
+                        .radius(StudioTheme::R_LG)
+                        .border(2.0, t.p.accent_text)
+                        .a11y_hidden(),
+                );
             }
         }
-        let frame = el().w_full().grow(1.0).min_h(0.0).center().child(frame);
+        // Pictures stand on one line, so each name sits right under its picture.
+        let frame = col()
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .justify_end()
+            .items_center()
+            .child(frame);
 
         let workflow_id = s
             .workflows
@@ -937,13 +974,13 @@ pub fn side_by_side(s: &StudioApp, t: &StudioTheme) -> El {
         } else if is_active {
             name = name.help("The workflow the next run uses".to_string());
         }
-        let caption = row()
+        // Name and size sit centred under the picture, whatever its shape.
+        let caption = col()
             .w_full()
-            .h(32.0)
-            .gap(8.0)
-            .center_y()
+            .pt(8.0)
+            .gap(2.0)
+            .items_center()
             .child(name)
-            .child(spacer())
             .child(text(meta).font(Type::NUM).color(t.p.faint).truncate());
 
         columns = columns.child(
@@ -1007,9 +1044,9 @@ pub fn side_by_side(s: &StudioApp, t: &StudioTheme) -> El {
         .child(
             row()
                 .w_full()
-                .h(48.0)
+                .h(52.0)
                 .px(side_pad)
-                .pt(12.0)
+                .pt(8.0)
                 .center_y()
                 .child(spacer())
                 .child(capsule)

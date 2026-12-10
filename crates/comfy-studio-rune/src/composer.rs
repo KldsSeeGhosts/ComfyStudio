@@ -2353,9 +2353,11 @@ pub(crate) fn quick_row_shown(s: &StudioApp) -> bool {
 /// order), with room kept for the overflow button whenever something is left out.
 pub(crate) fn quick_fit(labels: &[String], more_label: Option<&str>, width: f32, overflow: bool) -> usize {
     let tab = |l: &str| label_width(l).min(QUICK_LABEL_MAX) + 18.0 + 2.0;
+    // The overflow button: 8 px padding each side, a 4 px gap and an 11 pt chevron
+    // around its label ("+2" is about 16 px), so 48 px for the count alone.
     let more = |n: usize| match (more_label, n < labels.len() || overflow) {
-        (Some(l), _) => label_width(l).min(120.0) + 40.0,
-        (None, true) => 40.0,
+        (Some(l), _) => label_width(l).min(120.0) + 32.0,
+        (None, true) => 48.0,
         (None, false) => 0.0,
     };
     let mut used = 0.0;
