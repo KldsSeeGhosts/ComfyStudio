@@ -14,6 +14,10 @@ Branch `t3/usability-visual-polish` from `origin/main` 0489a8b.
    ambient shadow in light) on floating surfaces, cards, the composer at rest, segmented
    thumbs, queued tiles, page headers and the Tune drawer. The composer shows an accent
    ring only while focused. Empty pages use a still accent dither pool as their mark.
-4. Then: iPhone quick switcher, dither and polish; simulator build and screenshots.
+4. Done: iPhone `PromptHead` (in `PromptTransform.swift`) applied in `loadWorkflow`,
+   `WorkflowSwitcher` row in the composer, `DitherField` Canvas behind the hero's empty,
+   loading, offline and developing states, no resting hairline on the composer. 31 tests
+   pass on the simulator. Head tags ending in " style" count as style triggers.
+5. Next: after renders, checks, push.
 
 Before renders: `target/ui-review/before/` (`target/render-scenes.sh`).

@@ -62,6 +62,10 @@ pub fn is_head_tag(tag: &str) -> bool {
     if t.starts_with('@') || t.starts_with("score_") || t.starts_with("rating:") || t.starts_with("rating_") || t.starts_with("source_") {
         return true;
     }
+    // Style triggers such as "purple retro anime style".
+    if t.ends_with(" style") {
+        return true;
+    }
     if let Some(year) = t.strip_prefix("year ") {
         return year.len() == 4 && year.chars().all(|c| c.is_ascii_digit());
     }
@@ -146,6 +150,10 @@ mod tests {
             ("masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe", "makima, 1girl, red hair, office")
         );
         assert_eq!(split_head(&format!("{KREA}a woman in a suit")).1, "a woman in a suit");
+        assert_eq!(
+            split_head("purple retro anime style, full color illustration, Makima, red hair"),
+            ("purple retro anime style, full color illustration", "Makima, red hair")
+        );
         assert_eq!(split_head(&format!("{JANIMA}makima")).0, "@sl0p, masterpiece, best quality, score_7, safe");
         // Weights and case don't hide a head tag.
         assert_eq!(split_head("(Masterpiece:1.2), Best Quality, makima").1, "makima");

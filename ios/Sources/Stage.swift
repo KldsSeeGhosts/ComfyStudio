@@ -423,6 +423,10 @@ struct HeroTile: View {
         ZStack {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .fill(Palette.well)
+            if let look = ditherLook {
+                DitherField(look: look, clearing: CGSize(width: 150, height: 56))
+                    .transition(.opacity)
+            }
             switch state {
             case .empty:
                 placeholder
@@ -499,6 +503,22 @@ struct HeroTile: View {
     }
 
     private var newestResult: ResultItem? { model.results.first { $0.media == "image" } }
+
+    /// The dither behind the hero: a band while it waits, a sweep while a picture loads,
+    /// a still pool offline, and a field that fills in with the steps while a run has no
+    /// preview yet.
+    private var ditherLook: DitherField.Look? {
+        switch state {
+        case .empty: return .band
+        case .connecting, .loading: return .loading
+        case .offline: return .still
+        case .starting, .queued, .previewsOff:
+            guard model.latestImage == nil else { return nil }
+            let max = model.progressMax
+            return .developing(max > 0 ? model.progressValue / max : 0)
+        default: return nil
+        }
+    }
 
     private var state: StageState {
         StageState.evaluate(
@@ -844,5 +864,130 @@ extension StudioModel {
               let height = controls.first(where: { $0.key == "height" })?.value.numberValue,
               width > 0, height > 0 else { return nil }
         return (width, height)
+    }
+}
+
+// MARK: - Dither (desktop `dither.rs`)
+
+/// The app's signature: round dots on an 8 x 8 Bayer grid in the accent colour. A dot grows
+/// from nothing as the density under it passes its threshold, so the field swells and thins
+/// instead of blinking, and every look fades out before its edge. The same density
+/// functions as the desktop shader; drawn in a Canvas at up to 30 frames a second, and
+/// still under Reduce Motion.
+struct DitherField: View {
+    enum Look: Equatable {
+        /// A soft drifting band, behind the empty stage.
+        case band
+        /// A run with no preview yet: fills in from the middle as `progress` (0 to 1) grows.
+        case developing(Double)
+        /// A picture on its way: a slow sweep at a low density.
+        case loading
+        /// Offline: a quiet grey pool that does not move.
+        case still
+    }
+
+    var look: Look
+    /// Half sizes, in points, of a soft clearing in the middle that keeps text readable.
+    var clearing: CGSize = .zero
+    var cell: CGFloat = 7
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let still = reduceMotion || look == .still
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: still)) { context in
+            let time = still ? 0 : context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 3600)
+            Canvas(rendersAsynchronously: true) { ctx, size in
+                draw(in: &ctx, size: size, t: time + 21.5)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private var dotColor: Color {
+        if look == .still { return Palette.text2 }
+        return scheme == .dark ? Palette.accentText : Palette.accent
+    }
+
+    private var peak: Double {
+        if look == .still { return 0.3 }
+        return scheme == .dark ? 0.38 : 0.34
+    }
+
+    private func draw(in ctx: inout GraphicsContext, size: CGSize, t: Double) {
+        guard size.width > 1, size.height > 1 else { return }
+        let cols = Int(size.width / cell), rows = Int(size.height / cell)
+        // Four opacity steps, one fill each, keep a frame to a handful of draw calls.
+        var paths = [Path](repeating: Path(), count: 4)
+        let grain = look == .band ? 110.0 : 42.0
+        for cy in 0..<rows {
+            for cx in 0..<cols {
+                let centre = CGPoint(x: (CGFloat(cx) + 0.5) * cell, y: (CGFloat(cy) + 0.5) * cell)
+                let u = Double(centre.x / size.width), v = Double(centre.y / size.height)
+                var d = Self.density(look: look, u: u, v: v,
+                                     qx: Double(CGFloat(cx) * cell) / grain,
+                                     qy: Double(CGFloat(cy) * cell) / grain, t: t)
+                if clearing.width > 0, clearing.height > 0 {
+                    let kx = Double((centre.x - size.width / 2) / clearing.width)
+                    let ky = Double((centre.y - size.height / 2) / clearing.height)
+                    d *= 1 - 0.85 * exp(-(kx * kx + ky * ky))
+                }
+                let grow = min(max((d - Self.bayer(cx, cy)) / 0.22, 0), 1)
+                guard grow > 0 else { continue }
+                let r = 0.5 * cell * 0.74 * CGFloat(grow.squareRoot())
+                let level = min(Int(min(d * 1.4, 1) * 4), 3)
+                paths[level].addEllipse(in: CGRect(x: centre.x - r, y: centre.y - r, width: r * 2, height: r * 2))
+            }
+        }
+        for (level, path) in paths.enumerated() where !path.isEmpty {
+            let strength = 0.45 + 0.55 * (Double(level) + 0.5) / 4
+            ctx.fill(path, with: .color(dotColor.opacity(peak * strength)))
+        }
+    }
+
+    /// The 8 x 8 Bayer threshold for a cell, 0 to 1.
+    static func bayer(_ x: Int, _ y: Int) -> Double {
+        let x = x & 7, y = y & 7, z = x ^ y
+        let v = ((z & 1) << 5) | ((y & 1) << 4) | ((z & 2) << 2) | ((y & 2) << 1) | ((z & 4) >> 1) | ((y & 4) >> 2)
+        return (Double(v) + 0.5) / 64
+    }
+
+    private static func smoothstep(_ a: Double, _ b: Double, _ x: Double) -> Double {
+        let t = min(max((x - a) / (b - a), 0), 1)
+        return t * t * (3 - 2 * t)
+    }
+
+    private static func edge(_ u: Double, _ v: Double, _ wx: Double, _ wy: Double) -> Double {
+        smoothstep(0, wx, u) * smoothstep(0, wx, 1 - u) * smoothstep(0, wy, v) * smoothstep(0, wy, 1 - v)
+    }
+
+    /// How lit a cell is, 0 to 1, at `u`, `v` across the field.
+    static func density(look: Look, u: Double, v: Double, qx: Double, qy: Double, t: Double) -> Double {
+        let a = sin(qx * 1.6 + qy * 0.7 - t * 0.31)
+        let b = cos(qy * 1.25 - qx * 0.45 + t * 0.23)
+        let c = sin((qx + qy) * 0.55 + t * 0.17)
+        let f = min(max(0.5 + 0.28 * a * b + 0.22 * c, 0), 1)
+        switch look {
+        case .band:
+            let line = 0.5 + 0.07 * sin(2 * .pi * u * 0.8 + t * 0.19) + 0.03 * sin(2 * .pi * u * 2.1 - t * 0.13)
+            let band = exp(-pow((v - line) / 0.22, 2))
+            return band * (0.35 + 0.75 * f) * edge(u, v, 0.2, 0.12)
+        case .developing, .loading:
+            let r = (pow(u - 0.5, 2) + pow((v - 0.5) * 0.8, 2)).squareRoot()
+            let progress: Double
+            if case .developing(let p) = look { progress = min(max(p, 0), 1) } else { progress = -1 }
+            let reach = progress < 0 ? 0.35 : 0.18 + 0.55 * progress
+            let bloom = 1 - smoothstep(reach - 0.25, reach + 0.12, r)
+            let base = progress < 0 ? 0.06 + 0.16 * bloom : 0.08 + 0.5 * bloom
+            let s = (u + v * 0.6) / 1.6
+            let w = (t * 0.3).truncatingRemainder(dividingBy: 1) * 1.7 - 0.35
+            let sweep = exp(-pow((s - w) / 0.11, 2))
+            return (base * (0.2 + 1.1 * f) + 0.5 * sweep) * edge(u, v, 0.08, 0.08)
+        case .still:
+            let r = (pow(u - 0.5, 2) + pow((v - 0.5) * 1.25, 2)).squareRoot()
+            return (1 - smoothstep(0.1, 0.62, r)) * (0.4 + 0.6 * f)
+        }
     }
 }

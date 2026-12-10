@@ -17,6 +17,9 @@ struct Composer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if model.workflowList.count >= 2 {
+                WorkflowSwitcher(model: model)
+            }
             prompt
             strip
         }
@@ -24,9 +27,12 @@ struct Composer: View {
         .padding(.top, 14)
         .padding(.bottom, 10)
         .background(Palette.overlay, in: .rect(cornerRadius: 20, style: .continuous))
+        // No hairline at rest: an accent ring while typing, a visible edge for Increase Contrast.
         .overlay {
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(border, lineWidth: editing || contrast == .increased ? 1 : 0.5)
+            if editing || contrast == .increased {
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(border, lineWidth: 1)
+            }
         }
         .shadow(color: Palette.shadow, radius: 20, y: 10)
         .animation(.easeOut(duration: Motion.fast), value: editing)
@@ -114,6 +120,58 @@ struct Composer: View {
         RunCountMenu(model: model)
     }
 
+}
+
+// MARK: - Workflow switcher (desktop `composer::quick_switcher`)
+
+/// The server's workflows as one row of quiet tabs above the prompt. A tap switches and keeps
+/// the prompt's subject with the new workflow's own trigger and quality tags; a run already
+/// queued keeps its own prompt.
+struct WorkflowSwitcher: View {
+    @Bindable var model: StudioModel
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    ForEach(model.workflowList, id: \.self) { name in
+                        let active = model.workflowName == name
+                        Button {
+                            guard !active else { return }
+                            Task { await model.loadWorkflow(name: name) }
+                        } label: {
+                            Text(name)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(active ? Palette.accentText : Palette.text2)
+                                .lineLimit(1)
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 32)
+                                .background(active ? Palette.accentWash : Color.clear, in: .capsule)
+                                .contentShape(.capsule)
+                        }
+                        .buttonStyle(.plain)
+                        .id(name)
+                        .accessibilityAddTraits(active ? [.isSelected] : [])
+                        .accessibilityHint(active ? "" : "Keeps your prompt")
+                    }
+                }
+            }
+            // Tabs fade out at the card's edges rather than stop on a line.
+            .mask {
+                HStack(spacing: 0) {
+                    LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing).frame(width: 14)
+                    Rectangle()
+                    LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing).frame(width: 14)
+                }
+            }
+            .onAppear { proxy.scrollTo(model.workflowName, anchor: .center) }
+            .onChange(of: model.workflowName) { _, name in
+                withAnimation(Motion.snappy) { proxy.scrollTo(name, anchor: .center) }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Workflows")
+    }
 }
 
 // MARK: - Shared run controls (composer, Edit sheet, wide pane; all 44 pt)
