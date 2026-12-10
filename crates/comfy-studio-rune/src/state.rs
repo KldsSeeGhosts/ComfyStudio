@@ -454,6 +454,9 @@ pub struct StudioApp {
     pub demo_group: Vec<String>,
     pub autoplay_clip: Option<String>,
     pub focus_composer: bool,
+    /// A chip popover just opened: poll moves keyboard focus into it
+    /// (the selected or first eligible option), once, then clears this.
+    pub chip_focus: bool,
     /// The pointer is over the left rail, so it shows its labels.
     pub rail_open: bool,
     pub clock: f64,
@@ -1030,6 +1033,7 @@ impl StudioApp {
             demo_group: vec![],
             autoplay_clip: None,
             focus_composer: false,
+            chip_focus: false,
             rail_open: false,
             clock: 0.,
             reduced_motion: Default::default(),
@@ -4875,10 +4879,28 @@ impl StudioApp {
             self.chev_visible = chev;
             changed = true;
         }
+        // A resting window sleeps until an event or an armed wake, so the
+        // 2 s fade deadline needs its own wake while the pair shows
+        // unfocused. Once the flip above hides the pair this stops (no
+        // repeated wake after the deadline), a focused pair needs none,
+        // and inspection mounts no chevrons to fade.
+        if chev && !self.inspect && !self.chev_prev_focused && !self.chev_next_focused {
+            let due = self.stage_pointer_at + 2.0;
+            tx.wake_after(Duration::from_secs_f64((due - now).max(0.05)));
+        }
         if std::mem::take(&mut self.focus_composer) {
             tx.scroll_into_view("prompt-composer");
             tx.focus("positive-prompt-field", false);
             changed = true
+        }
+        // A chip popover opened since the last poll: put keyboard focus
+        // on its selected (or first eligible) option, ring showing.
+        if std::mem::take(&mut self.chip_focus)
+            && self.open_chip.is_some()
+            && let Some(key) = crate::composer::chip_focus_key(self)
+        {
+            tx.focus(key, true);
+            changed = true;
         }
         if let Some(start) = self.playing_demo {
             let frame = ((now - start).max(0.) * 12.) as usize;

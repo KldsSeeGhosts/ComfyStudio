@@ -825,9 +825,17 @@ pub fn build_single_stage(s: &StudioApp, t: &StudioTheme) -> El {
         .pb(pad_bottom)
         // Pointer movement over the stage keeps the chevrons shown
         // (brief 3.4); poll commits once the idle threshold crosses.
-        // Focus entering the stage does the same.
-        .on_pointer_move(|s: &mut StudioApp, _press| {
-            s.stage_pointer_at = s.clock;
+        // Focus entering the stage does the same. A move while the pair
+        // is already shown only re-stamps the deadline: it asks for no
+        // view commit (`live_only`), so wiggling the pointer over a
+        // still picture does not dirty every frame. A move while hidden
+        // commits normally, which fades the pair back in.
+        .on_pointer_move_local(|s: &mut StudioApp, _ev, tx| {
+            let was_visible = s.chevrons_visible();
+            s.stage_pointer_at = tx.clock();
+            if was_visible {
+                tx.live_only();
+            }
         })
         .on_focus_within_change(|s: &mut StudioApp, focused, _| {
             if focused {

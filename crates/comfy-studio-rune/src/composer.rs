@@ -1006,9 +1006,11 @@ pub(crate) fn toggle_chip_at(s: &mut StudioApp, id: &str, anchor: Option<&str>) 
     if s.open_chip.as_deref() == Some(id) {
         s.open_chip = None;
         s.chip_anchor = None;
+        s.chip_focus = false;
     } else {
         s.open_chip = Some(id.to_string());
         s.chip_anchor = anchor.map(str::to_string);
+        s.chip_focus = true;
         s.chip_search.replace_text("");
         s.lora_add_open = false;
         // The seed field shows the active workflow's seed, never a value left over from
@@ -1023,6 +1025,49 @@ pub(crate) fn toggle_chip_at(s: &mut StudioApp, id: &str, anchor: Option<&str>) 
             .map(|n| n.to_string())
             .unwrap_or_default();
         s.chip_number_edit.replace_text(&seed);
+    }
+}
+
+/// The option keyboard focus lands on when a picker opens: the selected
+/// one when it is showing, else the first eligible one. Blocked starters
+/// render as plain text, never as options, so they cannot take focus.
+/// Popovers that are not pickers have no target.
+pub(crate) fn chip_focus_key(s: &StudioApp) -> Option<String> {
+    match s.open_chip.as_deref()? {
+        "workflow" => {
+            let choices = s.choices(s.action, s.source.as_deref());
+            choices
+                .iter()
+                .find(|w| w.id == s.active_workflow_id)
+                .or_else(|| choices.first())
+                .map(|w| format!("preset-{}", w.id))
+        }
+        "model-only" | "model" => {
+            let wf = s.active_workflow()?;
+            let mc = s
+                .controls(wf)
+                .iter()
+                .find(|c| matches!(c.key.as_str(), "ckpt_name" | "unet_name" | "model_name"))?
+                .clone();
+            let family = if s.all_model_files {
+                comfy_core::capabilities::ModelFamily::Unknown
+            } else {
+                s.capabilities(wf).family
+            };
+            let query = s.chip_search.text.trim().to_ascii_lowercase();
+            let names = s.model_choices(wf, &mc, family);
+            let visible: Vec<&String> = names
+                .iter()
+                .filter(|n| query.is_empty() || n.to_ascii_lowercase().contains(&query))
+                .collect();
+            let current = mc.value.as_str().unwrap_or("");
+            visible
+                .iter()
+                .find(|n| n.as_str() == current)
+                .or_else(|| visible.first())
+                .map(|n| format!("model-file-{n}"))
+        }
+        _ => None,
     }
 }
 
@@ -1860,7 +1905,7 @@ pub(crate) fn mount_chip_popover(
             s.open_chip = None;
             s.open_select = None;
         }));
-        let card = t.floating(
+        let mut card = t.floating(
             col()
                 .key("chip-popover")
                 .role("group")
@@ -1871,6 +1916,11 @@ pub(crate) fn mount_chip_popover(
                 .fill(t.p.raised)
                 .child(content),
         );
+        // A picker hands focus back to the row that opened it when it
+        // closes (Esc, a pick, or the scrim).
+        if matches!(open_id, "workflow" | "model-only" | "model") {
+            card = card.focus_return(anchor_key.clone());
+        }
         popups.push(popover::anchored(
             k,
             card,
@@ -1948,7 +1998,9 @@ fn model_picker(
                     }
                 },
             )
-            .key(format!("preset-{}", w.id)),
+            .key(format!("preset-{}", w.id))
+            .focusable(true)
+            .press_on_return(),
         );
     }
     if choices.is_empty() {
@@ -1992,12 +2044,17 @@ fn model_picker(
                     .build(k),
             );
         }
+        // A menu focus group: Up and Down rove among the focusable
+        // options (blocked rows are plain text and stay out), Home and
+        // End jump to the ends, and opening focuses the selected row.
         body = body.child(popover_label(t, "Workflow")).child(
             col()
                 .w_full()
                 .min_h(0.0)
                 .max_h(240.0)
                 .scroll(ScrollSpec { stick_bottom: false })
+                .role("menu")
+                .focus_group()
                 .child(list),
         );
     }
@@ -2027,6 +2084,10 @@ fn model_picker(
                     .role("menuitemradio")
                     .label(chosen.clone())
                     .checked(is_cur)
+                    .key(format!("model-file-{chosen}"))
+                    .focusable(true)
+                    .press_on_return()
+                    .focus_ring(2.0, 2.0, t.p.accent_text)
                     .focus_selected(is_cur)
                     .cursor(Cursor::Pointer)
                     .w_full()
@@ -2088,6 +2149,8 @@ fn model_picker(
                 .min_h(0.0)
                 .max_h(200.0)
                 .scroll(ScrollSpec { stick_bottom: false })
+                .role("menu")
+                .focus_group()
                 .child(files),
         );
         if !s.all_model_files {

@@ -257,6 +257,12 @@ fn panel_version(s: &StudioApp, width: f32, t: &StudioTheme) -> u64 {
                 s.can_delete_result(r).hash(&mut h);
                 s.favorites.contains(&r.id).hash(&mut h);
                 s.tray().iter().any(|id| id == &r.id).hash(&mut h);
+                // Open-comparison availability turns on when the tray
+                // reaches two takes, which leaves the membership boolean
+                // above unchanged when it crosses. Missing-file state for
+                // this take likewise rides along for the Details body.
+                (s.tray().len() >= 2).hash(&mut h);
+                s.missing_files.contains(&r.id).hash(&mut h);
             }
             None => 0u8.hash(&mut h),
         }
@@ -856,6 +862,7 @@ fn panel_row_button(
             el()
                 .key(key)
                 .role("button")
+                .focusable(true)
                 // The accessible name carries the full value even when the
                 // drawn text is shortened or truncated to fit the row.
                 .label(format!("{label}: {full_value}"))
