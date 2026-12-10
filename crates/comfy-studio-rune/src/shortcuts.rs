@@ -73,6 +73,18 @@ pub fn all_shortcuts() -> &'static [ShortcutDef] {
             group: "Takes",
         },
         ShortcutDef {
+            id: "workflow-next",
+            label: "Next workflow, keeping the prompt",
+            chord: "mod+]",
+            group: "Prompt",
+        },
+        ShortcutDef {
+            id: "workflow-previous",
+            label: "Previous workflow, keeping the prompt",
+            chord: "mod+[",
+            group: "Prompt",
+        },
+        ShortcutDef {
             id: "take-graph",
             label: "Open take in graph",
             chord: "g",

@@ -229,6 +229,8 @@ pub struct NoticeToast {
 }
 
 const MAX_VISIBLE_TOASTS: usize = 4;
+/// How many workflows the quick switcher by the prompt shows.
+pub const QUICK_WORKFLOWS: usize = 5;
 
 fn toast_ttl_secs(tone: NoticeTone, has_action: bool) -> f64 {
     match tone {
@@ -3773,13 +3775,40 @@ impl StudioApp {
         self.pick_workflow_inner(workflow_id, true);
     }
 
-    /// Ctrl+[ and Ctrl+] step through compatible workflows without a picker (brief 5).
+    /// The workflows the quick switcher by the prompt offers for the current action:
+    /// yours first, then presets and starters, in an order that doesn't move as you
+    /// switch, so a shortcut press always lands on the same neighbour. At most
+    /// `QUICK_WORKFLOWS`, and always the active one.
+    pub fn quick_workflows(&self) -> Vec<&Workflow> {
+        let mut list = self.choices(self.action, self.source.as_deref());
+        list.sort_by_cached_key(|w| {
+            (
+                match w.source {
+                    WorkflowSource::Server => 0,
+                    WorkflowSource::Preset => 1,
+                    WorkflowSource::Imported | WorkflowSource::Result => 2,
+                    WorkflowSource::Starter => 3,
+                },
+                comfy_core::workflows::starter_preference(&w.id),
+                w.name.to_lowercase(),
+            )
+        });
+        if let Some(pos) = list.iter().position(|w| w.id == self.active_workflow_id)
+            && pos >= QUICK_WORKFLOWS
+        {
+            let active = list.remove(pos);
+            list.truncate(QUICK_WORKFLOWS - 1);
+            list.push(active);
+        }
+        list.truncate(QUICK_WORKFLOWS);
+        list
+    }
+
+    /// Mod+[ and Mod+] step through the quick switcher's workflows, keeping the prompt's
+    /// subject. They work while typing in the prompt, so a subject can go from one model to
+    /// the next without leaving the field. A run already queued keeps its own prompt.
     pub fn cycle_workflow_quick(&mut self, delta: isize) {
-        let ids: Vec<String> = self
-            .choices(self.action, self.source.as_deref())
-            .iter()
-            .map(|w| w.id.clone())
-            .collect();
+        let ids: Vec<String> = self.quick_workflows().iter().map(|w| w.id.clone()).collect();
         if ids.len() < 2 {
             return;
         }
@@ -6728,6 +6757,89 @@ mod tests {
         // And back again, still yours.
         app.switch_workflow_keeping_prompt("starter-sdxl");
         assert_eq!(app.prompt_edit.text, "a lighthouse in fog");
+    }
+
+    /// Gives a workflow its own head and subject, as a saved workflow on a server has.
+    fn own_prompt(app: &mut StudioApp, id: &str, text: &str) {
+        app.select_workflow(id);
+        app.prompt_edit.replace_text(text);
+        app.sync_prompt_edits_to_workflow();
+    }
+
+    #[test]
+    fn switching_workflows_keeps_the_subject_and_swaps_the_trigger_tags() {
+        let mut app = StudioApp::init();
+        own_prompt(&mut app, "starter-krea2-create", "manga_sketch, full color illustration, vibrant colors, a castle");
+        own_prompt(&mut app, "starter-sdxl", "a lighthouse");
+        own_prompt(&mut app, "starter-anima", "masterpiece, best quality, safe, makima, red hair, office");
+        app.prompt_edit.focus = app.prompt_edit.text.len();
+        app.prompt_edit.anchor = app.prompt_edit.focus;
+
+        app.switch_workflow_keeping_prompt("starter-krea2-create");
+        assert_eq!(app.active_workflow_id, "starter-krea2-create");
+        assert_eq!(
+            app.prompt_edit.text,
+            "manga_sketch, full color illustration, vibrant colors, makima, red hair, office"
+        );
+        assert_eq!(prompt_text(&app.active_workflow().unwrap().prompt), app.prompt_edit.text);
+        assert_eq!(app.prompt_edit.focus, app.prompt_edit.text.len(), "the caret stays at the end");
+
+        // A workflow with no head of its own runs the bare subject.
+        app.switch_workflow_keeping_prompt("starter-sdxl");
+        assert_eq!(app.prompt_edit.text, "makima, red hair, office");
+
+        // Back to the first workflow: its own head comes back with the subject.
+        app.switch_workflow_keeping_prompt("starter-anima");
+        assert_eq!(app.prompt_edit.text, "masterpiece, best quality, safe, makima, red hair, office");
+    }
+
+    #[test]
+    fn a_queued_run_keeps_its_prompt_when_the_workflow_changes() {
+        let mut app = StudioApp::init();
+        app.queue.clear();
+        app.run_phase = ActiveRunPhase::Idle;
+        own_prompt(&mut app, "starter-krea2-create", "manga_sketch, a castle");
+        own_prompt(&mut app, "starter-anima", "masterpiece, safe, makima");
+        app.generate(0.0);
+        assert!(!app.queue.is_empty());
+        let queued: Vec<_> = app.queue.iter().map(|j| (j.prompt_id.clone(), j.prompt.clone())).collect();
+        app.switch_workflow_keeping_prompt("starter-krea2-create");
+        app.prompt_edit.replace_text("manga_sketch, makima in the rain");
+        app.sync_prompt_edits_to_workflow();
+        let after: Vec<_> = app.queue.iter().map(|j| (j.prompt_id.clone(), j.prompt.clone())).collect();
+        assert_eq!(queued, after, "the switch leaves queued and running jobs alone");
+        assert_eq!(prompt_text(&app.queue[0].prompt), "masterpiece, safe, makima");
+    }
+
+    #[test]
+    fn the_quick_switcher_steps_in_a_fixed_order() {
+        let mut app = StudioApp::init();
+        app.prompt_edit.replace_text("makima");
+        let order: Vec<String> = app.quick_workflows().iter().map(|w| w.id.clone()).collect();
+        assert!(order.len() >= 2 && order.len() <= QUICK_WORKFLOWS, "{order:?}");
+        assert!(order.contains(&app.active_workflow_id), "{order:?} {}", app.active_workflow_id);
+        // Stepping forward visits every workflow once and comes back round, whatever the
+        // preferred workflow becomes along the way.
+        let start = app.active_workflow_id.clone();
+        let mut seen = vec![start.clone()];
+        for _ in 1..order.len() {
+            app.cycle_workflow_quick(1);
+            seen.push(app.active_workflow_id.clone());
+            assert_eq!(
+                app.quick_workflows().iter().map(|w| w.id.clone()).collect::<Vec<_>>(),
+                order,
+                "the order doesn't move"
+            );
+        }
+        app.cycle_workflow_quick(1);
+        assert_eq!(app.active_workflow_id, start);
+        seen.sort();
+        seen.dedup();
+        assert_eq!(seen.len(), order.len());
+        assert!(app.prompt_edit.text.ends_with("makima"), "{}", app.prompt_edit.text);
+        app.cycle_workflow_quick(-1);
+        let at = order.iter().position(|id| *id == start).unwrap();
+        assert_eq!(app.active_workflow_id, order[(at + order.len() - 1) % order.len()]);
     }
 
     #[test]

@@ -186,6 +186,15 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
         )
     }
 
+    // 0. With no picture attached, the workflows you switch between most sit on one quiet
+    // row above the prompt: one press, or Mod+[ and Mod+], runs the same subject on another
+    // model with that model's own trigger and quality tags.
+    if src.is_none()
+        && let Some(strip) = quick_switcher(s, t, false)
+    {
+        deck = deck.child(strip);
+    }
+
     // 1. Tag suggestions: a quiet row of soft pills just above the field being typed in.
     let mut tag_strip = (!suggestions.is_empty()).then(|| tag_row(s, t, &suggestions));
     let avoid_tags = s.tag_field() == Some(crate::state::TagField::Avoid);
@@ -217,7 +226,7 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
             if let Some(handled) = tag_keys(s, ev, tx) {
                 return handled;
             }
-            if run_keys(s, ev) {
+            if run_keys(s, ev) || workflow_step_keys(s, ev) {
                 return true;
             }
             if (ev.mods.cmd || ev.mods.ctrl) && (ev.key == Key::Up || ev.key == Key::Down) {
@@ -309,7 +318,7 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
                 if let Some(handled) = tag_keys(s, ev, tx) {
                     return handled;
                 }
-                if run_keys(s, ev) {
+                if run_keys(s, ev) || workflow_step_keys(s, ev) {
                     return true;
                 }
                 if (ev.mods.cmd || ev.mods.ctrl) && (ev.key == Key::Up || ev.key == Key::Down) {
@@ -2284,6 +2293,113 @@ pub(crate) fn tag_row(s: &StudioApp, t: &StudioTheme, suggestions: &[comfy_core:
 }
 
 /// ⌘↵ generates and ⇧⌘↵ turns Generate forever on or off, from either prompt field.
+/// The quick workflow switcher: the workflows `quick_workflows` offers as quiet tabs, the
+/// active one in the accent. A press keeps the prompt's subject and swaps the head tags; a
+/// run already queued is not touched. `None` when there is nothing to switch to.
+pub(crate) fn quick_switcher(s: &StudioApp, t: &StudioTheme, stacked: bool) -> Option<El> {
+    let list = s.quick_workflows();
+    let compact = stacked || (s.composer_width > 0.0 && s.composer_width < 620.0);
+    if list.len() < 2 {
+        return None;
+    }
+    let mut tabs = Vec::new();
+    for w in list {
+        let active = w.id == s.active_workflow_id;
+        let name = s.preset_name(w);
+        let id = w.id.clone();
+        let mut tab = row()
+            .key(format!("quick-wf-{}", w.id))
+            .role("tab")
+            .label(name.clone())
+            .checked(active)
+            .min_w(0.0)
+            .h(26.0)
+            .px(10.0)
+            .center_y()
+            .radius(13.0)
+            .cursor(Cursor::Pointer)
+            .focus_ring(2.0, 2.0, t.p.accent_text)
+            .child(
+                text(name)
+                    .font(Type::LABEL)
+                    .color(if active { t.p.accent_text } else { t.p.muted })
+                    .max_w(if compact { 96.0 } else { 150.0 })
+                    .truncate(),
+            );
+        tab = if active {
+            tab.fill(t.p.accent_bg)
+        } else {
+            tab.hover(t.p.hover)
+                .press_scale(0.96)
+                .on_press(move |s: &mut StudioApp| s.pick_workflow(&id))
+        };
+        tabs.push(tab);
+    }
+    let strip_row = || row().w_full().min_w(0.0).h(28.0).gap(2.0).center_y();
+    if stacked {
+        // A narrow host (the docked panel) stacks the tabs three to a row.
+        let mut rows = col().key("quick-workflows").role("tablist").label("Workflows").w_full().gap(2.0);
+        let mut tabs = tabs.into_iter().peekable();
+        while tabs.peek().is_some() {
+            let mut line = strip_row();
+            for tab in tabs.by_ref().take(3) {
+                line = line.child(tab);
+            }
+            rows = rows.child(line);
+        }
+        return Some(rows);
+    }
+    let mut strip = strip_row().key("quick-workflows").role("tablist").label("Workflows");
+    for tab in tabs {
+        strip = strip.child(tab);
+    }
+    if !compact {
+        let keys = format!(
+            "{} {}",
+            crate::shortcuts::format_chord("mod+["),
+            crate::shortcuts::format_chord("mod+]")
+        );
+        strip = strip.child(spacer()).child(
+            text(keys)
+                .font(Type::NUM_SM)
+                .color(t.p.faint)
+                .help("Step through these workflows, keeping your prompt".to_string()),
+        );
+    }
+    Some(strip)
+}
+
+/// Mod+[ and Mod+] step through the quick switcher's workflows and keep the prompt's
+/// subject; with Shift they step the model files. Native Command brackets on macOS arrive
+/// as `Key::Command`, Ctrl brackets as text with the Ctrl flag.
+pub fn workflow_step_keys(s: &mut StudioApp, ev: &rune::KeyEvent) -> bool {
+    if ev.mods.alt {
+        return false;
+    }
+    let bracket = match &ev.key {
+        Key::Text(t) if ev.mods.ctrl || ev.mods.cmd => match t.as_str() {
+            "[" => Some((false, false)),
+            "]" => Some((true, false)),
+            "{" => Some((false, true)),
+            "}" => Some((true, true)),
+            _ => None,
+        },
+        _ if ev.is_command('[') => Some((false, ev.mods.shift)),
+        _ if ev.is_command(']') => Some((true, ev.mods.shift)),
+        _ => None,
+    };
+    let Some((forward, shift)) = bracket else {
+        return false;
+    };
+    let delta = if forward { 1 } else { -1 };
+    if shift {
+        s.cycle_model_quick(delta);
+    } else {
+        s.cycle_workflow_quick(delta);
+    }
+    true
+}
+
 pub fn run_keys(s: &mut StudioApp, ev: &rune::KeyEvent) -> bool {
     if !(ev.is_command('\r') || (ev.key == Key::Enter && (ev.mods.cmd || ev.mods.ctrl))) {
         return false;
