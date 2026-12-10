@@ -152,3 +152,7 @@ Scenes: `studio-live`, `studio-light`, `studio-sidebar`, `studio-empty`, `studio
 - `packaging/windows` and `scripts`: installers.
 
 [SECURITY.md](SECURITY.md) describes the trust model.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
