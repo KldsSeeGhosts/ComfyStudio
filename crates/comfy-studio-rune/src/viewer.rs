@@ -34,6 +34,11 @@ pub fn open_fullscreen_viewer(s: &mut StudioApp, tx: &mut Tx) {
         }) {
             s.clip_hover(&id, true, s.reduced_motion.get())
         }
+        // The panel shows the settings of the take on screen.
+        s.viewer_panel = None;
+        if let Some(id) = shown(s).res.map(|r| r.id.clone()) {
+            s.viewer_shows_take(&id);
+        }
         // Drop focus from the prompt field so Esc and the arrow keys reach the viewer.
         // The viewer opens over the window as it is: no native full screen, which on a Mac
         // is a slow switch to another space for what should be one tap.
@@ -100,7 +105,26 @@ pub fn step_fullscreen_result(s: &mut StudioApp, delta: isize) {
     let next_idx = (current_idx as isize + delta).clamp(0, visible.len() as isize - 1) as usize;
     if let Some(res) = visible.get(next_idx) {
         let id = res.id.clone();
-        s.select_result(&id);
+        view_take(s, &id);
+    }
+}
+
+/// Select a take by hand; in the viewer the panel follows it.
+pub fn view_take(s: &mut StudioApp, id: &str) {
+    s.select_result(id);
+    if s.viewer_fullscreen {
+        s.viewer_shows_take(id);
+    }
+}
+
+/// The Latest button: show the newest take, and in the viewer load it into the panel.
+/// New takes arriving on their own leave the panel alone.
+pub fn jump_to_latest(s: &mut StudioApp) {
+    show_latest(s);
+    if s.viewer_fullscreen
+        && let Some(id) = s.selected_result_id.clone()
+    {
+        s.viewer_shows_take(&id);
     }
 }
 /// Show the newest take and keep following new ones.
@@ -953,7 +977,7 @@ pub fn build_single_stage(s: &StudioApp, t: &StudioTheme) -> El {
                 ui::ButtonSize::Sm,
                 false,
                 t,
-                show_latest,
+                jump_to_latest,
             )
             .key("single-latest"),
         );
@@ -1098,7 +1122,7 @@ pub fn mount_fullscreen_viewer(
                         .color(t.p.glass_ink)
                         .group_color(t.p.glass_hover_ink),
                 )
-                .on_press(show_latest),
+                .on_press(jump_to_latest),
         );
     }
 
@@ -1133,7 +1157,7 @@ pub fn mount_fullscreen_viewer(
                 .center_y()
                 .radius(18.0)
                 .fill(t.p.glass)
-                .on_press(show_latest)
+                .on_press(jump_to_latest)
                 .child(el().size(6.0, 6.0).radius(3.0).fill(t.p.live))
                 .child(row().key("fullscreen-progress-track").child(ui::progress(
                     frac,
@@ -1856,7 +1880,7 @@ pub(crate) fn build_info_column_pub(s: &StudioApp, t: &StudioTheme, r: &Generati
                         .gap(8.)
                         .center_y()
                         .cursor(rune::Cursor::Pointer)
-                        .on_press(move |s: &mut StudioApp| s.select_result(&id))
+                        .on_press(move |s: &mut StudioApp| view_take(s, &id))
                         .child(
                             crate::compare::media(s, p, t, SurfaceFit::Fill)
                                 .size(56., 56.)
@@ -1888,7 +1912,7 @@ pub(crate) fn build_info_column_pub(s: &StudioApp, t: &StudioTheme, r: &Generati
                         .size(56., 56.)
                         .clip_rounded(8.)
                         .cursor(rune::Cursor::Pointer)
-                        .on_press(move |s: &mut StudioApp| s.select_result(&id))
+                        .on_press(move |s: &mut StudioApp| view_take(s, &id))
                         .child(
                             el().absolute(4., 4.)
                                 .size(6., 6.)
@@ -1959,4 +1983,199 @@ pub(crate) fn build_info_column_pub(s: &StudioApp, t: &StudioTheme, r: &Generati
         )
         .key("fullscreen-graph"),
     )
+}
+
+#[cfg(test)]
+mod follow_take_tests {
+    use super::*;
+    use crate::state::take_seed;
+    use comfy_core::types::SeedMode;
+    use comfy_core::workflows::primary_prompt_target;
+    use rune::{Env, Runtime};
+    use std::sync::Arc;
+
+    /// A take made with workflow `wf_id`: its own prompt text and seed, and with
+    /// `model` set, a model file named after it.
+    fn take_from(
+        s: &StudioApp,
+        wf_id: &str,
+        id: &str,
+        text: &str,
+        model: bool,
+    ) -> GenerationResult {
+        let wf = s.workflows.iter().find(|w| w.id == wf_id).unwrap();
+        let mut r = s
+            .results
+            .iter()
+            .find(|r| !r.animated && !r.prompt.is_empty())
+            .unwrap()
+            .as_ref()
+            .clone();
+        r.id = id.into();
+        r.prompt_id = format!("job-{id}");
+        r.workflow = wf.name.clone();
+        r.prompt = wf.prompt.clone();
+        r.action = ActionKind::Create;
+        r.parent = None;
+        r.project = None;
+        let (nid, key, _) = primary_prompt_target(&r.prompt).unwrap();
+        r.prompt.get_mut(&nid).unwrap().inputs.insert(key, text.into());
+        for n in r.prompt.values_mut() {
+            for (k, v) in n.inputs.iter_mut() {
+                if model && k.ends_with("_name") && v.as_str().is_some_and(|f| f.ends_with(".safetensors")) {
+                    *v = format!("{id}.safetensors").into();
+                }
+                if k == "seed" || k == "noise_seed" {
+                    *v = 4242.into();
+                }
+            }
+        }
+        r
+    }
+
+    fn model_of(p: &comfy_core::types::Prompt, id: &str) -> bool {
+        let want = format!("{id}.safetensors");
+        p.values()
+            .any(|n| n.inputs.values().any(|v| v.as_str() == Some(want.as_str())))
+    }
+
+    /// Two workflows with a prompt field, a take from each (`a` newest) and a draft
+    /// in the panel that matches neither.
+    fn setup() -> (Runtime<StudioApp>, String, String) {
+        setup_with(true)
+    }
+
+    fn setup_with(model: bool) -> (Runtime<StudioApp>, String, String) {
+        let mut s = StudioApp::init();
+        let wfs: Vec<String> = s
+            .choices(ActionKind::Create, None)
+            .into_iter()
+            .filter(|w| primary_prompt_target(&w.prompt).is_some())
+            .map(|w| w.id.clone())
+            .collect();
+        let (wa, wb) = (wfs[0].clone(), wfs[1].clone());
+        let names = |id: &str| s.workflows.iter().find(|w| w.id == id).unwrap().name.clone();
+        assert_ne!(names(&wa), names(&wb));
+        let b = take_from(&s, &wb, "take-b", "a lighthouse at dusk", model);
+        let a = take_from(&s, &wa, "take-a", "a red fox in snow", model);
+        s.results.insert(0, Arc::new(b));
+        s.results.insert(0, Arc::new(a));
+        s.invalidate_takes();
+        s.queue.clear();
+        s.run_phase = crate::state::ActiveRunPhase::Idle;
+        s.auto_queue = false;
+        s.select_workflow(&wb);
+        s.prompt_edit.replace_text("my unsent draft");
+        s.selected_result_id = Some("take-a".into());
+        s.follow_latest = false;
+        let mut rt = Runtime::new(s, crate::view, (1440., 900.), Env::new(true, 1.));
+        rt.frame(0.);
+        (rt, wa, wb)
+    }
+
+    fn open(rt: &mut Runtime<StudioApp>) {
+        rt.update(|s, tx| open_fullscreen_viewer(s, tx));
+        rt.frame(0.016);
+    }
+
+    #[test]
+    fn opening_a_take_loads_its_prompt_workflow_and_model() {
+        let (mut rt, wa, _) = setup();
+        open(&mut rt);
+        let s = &rt.state;
+        assert_eq!(s.prompt_edit.text, "a red fox in snow");
+        assert_eq!(s.active_workflow_id, wa);
+        assert!(model_of(&s.active_workflow().unwrap().prompt, "take-a"));
+        assert!(s.toasts.is_empty(), "the viewer loads quietly");
+        assert!(s.viewer_fullscreen);
+    }
+
+    #[test]
+    fn navigating_to_a_take_from_another_workflow_switches_the_panel() {
+        let (mut rt, _, wb) = setup();
+        open(&mut rt);
+        rt.update(|s, _| step_fullscreen_result(s, 1));
+        let s = &rt.state;
+        assert_eq!(s.selected_result_id.as_deref(), Some("take-b"));
+        assert_eq!(s.prompt_edit.text, "a lighthouse at dusk");
+        assert_eq!(s.active_workflow_id, wb);
+        assert!(model_of(&s.active_workflow().unwrap().prompt, "take-b"));
+    }
+
+    #[test]
+    fn a_new_take_arriving_leaves_the_panel_alone() {
+        let (mut rt, wa, wb) = setup();
+        rt.update(|s, _| s.follow_latest = true);
+        open(&mut rt);
+        let fresh = take_from(&rt.state, &wb, "take-new", "a brand new take", true);
+        rt.update(move |s, _| s.push_new_result(fresh));
+        rt.frame(0.032);
+        let s = &rt.state;
+        assert_eq!(s.selected_result_id.as_deref(), Some("take-new"));
+        assert_eq!(s.prompt_edit.text, "a red fox in snow");
+        assert_eq!(s.active_workflow_id, wa);
+    }
+
+    #[test]
+    fn a_take_without_a_prompt_leaves_the_panel_unchanged() {
+        let (mut rt, _, wb) = setup();
+        rt.update(|s, _| {
+            let mut r = s.take("take-a").unwrap().clone();
+            r.prompt.clear();
+            let i = s.result_index("take-a").unwrap();
+            s.results[i] = Arc::new(r);
+            s.invalidate_takes();
+        });
+        open(&mut rt);
+        assert_eq!(rt.state.prompt_edit.text, "my unsent draft");
+        assert_eq!(rt.state.active_workflow_id, wb);
+    }
+
+    #[test]
+    fn closing_untouched_restores_the_draft_and_an_edit_is_kept() {
+        let (mut rt, _, wb) = setup();
+        let draft = rt.state.active_workflow().cloned();
+        open(&mut rt);
+        rt.update(|s, _| step_fullscreen_result(s, 1));
+        rt.update(|s, _| s.close_viewer());
+        assert_eq!(rt.state.prompt_edit.text, "my unsent draft");
+        assert_eq!(rt.state.active_workflow_id, wb);
+        assert_eq!(rt.state.active_workflow().cloned(), draft);
+
+        // Reopened on the take it closed on; an edit there stays after closing.
+        open(&mut rt);
+        assert_eq!(rt.state.prompt_edit.text, "a lighthouse at dusk");
+        rt.update(|s, _| s.prompt_edit.replace_text("a lighthouse at dawn"));
+        rt.update(|s, _| s.close_viewer());
+        assert_eq!(rt.state.prompt_edit.text, "a lighthouse at dawn");
+    }
+
+    #[test]
+    fn generating_from_the_viewer_keeps_the_loaded_settings() {
+        // Models the server has, so the run is allowed.
+        let (mut rt, wa, _) = setup_with(false);
+        open(&mut rt);
+        let queued = rt.state.queue.len();
+        rt.update(|s, _| s.generate(s.clock));
+        assert!(rt.state.queue.len() > queued, "the run was submitted");
+        rt.update(|s, _| s.close_viewer());
+        assert_eq!(rt.state.prompt_edit.text, "a red fox in snow");
+        assert_eq!(rt.state.active_workflow_id, wa);
+    }
+
+    #[test]
+    fn random_seed_mode_survives_and_fixed_shows_the_takes_seed() {
+        let (mut rt, _, _) = setup();
+        rt.update(|s, _| s.seed_mode = SeedMode::Random);
+        open(&mut rt);
+        assert_eq!(rt.state.seed_mode, SeedMode::Random);
+        rt.update(|s, _| s.close_viewer());
+
+        rt.update(|s, _| s.seed_mode = SeedMode::Fixed);
+        open(&mut rt);
+        assert_eq!(rt.state.seed_mode, SeedMode::Fixed);
+        let seed = take_seed(&rt.state.active_workflow().unwrap().prompt);
+        assert_eq!(seed, take_seed(&rt.state.take("take-a").unwrap().prompt));
+        assert!(seed.is_some());
+    }
 }

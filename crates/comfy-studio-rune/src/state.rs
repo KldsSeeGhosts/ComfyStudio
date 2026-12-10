@@ -439,6 +439,28 @@ pub struct SamplerValueRestore {
     pub applied: Value,
 }
 
+/// The panel settings the viewer swaps when it follows a take.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PanelDraft {
+    action: ActionKind,
+    source: Option<String>,
+    workflow: Option<Workflow>,
+    prompt: String,
+    negative: String,
+    quality: comfy_core::models::Quality,
+    finish: Option<comfy_core::finish::Finish>,
+    batch_runs: u32,
+}
+
+/// What the viewer loaded into the panel. `before` is the draft from before the viewer
+/// opened; it is dropped once the user generates, edits or reuses, so their panel stays.
+#[derive(Clone, Debug)]
+pub struct ViewerPanel {
+    pub take: String,
+    loaded: PanelDraft,
+    before: Option<PanelDraft>,
+}
+
 pub struct StudioApp {
     pub sources: crate::source::Sources,
     pub action: ActionKind,
@@ -570,6 +592,8 @@ pub struct StudioApp {
     // becomes the selected (and therefore displayed) image, including while the
     // viewer is open during a run.
     pub viewer_fullscreen: bool,
+    /// The take the viewer loaded into the panel and the draft it replaced.
+    pub viewer_panel: Option<ViewerPanel>,
     /// Unobstructed inspection (brief 3.5): picture only, toggled by H, not persisted.
     pub inspect: bool,
     pub inspect_toast_shown: bool,
@@ -1128,6 +1152,7 @@ impl StudioApp {
             selected_result_id,
             favorites,
             viewer_fullscreen: false,
+            viewer_panel: None,
             inspect: false,
             inspect_toast_shown: false,
             panel_single: settings.panel_single,
@@ -2259,6 +2284,10 @@ impl StudioApp {
         if self.viewer_fullscreen && project == self.active_project {
             crate::viewer::show_latest(self);
         }
+        // Generating from the viewer keeps the panel as it is when it closes.
+        if let Some(vp) = self.viewer_panel.as_mut() {
+            vp.before = None;
+        }
         if self.demo_mode || self.connection == ConnectionState::Connected {
             self.status_banner = None;
         }
@@ -3125,6 +3154,7 @@ impl StudioApp {
         }
         self.viewer_fullscreen = false;
         self.inspect = false;
+        self.restore_viewer_draft();
         self.stop_playback();
     }
 
@@ -3471,11 +3501,127 @@ impl StudioApp {
             self.reuse_result_prompt(result_id);
             return;
         }
+        // Chosen on purpose, so closing the viewer keeps it.
+        if let Some(vp) = self.viewer_panel.as_mut() {
+            vp.before = None;
+        }
+        self.restore_take_settings(&res, false);
+        self.push_toast(NoticeTone::Success, "Settings restored", None);
+    }
+
+    /// The viewer's quiet Reuse: the panel takes on the shown take's settings with no
+    /// toast, no page change and no source upload, and keeps the seed mode. Takes with
+    /// no recorded prompt leave the panel as it is.
+    pub fn load_take_into_panel(&mut self, result_id: &str) {
+        let Some(res) = self.results.iter().find(|r| r.id == result_id).cloned() else {
+            return;
+        };
+        if res.prompt.is_empty() {
+            return;
+        }
+        self.restore_take_settings(&res, true);
+    }
+
+    /// The viewer moved to a take, by opening or by navigation. The panel follows it;
+    /// the first load remembers the draft it replaces so closing can bring it back.
+    pub fn viewer_shows_take(&mut self, result_id: &str) {
+        if self
+            .viewer_panel
+            .as_ref()
+            .is_some_and(|vp| vp.take == result_id)
+        {
+            return;
+        }
+        let current = self.panel_draft();
+        let before = match self.viewer_panel.take() {
+            // Edited since the last load: that edit is the draft now, so keep it on close.
+            Some(vp) if vp.loaded != current => None,
+            Some(vp) => vp.before,
+            None => Some(current),
+        };
+        self.load_take_into_panel(result_id);
+        self.viewer_panel = Some(ViewerPanel {
+            take: result_id.to_string(),
+            loaded: self.panel_draft(),
+            before,
+        });
+    }
+
+    fn panel_draft(&self) -> PanelDraft {
+        PanelDraft {
+            action: self.action,
+            source: self.source.clone(),
+            workflow: self.active_workflow().cloned(),
+            prompt: self.prompt_edit.text.clone(),
+            negative: self.negative_edit.text.clone(),
+            quality: self.quality,
+            finish: self.finishes.get(&self.active_workflow_id).copied(),
+            batch_runs: self.batch_runs,
+        }
+    }
+
+    /// Closing the viewer: an untouched panel goes back to the draft from before it opened.
+    fn restore_viewer_draft(&mut self) {
+        let Some(vp) = self.viewer_panel.take() else {
+            return;
+        };
+        let Some(before) = vp.before else { return };
+        let current = self.panel_draft();
+        if current != vp.loaded || current == before {
+            return;
+        }
+        if let Some(wf) = before.workflow {
+            let id = wf.id.clone();
+            match self.workflows.iter_mut().find(|w| w.id == id) {
+                Some(slot) => *slot = wf,
+                None => self.workflows.push(wf),
+            }
+            self.graph_revision += 1;
+            self.route_cache.get_mut().remove(&id);
+            // No source while switching, so the switch uploads nothing.
+            self.source = None;
+            self.select_workflow(&id);
+            match before.finish {
+                Some(f) => self.finishes.insert(id, f),
+                None => self.finishes.remove(&id),
+            };
+        }
+        if self.source != before.source || self.action != before.action {
+            self.change_source_intent();
+        }
+        self.action = before.action;
+        self.source = before.source;
+        self.prompt_edit.replace_text(&before.prompt);
+        self.negative_edit.replace_text(&before.negative);
+        self.quality = before.quality;
+        self.batch_runs = before.batch_runs;
+        self.preferences_dirty = true;
+    }
+
+    fn restore_take_settings(&mut self, res: &GenerationResult, quiet: bool) {
         // Back to the action the take was made with, on the same source when it is here.
         match res.parent.as_deref() {
             Some(parent) if res.action.needs_source() && self.take(parent).is_some() => {
-                let parent = parent.to_string();
-                self.arm_action(res.action, &parent, false);
+                if quiet {
+                    // In memory only: no arming, which would select the source and
+                    // could upload it. Generate prepares the source when it runs.
+                    if self.action != res.action || self.source.as_deref() != Some(parent) {
+                        self.change_source_intent();
+                        self.drafts
+                            .insert(self.action, self.prompt_edit.text.clone());
+                    }
+                    self.action = res.action;
+                    self.source = Some(parent.to_string());
+                    crate::compare::close(self);
+                    self.batch_runs = if res.action == ActionKind::Vary {
+                        self.vary_count.max(1)
+                    } else {
+                        1
+                    };
+                } else {
+                    let parent = parent.to_string();
+                    self.arm_action(res.action, &parent, false);
+                }
             }
             _ => {
                 if self.source.is_some() || self.action != ActionKind::Create {
@@ -3556,10 +3702,14 @@ impl StudioApp {
                 key
             }
         };
-        let source = self.source.clone();
+        let source = if quiet {
+            self.source.take()
+        } else {
+            self.source.clone()
+        };
         self.select_workflow(&id);
         self.source = source;
-        if take_seed(&res.prompt).is_some() {
+        if !quiet && take_seed(&res.prompt).is_some() {
             self.seed_mode = SeedMode::Fixed;
         }
         self.quality = if was_draft {
@@ -3581,7 +3731,6 @@ impl StudioApp {
         self.negative_edit.replace_text(&neg);
         self.sync_prompt_edits_to_workflow();
         self.preferences_dirty = true;
-        self.push_toast(NoticeTone::Success, "Settings restored", None);
     }
 
     /// Switch the prompt bar to another workflow or model and keep what you typed.

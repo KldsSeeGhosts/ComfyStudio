@@ -946,7 +946,11 @@ const SCENES: &[(&str, fn(&mut StudioApp))] = &[
     ("studio-viewer-panel", |s| {
         scene_studio_fullscreen(s);
         s.panel_viewer = true;
-        s.panel_details = false
+        s.panel_details = false;
+        // The panel shows the settings of the take on screen, as opening the viewer does.
+        if let Some(id) = viewer::shown(s).res.map(|r| r.id.clone()) {
+            s.viewer_shows_take(&id)
+        }
     }),
     ("studio-viewer-loading", |s| {
         // A take whose fetch is genuinely in flight while a run goes on: no
@@ -2121,10 +2125,11 @@ mod tests {
     #[test]
     fn fullscreen_keeps_the_last_picture_up_and_takes_a_prompt() {
         let mut rt = test_runtime();
+        // A Create take: the panel follows the take on screen, and its workflow has a prompt.
         let id = rt
             .state
             .feed_results()
-            .find(|r| !r.animated)
+            .find(|r| !r.animated && r.action == comfy_core::types::ActionKind::Create)
             .unwrap()
             .id
             .clone();
