@@ -45,10 +45,16 @@ struct StudioView: View {
             .navigationDestination(item: $viewerResultId) { id in
                 ViewerView(model: model, resultId: id, zoom: zoom)
             }
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-                withAnimation(Motion.snappy) { keyboardVisible = true }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { note in
+                withAnimation(Motion.snappy) { keyboardVisible = keyboardIsOnScreen(note) }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { note in
+                withAnimation(Motion.snappy) { keyboardVisible = keyboardIsOnScreen(note) }
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+                withAnimation(Motion.snappy) { keyboardVisible = false }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
                 withAnimation(Motion.snappy) { keyboardVisible = false }
             }
             // One tap when your run or batch is done, none per image in Auto; a buzz if it fails.

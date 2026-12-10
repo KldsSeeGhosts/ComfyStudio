@@ -311,3 +311,13 @@ struct EditActionBar: View {
 func dismissKeyboard() {
     UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
 }
+
+/// True when a keyboard notification's end frame is actually on screen. Rotation can
+/// post a will-show whose frame ends offscreen; trusting it would pin the strip forever.
+func keyboardIsOnScreen(_ note: Notification) -> Bool {
+    guard let raw = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue else { return true }
+    let frame = raw.cgRectValue
+    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    let screenHeight = scenes.first?.screen.bounds.height ?? (frame.origin.y + 1)
+    return frame.height > 0 && frame.origin.y < screenHeight - 1
+}
