@@ -77,6 +77,8 @@ fn image_eviction_protects_selected_source_visible_and_tray() {
 #[test]
 fn thousand_take_feed_limits_tiles_and_split_tracks_pointer() {
     let mut s = large_feed();
+    // The strip belongs to the side by side stage; one picture shows none.
+    s.single_view = false;
     s.toggle_compare("test-0");
     s.toggle_compare("test-1");
     let mut rt = Runtime::new(s, crate::view, (1440., 900.), Env::new(true, 1.));
@@ -2509,11 +2511,11 @@ fn docked_pickers_match_workflow_popover_size() {
         );
     }
 
-    // The floating composer's combined picker keeps its wider body and its
-    // separator between the workflow list and the model files.
+    // The composer's model chip opens the same model-only picker: the workflow is
+    // chosen in its own chooser, so there is no combined list any more.
     let (combined, combined_seps) = measure(1440.0, "model", "chip-model", false);
-    assert_eq!(combined[2], 368.0, "combined picker unchanged");
-    assert!(combined_seps >= 1, "combined picker keeps its separator");
+    assert_eq!(combined[2], 340.0, "model chip opens the model-only picker");
+    assert_eq!(combined_seps, 0, "no orphan hairline in the model picker");
 }
 
 /// Brief 5 and 8.2 keyboard switching in both docked pickers: opening

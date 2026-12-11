@@ -152,9 +152,9 @@ pub fn build_studio_app_mode(
         el()
     };
 
-    // Create is a place to make pictures, not a second Gallery: the stage (one picture,
-    // or each workflow's newest take side by side), the take bar under it, the strip of
-    // this prompt's takes, and the prompt bar at the foot of the page. Nothing scrolls
+    // Create is a place to make pictures, not a second Gallery: the stage (one picture
+    // by default, or each workflow's newest take side by side when comparing), the take
+    // bar under it, and the prompt bar at the foot of the page. Nothing scrolls
     // under the prompt bar, so nothing hides behind it.
     let main_w = content_w - if panel_here { panel_w } else { inset };
     let stage = if s.single_view {
@@ -174,11 +174,13 @@ pub fn build_studio_app_mode(
             main = main.child(notice);
         }
         main = main.child(crate::create_view::take_bar(s, t, main_w));
-        // A short window gives its height to the picture; the chevrons and arrow keys
-        // still step through the takes, and the Gallery has them all.
+        // One picture is the default Create page: no strip under it, so the picture
+        // and the prompt get the height. The chevrons and arrow keys step through the
+        // takes and the Gallery has them all. Compare (side by side) keeps the strip of
+        // this prompt's takes, and a short window gives its height to the pictures.
         let content_h = rune::memo::window_layout_with("studio-app-mode", |[_, _, _, h]| h)
             .unwrap_or(900.0);
-        if content_h >= crate::create_view::STRIP_MIN_PAGE_H {
+        if !s.single_view && content_h >= crate::create_view::STRIP_MIN_PAGE_H {
             main = main.child(crate::create_view::strip(s, t, main_w));
         }
     }
