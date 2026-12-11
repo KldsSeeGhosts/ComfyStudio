@@ -93,7 +93,11 @@ final class ComfyClient: Sendable {
 
     func objectInfo() async throws -> NodeDefinitions {
         let value = try await request("/object_info")
-        return try JSONDecoder().decode(NodeDefinitions.self, from: Data(try CanonicalJSON.serialize(value).utf8))
+        let (definitions, skipped) = NodeDefinition.parseDefinitions(value)
+        if skipped > 0 {
+            NSLog("ComfyClient: skipped %d node definitions that could not be read", skipped)
+        }
+        return definitions
     }
 
     func queue() async throws -> ComfyQueue {

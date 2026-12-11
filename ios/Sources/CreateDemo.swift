@@ -42,7 +42,9 @@ enum CreateDemo {
         model.connection = .connected
         model.workflowList = workflows
         if model.quickPins.isEmpty { model.quickPins = [workflows[0], workflows[2]] }
-        model.definitions = (try? JSONDecoder().decode(NodeDefinitions.self, from: Data(definitionsJSON.utf8))) ?? [:]
+        if let definitionsValue = try? JSONDecoder().decode(JSONValue.self, from: Data(definitionsJSON.utf8)) {
+            model.definitions = NodeDefinition.parseDefinitions(definitionsValue).definitions
+        }
         let art = artwork(seed: 0)
         model.latestImage = art
         model.results = takes()
@@ -152,7 +154,7 @@ enum CreateDemo {
     /// Matches the Anima Aesthetic preset: one res_multistep pass through CFGOverride.
     private static let aestheticJSON = #"""
     {"1":{"class_type":"CheckpointLoaderSimple","inputs":{"ckpt_name":"anima/anima_aestheticv11.safetensors"}},
-     "2":{"class_type":"CFGOverride","inputs":{"model":["1",0],"cfg_override":1.5}},
+     "2":{"class_type":"CFGOverride","inputs":{"model":["1",0],"cfg":1,"start_percent":0.7,"end_percent":1}},
      "3":{"class_type":"CLIPTextEncode","inputs":{"text":"masterpiece, best quality, 1girl, silver hair, rainy window, soft light","clip":["1",1]}},
      "6":{"class_type":"CLIPTextEncode","inputs":{"text":"lowres, bad anatomy, watermark","clip":["1",1]}},
      "4":{"class_type":"EmptyLatentImage","inputs":{"width":832,"height":1216,"batch_size":1}},

@@ -1680,3 +1680,121 @@ final class SavedGraphStateTests: XCTestCase {
         XCTAssertTrue(summary.samplers.contains { $0.contains("at steps 2-10000") }, "\(summary.samplers)")
     }
 }
+
+/// `/object_info` decoding is per node, mirroring `parse_node_definitions` on desktop:
+/// nested combo outputs become COMBO in place, one bad entry never hides its valid
+/// neighbors, and a node that is not an object at all is skipped on its own.
+final class ObjectInfoDecodeTests: XCTestCase {
+    private func jsonValue(_ text: String) throws -> JSONValue {
+        try JSONDecoder().decode(JSONValue.self, from: Data(text.utf8))
+    }
+
+    func testParseNormalizesNestedComboOutputsAndSkipsOnlyTheBrokenNode() throws {
+        let value = try jsonValue("""
+        {
+          "KSampler": {"input": {"required": {"seed": ["INT"]}}, "output": ["LATENT"], "output_node": false},
+          "Context Big (rgthree)": {
+            "input": {"required": {}},
+            "output": ["MODEL", [], ["euler", "simple"], "INT", 42, null],
+            "output_name": [["CONTEXT"]]
+          },
+          "ImpactSchedulerAdapter": {
+            "input": {"required": {"scheduler": [["normal", "karras"]]}, "optional": null},
+            "output": [["normal", "karras"]],
+            "output_name": [["normal", "karras"]],
+            "display_name": null,
+            "input_order": {"required": ["scheduler"], "optional": null}
+          },
+          "SingletonOutput": {"output": "IMAGE", "output_node": 1},
+          "OddOutputNode": {"output_node": "yes"},
+          "Broken": "not a node"
+        }
+        """)
+        let (definitions, skipped) = NodeDefinition.parseDefinitions(value)
+        XCTAssertEqual(skipped, 1)
+        XCTAssertEqual(Set(definitions.keys), ["KSampler", "Context Big (rgthree)", "ImpactSchedulerAdapter", "SingletonOutput", "OddOutputNode"])
+        XCTAssertEqual(definitions["KSampler"]?.output, ["LATENT"])
+        XCTAssertEqual(definitions["KSampler"]?.input?.required?["seed"]?.first?.stringValue, "INT")
+        // Every non-string slot becomes COMBO at its own index; string slots stay put.
+        XCTAssertEqual(
+            definitions["Context Big (rgthree)"]?.output,
+            ["MODEL", "COMBO", "COMBO", "INT", "COMBO", "COMBO"])
+        XCTAssertEqual(definitions["ImpactSchedulerAdapter"]?.output, ["COMBO"])
+        XCTAssertEqual(definitions["ImpactSchedulerAdapter"]?.input?.required?.keys.sorted(), ["scheduler"])
+        XCTAssertEqual(definitions["ImpactSchedulerAdapter"]?.inputOrder?["required"], ["scheduler"])
+        XCTAssertNil(definitions["ImpactSchedulerAdapter"]?.inputOrder?["optional"])
+        XCTAssertEqual(definitions["SingletonOutput"]?.output, ["IMAGE"])
+        XCTAssertEqual(definitions["SingletonOutput"]?.outputNode, true)
+        XCTAssertEqual(definitions["OddOutputNode"]?.outputNode, false)
+    }
+
+    func testParseDropsOnlyTheInvalidInputNeighbors() throws {
+        let value = try jsonValue("""
+        {
+          "Mixed": {
+            "input": {
+              "required": {
+                "scale_by": ["FLOAT", {"default": 0.375}],
+                "bad": "INT",
+                "method": [["area", "bicubic"]]
+              },
+              "optional": {"opt_bad": 42, "opt_good": ["FLOAT"]}
+            },
+            "input_order": {"required": ["scale_by", "bad", "method", 9], "optional": "oops"},
+            "output": ["IMAGE", ["nearest", "area"]]
+          }
+        }
+        """)
+        let (definitions, skipped) = NodeDefinition.parseDefinitions(value)
+        XCTAssertEqual(skipped, 0)
+        let mixed = try XCTUnwrap(definitions["Mixed"])
+        XCTAssertEqual(Set((mixed.input?.required ?? [:]).keys), ["scale_by", "method"])
+        XCTAssertEqual(mixed.input?.required?["scale_by"]?[1].objectValue?["default"]?.numberValue, 0.375)
+        XCTAssertEqual(mixed.input?.required?["method"]?.first?.arrayValue?.compactMap(\.stringValue), ["area", "bicubic"])
+        XCTAssertEqual(Set((mixed.input?.optional ?? [:]).keys), ["opt_good"])
+        XCTAssertEqual(mixed.inputOrder?["required"], ["scale_by", "bad", "method"])
+        XCTAssertNil(mixed.inputOrder?["optional"])
+        XCTAssertEqual(mixed.output, ["IMAGE", "COMBO"])
+    }
+
+    /// An ImageScaleBy whose saved values exist only as named widgets reaches no
+    /// input without a definition to map them, so the conversion must report issues
+    /// instead of letting the saved graph claim exactness. With a definition and the
+    /// positional array, the same values map exactly and no issue is raised.
+    func testEditorConversionRefusesExactnessWhenNamedWidgetValuesDrop() throws {
+        let definitionsValue = try jsonValue("""
+        {"ImageScaleBy": {"input": {"required": {
+            "image": ["IMAGE"],
+            "upscale_method": [["nearest-exact", "bilinear", "area", "bicubic", "lanczos"]],
+            "scale_by": ["FLOAT", {"default": 1.0, "step": 0.01}]
+          }}, "input_order": {"required": ["image", "upscale_method", "scale_by"]}, "output": ["IMAGE"]}}
+        """)
+        let definitions = NodeDefinition.parseDefinitions(definitionsValue).definitions
+
+        func graph(namedOnly: Bool) throws -> JSONValue {
+            let widgets = namedOnly ? "" : #""widgets_values": ["area", 0.5],"#
+            return try jsonValue("""
+            {"nodes": [
+              {"id": 8, "type": "VAEDecode", "inputs": [{"name": "samples", "link": null}]},
+              {"id": 87, "type": "ImageScaleBy",
+               "inputs": [{"name": "image", "link": 17}],
+               \(widgets)
+               "widgets_values_named": {"upscale_method": "area", "scale_by": 0.5}}
+            ], "links": [[17, 8, 0, 87, 0, "IMAGE"]]}
+            """)
+        }
+
+        let namedOnly = try XCTUnwrap(EditorGraphConverter.isEditorGraph(graph(namedOnly: true)))
+        let dropped = EditorGraphConverter.convert(namedOnly, definitions: [:])
+        XCTAssertEqual(dropped.prompt["87"]?.inputs.keys.sorted(), ["image"])
+        XCTAssertTrue(dropped.issues.contains { $0.contains("saved widget value upscale_method could not be mapped") }, "\(dropped.issues)")
+        XCTAssertTrue(dropped.issues.contains { $0.contains("saved widget value scale_by could not be mapped") }, "\(dropped.issues)")
+
+        let positional = try XCTUnwrap(EditorGraphConverter.isEditorGraph(graph(namedOnly: false)))
+        let mapped = EditorGraphConverter.convert(positional, definitions: definitions)
+        XCTAssertEqual(mapped.issues, [], "\(mapped.issues)")
+        XCTAssertEqual(mapped.prompt["87"]?.inputs["upscale_method"]?.stringValue, "area")
+        XCTAssertEqual(mapped.prompt["87"]?.inputs["scale_by"]?.numberValue, 0.5)
+        XCTAssertEqual(mapped.prompt["87"]?.inputs["image"], .array([.string("8"), .number(0)]))
+    }
+}
