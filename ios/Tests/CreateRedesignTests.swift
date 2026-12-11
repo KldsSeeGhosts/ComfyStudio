@@ -53,6 +53,23 @@ final class CreateRedesignTests: XCTestCase {
                        "Turn off Auto first, so a saved run does not add to Auto's runs.")
     }
 
+    /// The wide Edit pane lifts its action bar by the docked keyboard's real overlap: the
+    /// full keyboard, the hardware keyboard's suggestion strip alone, and nothing otherwise.
+    func testEditPaneKeyboardOverlap() {
+        let window: CGFloat = 669
+        let paneBottom: CGFloat = 649 // 20 pt home indicator inset below the pane
+        func overlap(_ keyboard: CGRect) -> CGFloat {
+            EditPane.keyboardOverlap(keyboard: keyboard, windowHeight: window, paneBottom: paneBottom)
+        }
+        XCTAssertEqual(overlap(.null), 0, "hidden")
+        XCTAssertEqual(overlap(CGRect(x: 0, y: 669, width: 951, height: 0)), 0, "zero height")
+        XCTAssertEqual(overlap(CGRect(x: 0, y: 669, width: 951, height: 300)), 0, "off screen below")
+        XCTAssertEqual(overlap(CGRect(x: 0, y: 389, width: 951, height: 280)), 260, "full keyboard, less the inset")
+        XCTAssertEqual(overlap(CGRect(x: 0, y: 607, width: 951, height: 62)), 42, "hardware keyboard strip only")
+        XCTAssertEqual(overlap(CGRect(x: 0, y: 659, width: 951, height: 10)), 0, "shorter than the home inset")
+        XCTAssertEqual(overlap(CGRect(x: 300, y: 200, width: 320, height: 260)), 0, "floating keyboard")
+    }
+
     @MainActor func testCreateViewsRenderInBothColorSchemesAndWidths() throws {
         let model = StudioModel()
         model.workflowList = ["Portrait", "A very long workflow name that has to truncate in the header"]

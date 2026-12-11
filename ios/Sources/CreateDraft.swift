@@ -120,7 +120,7 @@ struct DraftDetailsSheet: View {
                 } header: {
                     SectionLabel(text: "Draft")
                 } footer: {
-                    Text("Edits apply to the next run only. Nothing here writes to the server.")
+                    Text("Edits stay in this draft until you change them or reset to saved. Nothing here writes to the server.")
                         .font(.footnote)
                         .foregroundStyle(Palette.text3)
                 }

@@ -30,8 +30,30 @@ enum StudioLayout: Equatable {
 /// "picture, then controls". Run row, Prompt, then the shared sections, with Auto, Stop
 /// and Generate pinned at the bottom in a safe-area inset above the keyboard. The pane
 /// scrolls on its own; the picture pane beside it never moves with it or the keyboard.
+///
+/// The pane ignores the system keyboard inset and lifts the action bar by the keyboard
+/// frame's measured overlap instead. With a hardware keyboard only the prompt's suggestion
+/// strip shows, and the system inset left the bar partly under it.
 struct EditPane: View {
     @Bindable var model: StudioModel
+
+    /// The docked keyboard's frame in window coordinates, `.null` while hidden.
+    @State private var keyboardFrame: CGRect = .null
+    @State private var windowHeight: CGFloat = 0
+    /// The pane's bottom edge in window coordinates, without any keyboard inset.
+    @State private var paneBottom: CGFloat = 0
+
+    /// How far a docked keyboard reaches above the pane's bottom edge. Zero when hidden,
+    /// floating or undocked (a frame that does not reach the window's bottom).
+    static func keyboardOverlap(keyboard: CGRect, windowHeight: CGFloat, paneBottom: CGFloat) -> CGFloat {
+        guard !keyboard.isNull, keyboard.height > 0, windowHeight > 0,
+              keyboard.maxY >= windowHeight - 1 else { return 0 }
+        return max(0, paneBottom - keyboard.minY)
+    }
+
+    private var keyboardOverlap: CGFloat {
+        Self.keyboardOverlap(keyboard: keyboardFrame, windowHeight: windowHeight, paneBottom: paneBottom)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -58,7 +80,28 @@ struct EditPane: View {
         .background(Palette.ground)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             EditActionBar(model: model)
+                .padding(.bottom, keyboardOverlap)
+                .background(Palette.ground)
         }
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { paneBottom = $0 }
+        .ignoresSafeArea(.keyboard, edges: .bottom)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+            updateKeyboard(note)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            withAnimation(Motion.snappy) { keyboardFrame = .null }
+        }
+    }
+
+    private func updateKeyboard(_ note: Notification) {
+        guard let raw = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue,
+              let window = UIApplication.shared.connectedScenes
+                  .compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first
+        else { return }
+        // The end frame is in screen coordinates; the pane measures in its window's.
+        let frame = window.convert(raw.cgRectValue, from: window.screen.coordinateSpace)
+        windowHeight = window.bounds.height
+        withAnimation(Motion.snappy) { keyboardFrame = frame }
     }
 }
 
