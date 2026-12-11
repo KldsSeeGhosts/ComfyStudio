@@ -145,52 +145,54 @@ private final class StubRefreshRaceURLProtocol: URLProtocol {
 /// Auto eligibility across the typing pause, cancelled asset fetches, and viewer paging.
 final class AcceptanceRegressionTests: XCTestCase {
 
-    // MARK: Workflow keep decision (delayed and out-of-order switches)
+    // MARK: Workflow carry decision (delayed and out-of-order switches)
 
-    @MainActor func testKeepDecisionWithoutEditsKeepsCapturedDraft() {
-        let decision = StudioModel.workflowKeepDecision(
-            capturedPrompt: "alpine lake", capturedNegative: "blurry",
-            livePrompt: "alpine lake", liveNegative: "blurry",
-            editedDuringFlight: false, newHasNegative: true)
-        XCTAssertEqual(decision.promptToApply, "alpine lake")
-        XCTAssertEqual(decision.avoidToApply, "blurry")
-        XCTAssertNil(decision.avoidToStore)
+    @MainActor func testCarryDecisionUntouchedLoadsDestinationAsSaved() {
+        let saved = "masterpiece, best quality, alpine lake"
+        let decision = StudioModel.workflowCarryDecision(
+            sourceBaselinePromptText: saved,
+            capturedPrompt: saved, livePrompt: saved,
+            promptEditedDuringFlight: false, knownTags: [])
+        XCTAssertNil(decision.subjectDraftText)
     }
 
-    @MainActor func testKeepDecisionEmptyDraftTakesWorkflowPrompt() {
-        let decision = StudioModel.workflowKeepDecision(
-            capturedPrompt: "", capturedNegative: "",
-            livePrompt: "", liveNegative: "",
-            editedDuringFlight: false, newHasNegative: true)
-        XCTAssertNil(decision.promptToApply)
-        XCTAssertNil(decision.avoidToApply)
+    @MainActor func testCarryDecisionEmptyDraftLoadsDestinationAsSaved() {
+        let decision = StudioModel.workflowCarryDecision(
+            sourceBaselinePromptText: "",
+            capturedPrompt: "", livePrompt: "",
+            promptEditedDuringFlight: false, knownTags: [])
+        XCTAssertNil(decision.subjectDraftText)
+        let noBaseline = StudioModel.workflowCarryDecision(
+            sourceBaselinePromptText: nil,
+            capturedPrompt: "", livePrompt: "",
+            promptEditedDuringFlight: false, knownTags: [])
+        XCTAssertNil(noBaseline.subjectDraftText)
     }
 
-    @MainActor func testKeepDecisionEditsDuringFlightWinIncludingClear() {
-        // Typed more while the file was in flight: the live text wins.
-        let typed = StudioModel.workflowKeepDecision(
-            capturedPrompt: "alpine", capturedNegative: "blurry",
-            livePrompt: "alpine lake at dusk", liveNegative: "blurry, text",
-            editedDuringFlight: true, newHasNegative: true)
-        XCTAssertEqual(typed.promptToApply, "alpine lake at dusk")
-        XCTAssertEqual(typed.avoidToApply, "blurry, text")
-        // Cleared on purpose during the flight: empty applies, no workflow prompt returns.
-        let cleared = StudioModel.workflowKeepDecision(
-            capturedPrompt: "alpine", capturedNegative: "blurry",
-            livePrompt: "", liveNegative: "",
-            editedDuringFlight: true, newHasNegative: true)
-        XCTAssertEqual(cleared.promptToApply, "")
-        XCTAssertEqual(cleared.avoidToApply, "")
+    @MainActor func testCarryDecisionEditsDuringFlightWinIncludingClear() {
+        let saved = "masterpiece, alpine lake"
+        // Typed more while the file was in flight: the live text carries.
+        let typed = StudioModel.workflowCarryDecision(
+            sourceBaselinePromptText: saved,
+            capturedPrompt: saved, livePrompt: "masterpiece, alpine lake at dusk",
+            promptEditedDuringFlight: true, knownTags: [])
+        XCTAssertEqual(typed.subjectDraftText, "masterpiece, alpine lake at dusk")
+        // Cleared on purpose during the flight: the empty subject carries.
+        let cleared = StudioModel.workflowCarryDecision(
+            sourceBaselinePromptText: saved,
+            capturedPrompt: saved, livePrompt: "",
+            promptEditedDuringFlight: true, knownTags: [])
+        XCTAssertEqual(cleared.subjectDraftText, "")
     }
 
-    @MainActor func testKeepDecisionAvoidStoredWhenNewWorkflowHasNoField() {
-        let decision = StudioModel.workflowKeepDecision(
-            capturedPrompt: "alpine lake", capturedNegative: "blurry",
-            livePrompt: "alpine lake", liveNegative: "blurry",
-            editedDuringFlight: false, newHasNegative: false)
-        XCTAssertEqual(decision.promptToApply, "alpine lake")
-        XCTAssertNil(decision.avoidToApply)
-        XCTAssertEqual(decision.avoidToStore, "blurry")
+    @MainActor func testCarryDecisionHeadOnlyEditDoesNotCarry() {
+        // Only the head tags changed; the subject still matches the saved workflow,
+        // so the destination loads as saved with its own subject.
+        let decision = StudioModel.workflowCarryDecision(
+            sourceBaselinePromptText: "masterpiece, alpine lake",
+            capturedPrompt: "best quality, alpine lake", livePrompt: "best quality, alpine lake",
+            promptEditedDuringFlight: false, knownTags: [])
+        XCTAssertNil(decision.subjectDraftText)
     }
 
     // MARK: Auto eligibility through the typing delay
@@ -411,6 +413,9 @@ final class AcceptanceRegressionTests: XCTestCase {
         model.client = client
         model.connection = .connected
         model.runCount = 1
+        // Fixed seeds make the effective submitted graph equal the fixture prompt;
+        // random-seed recording has its own coverage in SavedGraphStateTests.
+        model.seedMode = .fixed
         if slotBusy {
             model.queue = ComfyQueue(
                 queueRunning: [QueueItem(number: 1, promptId: "running-1", prompt: [:], extra: [:])],
@@ -469,12 +474,11 @@ final class AcceptanceRegressionTests: XCTestCase {
         XCTAssertTrue(model.pendingSnapshots.isEmpty)
     }
 
-    /// Swapping the UNET file to Anima Turbo sets the sampler nodes fed by
-    /// the loader to 10 steps, CFG 1, euler and simple. Swapping back to a
-    /// full model restores the replaced values, unless a value was edited
-    /// by hand in between.
+    /// Swapping the UNET file to Anima Turbo changes only the model. The sampler
+    /// values stay as they are until the recommendation is applied on purpose,
+    /// and swapping models never restores or rewrites them on its own.
     @MainActor
-    func testTurboModelSwapSetsSamplingRestoresAndRespectsHandEdits() {
+    func testTurboModelSwapLeavesSamplingUntilOptIn() {
         let model = StudioModel()
         let prompt: Prompt = [
             "1": PromptNode(classType: "UNETLoader", inputs: [
@@ -503,23 +507,25 @@ final class AcceptanceRegressionTests: XCTestCase {
         }
 
         setModel("One obsession_animaV5turbo.safetensors")
+        XCTAssertEqual(input("steps"), .number(30), "model change alone leaves steps")
+        XCTAssertEqual(input("cfg"), .number(4), "model change alone leaves CFG")
+        XCTAssertEqual(input("sampler_name"), .string("dpmpp_2m"), "model change alone leaves sampler")
+        XCTAssertEqual(input("scheduler"), .string("karras"), "model change alone leaves scheduler")
+        XCTAssertEqual(model.recommendedSamplingProfile, PromptTransform.animaTurboProfile)
+
+        XCTAssertTrue(model.applyRecommendedSampling())
         XCTAssertEqual(input("steps"), .number(10), "Turbo steps")
         XCTAssertEqual(input("cfg"), .number(1), "Turbo CFG")
         XCTAssertEqual(input("sampler_name"), .string("euler"), "Turbo sampler")
         XCTAssertEqual(input("scheduler"), .string("simple"), "Turbo scheduler")
 
-        setModel("anima-base-v1.0.safetensors")
-        XCTAssertEqual(input("steps"), .number(30), "steps restored")
-        XCTAssertEqual(input("cfg"), .number(4), "CFG restored")
-        XCTAssertEqual(input("sampler_name"), .string("dpmpp_2m"), "sampler restored")
-        XCTAssertEqual(input("scheduler"), .string("karras"), "scheduler restored")
-
-        setModel("Anima-Turbo-v1.1.safetensors")
         let steps = try! XCTUnwrap(model.control(id: "7:steps"))
         model.setValue(control: steps, value: .number(20))
         setModel("anima-base-v1.0.safetensors")
         XCTAssertEqual(input("steps"), .number(20), "hand edit kept")
-        XCTAssertEqual(input("cfg"), .number(4), "untouched CFG still restored")
+        XCTAssertEqual(input("cfg"), .number(1), "no auto restore on model change")
+        XCTAssertNil(model.recommendedSamplingProfile)
+        XCTAssertFalse(model.applyRecommendedSampling())
 
         XCTAssertEqual(
             PromptTransform.samplingProfile(forModelFile: "ANIMA_TURBO.safetensors"),
@@ -738,5 +744,599 @@ final class PromptHeadTests: XCTestCase {
         }
         let backfillCalls = StubRefreshRaceStore.shared.paths.filter { $0 == "/history/vanished-run-1" }
         XCTAssertEqual(backfillCalls.count, 2)
+    }
+}
+
+// MARK: - Saved graph and draft contract
+
+/// Serves synthetic workflow files under /userdata (with optional per-file delay)
+/// and captures every /prompt submission body for exact comparison.
+private final class SavedGraphStubStore: @unchecked Sendable {
+    static let shared = SavedGraphStubStore()
+    private let lock = NSLock()
+    private var files: [String: String] = [:]
+    private var delays: [String: TimeInterval] = [:]
+    private var submitted: [Data] = []
+
+    var submittedBodies: [Data] { lock.lock(); defer { lock.unlock() }; return submitted }
+
+    func reset(files: [String: String]) {
+        lock.lock(); defer { lock.unlock() }
+        self.files = files
+        delays = [:]
+        submitted = []
+    }
+
+    func setDelay(_ name: String, _ delay: TimeInterval) {
+        lock.lock(); defer { lock.unlock() }
+        delays[name] = delay
+    }
+
+    func clearSubmissions() {
+        lock.lock(); defer { lock.unlock() }
+        submitted = []
+    }
+
+    func recordSubmission(_ data: Data) {
+        lock.lock(); defer { lock.unlock() }
+        submitted.append(data)
+    }
+
+    func file(for url: URL) -> (body: String, delay: TimeInterval)? {
+        lock.lock(); defer { lock.unlock() }
+        let absolute = url.absoluteString
+        guard let name = files.keys.first(where: { absolute.contains($0) }) else { return nil }
+        return (files[name]!, delays[name] ?? 0)
+    }
+}
+
+private final class SavedGraphStubURLProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool {
+        guard let url = request.url else { return false }
+        return url.path == "/prompt" || url.absoluteString.contains("/userdata")
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        if url.path == "/prompt" {
+            var body = request.httpBody
+            if body == nil, let stream = request.httpBodyStream {
+                stream.open()
+                var data = Data()
+                var buffer = [UInt8](repeating: 0, count: 4096)
+                while stream.hasBytesAvailable {
+                    let count = stream.read(&buffer, maxLength: buffer.count)
+                    if count <= 0 { break }
+                    data.append(buffer, count: count)
+                }
+                stream.close()
+                body = data
+            }
+            if let body { SavedGraphStubStore.shared.recordSubmission(body) }
+            respond(status: 200, payload: #"{"prompt_id":"stub-saved","number":1,"node_errors":{}}"#)
+            return
+        }
+        if let file = SavedGraphStubStore.shared.file(for: url) {
+            if file.delay > 0 { Thread.sleep(forTimeInterval: file.delay) }
+            respond(status: 200, payload: file.body)
+        } else {
+            respond(status: 404, payload: "{}")
+        }
+    }
+
+    private func respond(status: Int, payload: String) {
+        guard let url = request.url,
+              let response = HTTPURLResponse(
+                url: url, statusCode: status, httpVersion: nil,
+                headerFields: ["Content-Type": "application/json"]) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(payload.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+private func savedGraphFixtureJSON(_ prompt: Prompt) -> String {
+    try! CanonicalJSON.serialize(promptJSON(prompt))
+}
+
+private func alphaPrompt() -> Prompt {
+    [
+        "1": PromptNode(classType: "CheckpointLoaderSimple", inputs: ["ckpt_name": .string("alpha-model.safetensors")]),
+        "8": PromptNode(classType: "LoraLoader", inputs: [
+            "model": .array([.string("1"), .number(0)]), "clip": .array([.string("1"), .number(1)]),
+            "lora_name": .string("alpha-lora.safetensors"),
+            "strength_model": .number(0.8), "strength_clip": .number(0.8),
+        ]),
+        "3": PromptNode(classType: "CLIPTextEncode", inputs: [
+            "text": .string("masterpiece, best quality, alpha subject"),
+            "clip": .array([.string("8"), .number(1)]),
+        ]),
+        "6": PromptNode(classType: "CLIPTextEncode", inputs: [
+            "text": .string("alpha negative"),
+            "clip": .array([.string("8"), .number(1)]),
+        ]),
+        "4": PromptNode(classType: "EmptyLatentImage", inputs: [
+            "width": .number(832), "height": .number(1216), "batch_size": .number(1),
+        ]),
+        "5": PromptNode(classType: "KSampler", inputs: [
+            "seed": .number(42), "steps": .number(28), "cfg": .number(5),
+            "sampler_name": .string("dpmpp_2m"), "scheduler": .string("karras"),
+            "model": .array([.string("8"), .number(0)]),
+            "positive": .array([.string("3"), .number(0)]),
+            "negative": .array([.string("6"), .number(0)]),
+        ]),
+        "9": PromptNode(classType: "SaveImage", inputs: [
+            "filename_prefix": .string("alpha"),
+            "images": .array([.string("5"), .number(0)]),
+        ]),
+    ]
+}
+
+/// Two sampler passes: a 10-step euler first pass and a 5-step er_sde second pass.
+private func betaPrompt() -> Prompt {
+    [
+        "1": PromptNode(classType: "CheckpointLoaderSimple", inputs: ["ckpt_name": .string("beta-full.safetensors")]),
+        "3": PromptNode(classType: "CLIPTextEncode", inputs: [
+            "text": .string("@beta_style, beta subject"),
+            "clip": .array([.string("1"), .number(1)]),
+        ]),
+        "6": PromptNode(classType: "CLIPTextEncode", inputs: [
+            "text": .string("beta negative"),
+            "clip": .array([.string("1"), .number(1)]),
+        ]),
+        "4": PromptNode(classType: "EmptyLatentImage", inputs: [
+            "width": .number(1024), "height": .number(1024), "batch_size": .number(1),
+        ]),
+        "5": PromptNode(classType: "KSampler", inputs: [
+            "seed": .number(777), "steps": .number(10), "cfg": .number(1),
+            "sampler_name": .string("euler"), "scheduler": .string("simple"),
+            "model": .array([.string("1"), .number(0)]),
+            "positive": .array([.string("3"), .number(0)]),
+            "negative": .array([.string("6"), .number(0)]),
+        ]),
+        "10": PromptNode(classType: "KSamplerAdvanced", inputs: [
+            "noise_seed": .number(778), "steps": .number(5), "cfg": .number(1),
+            "sampler_name": .string("er_sde"), "scheduler": .string("simple"),
+            "model": .array([.string("1"), .number(0)]),
+            "positive": .array([.string("3"), .number(0)]),
+            "negative": .array([.string("6"), .number(0)]),
+            "latent_image": .array([.string("5"), .number(0)]),
+        ]),
+        "9": PromptNode(classType: "SaveImage", inputs: [
+            "filename_prefix": .string("beta"),
+            "images": .array([.string("10"), .number(0)]),
+        ]),
+    ]
+}
+
+/// Split Krea graph: a 0.55 LoRA, an existing upscale pass, then a 0.375 resize.
+private func gammaPrompt() -> Prompt {
+    [
+        "1": PromptNode(classType: "UNETLoader", inputs: [
+            "unet_name": .string("krea2_turbo_fp8_scaled.safetensors"),
+        ]),
+        "8": PromptNode(classType: "LoraLoader", inputs: [
+            "model": .array([.string("1"), .number(0)]), "clip": .array([.string("1"), .number(1)]),
+            "lora_name": .string("krea-detail.safetensors"),
+            "strength_model": .number(0.55), "strength_clip": .number(0.55),
+        ]),
+        "3": PromptNode(classType: "CLIPTextEncode", inputs: [
+            "text": .string("score_9, krea subject"),
+            "clip": .array([.string("8"), .number(1)]),
+        ]),
+        "6": PromptNode(classType: "CLIPTextEncode", inputs: [
+            "text": .string("krea negative"),
+            "clip": .array([.string("8"), .number(1)]),
+        ]),
+        "4": PromptNode(classType: "EmptyLatentImage", inputs: [
+            "width": .number(1024), "height": .number(1536), "batch_size": .number(1),
+        ]),
+        "5": PromptNode(classType: "KSampler", inputs: [
+            "seed": .number(1234), "steps": .number(8), "cfg": .number(1),
+            "sampler_name": .string("euler"), "scheduler": .string("simple"),
+            "model": .array([.string("8"), .number(0)]),
+            "positive": .array([.string("3"), .number(0)]),
+            "negative": .array([.string("6"), .number(0)]),
+        ]),
+        "7": PromptNode(classType: "VAEDecode", inputs: [
+            "samples": .array([.string("5"), .number(0)]),
+            "vae": .array([.string("1"), .number(2)]),
+        ]),
+        "11": PromptNode(classType: "ImageUpscaleWithModel", inputs: [
+            "upscale_model_name": .string("esrgan.safetensors"),
+            "image": .array([.string("7"), .number(0)]),
+        ]),
+        "12": PromptNode(classType: "ImageScaleBy", inputs: [
+            "scale_method": .string("lanczos"), "scale_by": .number(0.375),
+            "image": .array([.string("11"), .number(0)]),
+        ]),
+        "13": PromptNode(classType: "SaveImage", inputs: [
+            "filename_prefix": .string("gamma"),
+            "images": .array([.string("12"), .number(0)]),
+        ]),
+    ]
+}
+
+private func bigSeedPrompt() -> Prompt {
+    var prompt = alphaPrompt()
+    var sampler = prompt["5"]!
+    sampler.inputs["seed"] = .largeUnsigned(9_007_199_254_740_993)
+    prompt["5"] = sampler
+    return prompt
+}
+
+/// An editor-format graph whose bypassed node and unmapped widgets make the
+/// conversion partial, so exact replay must never be claimed for it.
+private let partialEditorJSON = """
+{"nodes":[
+ {"id":1,"type":"CheckpointLoaderSimple","widgets_values":["partial.safetensors"]},
+ {"id":3,"type":"CLIPTextEncode","widgets_values":["masterpiece, partial subject"]},
+ {"id":5,"type":"KSampler","widgets_values":[42,"fixed",20,7,"euler","normal",1]},
+ {"id":4,"type":"EmptyLatentImage","widgets_values":[512,512,1]},
+ {"id":9,"type":"SaveImage","mode":4,"widgets_values":["partial"]}
+],"links":[]}
+"""
+
+final class SavedGraphStateTests: XCTestCase {
+    @MainActor private func makeModel() throws -> StudioModel {
+        let configuration = URLSessionConfiguration.default
+        configuration.protocolClasses = [SavedGraphStubURLProtocol.self]
+        configuration.urlCache = nil
+        let client = try ComfyClient(
+            server: "http://127.0.0.1:9", session: URLSession(configuration: configuration))
+        let model = StudioModel()
+        var settings = Settings.default
+        settings.notifyWhenDone = false
+        model.settings = settings
+        model.client = client
+        model.connection = .connected
+        model.workflowList = ["AlphaOne", "BetaTwo", "GammaKrea", "PartialConv", "BigSeed"]
+        return model
+    }
+
+    @MainActor private func makeLoadedModel(
+        _ files: [String: String], _ name: String
+    ) async throws -> StudioModel {
+        SavedGraphStubStore.shared.reset(files: files)
+        let model = try makeModel()
+        await model.loadWorkflow(name: name)
+        XCTAssertEqual(model.workflowName, name)
+        XCTAssertNil(model.pendingWorkflowName)
+        return model
+    }
+
+    private func allFiles() -> [String: String] {
+        [
+            "AlphaOne": savedGraphFixtureJSON(alphaPrompt()),
+            "BetaTwo": savedGraphFixtureJSON(betaPrompt()),
+            "GammaKrea": savedGraphFixtureJSON(gammaPrompt()),
+            "PartialConv": partialEditorJSON,
+            "BigSeed": savedGraphFixtureJSON(bigSeedPrompt()),
+        ]
+    }
+
+    @MainActor private func waitForWorkflow(_ model: StudioModel, _ name: String) async throws {
+        for _ in 0..<200 {
+            if model.workflowName == name, model.pendingWorkflowName == nil { return }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        throw StubSyncError.timeout
+    }
+
+    private func submittedPrompt(at index: Int = 0) throws -> Prompt {
+        let data = try XCTUnwrap(SavedGraphStubStore.shared.submittedBodies[safe: index])
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let promptObject = try XCTUnwrap(object["prompt"] as? [String: Any])
+        let value = try JSONDecoder().decode(
+            JSONValue.self, from: JSONSerialization.data(withJSONObject: promptObject))
+        return try PromptValidator.validate(value)
+    }
+
+    @MainActor private func setText(_ model: StudioModel, id: String, _ text: String) throws {
+        let control = try XCTUnwrap(model.control(id: id))
+        model.setValue(control: control, value: .string(text))
+    }
+
+    @MainActor func testRunAsSavedSubmitsUnchangedBaselineDespiteDraftEdits() async throws {
+        let model = try await makeLoadedModel(allFiles(), "AlphaOne")
+        XCTAssertTrue(model.hasSavedBaseline)
+        XCTAssertTrue(model.canRunAsSaved)
+        XCTAssertNil(model.runAsSavedDisabledReason)
+        XCTAssertEqual(model.editedFieldsVsSaved, [])
+
+        try setText(model, id: "3:text", "masterpiece, best quality, edited subject")
+        try setText(model, id: "6:text", "edited negative")
+        let width = try XCTUnwrap(model.control(id: "4:width"))
+        model.setValue(control: width, value: .number(640))
+        model.setLora(nodeId: "8", on: false)
+        model.seedMode = .random
+        model.settings.outputMode = .preview
+        model.runCount = 4
+        let draftBefore = model.workflow?.prompt
+        let bypassBefore = model.workflow?.bypassed
+
+        await model.runAsSaved()
+
+        XCTAssertEqual(SavedGraphStubStore.shared.submittedBodies.count, 1, "exactly one saved run")
+        XCTAssertEqual(try submittedPrompt(), alphaPrompt(), "saved graph submitted unchanged")
+        XCTAssertEqual(model.workflow?.prompt, draftBefore, "draft preserved")
+        XCTAssertEqual(model.workflow?.bypassed, bypassBefore, "draft bypass preserved")
+        XCTAssertEqual(model.workflow?.prompt["5"]?.inputs["seed"], .number(42), "draft seed untouched")
+        XCTAssertEqual(model.settings.outputMode, .preview, "preferences preserved")
+    }
+
+    @MainActor func testRunAsSavedUnavailableWithoutBaselineOrExactConversion() async throws {
+        SavedGraphStubStore.shared.reset(files: allFiles())
+        let fresh = try makeModel()
+        XCTAssertFalse(fresh.canRunAsSaved)
+        XCTAssertTrue((fresh.savedGraphUnavailableReason ?? "").contains("loaded from the server"))
+        XCTAssertFalse(fresh.resetDraftToSaved())
+        await fresh.runAsSaved()
+        XCTAssertEqual(SavedGraphStubStore.shared.submittedBodies.count, 0)
+
+        let model = try await makeLoadedModel(allFiles(), "PartialConv")
+        XCTAssertTrue(model.hasSavedBaseline)
+        XCTAssertFalse(model.savedBaseline?.conversionIssues.isEmpty ?? true)
+        XCTAssertFalse(model.canRunAsSaved)
+        XCTAssertTrue((model.savedGraphUnavailableReason ?? "").contains("did not convert exactly"))
+        XCTAssertTrue(model.canGenerate, "the draft of a converted workflow still runs")
+        await model.runAsSaved()
+        XCTAssertEqual(SavedGraphStubStore.shared.submittedBodies.count, 0)
+        XCTAssertTrue((model.errorText ?? "").contains("convert exactly"))
+    }
+
+    @MainActor func testEditedFieldsAndResetRestoreBypasses() async throws {
+        let model = try await makeLoadedModel(allFiles(), "AlphaOne")
+        try setText(model, id: "3:text", "masterpiece, best quality, edited subject")
+        try setText(model, id: "6:text", "edited negative")
+        let ckpt = try XCTUnwrap(model.control(id: "1:ckpt_name"))
+        model.setValue(control: ckpt, value: .string("other-model.safetensors"))
+        let width = try XCTUnwrap(model.control(id: "4:width"))
+        model.setValue(control: width, value: .number(640))
+        model.setLora(nodeId: "8", on: false)
+
+        XCTAssertEqual(model.editedFieldsVsSaved, ["Prompt", "Avoid", "Model", "Size", "LoRAs"])
+        XCTAssertTrue(model.hasUnsavedEdits)
+        let effective = try XCTUnwrap(model.effectiveNextRunSettings)
+        XCTAssertNil(model.effectiveNextRunError)
+        XCTAssertEqual(effective.model, "other-model.safetensors")
+        XCTAssertEqual(effective.size, "640 × 1216")
+        XCTAssertEqual(effective.negativeText, "edited negative")
+        XCTAssertEqual(effective.loras, [], "a bypassed LoRA is not in the next run")
+        XCTAssertEqual(effective.samplers, ["KSampler #5: dpmpp_2m, 28 steps, CFG 5, karras"])
+
+        XCTAssertTrue(model.resetDraftToSaved())
+        XCTAssertEqual(model.workflow?.prompt, alphaPrompt())
+        XCTAssertEqual(model.workflow?.bypassed, [])
+        XCTAssertEqual(model.editedFieldsVsSaved, [])
+        XCTAssertFalse(model.hasUnsavedEdits)
+        XCTAssertEqual(model.effectiveNextRunSettings?.loras, ["alpha-lora.safetensors @ 0.8"])
+    }
+
+    @MainActor func testSwitchCarriesOnlyEditedSubject() async throws {
+        let model = try await makeLoadedModel(allFiles(), "AlphaOne")
+        try setText(model, id: "3:text", "masterpiece, best quality, red fox")
+        try setText(model, id: "6:text", "edited alpha negative")
+        let ckpt = try XCTUnwrap(model.control(id: "1:ckpt_name"))
+        model.setValue(control: ckpt, value: .string("other-model.safetensors"))
+        let width = try XCTUnwrap(model.control(id: "4:width"))
+        model.setValue(control: width, value: .number(640))
+        model.setLora(nodeId: "8", on: false)
+
+        model.switchWorkflow(to: "BetaTwo")
+        try await waitForWorkflow(model, "BetaTwo")
+
+        XCTAssertEqual(model.promptText, "@beta_style, red fox", "subject carries under the destination head")
+        XCTAssertEqual(model.negativeText, "beta negative", "Avoid never carries")
+        XCTAssertEqual(model.workflow?.prompt["1"]?.inputs["ckpt_name"], .string("beta-full.safetensors"))
+        XCTAssertEqual(model.workflow?.prompt["4"]?.inputs["width"], .number(1024), "size edits never carry")
+        XCTAssertEqual(model.workflow?.prompt["5"]?.inputs["steps"], .number(10), "sampler edits never carry")
+        XCTAssertEqual(model.workflow?.bypassed, [], "bypass edits never carry")
+        XCTAssertEqual(model.editedFieldsVsSaved, ["Prompt"])
+    }
+
+    @MainActor func testUntouchedSwitchLoadsDestinationAsSaved() async throws {
+        let model = try await makeLoadedModel(allFiles(), "AlphaOne")
+        model.switchWorkflow(to: "BetaTwo")
+        try await waitForWorkflow(model, "BetaTwo")
+        XCTAssertEqual(model.workflow?.prompt, betaPrompt())
+        XCTAssertEqual(model.editedFieldsVsSaved, [])
+        XCTAssertFalse(model.hasStashedDraft)
+
+        // Re-selecting the active workflow must not clobber anything.
+        try setText(model, id: "3:text", "@beta_style, kept subject")
+        model.switchWorkflow(to: "BetaTwo")
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(model.promptText, "@beta_style, kept subject")
+        XCTAssertEqual(model.editedFieldsVsSaved, ["Prompt"])
+    }
+
+    @MainActor func testSwitchingBackPreservesDraftForExplicitRestore() async throws {
+        let model = try await makeLoadedModel(allFiles(), "AlphaOne")
+        try setText(model, id: "3:text", "masterpiece, best quality, blue whale")
+        let width = try XCTUnwrap(model.control(id: "4:width"))
+        model.setValue(control: width, value: .number(640))
+
+        model.switchWorkflow(to: "BetaTwo")
+        try await waitForWorkflow(model, "BetaTwo")
+        model.switchWorkflow(to: "AlphaOne")
+        try await waitForWorkflow(model, "AlphaOne")
+
+        // Back on Alpha as saved, with the carried subject; the size edit waits in the stash.
+        XCTAssertEqual(model.promptText, "masterpiece, best quality, blue whale")
+        XCTAssertEqual(model.workflow?.prompt["4"]?.inputs["width"], .number(832))
+        XCTAssertTrue(model.hasStashedDraft)
+        XCTAssertTrue(model.restoreStashedDraft())
+        XCTAssertEqual(model.workflow?.prompt["4"]?.inputs["width"], .number(640))
+        XCTAssertFalse(model.hasStashedDraft)
+        XCTAssertTrue(model.hasUnsavedEdits)
+        XCTAssertFalse(model.restoreStashedDraft(), "the stash was consumed by restoring it")
+    }
+
+    @MainActor func testTypingDuringFlightCarriesLiveSubject() async throws {
+        let model = try await makeLoadedModel(allFiles(), "BetaTwo")
+        SavedGraphStubStore.shared.setDelay("AlphaOne", 0.7)
+        model.switchWorkflow(to: "AlphaOne")
+        try await Task.sleep(for: .milliseconds(150))
+        try setText(model, id: "3:text", "@beta_style, typed late fox")
+
+        try await waitForWorkflow(model, "AlphaOne")
+        XCTAssertEqual(model.promptText, "masterpiece, best quality, typed late fox")
+        XCTAssertEqual(model.negativeText, "alpha negative", "destination Avoid loads as saved")
+    }
+
+    @MainActor func testOutOfOrderLoadsNeverApplyStaleWorkflow() async throws {
+        let model = try await makeLoadedModel(allFiles(), "AlphaOne")
+        SavedGraphStubStore.shared.setDelay("BetaTwo", 0.8)
+        SavedGraphStubStore.shared.setDelay("GammaKrea", 0.05)
+        model.switchWorkflow(to: "BetaTwo")
+        model.switchWorkflow(to: "GammaKrea")
+        try await waitForWorkflow(model, "GammaKrea")
+        // Let the slow Beta reply land; it must not apply over Gamma.
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertEqual(model.workflowName, "GammaKrea")
+        XCTAssertEqual(model.promptText, "score_9, krea subject")
+        XCTAssertNil(model.pendingWorkflowName)
+    }
+
+    @MainActor func testLoadFailureSurfacesAndStaysOnCurrentWorkflow() async throws {
+        let model = try await makeLoadedModel(allFiles(), "AlphaOne")
+        model.switchWorkflow(to: "MissingOne")
+        for _ in 0..<200 {
+            if model.pendingWorkflowName == nil, model.errorText != nil { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(model.workflowName, "AlphaOne")
+        XCTAssertEqual(model.promptText, "masterpiece, best quality, alpha subject")
+        XCTAssertTrue((model.errorText ?? "").contains("Couldn't load MissingOne"))
+        XCTAssertTrue(model.canGenerate, "the current workflow still runs after a failed switch")
+    }
+
+    @MainActor func testModelChangeAloneLeavesBothSamplerPasses() async throws {
+        let model = try await makeLoadedModel(allFiles(), "BetaTwo")
+        let ckpt = try XCTUnwrap(model.control(id: "1:ckpt_name"))
+        model.setValue(control: ckpt, value: .string("One obsession_animaV5turbo.safetensors"))
+
+        XCTAssertEqual(model.workflow?.prompt["5"]?.inputs["steps"], .number(10))
+        XCTAssertEqual(model.workflow?.prompt["5"]?.inputs["sampler_name"], .string("euler"))
+        XCTAssertEqual(model.workflow?.prompt["10"]?.inputs["steps"], .number(5), "second pass untouched")
+        XCTAssertEqual(model.workflow?.prompt["10"]?.inputs["sampler_name"], .string("er_sde"), "second pass untouched")
+        XCTAssertEqual(model.workflow?.prompt["4"]?.inputs["width"], .number(1024))
+        XCTAssertEqual(model.recommendedSamplingProfile, PromptTransform.animaTurboProfile)
+        XCTAssertEqual(model.editedFieldsVsSaved, ["Model"], "recommending rewrites nothing")
+    }
+
+    @MainActor func testBypassFailurePreventsSubmissionAndUnwindsAutoBatch() async throws {
+        SavedGraphStubStore.shared.reset(files: allFiles())
+        let model = try makeModel()
+        let prompt: Prompt = [
+            "1": PromptNode(classType: "CheckpointLoaderSimple", inputs: ["ckpt_name": .string("m.safetensors")]),
+            "8": PromptNode(classType: "LoraLoader", inputs: [
+                "model": .array([.string("1"), .number(0)]),
+                "lora_name": .string("x.safetensors"), "strength_model": .number(0.8),
+            ]),
+            "3": PromptNode(classType: "CLIPTextEncode", inputs: [
+                "text": .string("subject"), "clip": .array([.string("8"), .number(1)]),
+            ]),
+            "5": PromptNode(classType: "KSampler", inputs: [
+                "seed": .number(1), "steps": .number(10), "cfg": .number(1),
+                "positive": .array([.string("3"), .number(0)]),
+            ]),
+        ]
+        model.workflow = Workflow(
+            id: "test", name: "AlphaOne", prompt: prompt,
+            pinned: [], bypassed: ["8"], updated: Date(timeIntervalSince1970: 0), serverFile: nil)
+        model.workflowName = "AlphaOne"
+        model.controls = PromptTransform.controlsFor(prompt, definitions: [:])
+        model.seedMode = .fixed
+        model.runCount = 3
+        model.auto = true
+
+        await model.generate()
+
+        XCTAssertEqual(SavedGraphStubStore.shared.submittedBodies.count, 0, "nothing submits")
+        XCTAssertTrue((model.errorText ?? "").contains("Cannot bypass"), model.errorText ?? "")
+        XCTAssertFalse(model.auto, "Auto unwinds when preparation fails")
+        XCTAssertEqual(model.runState, .failed)
+        XCTAssertNil(model.generateDisabledReason, "queued and submitting flags unwound")
+        XCTAssertNil(model.effectiveNextRunSettings)
+        XCTAssertTrue((model.effectiveNextRunError ?? "").contains("Cannot bypass"))
+
+        model.setLora(nodeId: "8", on: true)
+        await model.generate()
+        XCTAssertEqual(SavedGraphStubStore.shared.submittedBodies.count, 3, "the fixed batch runs in full")
+    }
+
+    @MainActor func testGenerateRecordsEffectiveGraphWithActualSeeds() async throws {
+        let model = try await makeLoadedModel(allFiles(), "AlphaOne")
+        model.seedMode = .random
+        await model.generate()
+
+        let submitted = try submittedPrompt()
+        let submittedSeed = try XCTUnwrap(submitted["5"]?.inputs["seed"])
+        XCTAssertNotEqual(submittedSeed, .number(42), "random seed replaced the saved one")
+        XCTAssertEqual(model.runningSnapshotPrompt, submitted, "snapshot is the submitted graph")
+        XCTAssertEqual(model.nextRunChanges, [], "ordinary randomization is not an edit")
+
+        let incremented = try await makeLoadedModel(allFiles(), "AlphaOne")
+        incremented.seedMode = .increment
+        incremented.runCount = 2
+        await incremented.generate()
+        XCTAssertEqual(try submittedPrompt()["5"]?.inputs["seed"], .number(42))
+        XCTAssertEqual(try submittedPrompt(at: 1)["5"]?.inputs["seed"], .number(43))
+        XCTAssertEqual(incremented.workflow?.prompt["5"]?.inputs["seed"], .number(44), "draft advances past the batch")
+        XCTAssertEqual(incremented.runningSnapshotPrompt?["5"]?.inputs["seed"], .number(42))
+    }
+
+    @MainActor func testLargeSeedStaysExactAndPrecisionRiskIsGuarded() async throws {
+        XCTAssertFalse(PromptTransform.seedPrecisionRisk(.largeUnsigned(9_007_199_254_740_993)))
+        XCTAssertTrue(PromptTransform.seedPrecisionRisk(.number(9_007_199_254_740_992)))
+        XCTAssertTrue(PromptTransform.seedPrecisionRisk(.number(42.5)))
+        XCTAssertFalse(PromptTransform.seedPrecisionRisk(.number(42)))
+
+        let model = try await makeLoadedModel(allFiles(), "BigSeed")
+        XCTAssertEqual(
+            model.savedBaseline?.prompt["5"]?.inputs["seed"],
+            .largeUnsigned(9_007_199_254_740_993), "the wire value decodes exactly")
+        XCTAssertTrue(model.canRunAsSaved)
+        model.seedMode = .random
+        await model.runAsSaved()
+        XCTAssertEqual(
+            try submittedPrompt()["5"]?.inputs["seed"], .largeUnsigned(9_007_199_254_740_993))
+        let body = try XCTUnwrap(
+            SavedGraphStubStore.shared.submittedBodies[safe: 0].flatMap { String(data: $0, encoding: .utf8) })
+        XCTAssertTrue(body.contains("9007199254740993"), "exact digits on the wire")
+    }
+
+    @MainActor func testKreaRunAsSavedPreservesLoraUpscaleAndResize() async throws {
+        let model = try await makeLoadedModel(allFiles(), "GammaKrea")
+        XCTAssertEqual(model.savedBaseline?.prompt["8"]?.inputs["strength_model"], .number(0.55))
+        model.setLora(nodeId: "8", on: false)
+        model.seedMode = .random
+        model.settings.outputMode = .save
+
+        await model.runAsSaved()
+        let saved = try submittedPrompt()
+        XCTAssertEqual(saved, gammaPrompt(), "saved Krea graph submitted unchanged")
+        XCTAssertEqual(saved["8"]?.inputs["strength_model"], .number(0.55))
+        XCTAssertEqual(saved["11"]?.classType, "ImageUpscaleWithModel")
+        XCTAssertEqual(saved["12"]?.inputs["scale_by"], .number(0.375))
+        XCTAssertEqual(saved["13"]?.classType, "SaveImage", "output nodes are not rewritten")
+
+        SavedGraphStubStore.shared.clearSubmissions()
+        await model.generate()
+        let draft = try submittedPrompt()
+        XCTAssertNil(draft["8"], "the draft bypass still applies to a normal Generate")
+        XCTAssertEqual(draft["12"]?.inputs["scale_by"], .number(0.375), "the resize stays in the draft graph too")
     }
 }
