@@ -539,7 +539,7 @@ struct HeroTile: View {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .fill(Palette.well)
             if let look = ditherLook {
-                DitherField(look: look, clearing: CGSize(width: 150, height: 56))
+                DitherField(look: look, clearing: ditherClearing)
                     .transition(.opacity)
             }
             if let picked {
@@ -593,7 +593,16 @@ struct HeroTile: View {
                         .aspectRatio(contentMode: .fit)
                         .animation(reduceMotion ? nil : Motion.easeOut, value: image)
                 }
-            case .starting, .queued, .previewsOff, .runFailed:
+            case .starting, .queued, .previewsOff:
+                // No step frame yet: the last finished picture stays up with nothing over
+                // it until the new one replaces it. The progress line is the only cue.
+                if let image = model.latestImage {
+                    Image(uiImage: image)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .animation(reduceMotion ? nil : Motion.easeOut, value: image)
+                }
+            case .runFailed:
                 if let image = model.latestImage {
                     Image(uiImage: image)
                         .resizable()
@@ -644,7 +653,7 @@ struct HeroTile: View {
             }
         }
         .overlay(alignment: .topLeading) {
-            if picked == nil, state == .developing || state == .queued {
+            if picked == nil, state == .developing {
                 LiveBadge(model: model)
                     .padding(10)
                     .transition(.opacity)
@@ -667,6 +676,14 @@ struct HeroTile: View {
     }
 
     private var newestResult: ResultItem? { model.results.first { $0.media == "image" } }
+
+    /// Text over the dither gets a soft clearing; a run with no preview has no text.
+    private var ditherClearing: CGSize {
+        switch state {
+        case .starting, .queued, .previewsOff: return .zero
+        default: return CGSize(width: 150, height: 56)
+        }
+    }
 
     /// The dither behind the hero: a band while it waits, a sweep while a picture loads,
     /// a still pool offline, and a field that fills in with the steps while a run has no
@@ -726,15 +743,6 @@ struct HeroTile: View {
     private var dimmedPlate: some View {
         VStack(spacing: 8) {
             switch state {
-            case .queued:
-                Text("Queued").font(.headline).foregroundStyle(Palette.glassInk)
-            case .starting:
-                Text(stepText).font(.headline).foregroundStyle(Palette.glassInk)
-            case .previewsOff:
-                Text(stepText).font(.headline).foregroundStyle(Palette.glassInk)
-                Text("Step previews are off").font(.footnote).foregroundStyle(Palette.glassMuted)
-                Button("Turn on") { model.settings.livePreview = true }
-                    .buttonStyle(HeroPlateButtonStyle())
             case .runFailed(let reason):
                 Image(systemName: "exclamationmark.triangle")
                     .font(.headline).foregroundStyle(Palette.glassMuted)

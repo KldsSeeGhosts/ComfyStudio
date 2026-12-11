@@ -712,7 +712,8 @@ private struct PagePlateButtonStyle: ButtonStyle {
 // MARK: - Live page
 
 /// The developing run as the viewer's first page: preview frame, step pill, progress line.
-/// Before the first frame it says Queued, Starting, or that previews are off.
+/// Before the first frame the last finished picture stays up with nothing over it, or the
+/// developing dither when there is none.
 private struct LivePageView: View {
     @Bindable var model: StudioModel
     var onToggleChrome: () -> Void
@@ -727,18 +728,12 @@ private struct LivePageView: View {
                     .resizable()
                     .aspectRatio(contentMode: .fit)
                     .animation(reduceMotion ? nil : Motion.easeOut, value: image)
+            } else if let image = model.latestImage {
+                Image(uiImage: image)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
             } else {
-                VStack(spacing: 8) {
-                    Text(headline).font(.headline).foregroundStyle(Palette.glassInk)
-                    if model.settings.livePreview {
-                        Text(subline).font(.footnote).foregroundStyle(Palette.glassMuted)
-                    } else {
-                        Text("Step previews are off").font(.footnote).foregroundStyle(Palette.glassMuted)
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-                .background(Palette.glass, in: .rect(cornerRadius: 12, style: .continuous))
+                DitherField(look: .developing(model.progress))
             }
         }
         .overlay(alignment: .topLeading) {
@@ -750,15 +745,6 @@ private struct LivePageView: View {
         .accessibilityElement(children: .combine)
         .accessibilityLabel(accessibilityText)
     }
-
-    private var headline: String {
-        if model.runState == .queued, model.frames.isEmpty { return "Queued" }
-        return model.progressMax > 0
-            ? "Step \(Int(model.progressValue)) / \(Int(model.progressMax))"
-            : "Starting"
-    }
-
-    private var subline: String { "Waiting for the first preview frame" }
 
     private var accessibilityText: String {
         if model.runState == .queued, model.frames.isEmpty { return "Queued" }
