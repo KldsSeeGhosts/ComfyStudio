@@ -1363,13 +1363,20 @@ final class StudioModel {
     }
 
     /// The proven terminal outcome of a history entry, or nil while the entry
-    /// is missing or not completed. An error message wins over success-shaped
-    /// fields, so a failed run can never read as a success.
+    /// is missing or unfinished. Explicit interrupt and error evidence resolves
+    /// before the completed flag: an interrupted run can carry `status_str`
+    /// "error" with `completed` false, and an error message wins over any
+    /// success-shaped fields, so a failed run can never read as a success.
+    /// Interruption is checked ahead of the plain error status. Success alone
+    /// requires proof of completion (`completed` true).
     static func terminalOutcome(of entry: HistoryEntry?) -> TerminalOutcome? {
-        guard let status = entry?.status, status.completed == true else { return nil }
+        guard let status = entry?.status else { return nil }
         let messages = (status.messages ?? []).compactMap(\.arrayValue)
         func payload(of message: [JSONValue]) -> [String: JSONValue] {
             message.last?.objectValue ?? [:]
+        }
+        if messages.contains(where: { $0.first?.stringValue == "execution_interrupted" }) {
+            return .interrupted
         }
         if let errorMessage = messages.last(where: { $0.first?.stringValue == "execution_error" }) {
             let data = payload(of: errorMessage)
@@ -1377,10 +1384,8 @@ final class StudioModel {
             let text = data["exception_message"]?.stringValue ?? "Execution failed."
             return .error("\(nodeType): \(text)")
         }
-        if messages.contains(where: { $0.first?.stringValue == "execution_interrupted" }) {
-            return .interrupted
-        }
         if status.statusStr == "error" { return .error("Execution failed.") }
+        guard status.completed == true else { return nil }
         return .success
     }
 
@@ -1443,18 +1448,47 @@ final class StudioModel {
             let queueNow = try? await client.queue()
             guard !Task.isCancelled, self.client === client else { continue }
             if let queueNow, queueRevision == revision { self.queue = queueNow }
-            let live = Set(queueNow.map { $0.queueRunning.map(\.promptId) + $0.queuePending.map(\.promptId) } ?? [])
+            let runningIds = Set(queueNow?.queueRunning.map(\.promptId) ?? [])
+            let pendingIds = Set(queueNow?.queuePending.map(\.promptId) ?? [])
             for promptId in outstanding.sorted() {
                 guard !Task.isCancelled, self.client === client,
                       !terminalHandledPromptIds.contains(promptId),
                       !cancelledPromptIds.contains(promptId) else { continue }
-                if live.contains(promptId) {
-                    // Still queued or running on the server: a stale or missing
-                    // history entry proves nothing yet.
+                if queueNow != nil {
+                    if runningIds.contains(promptId) {
+                        // Still executing on the server: a stale or missing
+                        // history entry proves nothing yet. When the socket
+                        // missed execution_start, this fresh queue proof shows
+                        // the owned current run as running instead of queued.
+                        // Progress and preview frames stay as received; no
+                        // steps are invented and no terminal state is touched.
+                        missedEventAbsentSince.removeValue(forKey: promptId)
+                        if runState == .queued && isCurrentRun(promptId) {
+                            runState = .running
+                            progressPromptId = promptId
+                        }
+                        continue
+                    }
+                    if pendingIds.contains(promptId) {
+                        missedEventAbsentSince.removeValue(forKey: promptId)
+                        continue
+                    }
+                } else {
+                    // A failed queue read proves neither running nor absence
+                    // and breaks any continuous-absence count. A history
+                    // entry below may still prove a terminal outcome, but
+                    // absence may never be counted from this tick alone.
+                    missedEventAbsentSince.removeValue(forKey: promptId)
+                }
+                let entry: HistoryEntry?
+                do {
+                    entry = try await client.historyEntry(promptId)
+                } catch {
+                    // A failed history read is unknown, not confirmed
+                    // absence: it counts toward nothing and breaks continuity.
                     missedEventAbsentSince.removeValue(forKey: promptId)
                     continue
                 }
-                let entry = try? await client.historyEntry(promptId)
                 guard !Task.isCancelled, self.client === client else { continue }
                 switch Self.terminalOutcome(of: entry) {
                 case .success:
@@ -1467,11 +1501,17 @@ final class StudioModel {
                     missedEventAbsentSince.removeValue(forKey: promptId)
                     settleRecoveredInterrupted(promptId)
                 case nil:
-                    // Missing or unfinished history with an empty queue slot is
-                    // transient on its own. Only a long continuous absence from
-                    // both queue and history (a vanished run, for example after
-                    // a server restart cleared its in-memory history) settles.
-                    guard queueNow != nil else { continue }
+                    // Only continuous confirmed absence counts toward the
+                    // give-up grace: a successful queue read with the id in
+                    // neither list, plus a successful history read returning
+                    // no entry. An unfinished existing entry, a failed read,
+                    // or a failed queue read breaks continuity instead. A
+                    // vanished run (for example after a server restart
+                    // cleared its in-memory history) is the only settle here.
+                    if entry != nil || queueNow == nil {
+                        missedEventAbsentSince.removeValue(forKey: promptId)
+                        continue
+                    }
                     if let since = missedEventAbsentSince[promptId] {
                         if Date().timeIntervalSince(since) >= missedEventAbsenceGrace {
                             missedEventAbsentSince.removeValue(forKey: promptId)

@@ -152,11 +152,15 @@ private final class StubMissedEventStore: @unchecked Sendable {
     private var storedRunning: [String] = []
     private var storedPending: [String] = []
     private var storedPromptDelay: TimeInterval = 0
+    private var storedQueueFails = false
+    private var storedHistoryEntryFails = false
 
     static let pngData = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=") ?? Data()
 
     var submissions: [(promptId: String, clientId: String)] { lock.lock(); defer { lock.unlock() }; return storedSubmissions }
     var promptDelay: TimeInterval { lock.lock(); defer { lock.unlock() }; return storedPromptDelay }
+    var queueFails: Bool { lock.lock(); defer { lock.unlock() }; return storedQueueFails }
+    var historyEntryFails: Bool { lock.lock(); defer { lock.unlock() }; return storedHistoryEntryFails }
 
     func reset() {
         lock.lock(); defer { lock.unlock() }
@@ -165,6 +169,8 @@ private final class StubMissedEventStore: @unchecked Sendable {
         storedRunning = []
         storedPending = []
         storedPromptDelay = 0
+        storedQueueFails = false
+        storedHistoryEntryFails = false
     }
 
     func recordSubmission(promptId: String, clientId: String) {
@@ -186,6 +192,16 @@ private final class StubMissedEventStore: @unchecked Sendable {
     func setPromptDelay(_ delay: TimeInterval) {
         lock.lock(); defer { lock.unlock() }
         storedPromptDelay = delay
+    }
+
+    func setQueueFails(_ fails: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        storedQueueFails = fails
+    }
+
+    func setHistoryEntryFails(_ fails: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        storedHistoryEntryFails = fails
     }
 
     func queueJSON() -> String {
@@ -234,10 +250,10 @@ private final class StubMissedEventURLProtocol: URLProtocol {
         return data
     }
 
-    private func respond(_ data: Data, contentType: String = "application/json") {
+    private func respond(_ data: Data, contentType: String = "application/json", statusCode: Int = 200) {
         guard let url = request.url,
               let response = HTTPURLResponse(
-                url: url, statusCode: 200, httpVersion: nil,
+                url: url, statusCode: statusCode, httpVersion: nil,
                 headerFields: ["Content-Type": contentType]) else {
             client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
             return
@@ -245,6 +261,10 @@ private final class StubMissedEventURLProtocol: URLProtocol {
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data)
         client?.urlProtocolDidFinishLoading(self)
+    }
+
+    private func respondFailure() {
+        respond(Data("{\"message\":\"stub failure\"}".utf8), statusCode: 500)
     }
 
     override func startLoading() {
@@ -267,7 +287,11 @@ private final class StubMissedEventURLProtocol: URLProtocol {
             if store.promptDelay > 0 { Thread.sleep(forTimeInterval: store.promptDelay) }
             respond(Data("{\"prompt_id\":\"\(promptId)\",\"number\":1,\"node_errors\":{}}".utf8))
         case "/queue":
-            respond(Data((request.httpMethod == "POST" ? "{}" : store.queueJSON()).utf8))
+            if store.queueFails {
+                respondFailure()
+            } else {
+                respond(Data((request.httpMethod == "POST" ? "{}" : store.queueJSON()).utf8))
+            }
         case "/history":
             respond(Data(store.historyJSON().utf8))
         case "/view":
@@ -275,8 +299,12 @@ private final class StubMissedEventURLProtocol: URLProtocol {
         case "/interrupt":
             respond(Data("{}".utf8))
         default:
-            let promptId = String(path.dropFirst("/history/".count))
-            respond(Data(store.entryJSON(for: promptId).utf8))
+            if store.historyEntryFails {
+                respondFailure()
+            } else {
+                let promptId = String(path.dropFirst("/history/".count))
+                respond(Data(store.entryJSON(for: promptId).utf8))
+            }
         }
     }
 
@@ -955,6 +983,27 @@ final class PromptHeadTests: XCTestCase {
         """
     }
 
+    /// The real interrupted shape: error status, completed false, and an
+    /// execution_interrupted message as the terminal evidence.
+    private func interruptedEntryJSON(promptId: String) -> String {
+        """
+        {"prompt":[1,"\(promptId)",{},{"studio_workflow":"Text to image","create_time":1763201000000}],"outputs":{},"status":{"status_str":"error","completed":false,"messages":[["execution_start",{"prompt_id":"\(promptId)","timestamp":1763201000000}],["execution_interrupted",{"prompt_id":"\(promptId)","timestamp":1763201005000}]]}}
+        """
+    }
+
+    private func falseCompletedErrorEntryJSON(promptId: String) -> String {
+        """
+        {"prompt":[1,"\(promptId)",{},{"studio_workflow":"Text to image","create_time":1763201000000}],"outputs":{},"status":{"status_str":"error","completed":false,"messages":[["execution_start",{"prompt_id":"\(promptId)","timestamp":1763201000000}],["execution_error",{"prompt_id":"\(promptId)","node_type":"KSampler","exception_message":"CUDA out of memory","timestamp":1763201005000}]]}}
+        """
+    }
+
+    /// An existing but unfinished entry: present in history, no terminal proof yet.
+    private func unfinishedEntryJSON(promptId: String) -> String {
+        """
+        {"prompt":[1,"\(promptId)",{},{"studio_workflow":"Text to image","create_time":1763201000000}],"outputs":{},"status":{"status_str":"success","completed":false,"messages":[["execution_start",{"prompt_id":"\(promptId)","timestamp":1763201000000}]]}}
+        """
+    }
+
     @MainActor func testTerminalOutcomeClassification() throws {
         func entry(statusStr: String?, completed: Bool?, messages: String) throws -> HistoryEntry {
             let statusJSON = statusStr.map { "\"\($0)\"" } ?? "null"
@@ -982,6 +1031,28 @@ final class PromptHeadTests: XCTestCase {
         XCTAssertEqual(
             try StudioModel.terminalOutcome(of: entry(statusStr: "success", completed: true, messages: #" [["execution_success",{}],["execution_error",{"exception_message":"boom"}]]"#)),
             .error("Workflow: boom"))
+        // Explicit interrupt and error evidence resolves before the completed
+        // flag. Real interrupted entries carry status_str "error" with
+        // completed false; interruption wins ahead of that plain error status.
+        XCTAssertEqual(
+            try StudioModel.terminalOutcome(of: entry(statusStr: "error", completed: false, messages: #" [["execution_start",{"prompt_id":"x"}],["execution_interrupted",{"prompt_id":"x"}]]"#)),
+            .interrupted)
+        XCTAssertEqual(
+            try StudioModel.terminalOutcome(of: entry(statusStr: "error", completed: nil, messages: #" [["execution_interrupted",{"prompt_id":"x"}]]"#)),
+            .interrupted)
+        XCTAssertEqual(
+            try StudioModel.terminalOutcome(of: entry(statusStr: "error", completed: false, messages: #" [["execution_start",{"prompt_id":"x"}],["execution_error",{"node_type":"KSampler","exception_message":"CUDA out of memory"}]]"#)),
+            .error("KSampler: CUDA out of memory"))
+        XCTAssertEqual(
+            try StudioModel.terminalOutcome(of: entry(statusStr: "error", completed: false, messages: "[]")),
+            .error("Execution failed."))
+        // An error message still wins over success-shaped fields before the
+        // completed guard, and success without completion proof stays nil.
+        XCTAssertEqual(
+            try StudioModel.terminalOutcome(of: entry(statusStr: "success", completed: false, messages: #" [["execution_success",{}],["execution_error",{"exception_message":"boom"}]]"#)),
+            .error("Workflow: boom"))
+        XCTAssertNil(
+            try StudioModel.terminalOutcome(of: entry(statusStr: "success", completed: false, messages: #" [["execution_success",{"prompt_id":"x"}]]"#)))
     }
 
     /// The production shape: POST succeeds, no socket event ever arrives, and the
@@ -1011,7 +1082,9 @@ final class PromptHeadTests: XCTestCase {
     }
 
     /// Missing history while the server still lists the run, then a transient empty
-    /// queue slot with history still missing: neither settles the run.
+    /// queue slot with history still missing: neither settles the run. The fresh
+    /// queue proof that the owned run is executing promotes Queued to Running
+    /// when the socket missed the start, without settling anything.
     @MainActor func testMissingHistoryWhileQueuedOrRunningNeverSettles() async throws {
         let model = try missedEventModel()
         defer { model.disconnect() }
@@ -1019,15 +1092,16 @@ final class PromptHeadTests: XCTestCase {
         let submission = try await waitForSubmission()
 
         StubMissedEventStore.shared.setQueue(running: [submission.promptId], pending: [])
+        try await waitUntil { model.runState == .running }
         try await Task.sleep(for: .milliseconds(400))
-        XCTAssertEqual(model.runState, .queued)
+        XCTAssertEqual(model.runState, .running)
         XCTAssertEqual(model.finishedRuns, 0)
         XCTAssertTrue(model.isRunning)
         XCTAssertTrue(model.submittedPromptIds.contains(submission.promptId))
 
         StubMissedEventStore.shared.setQueue(running: [], pending: [])
         try await Task.sleep(for: .milliseconds(400))
-        XCTAssertEqual(model.runState, .queued)
+        XCTAssertEqual(model.runState, .running)
         XCTAssertEqual(model.finishedRuns, 0)
         XCTAssertTrue(model.submittedPromptIds.contains(submission.promptId))
 
@@ -1176,6 +1250,175 @@ final class PromptHeadTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertEqual(model.finishedRuns, 2)
         XCTAssertEqual(StubMissedEventStore.shared.submissions.count, 4)
+    }
+
+    /// The real interrupted shape (status_str error, completed false,
+    /// execution_interrupted) settles stopped through recovery, once.
+    @MainActor func testMissedInterruptionWithCompletedFalseSettlesStopped() async throws {
+        let model = try missedEventModel()
+        defer { model.disconnect() }
+        await model.generate()
+        let submission = try await waitForSubmission()
+
+        StubMissedEventStore.shared.setHistory(submission.promptId, interruptedEntryJSON(promptId: submission.promptId))
+        try await waitUntil { model.runState == .stopped }
+
+        XCTAssertEqual(model.finishedRuns, 0)
+        XCTAssertEqual(model.failedRuns, 0)
+        XCTAssertTrue(model.submittedPromptIds.isEmpty)
+        XCTAssertNil(model.activeSnapshotPromptId)
+
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(model.finishedRuns, 0)
+        XCTAssertEqual(model.failedRuns, 0)
+        XCTAssertEqual(StubMissedEventStore.shared.submissions.count, 1)
+    }
+
+    /// An execution_error with completed false still settles failed, never success.
+    @MainActor func testMissedErrorWithCompletedFalseSettlesFailed() async throws {
+        let model = try missedEventModel()
+        defer { model.disconnect() }
+        model.auto = true
+        await model.generate()
+        let submission = try await waitForSubmission()
+
+        StubMissedEventStore.shared.setHistory(
+            submission.promptId, falseCompletedErrorEntryJSON(promptId: submission.promptId))
+        try await waitUntil { model.runState == .failed }
+
+        XCTAssertEqual(model.failedRuns, 1)
+        XCTAssertEqual(model.finishedRuns, 0)
+        XCTAssertFalse(model.auto)
+        XCTAssertEqual(model.errorText, "KSampler: CUDA out of memory")
+        XCTAssertTrue(model.submittedPromptIds.isEmpty)
+
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(model.failedRuns, 1)
+        XCTAssertEqual(StubMissedEventStore.shared.submissions.count, 1)
+    }
+
+    /// An existing unfinished history entry is not confirmed absence: past the
+    /// grace it still settles nothing, and a later proven finish recovers Done.
+    @MainActor func testUnfinishedHistoryPastGraceNeverSettlesAsVanished() async throws {
+        let model = try missedEventModel()
+        defer { model.disconnect() }
+        model.missedEventAbsenceGrace = 0.3
+        await model.generate()
+        let submission = try await waitForSubmission()
+
+        StubMissedEventStore.shared.setQueue(running: [], pending: [])
+        StubMissedEventStore.shared.setHistory(
+            submission.promptId, unfinishedEntryJSON(promptId: submission.promptId))
+        try await Task.sleep(for: .milliseconds(900))
+
+        XCTAssertEqual(model.runState, .queued)
+        XCTAssertEqual(model.finishedRuns, 0)
+        XCTAssertEqual(model.failedRuns, 0)
+        XCTAssertTrue(model.submittedPromptIds.contains(submission.promptId))
+        XCTAssertEqual(StubMissedEventStore.shared.submissions.count, 1)
+
+        StubMissedEventStore.shared.setHistory(submission.promptId, successEntryJSON(promptId: submission.promptId))
+        try await waitUntil { model.runState == .done && model.finishedRuns == 1 }
+        XCTAssertNotNil(model.latestImage)
+    }
+
+    /// Failed history reads and failed queue reads are unknown, not absence:
+    /// past the grace neither settles, and recovery still lands the proven finish.
+    @MainActor func testFailedReadsPastGraceNeverSettleAsVanished() async throws {
+        let model = try missedEventModel()
+        defer { model.disconnect() }
+        model.missedEventAbsenceGrace = 0.3
+        await model.generate()
+        let submission = try await waitForSubmission()
+
+        StubMissedEventStore.shared.setQueue(running: [], pending: [])
+        StubMissedEventStore.shared.setHistoryEntryFails(true)
+        try await Task.sleep(for: .milliseconds(900))
+        XCTAssertEqual(model.runState, .queued)
+        XCTAssertEqual(model.finishedRuns, 0)
+        XCTAssertEqual(model.failedRuns, 0)
+        XCTAssertTrue(model.submittedPromptIds.contains(submission.promptId))
+
+        StubMissedEventStore.shared.setHistoryEntryFails(false)
+        StubMissedEventStore.shared.setQueueFails(true)
+        try await Task.sleep(for: .milliseconds(900))
+        XCTAssertEqual(model.runState, .queued)
+        XCTAssertEqual(model.finishedRuns, 0)
+        XCTAssertEqual(model.failedRuns, 0)
+        XCTAssertTrue(model.submittedPromptIds.contains(submission.promptId))
+        XCTAssertEqual(StubMissedEventStore.shared.submissions.count, 1)
+
+        StubMissedEventStore.shared.setQueueFails(false)
+        StubMissedEventStore.shared.setHistory(submission.promptId, successEntryJSON(promptId: submission.promptId))
+        try await waitUntil { model.runState == .done && model.finishedRuns == 1 }
+        XCTAssertNotNil(model.latestImage)
+    }
+
+    /// True continuous confirmed absence from both queue and history settles
+    /// failed once, only after the grace.
+    @MainActor func testTrueAbsencePastGraceSettlesFailedOnce() async throws {
+        let model = try missedEventModel()
+        defer { model.disconnect() }
+        model.missedEventAbsenceGrace = 0.3
+        model.auto = true
+        await model.generate()
+        let submission = try await waitForSubmission()
+
+        StubMissedEventStore.shared.setQueue(running: [], pending: [])
+        try await waitUntil { model.runState == .failed }
+
+        XCTAssertEqual(model.failedRuns, 1)
+        XCTAssertEqual(model.finishedRuns, 0)
+        XCTAssertFalse(model.auto)
+        XCTAssertEqual(model.errorText, "The run left the server queue without finishing.")
+        XCTAssertTrue(model.submittedPromptIds.isEmpty)
+        XCTAssertNil(model.activeSnapshotPromptId)
+
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(model.failedRuns, 1)
+        XCTAssertEqual(StubMissedEventStore.shared.submissions.count, 1)
+    }
+
+    /// Pending stays Queued and an unrelated running job changes nothing. The
+    /// owned run seen in queueRunning promotes Queued to Running with the
+    /// received progress preserved, then the proven finish recovers Done with
+    /// the newest image.
+    @MainActor func testQueueRunningPromotesMissedStartPreservingProgress() async throws {
+        let model = try missedEventModel()
+        defer { model.disconnect() }
+        await model.generate()
+        let submission = try await waitForSubmission()
+        model.progressValue = 4
+        model.progressMax = 20
+
+        StubMissedEventStore.shared.setQueue(running: [], pending: [submission.promptId])
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(model.runState, .queued)
+        XCTAssertEqual(model.progressValue, 4)
+        XCTAssertEqual(model.progressMax, 20)
+        XCTAssertEqual(model.finishedRuns, 0)
+
+        StubMissedEventStore.shared.setQueue(running: ["unrelated-run"], pending: [])
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(model.runState, .queued)
+        XCTAssertEqual(model.finishedRuns, 0)
+        XCTAssertTrue(model.submittedPromptIds.contains(submission.promptId))
+
+        StubMissedEventStore.shared.setQueue(running: [submission.promptId], pending: [])
+        try await waitUntil { model.runState == .running }
+        XCTAssertEqual(model.progressValue, 4)
+        XCTAssertEqual(model.progressMax, 20)
+        XCTAssertEqual(model.progressPromptId, submission.promptId)
+        XCTAssertEqual(model.finishedRuns, 0)
+        XCTAssertEqual(model.failedRuns, 0)
+        XCTAssertTrue(model.submittedPromptIds.contains(submission.promptId))
+
+        StubMissedEventStore.shared.setQueue(running: [], pending: [])
+        StubMissedEventStore.shared.setHistory(submission.promptId, successEntryJSON(promptId: submission.promptId))
+        try await waitUntil { model.runState == .done && model.finishedRuns == 1 }
+        XCTAssertTrue(model.results.contains { $0.promptId == submission.promptId })
+        XCTAssertNotNil(model.latestImage)
+        XCTAssertTrue(model.submittedPromptIds.isEmpty)
     }
 }
 

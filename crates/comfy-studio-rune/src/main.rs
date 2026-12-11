@@ -2460,17 +2460,19 @@ mod tests {
 
     /// The docked footer at the minimum size, with Stop and the change chip showing:
     /// Generate wraps to its own line inside the panel, and Stop and Generate each take
-    /// their own click. At 1440 x 900 everything shares one line.
+    /// their own click. At 1440 x 900 the wider window shares one line on macOS. On
+    /// Windows the longer Ctrl+Enter label wraps even there.
     #[test]
     fn docked_footer_fits_and_takes_clicks_at_the_minimum_size() {
         let mut rt = test_runtime();
         let mut now = 0.01;
-        // Saved at 1440 fits one line; Edited with Stop, or any state at 920, wraps.
+        // Saved at 1440 fits one line on macOS. On Windows its longer Ctrl+Enter
+        // label wraps too. Edited with Stop, or any state at 920, wraps.
         for (w, h, edited, one_line) in [
             (920.0, 640.0, true, false),
             (920.0, 640.0, false, false),
             (1440.0, 900.0, true, false),
-            (1440.0, 900.0, false, true),
+            (1440.0, 900.0, false, cfg!(target_os = "macos")),
         ] {
             rt.set_viewport((w, h), 2.0);
             rt.update(|s, _| {
