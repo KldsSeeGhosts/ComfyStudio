@@ -434,6 +434,382 @@ enum PromptTransform {
         result[nodeId] = node
         return result
     }
+
+    /// The prompt with numeric seed values masked, so an untouched draft compares
+    /// equal to its saved copy after the seed controls moved.
+    static func maskedSeeds(_ prompt: Prompt) -> Prompt {
+        var result = prompt
+        for (id, node) in prompt {
+            var inputs = node.inputs
+            for key in ["seed", "noise_seed"] where inputs[key] != nil {
+                switch inputs[key] {
+                case .number, .largeUnsigned: inputs[key] = .number(0)
+                default: break
+                }
+            }
+            result[id] = PromptNode(classType: node.classType, inputs: inputs, title: node.title)
+        }
+        return result
+    }
+
+    // MARK: Preset choices (mirrors crates/comfy-core/src/presets.rs)
+
+    /// One tappable preset choice: a stable id for apply-by-id, a label naming
+    /// the actual change from the values the draft carries now, and whether
+    /// the draft already runs that way.
+    struct PresetChoice: Equatable, Sendable {
+        var id: String
+        var label: String
+        var selected: Bool
+    }
+
+    private enum PresetLead {
+        case turbo(first: String, second: String)
+        case aesthetic(sampler: String)
+        case janima(second: String)
+        case krea(manga: String)
+    }
+
+    private static let presetTurboFile = "one obsession_animav5turbo.safetensors"
+    private static let presetAestheticFile = "anima_aestheticv11.safetensors"
+    private static let presetJanimaFile = "anima_final_v2_bf16.safetensors"
+    private static let presetJanimaLora = "bunnyslop_ani_v777.safetensors"
+    private static let presetKreaFile = "sick_ollie_krea2_mxfp8.safetensors"
+    private static let presetKreaSda = "krea2_turbo_sda_v1.0_comfy.safetensors"
+    private static let presetKreaManga = "anime-sketch-style-krea-krea-2-base-epoch-11.safetensors"
+
+    private static func presetBasename(_ name: String) -> String {
+        (name.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? name).lowercased()
+    }
+
+    private static func presetClass(_ prompt: Prompt, _ id: String) -> String {
+        prompt[id]?.classType.lowercased() ?? ""
+    }
+
+    private static func presetNum(_ prompt: Prompt, _ id: String, _ key: String) -> Double? {
+        prompt[id]?.inputs[key]?.numberValue
+    }
+
+    private static func presetIntIs(_ prompt: Prompt, _ id: String, _ key: String, _ expected: Double) -> Bool {
+        guard let value = presetNum(prompt, id, key) else { return false }
+        return value == expected && value.truncatingRemainder(dividingBy: 1) == 0
+    }
+
+    private static func presetStrIs(_ prompt: Prompt, _ id: String, _ key: String, _ expected: String) -> Bool {
+        prompt[id]?.inputs[key]?.stringValue == expected
+    }
+
+    private static func presetLink(_ prompt: Prompt, _ id: String, _ key: String) -> String? {
+        guard let value = prompt[id]?.inputs[key], isLink(value, prompt: prompt),
+              let array = value.arrayValue, let source = array.first?.stringValue else { return nil }
+        return source
+    }
+
+    private static func presetOutputAncestry(_ prompt: Prompt) -> Set<String> {
+        var seen = Set<String>()
+        var queue: [String] = []
+        for (id, node) in prompt {
+            let lc = node.classType.lowercased()
+            if lc.contains("saveimage") || lc.contains("previewimage") {
+                seen.insert(id)
+                queue.append(id)
+            }
+        }
+        while !queue.isEmpty {
+            let current = queue.removeFirst()
+            guard let node = prompt[current] else { continue }
+            for value in node.inputs.values where isLink(value, prompt: prompt) {
+                guard let array = value.arrayValue, let src = array.first?.stringValue else { continue }
+                if seen.insert(src).inserted { queue.append(src) }
+            }
+        }
+        return seen
+    }
+
+    private static func presetModelAncestry(_ prompt: Prompt, from: String) -> Set<String> {
+        var seen = Set<String>()
+        var current = presetLink(prompt, from, "model")
+        while let id = current {
+            if !seen.insert(id).inserted { break }
+            current = presetLink(prompt, id, "model")
+        }
+        return seen
+    }
+
+    private static func presetActiveSamplers(_ prompt: Prompt, _ ancestry: Set<String>, exactClass: String) -> [String] {
+        ancestry.filter { presetClass(prompt, $0) == exactClass }.sorted()
+    }
+
+    private static func presetSamplerIs(_ prompt: Prompt, _ id: String, steps: Double, cfg: Double, scheduler: String, denoise: Double) -> Bool {
+        presetIntIs(prompt, id, "steps", steps)
+            && presetNum(prompt, id, "cfg") == cfg
+            && presetStrIs(prompt, id, "scheduler", scheduler)
+            && presetNum(prompt, id, "denoise") == denoise
+            && prompt[id]?.inputs["sampler_name"]?.stringValue != nil
+    }
+
+    private static func presetFmtNum(_ value: Double) -> String {
+        if value == value.rounded(), let int = Int64(exactly: value) { return String(int) }
+        return String(value)
+    }
+
+    private static func presetHiresPair(_ prompt: Prompt, scale: Double) -> (first: String, up: String, second: String)? {
+        let ancestry = presetOutputAncestry(prompt)
+        let samplers = presetActiveSamplers(prompt, ancestry, exactClass: "ksampler")
+        guard samplers.count == 2 else { return nil }
+        var found: [(String, String, String)] = []
+        for second in samplers {
+            guard let up = presetLink(prompt, second, "latent_image"),
+                  presetClass(prompt, up) == "latentupscaleby",
+                  presetNum(prompt, up, "scale_by") == scale,
+                  let first = presetLink(prompt, up, "samples"),
+                  samplers.contains(first), first != second else { continue }
+            found.append((first, up, second))
+        }
+        return found.count == 1 ? found[0] : nil
+    }
+
+    private static func presetLorasNamed(_ prompt: Prompt, file: String) -> [String] {
+        prompt.filter { _, node in
+            node.classType.lowercased().contains("lora")
+                && node.inputs["lora_name"]?.stringValue.map({ presetBasename($0) == file }) == true
+        }.map(\.key).sorted()
+    }
+
+    private static func presetKreaUpscalePath(_ prompt: Prompt, second: String, bypassed: Set<String>) -> Bool {
+        func dfs(_ node: String, phase: Int, seen: Set<String>) -> Bool {
+            if node == second { return phase == 2 }
+            if bypassed.contains(node) || seen.contains(node) { return false }
+            let lc = presetClass(prompt, node)
+            let nextPhase: Int
+            switch phase {
+            case 0 where lc.contains("resize") || lc.contains("imagescale"): nextPhase = 0
+            case 0 where lc.contains("imageupscale"): nextPhase = 1
+            case 1 where lc.contains("resize") || lc.contains("imagescale"): nextPhase = 1
+            case 1 where lc.contains("vaedecode"): nextPhase = 2
+            case 2 where lc.contains("vaedecode"): nextPhase = 2
+            default:
+                if lc.contains("saveimage") || lc.contains("previewimage") { nextPhase = phase } else { return false }
+            }
+            guard let current = prompt[node] else { return false }
+            var nextSeen = seen
+            nextSeen.insert(node)
+            return current.inputs.values.contains { value in
+                isLink(value, prompt: prompt)
+                    && value.arrayValue?.first?.stringValue.map({ dfs($0, phase: nextPhase, seen: nextSeen) }) == true
+            }
+        }
+        return prompt.keys.contains { id in
+            let lc = presetClass(prompt, id)
+            return (lc.contains("saveimage") || lc.contains("previewimage")) && dfs(id, phase: 0, seen: [])
+        }
+    }
+
+    private static func presetDetect(_ prompt: Prompt, bypassed: [String]) -> PresetLead? {
+        let off = Set(bypassed)
+        let ancestry = presetOutputAncestry(prompt)
+        var matched: [(file: String, loader: String)] = []
+        for (id, node) in prompt where node.classType.lowercased().contains("loader") {
+            for key in ["ckpt_name", "unet_name"] {
+                guard let name = node.inputs[key]?.stringValue else { continue }
+                let base = presetBasename(name)
+                if [presetTurboFile, presetAestheticFile, presetJanimaFile, presetKreaFile].contains(base) {
+                    matched.append((base, id))
+                }
+            }
+        }
+        guard matched.count == 1 else { return nil }
+        let (file, loader) = matched[0]
+        guard ancestry.contains(loader), !off.contains(loader) else { return nil }
+        func live(_ id: String) -> Bool { ancestry.contains(id) && !off.contains(id) }
+
+        if file == presetTurboFile {
+            guard let (first, up, second) = presetHiresPair(prompt, scale: 1.5),
+                  live(first), live(second), live(up),
+                  presetSamplerIs(prompt, first, steps: 10, cfg: 1, scheduler: "simple", denoise: 1),
+                  presetSamplerIs(prompt, second, steps: 5, cfg: 1, scheduler: "simple", denoise: 0.4),
+                  presetModelAncestry(prompt, from: first).contains(loader),
+                  presetModelAncestry(prompt, from: second).contains(loader) else { return nil }
+            return .turbo(first: first, second: second)
+        }
+
+        if file == presetAestheticFile {
+            let samplers = presetActiveSamplers(prompt, ancestry, exactClass: "ksampler")
+            guard samplers.count == 1, let sampler = samplers.first,
+                  let overrideNode = presetLink(prompt, sampler, "model"),
+                  live(sampler), live(overrideNode),
+                  presetClass(prompt, overrideNode) == "cfgoverride",
+                  presetModelAncestry(prompt, from: sampler).contains(overrideNode),
+                  presetModelAncestry(prompt, from: overrideNode).contains(loader),
+                  presetStrIs(prompt, sampler, "sampler_name", "res_multistep"),
+                  presetNum(prompt, sampler, "cfg") == 4,
+                  presetStrIs(prompt, sampler, "scheduler", "simple"),
+                  presetNum(prompt, sampler, "denoise") == 1,
+                  let steps = presetNum(prompt, sampler, "steps"),
+                  steps.truncatingRemainder(dividingBy: 1) == 0 else { return nil }
+            return .aesthetic(sampler: sampler)
+        }
+
+        if file == presetJanimaFile {
+            let loras = presetLorasNamed(prompt, file: presetJanimaLora)
+            guard loras.count == 1, let lora = loras.first,
+                  live(lora), presetNum(prompt, lora, "strength_model") == 0.8,
+                  presetModelAncestry(prompt, from: lora).contains(loader),
+                  let (first, up, second) = presetHiresPair(prompt, scale: 1.54),
+                  live(first), live(second), live(up),
+                  presetSamplerIs(prompt, first, steps: 18, cfg: 4, scheduler: "simple", denoise: 1),
+                  presetIntIs(prompt, second, "steps", 9),
+                  presetNum(prompt, second, "cfg") == 4,
+                  presetStrIs(prompt, second, "sampler_name", "res_multistep"),
+                  presetStrIs(prompt, second, "scheduler", "simple"),
+                  presetNum(prompt, second, "denoise") != nil,
+                  let firstOverride = presetLink(prompt, first, "model"),
+                  let secondOverride = presetLink(prompt, second, "model"),
+                  firstOverride != secondOverride,
+                  live(firstOverride), live(secondOverride),
+                  presetClass(prompt, firstOverride) == "cfgoverride",
+                  presetClass(prompt, secondOverride) == "cfgoverride",
+                  presetModelAncestry(prompt, from: firstOverride).contains(lora),
+                  presetModelAncestry(prompt, from: secondOverride).contains(lora) else { return nil }
+            return .janima(second: second)
+        }
+
+        let mangas = presetLorasNamed(prompt, file: presetKreaManga)
+        let sdas = presetLorasNamed(prompt, file: presetKreaSda)
+        guard mangas.count == 1, sdas.count == 1, let manga = mangas.first, let sda = sdas.first,
+              live(manga), live(sda),
+              presetNum(prompt, manga, "strength_model") != nil,
+              presetModelAncestry(prompt, from: manga).contains(loader),
+              presetModelAncestry(prompt, from: sda).contains(manga) else { return nil }
+        let samplers = presetActiveSamplers(prompt, ancestry, exactClass: "ksampleradvanced")
+        guard samplers.count == 2 else { return nil }
+        let chained = samplers.compactMap { second -> (String, String)? in
+            guard let first = presetLink(prompt, second, "latent_image"), samplers.contains(first) else { return nil }
+            return (first, second)
+        }
+        guard chained.count == 1 else { return nil }
+        let (first, second) = chained[0]
+        func pass(_ id: String, start: Double, end: Double, noise: String, leftover: String) -> Bool {
+            presetIntIs(prompt, id, "steps", 8)
+                && presetNum(prompt, id, "cfg") == 1
+                && presetStrIs(prompt, id, "sampler_name", "euler")
+                && presetStrIs(prompt, id, "scheduler", "beta")
+                && presetIntIs(prompt, id, "start_at_step", start)
+                && presetIntIs(prompt, id, "end_at_step", end)
+                && presetStrIs(prompt, id, "add_noise", noise)
+                && presetStrIs(prompt, id, "return_with_leftover_noise", leftover)
+                && presetNum(prompt, id, "noise_seed") != nil
+        }
+        guard live(first), live(second),
+              pass(first, start: 0, end: 2, noise: "enable", leftover: "enable"),
+              pass(second, start: 2, end: 10000, noise: "disable", leftover: "disable"),
+              presetModelAncestry(prompt, from: first).contains(sda),
+              presetModelAncestry(prompt, from: second).contains(manga),
+              presetKreaUpscalePath(prompt, second: second, bypassed: off) else { return nil }
+        return .krea(manga: manga)
+    }
+
+    /// The choices the draft offers right now, or none when its graph matches
+    /// no lead. Reading them changes nothing.
+    static func presetChoices(prompt: Prompt, bypassed: [String]) -> [PresetChoice] {
+        switch presetDetect(prompt, bypassed: bypassed) {
+        case .turbo(let first, let second):
+            let curFirst = prompt[first]?.inputs["sampler_name"]?.stringValue ?? ""
+            let curSecond = prompt[second]?.inputs["sampler_name"]?.stringValue ?? ""
+            return ["er_sde", "euler_ancestral"].map { target in
+                let selected = curFirst == target && curSecond == target
+                let label: String
+                if selected {
+                    label = "Set both samplers to \(target)"
+                } else if curFirst == curSecond {
+                    label = "Set both samplers to \(target) (now \(curFirst))"
+                } else {
+                    label = "Set both samplers to \(target) (now \(curFirst) and \(curSecond))"
+                }
+                return PresetChoice(id: "turbo-\(target)", label: label, selected: selected)
+            }
+        case .aesthetic(let sampler):
+            let current = presetNum(prompt, sampler, "steps") ?? 0
+            return [24.0, 28.0].map { target in
+                let selected = current == target
+                let shown = presetFmtNum(target)
+                return PresetChoice(
+                    id: "aesthetic-steps-\(shown)",
+                    label: selected ? "Set steps to \(shown)" : "Set steps to \(shown) (now \(presetFmtNum(current)))",
+                    selected: selected)
+            }
+        case .janima(let second):
+            let current = presetNum(prompt, second, "denoise") ?? 0
+            return [(0.35, "035", "0.35"), (0.45, "045", "0.45")].map { target, suffix, shown in
+                let selected = current == target
+                return PresetChoice(
+                    id: "janima-denoise-\(suffix)",
+                    label: selected ? "Set second denoise to \(shown)" : "Set second denoise to \(shown) (now \(presetFmtNum(current)))",
+                    selected: selected)
+            }
+        case .krea(let manga):
+            let current = presetNum(prompt, manga, "strength_model") ?? 0
+            return [(0.3, "030", "0.30"), (0.55, "055", "0.55")].map { target, suffix, shown in
+                let selected = current == target
+                return PresetChoice(
+                    id: "krea-manga-\(suffix)",
+                    label: selected ? "Set Manga LoRA strength to \(shown)" : "Set Manga LoRA strength to \(shown) (now \(presetFmtNum(current)))",
+                    selected: selected)
+            }
+        case nil:
+            return []
+        }
+    }
+
+    /// The prompt with choice `id` applied, revalidated against the graph as
+    /// it stands now, or nil when the choice is unknown or its path no longer
+    /// fits. Only the field the choice names changes.
+    static func applyPreset(prompt: Prompt, bypassed: [String], id: String) -> Prompt? {
+        var result = prompt
+        func setValue(_ nodeId: String, _ key: String, _ value: JSONValue) -> Prompt? {
+            guard var node = result[nodeId] else { return nil }
+            node.inputs[key] = value
+            result[nodeId] = node
+            return result
+        }
+        switch presetDetect(prompt, bypassed: bypassed) {
+        case .turbo(let first, let second):
+            let target: String
+            switch id {
+            case "turbo-er_sde": target = "er_sde"
+            case "turbo-euler_ancestral": target = "euler_ancestral"
+            default: return nil
+            }
+            guard setValue(first, "sampler_name", .string(target)) != nil else { return nil }
+            return setValue(second, "sampler_name", .string(target))
+        case .aesthetic(let sampler):
+            let steps: Double
+            switch id {
+            case "aesthetic-steps-24": steps = 24
+            case "aesthetic-steps-28": steps = 28
+            default: return nil
+            }
+            return setValue(sampler, "steps", .number(steps))
+        case .janima(let second):
+            let denoise: Double
+            switch id {
+            case "janima-denoise-035": denoise = 0.35
+            case "janima-denoise-045": denoise = 0.45
+            default: return nil
+            }
+            return setValue(second, "denoise", .number(denoise))
+        case .krea(let manga):
+            let strength: Double
+            switch id {
+            case "krea-manga-030": strength = 0.3
+            case "krea-manga-055": strength = 0.55
+            default: return nil
+            }
+            return setValue(manga, "strength_model", .number(strength))
+        case nil:
+            return nil
+        }
+    }
 }
 
 // MARK: - Control

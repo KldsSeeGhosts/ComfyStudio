@@ -987,6 +987,117 @@ private let partialEditorJSON = """
 ],"links":[]}
 """
 
+/// The Turbo hires lead: 10 steps, a 1.5x latent upscale, then 5 steps at denoise 0.4.
+private func turboLeadPrompt(firstSampler: String = "euler", secondSampler: String = "euler") -> Prompt {
+    func link(_ id: String) -> JSONValue { .array([.string(id), .number(0)]) }
+    return [
+        "71": PromptNode(classType: "CLIPLoader", inputs: ["clip_name": .string("qwen_3_06b_base.safetensors")]),
+        "72": PromptNode(classType: "VAELoader", inputs: ["vae_name": .string("qwen_image_vae.safetensors")]),
+        "74": PromptNode(classType: "EmptyLatentImage", inputs: ["width": .number(832), "height": .number(1216), "batch_size": .number(1)]),
+        "75": PromptNode(classType: "CLIPTextEncode", inputs: ["clip": link("71"), "text": .string("neg")]),
+        "76": PromptNode(classType: "KSampler", inputs: [
+            "model": link("78"), "positive": link("77"), "negative": link("75"), "latent_image": link("74"),
+            "seed": .number(11), "steps": .number(10), "cfg": .number(1),
+            "sampler_name": .string(firstSampler), "scheduler": .string("simple"), "denoise": .number(1)]),
+        "77": PromptNode(classType: "CLIPTextEncode", inputs: ["clip": link("71"), "text": .string("pos")]),
+        "78": PromptNode(classType: "UNETLoader", inputs: ["unet_name": .string("One obsession_animaV5turbo.safetensors")]),
+        "82": PromptNode(classType: "PreviewImage", inputs: ["images": link("93")]),
+        "91": PromptNode(classType: "LatentUpscaleBy", inputs: ["samples": link("76"), "upscale_method": .string("bislerp"), "scale_by": .number(1.5)]),
+        "92": PromptNode(classType: "KSampler", inputs: [
+            "model": link("78"), "positive": link("77"), "negative": link("75"), "latent_image": link("91"),
+            "seed": .number(11), "steps": .number(5), "cfg": .number(1),
+            "sampler_name": .string(secondSampler), "scheduler": .string("simple"), "denoise": .number(0.4)]),
+        "93": PromptNode(classType: "VAEDecode", inputs: ["samples": link("92"), "vae": link("72")]),
+    ]
+}
+
+/// The aesthetic lead: one res_multistep pass at CFG 4 through a CFGOverride.
+private func aestheticLeadPrompt(steps: Double = 28) -> Prompt {
+    func link(_ id: String) -> JSONValue { .array([.string(id), .number(0)]) }
+    return [
+        "71": PromptNode(classType: "CLIPLoader", inputs: ["clip_name": .string("qwen_3_06b_base.safetensors")]),
+        "72": PromptNode(classType: "VAELoader", inputs: ["vae_name": .string("qwen_image_vae.safetensors")]),
+        "73": PromptNode(classType: "VAEDecode", inputs: ["samples": link("76"), "vae": link("72")]),
+        "74": PromptNode(classType: "EmptyLatentImage", inputs: ["width": .number(832), "height": .number(1216), "batch_size": .number(1)]),
+        "75": PromptNode(classType: "CLIPTextEncode", inputs: ["clip": link("71"), "text": .string("neg")]),
+        "76": PromptNode(classType: "KSampler", inputs: [
+            "model": link("85"), "positive": link("77"), "negative": link("75"), "latent_image": link("74"),
+            "seed": .number(11), "steps": .number(steps), "cfg": .number(4),
+            "sampler_name": .string("res_multistep"), "scheduler": .string("simple"), "denoise": .number(1)]),
+        "77": PromptNode(classType: "CLIPTextEncode", inputs: ["clip": link("71"), "text": .string("pos")]),
+        "78": PromptNode(classType: "UNETLoader", inputs: ["unet_name": .string("anima_aestheticV11.safetensors")]),
+        "79": PromptNode(classType: "UpscaleModelLoader", inputs: ["model_name": .string("RealESRGAN_x4plus_anime_6B.pth")]),
+        "80": PromptNode(classType: "ImageUpscaleWithModelBatched", inputs: ["upscale_model": link("79"), "images": link("73"), "downscale_ratio": .number(0.5)]),
+        "82": PromptNode(classType: "PreviewImage", inputs: ["images": link("80")]),
+        "85": PromptNode(classType: "CFGOverride", inputs: ["model": link("78"), "cfg": .number(1), "start_percent": .number(0.7), "end_percent": .number(1)]),
+    ]
+}
+
+/// The Janima lead: 18 steps, a 1.54x latent upscale, 9 more, on separate CFGOverride paths.
+private func janimaLeadPrompt(secondDenoise: Double = 0.45) -> Prompt {
+    func link(_ id: String) -> JSONValue { .array([.string(id), .number(0)]) }
+    return [
+        "1": PromptNode(classType: "CLIPLoader", inputs: ["clip_name": .string("qwen_3_06b_base.safetensors")]),
+        "2": PromptNode(classType: "VAELoader", inputs: ["vae_name": .string("qwen_image_vae.safetensors")]),
+        "3": PromptNode(classType: "UNETLoader", inputs: ["unet_name": .string("anima_final_v2_bf16.safetensors")]),
+        "4": PromptNode(classType: "LoraLoaderModelOnly", inputs: ["model": link("3"), "lora_name": .string("BunnySlop_ANI_v777.safetensors"), "strength_model": .number(0.8)]),
+        "5": PromptNode(classType: "CLIPTextEncode", inputs: ["clip": link("1"), "text": .string("pos")]),
+        "6": PromptNode(classType: "CLIPTextEncode", inputs: ["clip": link("1"), "text": .string("neg")]),
+        "7": PromptNode(classType: "EmptyLatentImage", inputs: ["width": .number(832), "height": .number(1216), "batch_size": .number(1)]),
+        "8": PromptNode(classType: "KSampler", inputs: [
+            "model": link("14"), "positive": link("5"), "negative": link("6"), "latent_image": link("7"),
+            "seed": .number(11), "steps": .number(18), "cfg": .number(4),
+            "sampler_name": .string("res_multistep"), "scheduler": .string("simple"), "denoise": .number(1)]),
+        "9": PromptNode(classType: "LatentUpscaleBy", inputs: ["samples": link("8"), "upscale_method": .string("bislerp"), "scale_by": .number(1.54)]),
+        "10": PromptNode(classType: "KSampler", inputs: [
+            "model": link("15"), "positive": link("5"), "negative": link("6"), "latent_image": link("9"),
+            "seed": .number(11), "steps": .number(9), "cfg": .number(4),
+            "sampler_name": .string("res_multistep"), "scheduler": .string("simple"), "denoise": .number(secondDenoise)]),
+        "11": PromptNode(classType: "VAEDecode", inputs: ["samples": link("10"), "vae": link("2")]),
+        "12": PromptNode(classType: "PreviewImage", inputs: ["images": link("11")]),
+        "14": PromptNode(classType: "CFGOverride", inputs: ["model": link("4"), "cfg": .number(1), "start_percent": .number(0.55), "end_percent": .number(1)]),
+        "15": PromptNode(classType: "CFGOverride", inputs: ["model": link("4"), "cfg": .number(1), "start_percent": .number(0.72), "end_percent": .number(1)]),
+    ]
+}
+
+/// The Krea split lead: two advanced passes at step 2, SDA on the first, Manga on both.
+private func kreaLeadPrompt(mangaStrength: Double = 0.55, batched: Bool = true) -> Prompt {
+    func link(_ id: String) -> JSONValue { .array([.string(id), .number(0)]) }
+    var prompt: Prompt = [
+        "1": PromptNode(classType: "CLIPLoader", inputs: ["clip_name": .string("qwen3vl_4b_fp8_scaled.safetensors"), "type": .string("krea2")]),
+        "2": PromptNode(classType: "VAELoader", inputs: ["vae_name": .string("qwen_image_vae.safetensors")]),
+        "3": PromptNode(classType: "UNETLoader", inputs: ["unet_name": .string("sick_ollie_krea2_mxfp8.safetensors")]),
+        "4": PromptNode(classType: "LoraLoaderModelOnly", inputs: ["model": link("3"), "lora_name": .string("anime-sketch-style-krea-krea-2-base-epoch-11.safetensors"), "strength_model": .number(mangaStrength)]),
+        "5": PromptNode(classType: "CLIPTextEncode", inputs: ["clip": link("1"), "text": .string("pos")]),
+        "6": PromptNode(classType: "CLIPTextEncode", inputs: ["clip": link("1"), "text": .string("")]),
+        "7": PromptNode(classType: "EmptyLatentImage", inputs: ["width": .number(1248), "height": .number(840), "batch_size": .number(1)]),
+        "8": PromptNode(classType: "KSamplerAdvanced", inputs: [
+            "model": link("13"), "positive": link("5"), "negative": link("6"), "latent_image": link("7"),
+            "noise_seed": .number(11), "steps": .number(8), "cfg": .number(1),
+            "sampler_name": .string("euler"), "scheduler": .string("beta"),
+            "start_at_step": .number(0), "end_at_step": .number(2),
+            "add_noise": .string("enable"), "return_with_leftover_noise": .string("enable")]),
+        "9": PromptNode(classType: "VAEDecode", inputs: ["samples": link("14"), "vae": link("2")]),
+        "13": PromptNode(classType: "LoraLoaderModelOnly", inputs: ["model": link("4"), "lora_name": .string("krea2_turbo_sda_v1.0_comfy.safetensors"), "strength_model": .number(1)]),
+        "14": PromptNode(classType: "KSamplerAdvanced", inputs: [
+            "model": link("4"), "positive": link("5"), "negative": link("6"), "latent_image": link("8"),
+            "noise_seed": .number(0), "steps": .number(8), "cfg": .number(1),
+            "sampler_name": .string("euler"), "scheduler": .string("beta"),
+            "start_at_step": .number(2), "end_at_step": .number(10000),
+            "add_noise": .string("disable"), "return_with_leftover_noise": .string("disable")]),
+    ]
+    if batched {
+        prompt["10"] = PromptNode(classType: "PreviewImage", inputs: ["images": link("12")])
+        prompt["11"] = PromptNode(classType: "UpscaleModelLoader", inputs: ["model_name": .string("RealESRGAN_x4plus_anime_6B.pth")])
+        prompt["12"] = PromptNode(classType: "ImageUpscaleWithModelBatched", inputs: ["upscale_model": link("11"), "images": link("9"), "downscale_ratio": .number(0.5)])
+    } else {
+        prompt["10"] = PromptNode(classType: "SaveImage", inputs: ["filename_prefix": .string("x"), "images": link("12")])
+        prompt["11"] = PromptNode(classType: "ImageUpscaleWithModel", inputs: ["image": link("9"), "upscale_model_name": .string("esrgan.safetensors")])
+        prompt["12"] = PromptNode(classType: "ImageScaleBy", inputs: ["image": link("11"), "upscale_method": .string("lanczos"), "scale_by": .number(0.375)])
+    }
+    return prompt
+}
+
 final class SavedGraphStateTests: XCTestCase {
     @MainActor private func makeModel() throws -> StudioModel {
         let configuration = URLSessionConfiguration.default
@@ -1338,5 +1449,176 @@ final class SavedGraphStateTests: XCTestCase {
         let draft = try submittedPrompt()
         XCTAssertNil(draft["8"], "the draft bypass still applies to a normal Generate")
         XCTAssertEqual(draft["12"]?.inputs["scale_by"], .number(0.375), "the resize stays in the draft graph too")
+    }
+
+    @MainActor func testPresetChoiceAppliesThroughSubmissionAndResets() async throws {
+        var files = allFiles()
+        files["TurboHires"] = savedGraphFixtureJSON(turboLeadPrompt())
+        let model = try await makeLoadedModel(files, "TurboHires")
+
+        // Discovery alone applies nothing.
+        XCTAssertEqual(model.workflow?.prompt, turboLeadPrompt())
+        XCTAssertEqual(model.editedFieldsVsSaved, [])
+        let choices = model.presetChoices
+        XCTAssertEqual(choices.map(\.id), ["turbo-er_sde", "turbo-euler_ancestral"])
+        XCTAssertEqual(choices[0].label, "Set both samplers to er_sde (now euler)")
+        XCTAssertFalse(choices[0].selected)
+        XCTAssertFalse(choices[1].selected)
+
+        XCTAssertTrue(model.applyPresetChoice(id: "turbo-er_sde"))
+        XCTAssertEqual(model.workflow?.prompt["76"]?.inputs["sampler_name"], .string("er_sde"))
+        XCTAssertEqual(model.workflow?.prompt["92"]?.inputs["sampler_name"], .string("er_sde"))
+        XCTAssertEqual(model.workflow?.prompt["92"]?.inputs["steps"], .number(5), "only the sampler_name changes")
+        XCTAssertTrue(model.editedFieldsVsSaved.contains("Settings"), "\(model.editedFieldsVsSaved)")
+        XCTAssertTrue(model.presetChoices[0].selected)
+        XCTAssertTrue(model.applyPresetChoice(id: "turbo-er_sde"), "tapping the live choice is a no-op success")
+
+        model.seedMode = .fixed
+        await model.generate()
+        let submitted = try submittedPrompt()
+        XCTAssertEqual(submitted["76"]?.inputs["sampler_name"], .string("er_sde"), "submission prep carries the choice")
+        XCTAssertEqual(submitted["92"]?.inputs["sampler_name"], .string("er_sde"))
+
+        // Stale: first pass steps moved off the lead.
+        let steps = try XCTUnwrap(model.control(id: "76:steps"))
+        model.setValue(control: steps, value: .number(12))
+        XCTAssertTrue(model.presetChoices.isEmpty)
+        XCTAssertFalse(model.applyPresetChoice(id: "turbo-euler_ancestral"))
+        XCTAssertTrue((model.errorText ?? "").contains("no longer fits"), model.errorText ?? "")
+        XCTAssertEqual(model.workflow?.prompt["76"]?.inputs["sampler_name"], .string("er_sde"), "a refused tap changes nothing")
+        model.setValue(control: steps, value: .number(10))
+
+        // Disabled second pass.
+        model.workflow?.bypassed = ["92"]
+        XCTAssertTrue(model.presetChoices.isEmpty)
+        XCTAssertFalse(model.applyPresetChoice(id: "turbo-euler_ancestral"))
+        model.workflow?.bypassed = []
+
+        // Reset restores the baseline choice entirely.
+        XCTAssertTrue(model.resetDraftToSaved())
+        XCTAssertEqual(model.workflow?.prompt, turboLeadPrompt())
+        XCTAssertEqual(model.editedFieldsVsSaved, [])
+        XCTAssertEqual(model.presetChoices[0].label, "Set both samplers to er_sde (now euler)")
+    }
+
+    @MainActor func testPresetStashSurvivesUntouchedRevisitAndReplayStopsAuto() async throws {
+        var files = allFiles()
+        files["TurboHires"] = savedGraphFixtureJSON(turboLeadPrompt())
+        let model = try await makeLoadedModel(files, "TurboHires")
+        XCTAssertTrue(model.applyPresetChoice(id: "turbo-er_sde"))
+
+        model.switchWorkflow(to: "BetaTwo")
+        try await waitForWorkflow(model, "BetaTwo")
+        model.switchWorkflow(to: "TurboHires")
+        try await waitForWorkflow(model, "TurboHires")
+        XCTAssertEqual(model.workflow?.prompt["76"]?.inputs["sampler_name"], .string("euler"), "back as saved")
+        XCTAssertTrue(model.hasStashedDraft)
+
+        // Passing through untouched must not destroy the earlier stash.
+        model.switchWorkflow(to: "BetaTwo")
+        try await waitForWorkflow(model, "BetaTwo")
+        model.switchWorkflow(to: "TurboHires")
+        try await waitForWorkflow(model, "TurboHires")
+        XCTAssertTrue(model.hasStashedDraft, "the untouched revisit kept the stash")
+        XCTAssertTrue(model.restoreStashedDraft())
+        XCTAssertEqual(model.workflow?.prompt["76"]?.inputs["sampler_name"], .string("er_sde"))
+        XCTAssertEqual(model.savedBaseline?.prompt["76"]?.inputs["sampler_name"], .string("euler"), "the baseline never moves")
+
+        // Exact replay submits the saved graph and cannot trigger Auto.
+        model.auto = true
+        await model.runAsSaved()
+        XCTAssertEqual(try submittedPrompt(), turboLeadPrompt(), "the saved graph, preset included nowhere")
+        XCTAssertFalse(model.auto, "exact replay turns Auto off")
+        XCTAssertEqual(model.workflow?.prompt["76"]?.inputs["sampler_name"], .string("er_sde"), "the draft keeps its choice")
+    }
+
+    func testPresetMatchingForAestheticJanimaAndKreaLeads() {
+        let aesthetic = aestheticLeadPrompt()
+        XCTAssertEqual(
+            PromptTransform.presetChoices(prompt: aesthetic, bypassed: []).map { [$0.id, $0.label, "\($0.selected)"] },
+            [["aesthetic-steps-24", "Set steps to 24 (now 28)", "false"],
+             ["aesthetic-steps-28", "Set steps to 28", "true"]])
+        let aestheticOut = PromptTransform.applyPreset(prompt: aesthetic, bypassed: [], id: "aesthetic-steps-24")
+        XCTAssertEqual(aestheticOut?["76"]?.inputs["steps"], .number(24))
+        XCTAssertEqual(aestheticOut?["85"]?.inputs, aesthetic["85"]?.inputs, "CFGOverride untouched")
+
+        let janima = janimaLeadPrompt()
+        XCTAssertEqual(PromptTransform.presetChoices(prompt: janima, bypassed: []).first?.label,
+                       "Set second denoise to 0.35 (now 0.45)")
+        let janimaOut = PromptTransform.applyPreset(prompt: janima, bypassed: [], id: "janima-denoise-035")
+        XCTAssertEqual(janimaOut?["10"]?.inputs["denoise"], .number(0.35))
+        XCTAssertEqual(janimaOut?["8"]?.inputs, janima["8"]?.inputs, "first pass untouched")
+        XCTAssertEqual(janimaOut?["14"]?.inputs, janima["14"]?.inputs)
+        XCTAssertEqual(janimaOut?["15"]?.inputs, janima["15"]?.inputs)
+
+        for batched in [true, false] {
+            let krea = kreaLeadPrompt(mangaStrength: 1.0, batched: batched)
+            XCTAssertEqual(PromptTransform.presetChoices(prompt: krea, bypassed: []).map(\.label),
+                           ["Set Manga LoRA strength to 0.30 (now 1)", "Set Manga LoRA strength to 0.55 (now 1)"],
+                           "batched=\(batched)")
+            let kreaOut = PromptTransform.applyPreset(prompt: krea, bypassed: [], id: "krea-manga-030")
+            XCTAssertEqual(kreaOut?["4"]?.inputs["strength_model"], .number(0.3), "batched=\(batched)")
+            XCTAssertEqual(kreaOut?["13"]?.inputs, krea["13"]?.inputs, "SDA preserved")
+        }
+        let current = kreaLeadPrompt()
+        XCTAssertTrue(PromptTransform.presetChoices(prompt: current, bypassed: [])[1].selected)
+    }
+
+    func testPresetRejectionsCoverUnknownStaleAndAmbiguousGraphs() {
+        // Unknown checkpoint.
+        var unknown = turboLeadPrompt()
+        unknown["78"] = PromptNode(classType: "UNETLoader", inputs: ["unet_name": .string("other.safetensors")])
+        XCTAssertTrue(PromptTransform.presetChoices(prompt: unknown, bypassed: []).isEmpty)
+        XCTAssertNil(PromptTransform.applyPreset(prompt: unknown, bypassed: [], id: "turbo-er_sde"))
+        // Unknown choice id on a matching graph.
+        XCTAssertNil(PromptTransform.applyPreset(prompt: turboLeadPrompt(), bypassed: [], id: "turbo-nope"))
+        // Krea with no upscale pass.
+        var noUpscale = kreaLeadPrompt()
+        noUpscale["10"] = PromptNode(classType: "PreviewImage", inputs: ["images": .array([.string("9"), .number(0)])])
+        XCTAssertTrue(PromptTransform.presetChoices(prompt: noUpscale, bypassed: []).isEmpty)
+        // Krea first pass bypassing SDA.
+        var noSda = kreaLeadPrompt()
+        noSda["8"] = PromptNode(classType: "KSamplerAdvanced", inputs: [
+            "model": .array([.string("4"), .number(0)]),
+            "positive": .array([.string("5"), .number(0)]), "negative": .array([.string("6"), .number(0)]),
+            "latent_image": .array([.string("7"), .number(0)]), "noise_seed": .number(11),
+            "steps": .number(8), "cfg": .number(1), "sampler_name": .string("euler"), "scheduler": .string("beta"),
+            "start_at_step": .number(0), "end_at_step": .number(2),
+            "add_noise": .string("enable"), "return_with_leftover_noise": .string("enable")])
+        XCTAssertTrue(PromptTransform.presetChoices(prompt: noSda, bypassed: []).isEmpty)
+        // Janima on one shared CFGOverride instead of separate paths.
+        var shared = janimaLeadPrompt()
+        var second = shared["10"]!
+        second.inputs["model"] = .array([.string("14"), .number(0)])
+        shared["10"] = second
+        XCTAssertTrue(PromptTransform.presetChoices(prompt: shared, bypassed: []).isEmpty)
+        // Aesthetic without its CFGOverride.
+        var bare = aestheticLeadPrompt()
+        var sampler = bare["76"]!
+        sampler.inputs["model"] = .array([.string("78"), .number(0)])
+        bare["76"] = sampler
+        XCTAssertTrue(PromptTransform.presetChoices(prompt: bare, bypassed: []).isEmpty)
+        // Discovery changes nothing.
+        let prompt = turboLeadPrompt()
+        _ = PromptTransform.presetChoices(prompt: prompt, bypassed: [])
+        XCTAssertEqual(prompt, turboLeadPrompt())
+    }
+
+    @MainActor func testEffectiveSummaryPrefersCheckpointAndShowsDenoiseRanges() {
+        let turbo = StudioModel.effectiveSettings(from: turboLeadPrompt(), seedMode: .fixed)
+        XCTAssertEqual(turbo.model, "One obsession_animaV5turbo.safetensors")
+        XCTAssertTrue(turbo.samplers.contains { $0.contains("denoise 0.4") }, "\(turbo.samplers)")
+        XCTAssertTrue(turbo.samplers.contains { $0.contains("denoise 1") }, "\(turbo.samplers)")
+
+        var krea = kreaLeadPrompt()
+        // Put the upscale loader first by node order: the checkpoint still wins.
+        krea["0"] = krea.removeValue(forKey: "11")
+        var batched = krea["12"]!
+        batched.inputs["upscale_model"] = .array([.string("0"), .number(0)])
+        krea["12"] = batched
+        let summary = StudioModel.effectiveSettings(from: krea, seedMode: .fixed)
+        XCTAssertEqual(summary.model, "sick_ollie_krea2_mxfp8.safetensors")
+        XCTAssertTrue(summary.samplers.contains { $0.contains("at steps 0-2") }, "\(summary.samplers)")
+        XCTAssertTrue(summary.samplers.contains { $0.contains("at steps 2-10000") }, "\(summary.samplers)")
     }
 }

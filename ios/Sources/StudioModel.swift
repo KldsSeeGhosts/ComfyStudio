@@ -70,6 +70,10 @@ final class StudioModel {
         var bypassed: [String]
     }
     private var stashedDrafts: [String: WorkflowDraftStash] = [:]
+    /// The loaded draft exactly as it arrived (seeds masked), for the stash
+    /// guard: leaving a workflow whose draft still matches its arrival made
+    /// no new edits, so an earlier stash for it must survive untouched.
+    private var arrivalDraftSnapshot: (key: String, prompt: Prompt, bypassed: [String])?
     private var editedFieldsCacheKey = ""
     private var editedFieldsCache: [String] = []
     /// Only the newest workflow load may apply its file; older completions never win.
@@ -208,6 +212,7 @@ final class StudioModel {
             backfillAttempts = [:]
             // Drafts stay keyed to their server; the saved baseline belongs to the old one.
             savedBaseline = nil
+            arrivalDraftSnapshot = nil
             baselineRevision += 1
         }
         tags = []
@@ -440,6 +445,36 @@ final class StudioModel {
     /// when there is one, else the configured address.
     var currentServerKey: String { client?.server.absoluteString ?? serverURL }
 
+    /// Remember the loaded draft exactly as it arrived, for the stash guard.
+    private func snapshotArrivalDraft() {
+        guard let workflow, !workflowName.isEmpty else {
+            arrivalDraftSnapshot = nil
+            return
+        }
+        arrivalDraftSnapshot = (
+            key: Self.draftKey(server: currentServerKey, workflowName: workflowName),
+            prompt: PromptTransform.maskedSeeds(workflow.prompt),
+            bypassed: workflow.bypassed)
+    }
+
+    /// Keep the leaving workflow's unsaved edits aside, unless the draft
+    /// still matches its arrival snapshot or sits back at its saved copy.
+    /// Both leave any earlier stash alone, so passing through a workflow
+    /// never destroys edits kept from an earlier visit.
+    private func stashLeavingDraftIfEdited() {
+        guard let leaving = workflow, !workflowName.isEmpty else { return }
+        let key = Self.draftKey(server: currentServerKey, workflowName: workflowName)
+        let masked = PromptTransform.maskedSeeds(leaving.prompt)
+        if let snap = arrivalDraftSnapshot, snap.key == key,
+           snap.prompt == masked,
+           snap.bypassed.sorted() == leaving.bypassed.sorted() { return }
+        if let baseline = savedBaseline, baseline.workflowName == workflowName,
+           baseline.serverKey == currentServerKey,
+           PromptTransform.maskedSeeds(baseline.prompt) == masked,
+           Set(baseline.bypassed) == Set(leaving.bypassed) { return }
+        stashedDrafts[key] = WorkflowDraftStash(prompt: leaving.prompt, bypassed: leaving.bypassed)
+    }
+
     /// Whether Auto may queue the next run for the run that just finished. Checked again
     /// after the typing pause, so a manual Generate, Stop or disconnect during the wait wins.
     static func autoEligible(
@@ -600,9 +635,8 @@ final class StudioModel {
         let editedDuringFlight = draftRevision != startRevision
         // Keep the leaving workflow's draft, edits made during the flight included.
         // The workflow still in place here is the source draft, untouched by the load.
-        if !sourceName.isEmpty, sourceName != name, let leaving = self.workflow {
-            stashedDrafts[Self.draftKey(server: capturedServer, workflowName: sourceName)] =
-                WorkflowDraftStash(prompt: leaving.prompt, bypassed: leaving.bypassed)
+        if !sourceName.isEmpty, sourceName != name {
+            stashLeavingDraftIfEdited()
         }
         self.workflow = workflow
         self.workflowName = name
@@ -637,6 +671,7 @@ final class StudioModel {
         } else {
             pendingPromptFocusRestore = nil
         }
+        snapshotArrivalDraft()
         draftRevision += 1
         if !issues.isEmpty {
             NSLog("ComfySocket: workflow \(name) conversion issues: \(issues.joined(separator: "; "))")
@@ -982,6 +1017,12 @@ final class StudioModel {
             errorText = (error as? ComfyError)?.errorDescription ?? error.localizedDescription
             NSLog("ComfySocket: run preparation failed: %@", errorText ?? "")
             return
+        }
+        // Exact replay is one-shot: Auto must not follow it with a generic
+        // draft run when the saved graph finishes.
+        if kind == .saved {
+            auto = false
+            autoWaitingForTyping = false
         }
         submitting = true
         defer { submitting = false }
@@ -1349,6 +1390,33 @@ final class StudioModel {
         return true
     }
 
+    /// The compact opt-in preset choices the current draft offers right now.
+    /// Discovery only reads the draft graph, so nothing applies on its own;
+    /// views read this when they show the choices.
+    var presetChoices: [PromptTransform.PresetChoice] {
+        guard let workflow else { return [] }
+        return PromptTransform.presetChoices(prompt: workflow.prompt, bypassed: workflow.bypassed)
+    }
+
+    /// Apply one preset choice to the current draft by id. The graph is
+    /// revalidated as it stands now: a stale, disabled, ambiguous or
+    /// off-pattern path changes nothing and says so. A fit writes only the
+    /// field the choice names into the draft graph; the saved baseline
+    /// never moves.
+    @discardableResult
+    func applyPresetChoice(id: String) -> Bool {
+        guard let workflow else { return false }
+        guard let next = PromptTransform.applyPreset(prompt: workflow.prompt, bypassed: workflow.bypassed, id: id) else {
+            errorText = "That choice no longer fits this workflow. Nothing was changed."
+            return false
+        }
+        if next == workflow.prompt { return true }
+        self.workflow?.prompt = next
+        controls = PromptTransform.controlsFor(next, definitions: definitions)
+        draftRevision += 1
+        return true
+    }
+
     /// Whether Generate can start now, and why not, in the words the controls carry.
     var canGenerate: Bool { generateDisabledReason == nil }
 
@@ -1397,13 +1465,16 @@ final class StudioModel {
             effectiveDraft, mode: outputMode, workflowName: draftWorkflow)
         func fields(_ prompt: Prompt) -> [String: [String]] {
             var result: [String: [String]] = [:]
-            for control in PromptTransform.controlsFor(prompt, definitions: [:]) {
+            let allControls = PromptTransform.controlsFor(prompt, definitions: [:])
+            let hasCheckpoint = allControls.contains { $0.key == "ckpt_name" || $0.key == "unet_name" }
+            for control in allControls {
                 let field: String
                 switch control.key {
                 case "text", "prompt", "positive":
                     field = control.label == "Negative prompt" ? "Avoid" : "Prompt"
                 case "negative": field = "Avoid"
-                case "ckpt_name", "unet_name", "model_name": field = "Model"
+                case "ckpt_name", "unet_name": field = "Model"
+                case "model_name": field = hasCheckpoint ? "Settings" : "Model"
                 case "width", "height": field = "Size"
                 case "batch_size", "length", "frames": field = "Images"
                 case "seed", "noise_seed": field = "Seed"
@@ -1515,6 +1586,7 @@ final class StudioModel {
         controls = PromptTransform.controlsFor(baseline.prompt, definitions: definitions)
         stashedDrafts.removeValue(
             forKey: Self.draftKey(server: currentServerKey, workflowName: workflowName))
+        snapshotArrivalDraft()
         draftRevision += 1
         return true
     }
@@ -1523,7 +1595,8 @@ final class StudioModel {
     var hasStashedDraft: Bool {
         guard let stash = stashedDrafts[Self.draftKey(server: currentServerKey, workflowName: workflowName)],
               let current = workflow else { return false }
-        return stash.prompt != current.prompt || stash.bypassed != current.bypassed
+        return PromptTransform.maskedSeeds(stash.prompt) != PromptTransform.maskedSeeds(current.prompt)
+            || stash.bypassed.sorted() != current.bypassed.sorted()
     }
 
     /// Puts the draft kept from an earlier visit to this workflow back in place of
@@ -1537,6 +1610,7 @@ final class StudioModel {
         workflow = current
         controls = PromptTransform.controlsFor(stash.prompt, definitions: definitions)
         stashedDrafts.removeValue(forKey: key)
+        snapshotArrivalDraft()
         draftRevision += 1
         return true
     }
@@ -1563,13 +1637,16 @@ final class StudioModel {
         var size: String?
         var samplers: [String] = []
         var loras: [String] = []
-        for nodeId in prompt.keys.sorted(by: { $0.localizedStandardCompare($1) == .orderedAscending }) {
-            guard let node = prompt[nodeId] else { continue }
-            if model == nil {
-                for key in ["ckpt_name", "unet_name", "model_name"] {
-                    if let value = displayValue(node.inputs[key]) { model = value; break }
-                }
+        let sortedNodeIds = prompt.keys.sorted(by: { $0.localizedStandardCompare($1) == .orderedAscending })
+        // The checkpoint wins over a generic upscaler model_name wherever
+        // its loader sits in the graph.
+        for key in ["ckpt_name", "unet_name", "model_name"] where model == nil {
+            for nodeId in sortedNodeIds {
+                if let value = displayValue(prompt[nodeId]?.inputs[key]) { model = value; break }
             }
+        }
+        for nodeId in sortedNodeIds {
+            guard let node = prompt[nodeId] else { continue }
             if size == nil, let width = displayValue(node.inputs["width"]),
                let height = displayValue(node.inputs["height"]) {
                 size = "\(width) × \(height)"
@@ -1581,6 +1658,11 @@ final class StudioModel {
                 if let steps = displayValue(node.inputs["steps"]) { parts.append("\(steps) steps") }
                 if let cfg = displayValue(node.inputs["cfg"]) { parts.append("CFG \(cfg)") }
                 if let scheduler = displayValue(node.inputs["scheduler"]) { parts.append(scheduler) }
+                if let denoise = displayValue(node.inputs["denoise"]) { parts.append("denoise \(denoise)") }
+                if let start = displayValue(node.inputs["start_at_step"]),
+                   let end = displayValue(node.inputs["end_at_step"]) {
+                    parts.append("at steps \(start)-\(end)")
+                }
                 let name = node.title ?? node.classType
                 samplers.append(parts.isEmpty ? "\(name) #\(nodeId)" : "\(name) #\(nodeId): \(parts.joined(separator: ", "))")
             }
@@ -1659,9 +1741,8 @@ final class StudioModel {
         pendingPromptFocusRestore = nil
         auto = false
         seedMode = .fixed
-        if let leaving = workflow, !workflowName.isEmpty, workflowName != result.workflow {
-            stashedDrafts[Self.draftKey(server: currentServerKey, workflowName: workflowName)] =
-                WorkflowDraftStash(prompt: leaving.prompt, bypassed: leaving.bypassed)
+        if workflow != nil, !workflowName.isEmpty, workflowName != result.workflow {
+            stashLeavingDraftIfEdited()
         }
         savedBaseline = nil
         baselineRevision += 1
@@ -1673,6 +1754,7 @@ final class StudioModel {
         controls = PromptTransform.controlsFor(result.prompt, definitions: definitions)
         workflowDefaultPromptText = PromptTransform.promptText(result.prompt)
         workflowDefaultNegativeText = controls.first { $0.label == "Negative prompt" }?.value.stringValue ?? ""
+        snapshotArrivalDraft()
         draftRevision += 1
         lastPromptEditAt = Date()
         return true
