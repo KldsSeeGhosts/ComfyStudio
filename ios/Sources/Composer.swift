@@ -2,9 +2,11 @@ import SwiftUI
 
 // MARK: - Composer (desktop `composer.rs`)
 
-/// The prompt and the run controls in one floating card, the same shape as the desktop prompt
-/// bar: the prompt on top, then a strip with Tune and the run count on the leading side and
-/// Stop, Auto and Generate on the trailing side, where the thumb is.
+/// The prompt and the run controls in one card under the picture: the subject prompt on top,
+/// then what the next run looks like at a glance (ratio, the selected model, the LoRAs that
+/// are on with their strength), then Edit and the run count on the leading side and Stop,
+/// Auto and Generate on the trailing side, where the thumb is. The workflow is chosen in the
+/// header only.
 struct Composer: View {
     @Bindable var model: StudioModel
     /// Narrow screens open Tune as a sheet from here; wide ones show it beside the stage.
@@ -17,11 +19,9 @@ struct Composer: View {
     @State private var loraSheet = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if model.workflowList.count >= 2 {
-                WorkflowSwitcher(model: model)
-            }
+        VStack(alignment: .leading, spacing: 8) {
             prompt
+            CreateSummaryRow(model: model, onLoras: { loraSheet = true })
             strip
         }
         .padding(.horizontal, 14)
@@ -86,10 +86,8 @@ struct Composer: View {
                 }
             }
         } else {
-            Text(model.workflow == nil ? "Choose a workflow to start" : "This workflow has no prompt")
-                .font(.body)
-                .foregroundStyle(Palette.text3)
-                .frame(maxWidth: .infinity, minHeight: promptMinHeight, alignment: .topLeading)
+            NoPromptNotice(hasWorkflow: model.workflow != nil)
+                .frame(minHeight: promptMinHeight, alignment: .topLeading)
         }
     }
 
@@ -115,9 +113,6 @@ struct Composer: View {
                 .accessibilityHint("Prompt, avoid, workflow, model and sampling")
             }
             countMenu
-            if !ControlGrouping.loras(model.controls).isEmpty {
-                loraButton
-            }
             Spacer(minLength: 4)
             if model.isRunning {
                 StopButtonView(model: model)
@@ -141,47 +136,6 @@ struct Composer: View {
             .contentShape(.rect)
     }
 
-    /// The workflow's LoRAs at a glance, one tap from their switches: one LoRA by name and
-    /// strength (or Off), several by how many are on.
-    private var loraButton: some View {
-        let loras = ControlGrouping.loras(model.controls)
-        let on = loras.filter { model.loraIsOn($0.id) }
-        let single = loras.count == 1 ? loras.first : nil
-        let name = single.map { LoraCard.displayName($0.name.value.stringValue ?? "LoRA").replacingOccurrences(of: "_", with: " ") } ?? "LoRAs"
-        let value: String = {
-            if let single {
-                guard model.loraIsOn(single.id) else { return "Off" }
-                return ControlNumber.format(single.strengths.first?.value.numberValue ?? 1, step: 0.05)
-            }
-            return "\(on.count)/\(loras.count)"
-        }()
-        let dot = Circle()
-            .fill(on.isEmpty ? Palette.text3 : Palette.accentText)
-            .frame(width: 7, height: 7)
-        return Button { loraSheet = true } label: {
-            ViewThatFits(in: .horizontal) {
-                chipLabel {
-                    dot
-                    Text(name).lineLimit(1).frame(maxWidth: 110, alignment: .leading)
-                    Text(value).monospacedDigit().foregroundStyle(on.isEmpty ? Palette.text3 : Palette.text1)
-                }
-                chipLabel {
-                    dot
-                    Text("LoRA")
-                    Text(value).monospacedDigit()
-                }
-                chipLabel { dot; Text("LoRA") }
-                chipLabel { dot; Image(systemName: "square.stack.3d.up") }
-            }
-        }
-        .buttonStyle(.plain)
-        // Shrinks before Generate gives up its label.
-        .layoutPriority(-1)
-        .animation(Motion.snappy, value: on.count)
-        .accessibilityLabel("LoRAs, \(on.count) of \(loras.count) on")
-        .accessibilityHint("Switch LoRAs for the next run")
-    }
-
     /// How many runs one Generate queues.
     private var countMenu: some View {
         RunCountMenu(model: model)
@@ -189,122 +143,111 @@ struct Composer: View {
 
 }
 
-// MARK: - Workflow switcher (desktop `composer::quick_switcher`)
+// MARK: - Summary row
 
-/// The server's workflows as one row of quiet tabs above the prompt, pinned ones first. A tap
-/// switches and keeps the prompt's subject with the new workflow's own trigger and quality
-/// tags; a run already queued keeps its own prompt. Long names shorten to their variant or
-/// base (`PromptHead.quickLabel`). While a switch loads, its tab shows a spinner and the
-/// active tab cancels it. The row stays inside the card, scrolls by whole tabs and fades at
-/// its edges; the trailing menu pins and orders workflows.
-struct WorkflowSwitcher: View {
-    @Bindable var model: StudioModel
+/// The honest empty prompt: a workflow with no editable prompt still runs, with its saved text.
+struct NoPromptNotice: View {
+    var hasWorkflow: Bool
 
     var body: some View {
-        let order = model.quickOrder
-        let activeName = model.pendingWorkflowName ?? model.workflowName
-        HStack(spacing: 2) {
-            TabFitLayout(activeIndex: order.firstIndex(of: activeName)) {
-                ForEach(order, id: \.self) { name in
-                    tab(name)
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: hasWorkflow ? "text.badge.xmark" : "square.stack.3d.up")
+                .foregroundStyle(Palette.text3)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(hasWorkflow ? "No editable prompt" : "Choose a workflow to start")
+                    .font(.body)
+                    .foregroundStyle(Palette.text2)
+                if hasWorkflow {
+                    Text("This workflow has no prompt field Studio can edit. Generate runs it with its own text.")
+                        .font(.footnote)
+                        .foregroundStyle(Palette.text3)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .clipped()
-            moreMenu
         }
-        .padding(.horizontal, -6)
-        .animation(Motion.snappy, value: model.pendingWorkflowName)
-        .animation(Motion.snappy, value: model.workflowName)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Workflows")
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
+}
 
-    private func tab(_ name: String) -> some View {
-        let active = model.workflowName == name
-        let loading = model.pendingWorkflowName == name
-        let label = PromptHead.quickLabel(name, among: model.workflowList)
-        return Button {
-            model.switchWorkflow(to: name)
-        } label: {
-            HStack(spacing: 6) {
-                if loading {
-                    ProgressView().controlSize(.mini).tint(Palette.accentText)
-                        .transition(.scale.combined(with: .opacity))
-                }
-                Text(label)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: 170)
-            }
-            .font(.subheadline.weight(.medium))
-            .foregroundStyle(active || loading ? Palette.accentText : Palette.text2)
-            .padding(.horizontal, 12)
-            .frame(minHeight: 44)
-            .background {
-                Capsule()
-                    .fill(active ? Palette.accentWash : Color.clear)
-                    .frame(height: 34)
-            }
-            .overlay {
-                if loading {
-                    Capsule().strokeBorder(Palette.accentText.opacity(0.5), lineWidth: 1).frame(height: 34)
-                }
-            }
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .id(name)
-        .accessibilityLabel(name)
-        .accessibilityValue(loading ? "Loading" : "")
-        .accessibilityAddTraits(active ? [.isSelected] : [])
-        .accessibilityHint(active && model.pendingWorkflowName != nil ? "Cancels the switch" : (active ? "" : "Keeps your prompt"))
-    }
+/// Ratio, the selected model and the LoRAs that are on, each one tap from its control. Model
+/// lists the files this workflow's loader accepts, never other workflows. Scrolls sideways when
+/// it does not fit, so no chip wraps or squeezes Generate.
+struct CreateSummaryRow: View {
+    @Bindable var model: StudioModel
+    var onLoras: () -> Void
 
-    /// Every workflow, with pins and their order; a tap on a name switches.
-    private var moreMenu: some View {
-        Menu {
-            if let pending = model.pendingWorkflowName {
-                Button(role: .cancel) { model.cancelWorkflowSwitch() } label: {
-                    Label("Stop loading \(PromptHead.quickLabel(pending, among: model.workflowList))", systemImage: "xmark")
-                }
-            }
-            Section {
-                ForEach(model.quickOrder, id: \.self) { name in
-                    Button { model.switchWorkflow(to: name) } label: {
-                        Label(name, systemImage: model.workflowName == name ? "checkmark" : (model.quickPins.contains(name) ? "pin.fill" : "circle"))
+    var body: some View {
+        let controls = model.controls
+        let size = ControlGrouping.sampling(controls).size
+        let modelControl = ControlGrouping.primaryModelControls(controls).first
+        let loras = ControlGrouping.loras(controls)
+        if size != nil || modelControl != nil || !loras.isEmpty {
+            ScrollView(.horizontal) {
+                HStack(spacing: 6) {
+                    if let size {
+                        RatioMenu(model: model, width: size.width, height: size.height) { current in
+                            chip(icon: "aspectratio", text: current)
+                        }
+                        .accessibilityLabel("Aspect ratio")
+                    }
+                    if let modelControl {
+                        ChoiceTrigger(model: model, control: modelControl) {
+                            chip(icon: "cube", text: LoraCard.displayName(modelControl.value.stringValue ?? "Model"), maxWidth: 180)
+                        }
+                        .accessibilityLabel("Model")
+                        .accessibilityValue(LoraCard.displayName(modelControl.value.stringValue ?? "Not set"))
+                        .accessibilityHint("Choose another file this workflow's loader accepts")
+                    }
+                    ForEach(loras.filter { model.loraIsOn($0.id) }) { lora in
+                        let name = LoraCard.displayName(lora.name.value.stringValue ?? "LoRA")
+                        let strength = lora.strengths.first?.value.numberValue
+                        Button(action: onLoras) {
+                            chip(icon: "square.stack.3d.up", text: name, value: strength.map { ControlNumber.format($0, step: 0.05) }, maxWidth: 150, accent: true)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("LoRA \(name)")
+                        .accessibilityValue(strength.map { "On, strength \(ControlNumber.format($0, step: 0.05))" } ?? "On")
+                        .accessibilityHint("Edit LoRAs")
+                    }
+                    let off = loras.filter { !model.loraIsOn($0.id) }.count
+                    if off > 0 {
+                        Button(action: onLoras) {
+                            chip(icon: "square.stack.3d.up", text: off == loras.count ? "LoRAs off" : "\(off) off")
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(off) LoRA\(off == 1 ? "" : "s") off")
+                        .accessibilityHint("Edit LoRAs")
                     }
                 }
+                .padding(.horizontal, 1)
             }
-            Menu {
-                ForEach(model.quickOrder, id: \.self) { name in
-                    let pinned = model.quickPins.contains(name)
-                    Menu {
-                        Button { model.toggleQuickPin(name) } label: {
-                            Label(pinned ? "Unpin" : "Pin to the front", systemImage: pinned ? "pin.slash" : "pin")
-                        }
-                        if pinned {
-                            Button { model.moveQuickPin(name, by: -1) } label: { Label("Move left", systemImage: "arrow.left") }
-                                .disabled(model.quickPins.first == name)
-                            Button { model.moveQuickPin(name, by: 1) } label: { Label("Move right", systemImage: "arrow.right") }
-                                .disabled(model.quickPins.last == name)
-                        }
-                    } label: {
-                        Label(name, systemImage: pinned ? "pin.fill" : "pin")
-                    }
-                }
-            } label: {
-                Label("Pin and order", systemImage: "pin")
-            }
-        } label: {
-            Image(systemName: "chevron.down")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(Palette.text2)
-                .frame(width: 44, height: 44)
-                .contentShape(.rect)
+            .scrollIndicators(.hidden)
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         }
-        .accessibilityLabel("All workflows")
-        .accessibilityHint("Switch, pin and order workflows")
+    }
+
+    private func chip(icon: String, text: String, value: String? = nil, maxWidth: CGFloat = 140, accent: Bool = false) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: icon)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(accent ? Palette.accentText : Palette.text3)
+            Text(text)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: maxWidth, alignment: .leading)
+            if let value {
+                Text(value).monospacedDigit().foregroundStyle(Palette.text2)
+            }
+        }
+        .font(.footnote.weight(.medium))
+        .foregroundStyle(Palette.text1)
+        .padding(.horizontal, 10)
+        .frame(minHeight: 32)
+        .background(Palette.fill2, in: .capsule)
+        .frame(minHeight: 44)
+        .contentShape(.rect)
     }
 }
 
@@ -502,7 +445,10 @@ struct GenerateButtonView: View {
     @Bindable var model: StudioModel
     var grows = false
     var dismissesKeyboard = false
+    /// Owns the hardware keyboard shortcut; only one visible Generate should.
+    var takesShortcut = true
     @State private var generated = 0
+    @State private var confirmSaved = false
 
     var body: some View {
         let disabled = !model.canGenerate
@@ -518,9 +464,30 @@ struct GenerateButtonView: View {
         }
         .buttonStyle(GenerateStyle(disabled: disabled))
         .disabled(disabled)
+        .modifier(GenerateShortcut(enabled: takesShortcut))
+        .contextMenu {
+            Button { confirmSaved = true } label: {
+                Label("Run once as saved", systemImage: "doc.badge.clock")
+            }
+            .disabled(RunAsSavedButton.blockedReason(model) != nil)
+        }
+        .runAsSavedConfirmation(model: model, isPresented: $confirmSaved)
         .sensoryFeedback(.impact(flexibility: .soft), trigger: generated)
         .accessibilityLabel("Generate")
-        .accessibilityHint(model.generateDisabledReason ?? "Queues \(model.runCount) run\(model.runCount == 1 ? "" : "s").")
+        .accessibilityHint(model.generateDisabledReason ?? "Queues \(model.runCount) run\(model.runCount == 1 ? "" : "s"). Touch and hold to run once as saved.")
+        .accessibilityActions {
+            if RunAsSavedButton.blockedReason(model) == nil {
+                Button("Run once as saved") { confirmSaved = true }
+            }
+        }
+    }
+
+    /// Command Return generates from a hardware keyboard, even while typing the prompt.
+    private struct GenerateShortcut: ViewModifier {
+        var enabled: Bool
+        func body(content: Content) -> some View {
+            if enabled { content.keyboardShortcut(.return, modifiers: .command) } else { content }
+        }
     }
 
     private func label(showsText: Bool) -> some View {
@@ -574,6 +541,7 @@ struct EditActionBar: View {
         HStack(spacing: 8) {
             AutoButtonView(model: model)
             RunCountMenu(model: model)
+            RunAsSavedButton(model: model)
             if model.isRunning {
                 StopButtonView(model: model)
                     .transition(.opacity)

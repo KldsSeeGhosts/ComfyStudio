@@ -9,6 +9,7 @@ struct StudioView: View {
     @State private var editOpen = false
     @State private var editFraction: CGFloat = 0.55
     @State private var keyboardVisible = false
+    @State private var showsHistory = false
     /// The space Studio has, ignoring the keyboard, so typing never flips the layout.
     @State private var size: CGSize = .zero
 
@@ -18,7 +19,7 @@ struct StudioView: View {
             // drives it, so scrolling either column never blurs it over the other column or
             // hides it and shifts the stage (the unfolded scroll bugs).
             VStack(spacing: 0) {
-                CreateHeader(model: model)
+                CreateHeader(model: model, showsHistory: (editOpen && isStacked) ? nil : $showsHistory)
                 Group {
                     if size == .zero {
                         // Nothing until the first measurement, so an unfolded iPhone Duo never
@@ -66,6 +67,8 @@ struct StudioView: View {
             }
         }
     }
+
+    private var isStacked: Bool { StudioLayout(size: size) == .stacked }
 
     // MARK: Narrow: one column (iPhone, iPhone Duo folded)
 
@@ -131,7 +134,10 @@ struct StudioView: View {
         // its own under the fixed header. Size ignores the keyboard, so typing never flips
         // this layout; the picture pane keeps its live line.
         HStack(spacing: 0) {
+            // The picture pane ignores the keyboard, so typing in the Edit pane never
+            // resizes or moves the take.
             stage(narrow: false)
+                .ignoresSafeArea(.keyboard, edges: .bottom)
             EditPane(model: model)
                 .frame(width: controlsWidth)
         }
@@ -141,6 +147,7 @@ struct StudioView: View {
     private func stage(narrow: Bool) -> some View {
         StageView(
             model: model, zoom: zoom, narrow: narrow,
+            showsHistory: $showsHistory,
             onOpenNewest: openViewer,
             onOpen: { viewerResultId = $0 },
             onOpenGallery: { model.selectedTab = 1 }
@@ -162,18 +169,33 @@ struct StudioView: View {
 
 // MARK: - Header
 
-/// The Create page's own header, fixed above both columns: the workflow (a menu with every
-/// workflow) over what Create is doing, then the queue and the server connection.
+/// The Create page's own header, fixed above both columns: the one workflow chooser over what
+/// Create is doing, then the edited indicator, history and the server connection.
 struct CreateHeader: View {
     @Bindable var model: StudioModel
+    /// Nil hides History, for layouts where the stage (and its history sheet) is not shown.
+    var showsHistory: Binding<Bool>?
 
     var body: some View {
-        HStack(alignment: .center, spacing: 8) {
+        HStack(alignment: .center, spacing: 4) {
             VStack(alignment: .leading, spacing: 0) {
-                workflowMenu
+                WorkflowChooserButton(model: model)
                 StageHeader(model: model, imageCount: 0, compact: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            DraftStatusChip(model: model)
+            if let showsHistory, model.results.contains(where: { $0.media == "image" }) {
+                Button { showsHistory.wrappedValue = true } label: {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(Palette.text2)
+                        .frame(width: 44, height: 44)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("History")
+                .accessibilityHint("Recent takes, to show one large, compare or reuse")
+            }
             ConnectionButton(model: model)
         }
         .padding(.leading, 16)
@@ -182,38 +204,6 @@ struct CreateHeader: View {
         .padding(.bottom, 4)
         .background(Palette.ground)
         .dynamicTypeSize(...DynamicTypeSize.accessibility2)
-    }
-
-    private var workflowMenu: some View {
-        Menu {
-            ForEach(model.workflowList, id: \.self) { name in
-                Button {
-                    model.switchWorkflow(to: name)
-                } label: {
-                    if model.workflowName == name {
-                        Label(name, systemImage: "checkmark")
-                    } else {
-                        Text(name)
-                    }
-                }
-            }
-        } label: {
-            HStack(spacing: 5) {
-                Text(model.workflowName.isEmpty ? "Choose workflow" : model.workflowName)
-                    .font(.headline)
-                    .foregroundStyle(Palette.text1)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Image(systemName: "chevron.down")
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(Palette.text3)
-            }
-            .frame(minHeight: 30)
-            .contentShape(.rect)
-        }
-        .disabled(model.workflowList.isEmpty)
-        .accessibilityLabel("Workflow")
-        .accessibilityValue(model.workflowName)
     }
 }
 

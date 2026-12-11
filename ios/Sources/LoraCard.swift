@@ -9,10 +9,10 @@ struct LoraCard: View {
 
     var body: some View {
         Card {
-            VStack(spacing: 12) {
+            VStack(spacing: 8) {
                 header
-                if isOn {
-                    VStack(spacing: 12) {
+                if isOn && !strengths.isEmpty {
+                    VStack(spacing: 4) {
                         ForEach(strengths) { control in
                             LoraStrengthRow(model: model, control: control, name: displayName)
                         }
@@ -59,29 +59,57 @@ struct LoraCard: View {
         return String(base.dropLast(".safetensors".count))
     }
 
+    /// The trigger this LoRA is known to need, from the shared table only; nil when unknown.
+    private var knownTrigger: String? {
+        PromptHead.loraTrigger(nameControl.value.stringValue ?? "")
+    }
+
     private var header: some View {
-        HStack(spacing: 8) {
-            ChoiceTrigger(model: model, control: nameControl) {
-                HStack(spacing: 4) {
-                    Text(displayName)
-                        .font(.headline)
-                        .foregroundStyle(isOn ? Palette.text1 : Palette.text3)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Image(systemName: nameControl.needsChoiceList ? "chevron.right" : "chevron.up.chevron.down")
-                        .font(.caption2)
-                        .foregroundStyle(Palette.text3)
-                }
-                .contentShape(.rect)
-            }
-            Spacer(minLength: 8)
+        HStack(spacing: 10) {
             Toggle("", isOn: enabled)
                 .labelsHidden()
                 .tint(Palette.accent)
                 .accessibilityLabel("\(displayName), LoRA")
+                .accessibilityValue(isOn ? "On, strength \(strengthSummary)" : "Off")
+            ChoiceTrigger(model: model, control: nameControl) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 4) {
+                        Text(displayName)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(isOn ? Palette.text1 : Palette.text3)
+                            .lineLimit(2)
+                            .truncationMode(.middle)
+                        if !nameControl.choiceNames.isEmpty {
+                            Image(systemName: nameControl.needsChoiceList ? "chevron.right" : "chevron.up.chevron.down")
+                                .font(.caption2)
+                                .foregroundStyle(Palette.text3)
+                        }
+                    }
+                    if let knownTrigger {
+                        Text("Trigger \(knownTrigger)")
+                            .font(.caption.monospaced())
+                            .foregroundStyle(Palette.text3)
+                            .accessibilityLabel("Trigger word \(knownTrigger), added to the prompt while on")
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(.rect)
+            }
+            .accessibilityHint("Choose another LoRA file")
+            Text(isOn ? strengthSummary : "Off")
+                .font(.subheadline.monospacedDigit())
+                .foregroundStyle(isOn ? Palette.text2 : Palette.text3)
+                .accessibilityHidden(true)
         }
-        .frame(minHeight: 52)
+        .frame(minHeight: 44)
         .sensoryFeedback(.selection, trigger: isOn)
+    }
+
+    /// One number when every strength matches, else model and text encoder in that order.
+    private var strengthSummary: String {
+        let values = strengths.compactMap { $0.value.numberValue }.map { ControlNumber.format($0, step: 0.05) }
+        guard let first = values.first else { return "On" }
+        return Set(values).count == 1 ? first : values.joined(separator: " / ")
     }
 
     /// The off value is the workflow's `bypassed` list, not a zero strength. A known
@@ -109,21 +137,29 @@ private struct LoraStrengthRow: View {
 
     static let step: Double = 0.05
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     var body: some View {
-        VStack(spacing: 8) {
-            HStack {
-                Text(title).font(.footnote).foregroundStyle(Palette.text3)
-                Spacer(minLength: 8)
-                NumericValueEditor(
-                    text: ControlNumber.format(value, step: Self.step),
-                    font: .footnote.monospacedDigit()
-                ) { parsed in
-                    model.setValue(control: control, value: .number(ControlNumber.snap(parsed, to: range, step: Self.step)))
-                }
-            }
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(spacing: 10))
+        layout {
+            Text(title)
+                .font(.footnote)
+                .foregroundStyle(Palette.text3)
+                .frame(minWidth: typeSize.isAccessibilitySize ? nil : 84, alignment: .leading)
             Slider(value: binding, in: range, step: Self.step)
                 .tint(Palette.controlOn)
                 .accessibilityLabel(accessibilityLabel)
+                .accessibilityValue(ControlNumber.format(value, step: Self.step))
+            NumericValueEditor(
+                text: ControlNumber.format(value, step: Self.step),
+                font: .footnote.monospacedDigit(),
+                width: 48
+            ) { parsed in
+                model.setValue(control: control, value: .number(ControlNumber.snap(parsed, to: range, step: Self.step)))
+            }
+            .frame(minWidth: 40, minHeight: 44, alignment: .trailing)
         }
     }
 

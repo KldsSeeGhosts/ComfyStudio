@@ -3,13 +3,15 @@ import SwiftUI
 // MARK: - Stage (desktop `stage.rs`, the Create page rework)
 
 /// The picture side of Create: the current take large (the live run, the newest image, or a
-/// take picked from the strip), and a short strip of recent takes under it to flip between
-/// and compare across workflows. Nothing here scrolls vertically, so the header above stays
-/// put and the take never slides under it; the Gallery holds everything else.
+/// take picked from History) and nothing else, so the artwork is the focal point. Recent
+/// takes, compare and reuse live in the History sheet the header opens. Nothing here scrolls,
+/// so the header above stays put and the take never slides under it.
 struct StageView: View {
     @Bindable var model: StudioModel
     var zoom: Namespace.ID
     var narrow: Bool
+    /// The header's History button presents the recent takes here.
+    var showsHistory: Binding<Bool> = .constant(false)
     var onOpenNewest: () -> Void
     var onOpen: (String) -> Void
     var onOpenGallery: () -> Void = {}
@@ -46,25 +48,35 @@ struct StageView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: narrow ? .center : .top)
             }
             .frame(minHeight: 160)
-            if !strip.isEmpty {
-                RecentStrip(
-                    model: model, items: strip, zoom: zoom, selectedId: shownTake?.id,
-                    tile: narrow ? 60 : 72,
-                    onPick: pick, onCompare: compareTarget, onOpenGallery: onOpenGallery
-                )
-                .transition(.opacity)
-            }
         }
         .padding(.horizontal, narrow ? 12 : 16)
         .padding(.top, 2)
         .padding(.bottom, narrow ? 6 : 12)
         .animation(Motion.snappy, value: model.connection == .offline)
-        .animation(Motion.snappy, value: strip.isEmpty)
         .sensoryFeedback(.selection, trigger: picks)
         .task(id: pickedId) { await loadPicked() }
         // A new take or a new run takes the hero back.
         .onChange(of: model.results.first?.id) { _, _ in pickedId = nil }
         .onChange(of: model.isRunning) { _, running in if running { pickedId = nil } }
+        .sheet(isPresented: showsHistory) {
+            HistorySheet(
+                model: model, items: strip, zoom: zoom, selectedId: shownTake?.id,
+                onPick: { id in
+                    pick(id)
+                    showsHistory.wrappedValue = false
+                },
+                onCompare: { result in
+                    compareTarget(result).map { compare in { showsHistory.wrappedValue = false; compare() } }
+                },
+                onOpenGallery: {
+                    showsHistory.wrappedValue = false
+                    onOpenGallery()
+                }
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .presentationBackground(Palette.ground)
+        }
         .sheet(item: $comparing) { pair in
             NavigationStack {
                 CompareView(model: model, first: pair.first, second: pair.second)
@@ -193,65 +205,54 @@ enum CreateStage {
     }
 }
 
-/// The recent takes under the hero, newest first, one tap to show a take large and a touch
-/// and hold for its actions, compare included. Ends with a way into the Gallery.
-struct RecentStrip: View {
+/// Recent takes in a grid, away from the Create canvas: a tap shows one large on Create,
+/// touch and hold for compare, reuse, Vary, share and delete. Ends with a way into the Gallery.
+struct HistorySheet: View {
     @Bindable var model: StudioModel
     let items: [ResultItem]
     var zoom: Namespace.ID
     let selectedId: String?
-    let tile: CGFloat
     var onPick: (String?) -> Void
     var onCompare: (ResultItem) -> (() -> Void)?
     var onOpenGallery: () -> Void
-
-    @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        let side = min(tile * scale, tile * 1.25)
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Text("Recent")
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(Palette.text3)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 8)
-                Button(action: onOpenGallery) {
-                    HStack(spacing: 3) {
-                        Text("Gallery")
-                        Image(systemName: "chevron.right").font(.caption2.weight(.bold))
-                    }
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(Palette.accentText)
-                    .frame(minHeight: 28)
-                    .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .accessibilityHint("Opens every take")
-            }
-            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-            ScrollView(.horizontal) {
-                LazyHStack(spacing: 6) {
+        NavigationStack {
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 6)], spacing: 6) {
                     ForEach(items) { result in
                         let selected = result.id == selectedId
-                        GalleryTile(model: model, result: result, zoom: zoom, maxPixel: 200,
+                        GalleryTile(model: model, result: result, zoom: zoom, maxPixel: 240,
                                     cornerRadius: 10, onCompare: onCompare(result))
-                            .frame(width: side, height: side)
+                            .aspectRatio(1, contentMode: .fit)
                             .overlay {
                                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                                     .strokeBorder(Palette.accentText, lineWidth: selected ? 2 : 0)
                             }
-                            .opacity(selected || selectedId == nil ? 1 : 0.82)
                             .onTapGesture { onPick(result.id) }
                             .accessibilityAddTraits(selected ? [.isSelected] : [])
-                            .accessibilityHint("Shows this take large")
+                            .accessibilityHint("Shows this take large on Create. Touch and hold for compare and reuse.")
                     }
                 }
-                .padding(.vertical, 2)
+                .padding(16)
+                Text("Touch and hold a take to compare it with the one on Create, reuse its prompt or settings, or Vary it.")
+                    .font(.footnote)
+                    .foregroundStyle(Palette.text3)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 20)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .scrollIndicators(.hidden)
-            .frame(height: side + 4)
-            .animation(Motion.snappy, value: selectedId)
+            .navigationTitle("History")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Gallery", action: onOpenGallery)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
         }
     }
 }

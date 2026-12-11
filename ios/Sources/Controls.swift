@@ -17,64 +17,181 @@ enum ComposerPrompt {
     }
 }
 
-/// Everything the composer does not show: Avoid and any other prompt fields, Workflow,
-/// Model and Sampling. The same sections fill the Edit sheet when narrow and the
-/// trailing pane when wide, after the run row and Prompt in `EditSections`.
-
-/// Workflow choice row. Picking a workflow keeps the Prompt and Avoid drafts
-/// (`StudioModel.loadWorkflow`), so switching is quick and lossless.
-struct WorkflowRow: View {
+/// Everything under the prompt in Edit, shared by the compact panel and the unfolded pane.
+/// The look of the next run comes first (model, ratio and size, LoRAs, seed); encoders,
+/// VAEs, Avoid, per-pass sampling and raw controls wait under Advanced. The workflow itself
+/// is chosen in the header, never here, so a model swap never reads as a workflow switch.
+struct TuneSections: View {
     @Bindable var model: StudioModel
+    @SceneStorage("create.advancedOpen") private var advancedOpen = false
 
     var body: some View {
-        Menu {
-            ForEach(model.workflowList, id: \.self) { name in
-                Button {
-                    model.switchWorkflow(to: name)
-                } label: {
-                    if model.workflowName == name {
-                        Label(name, systemImage: "checkmark")
-                    } else {
-                        Text(name)
+        let controls = model.controls
+        let models = ControlGrouping.primaryModelControls(controls)
+        let loras = ControlGrouping.loras(controls)
+        let sampling = ControlGrouping.sampling(controls)
+        VStack(alignment: .leading, spacing: 20) {
+            if !models.isEmpty || sampling.size != nil {
+                section("Look") {
+                    Card {
+                        VStack(spacing: 10) {
+                            ForEach(models) { control in
+                                ModelChoiceRow(model: model, control: control)
+                            }
+                            if let size = sampling.size {
+                                AspectRatioRow(model: model, width: size.width, height: size.height)
+                                StepperRow(model: model, control: size.width, range: ControlRange.size(size.width), step: 64)
+                                StepperRow(model: model, control: size.height, range: ControlRange.size(size.height), step: 64)
+                                if let batch = size.batch {
+                                    StepperRow(model: model, control: batch, range: ControlRange.batch(batch), step: 1)
+                                }
+                            }
+                        }
                     }
                 }
             }
-            if model.workflowList.isEmpty {
-                Text("No workflows on the server")
+            if !loras.isEmpty {
+                section("LoRAs", count: "\(loras.filter { model.loraIsOn($0.id) }.count) of \(loras.count) on") {
+                    VStack(spacing: 8) {
+                        ForEach(loras) { lora in
+                            LoraCard(model: model, nameControl: lora.name)
+                        }
+                    }
+                }
             }
-        } label: {
-            HStack {
-                Text(model.workflowName.isEmpty ? "Choose workflow" : model.workflowName)
-                    .font(.body)
-                    .foregroundStyle(Palette.text1)
-                    .lineLimit(1)
-                Spacer(minLength: 8)
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(Palette.text3)
+            if let seed = sampling.seed {
+                section("Seed") {
+                    Card { SeedRow(model: model, control: seed) }
+                }
             }
-            .padding(.horizontal, 14)
-            .frame(minHeight: 52)
-            .background(Palette.raised, in: .rect(cornerRadius: 12, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(Palette.separator, lineWidth: 0.5)
+            if AdvancedSections.hasContent(controls) {
+                DisclosureGroup(isExpanded: $advancedOpen) {
+                    AdvancedSections(model: model)
+                        .padding(.top, 12)
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Advanced")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Palette.text1)
+                        Text(AdvancedSections.summary(controls))
+                            .font(.footnote)
+                            .foregroundStyle(Palette.text3)
+                            .lineLimit(2)
+                    }
+                    .frame(minHeight: 44, alignment: .leading)
+                    .contentShape(.rect)
+                }
+                .tint(Palette.text2)
+                .accessibilityHint("Avoid, encoders, VAE, sampling passes and every other control")
             }
-            .contentShape(.rect)
         }
-        .accessibilityLabel("Workflow")
-        .accessibilityValue(model.workflowName)
+        .padding(.horizontal, 16)
+    }
+
+    private func section<Content: View>(_ title: String, count: String? = nil, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SectionLabel(text: title, count: count)
+                .padding(.leading, 4)
+            content()
+        }
     }
 }
-/// Avoid, Workflow, Model and Sampling sections, shared by the Edit sheet and pane.
-struct TuneSections: View {
+
+/// The selected model file, and the files the workflow's own loader accepts. It changes
+/// only that loader input; switching the whole workflow is the header's chooser.
+struct ModelChoiceRow: View {
+    @Bindable var model: StudioModel
+    let control: Control
+
+    var body: some View {
+        ChoiceTrigger(model: model, control: control) {
+            HStack(spacing: 10) {
+                Image(systemName: "cube")
+                    .font(.subheadline)
+                    .foregroundStyle(Palette.text3)
+                    .frame(width: 22)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.footnote)
+                        .foregroundStyle(Palette.text3)
+                    Text(fileName)
+                        .font(.body)
+                        .foregroundStyle(Palette.text1)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                        .multilineTextAlignment(.leading)
+                }
+                Spacer(minLength: 8)
+                if !control.choiceNames.isEmpty {
+                    Text("\(control.choiceNames.count)")
+                        .font(.footnote.monospacedDigit())
+                        .foregroundStyle(Palette.text3)
+                        .accessibilityHidden(true)
+                    Image(systemName: control.needsChoiceList ? "chevron.right" : "chevron.up.chevron.down")
+                        .font(.caption2)
+                        .foregroundStyle(Palette.text3)
+                }
+            }
+            .frame(minHeight: 52)
+            .contentShape(.rect)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(title)
+        .accessibilityValue(fileName)
+        .accessibilityHint(control.choiceNames.isEmpty
+            ? "The server lists no other files for this loader"
+            : "Choose another file this workflow's loader accepts. The workflow stays the same.")
+    }
+
+    private var fileName: String {
+        control.value.stringValue.map(LoraCard.displayName) ?? "Not set"
+    }
+
+    private var title: String {
+        let shared = model.controls.filter { ControlGrouping.primaryModelKeys.contains($0.key) }.count > 1
+        return shared ? "Model, \(control.nodeTitle)" : "Model"
+    }
+}
+
+/// Avoid and other prompt fields, text encoders and VAE, each sampling pass by name, and
+/// the remaining raw controls. Labels name the node when two passes share a field.
+struct AdvancedSections: View {
     @Bindable var model: StudioModel
     @Environment(\.colorSchemeContrast) private var contrast
 
+    static func hasContent(_ controls: [Control]) -> Bool {
+        let sampling = ControlGrouping.sampling(controls)
+        return !ComposerPrompt.others(controls).isEmpty
+            || !ControlGrouping.encoderControls(controls).isEmpty
+            || !sampling.numbers.isEmpty || !sampling.choices.isEmpty
+            || !sampling.booleans.isEmpty || !sampling.more.isEmpty
+    }
+
+    /// One line under the Advanced title naming what it holds.
+    static func summary(_ controls: [Control]) -> String {
+        var parts: [String] = []
+        if ComposerPrompt.others(controls).contains(where: { $0.label == "Negative prompt" }) { parts.append("Avoid") }
+        if !ControlGrouping.encoderControls(controls).isEmpty { parts.append("encoders and VAE") }
+        let sampling = ControlGrouping.sampling(controls)
+        if !sampling.numbers.isEmpty || !sampling.choices.isEmpty {
+            let passes = Set((sampling.numbers + sampling.choices).map(\.nodeId)).count
+            parts.append(passes > 1 ? "\(passes) sampling passes" : "sampling")
+        }
+        if !sampling.booleans.isEmpty || !sampling.more.isEmpty { parts.append("other controls") }
+        guard let first = parts.first else { return "" }
+        let capitalized = first.prefix(1).uppercased() + first.dropFirst()
+        return ([capitalized] + parts.dropFirst()).joined(separator: ", ")
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            ForEach(ComposerPrompt.others(model.controls)) { control in
-                section(control.label == "Negative prompt" ? "Avoid" : control.label) {
+        let controls = model.controls
+        let sampling = ControlGrouping.sampling(controls)
+        let encoders = ControlGrouping.encoderControls(controls)
+        let passes = Self.passes(sampling.numbers + sampling.choices)
+        VStack(alignment: .leading, spacing: 18) {
+            ForEach(ComposerPrompt.others(controls)) { control in
+                group(control.label == "Negative prompt" ? "Avoid" : control.label) {
                     PromptEditor(
                         text: binding(for: control),
                         negative: control.label == "Negative prompt",
@@ -92,28 +209,99 @@ struct TuneSections: View {
                     }
                 }
             }
-            section("Workflow") { WorkflowRow(model: model) }
-            if hasModelControls {
-                section("Model") { modelContent }
+            if !encoders.isEmpty {
+                group("Encoders and VAE") {
+                    Card {
+                        VStack(spacing: 10) {
+                            ForEach(encoders) { control in
+                                ChoiceRow(model: model, control: control, label: Self.title(control, among: encoders))
+                            }
+                        }
+                    }
+                }
             }
-            if hasSamplingControls {
-                section("Sampling") { samplingContent }
+            ForEach(passes, id: \.nodeId) { pass in
+                group(passes.count > 1 ? "Sampling, \(pass.title)" : "Sampling") {
+                    Card {
+                        VStack(spacing: 14) {
+                            ForEach(pass.controls) { control in
+                                if control.kind == .select {
+                                    ChoiceRow(model: model, control: control)
+                                } else {
+                                    NumericControlRow(model: model, control: control)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !sampling.booleans.isEmpty || !sampling.more.isEmpty {
+                group("Other controls") {
+                    Card {
+                        VStack(spacing: 14) {
+                            ForEach(sampling.booleans) { control in
+                                BooleanRow(model: model, control: control, label: Self.title(control, among: sampling.booleans))
+                            }
+                            if !sampling.more.isEmpty {
+                                MoreSection(model: model, controls: sampling.more)
+                            }
+                        }
+                    }
+                }
             }
         }
-        .padding(.horizontal, 16)
     }
 
-    private var hasSamplingControls: Bool {
-        let groups = ControlGrouping.sampling(model.controls)
-        return groups.size != nil || !groups.numbers.isEmpty || !groups.choices.isEmpty
-            || groups.seed != nil || !groups.booleans.isEmpty || !groups.more.isEmpty
+    struct Pass: Equatable {
+        var nodeId: String
+        var title: String
+        var controlIds: [String]
+        var controls: [Control]
+
+        static func == (a: Pass, b: Pass) -> Bool {
+            a.nodeId == b.nodeId && a.title == b.title && a.controlIds == b.controlIds
+        }
     }
 
-    private var hasModelControls: Bool {
-        !ControlGrouping.modelControls(model.controls).isEmpty || !ControlGrouping.loras(model.controls).isEmpty
+    /// Sampling controls grouped by their node, in node id order, so each
+    /// named pass (base, refiner, upscale) keeps its own sampler, Steps and Denoise.
+    static func passes(_ controls: [Control]) -> [Pass] {
+        var order: [String] = []
+        var grouped: [String: [Control]] = [:]
+        for control in controls {
+            if grouped[control.nodeId] == nil { order.append(control.nodeId) }
+            grouped[control.nodeId, default: []].append(control)
+        }
+        order.sort { $0.localizedStandardCompare($1) == .orderedAscending }
+        let titles = order.map { id in grouped[id]?.first?.nodeTitle ?? id }
+        return order.enumerated().map { index, id in
+            let title = titles[index]
+            let duplicate = titles.filter { $0 == title }.count > 1
+            let sorted = (grouped[id] ?? []).sorted {
+                (rank($0), $0.label) < (rank($1), $1.label)
+            }
+            return Pass(nodeId: id, title: duplicate ? "\(title) #\(id)" : title,
+                        controlIds: sorted.map(\.id), controls: sorted)
+        }
     }
 
-    private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+    private static func rank(_ control: Control) -> Int {
+        switch control.key {
+        case let key where key.hasPrefix("sampler"): return 0
+        case let key where key.hasPrefix("scheduler"): return 1
+        case "steps": return 2
+        case "cfg": return 3
+        case "denoise": return 4
+        default: return 5
+        }
+    }
+
+    static func title(_ control: Control, among controls: [Control]) -> String {
+        let shared = controls.contains { $0.id != control.id && $0.label == control.label }
+        return shared ? "\(control.label), \(control.nodeTitle)" : control.label
+    }
+
+    private func group<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             SectionLabel(text: title)
                 .padding(.leading, 4)
@@ -126,65 +314,6 @@ struct TuneSections: View {
             get: { model.control(id: control.id)?.value.stringValue ?? "" },
             set: { model.setValue(control: model.control(id: control.id) ?? control, value: .string($0)) }
         )
-    }
-
-    // MARK: Model
-
-    private var modelContent: some View {
-        let models = ControlGrouping.modelControls(model.controls)
-        let loras = ControlGrouping.loras(model.controls)
-        return VStack(alignment: .leading, spacing: 10) {
-            if !models.isEmpty {
-                Card {
-                    VStack(spacing: 14) {
-                        ForEach(models) { control in
-                            ChoiceRow(model: model, control: control)
-                        }
-                    }
-                }
-            }
-            if !loras.isEmpty {
-                SectionLabel(text: "LoRAs", count: "\(loras.count)")
-                    .padding(.leading, 4)
-                    .padding(.top, 4)
-                ForEach(loras) { lora in
-                    LoraCard(model: model, nameControl: lora.name)
-                }
-            }
-        }
-    }
-
-    // MARK: Sampling
-
-    private var samplingContent: some View {
-        let groups = ControlGrouping.sampling(model.controls)
-        return Card {
-            VStack(spacing: 14) {
-                if let size = groups.size {
-                    AspectRatioRow(model: model, width: size.width, height: size.height)
-                    StepperRow(model: model, control: size.width, range: ControlRange.size(size.width), step: 64)
-                    StepperRow(model: model, control: size.height, range: ControlRange.size(size.height), step: 64)
-                    if let batch = size.batch {
-                        StepperRow(model: model, control: batch, range: ControlRange.batch(batch), step: 1)
-                    }
-                }
-                ForEach(groups.numbers) { control in
-                    NumericControlRow(model: model, control: control)
-                }
-                ForEach(groups.choices) { control in
-                    ChoiceRow(model: model, control: control)
-                }
-                if let seed = groups.seed {
-                    SeedRow(model: model, control: seed)
-                }
-                ForEach(groups.booleans) { control in
-                    BooleanRow(model: model, control: control)
-                }
-                if !groups.more.isEmpty {
-                    MoreSection(model: model, controls: groups.more)
-                }
-            }
-        }
     }
 }
 
@@ -423,39 +552,9 @@ struct AspectRatioRow: View {
     @Bindable var model: StudioModel
     let width: Control
     let height: Control
-    @State private var applied = 0
-
-    private struct Ratio: Identifiable {
-        var name: String
-        var width: Double
-        var height: Double
-        var id: String { name }
-    }
-
-    private static let ratios: [Ratio] = [
-        Ratio(name: "1:1", width: 1, height: 1),
-        Ratio(name: "4:3", width: 4, height: 3),
-        Ratio(name: "3:4", width: 3, height: 4),
-        Ratio(name: "2:3", width: 2, height: 3),
-        Ratio(name: "3:2", width: 3, height: 2),
-        Ratio(name: "16:9", width: 16, height: 9),
-        Ratio(name: "9:16", width: 9, height: 16),
-    ]
 
     var body: some View {
-        Menu {
-            ForEach(Self.ratios) { ratio in
-                Button {
-                    apply(ratio)
-                } label: {
-                    if ratio.name == current {
-                        Label(ratio.name, systemImage: "checkmark")
-                    } else {
-                        Text(ratio.name)
-                    }
-                }
-            }
-        } label: {
+        RatioMenu(model: model, width: width, height: height) { current in
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Aspect ratio").font(.footnote).foregroundStyle(Palette.text3)
@@ -469,6 +568,55 @@ struct AspectRatioRow: View {
             .frame(minHeight: 52)
             .contentShape(.rect)
         }
+        .accessibilityLabel("Aspect ratio")
+    }
+}
+
+/// A menu of common ratios for a width and height pair. It keeps the current long edge,
+/// rounds both sides to multiples of 64 and stays in range.
+struct RatioMenu<Label: View>: View {
+    @Bindable var model: StudioModel
+    let width: Control
+    let height: Control
+    @ViewBuilder var label: (String) -> Label
+    @State private var applied = 0
+
+    struct Ratio: Identifiable {
+        var name: String
+        var width: Double
+        var height: Double
+        var id: String { name }
+    }
+
+    static var ratios: [Ratio] {
+        [
+            Ratio(name: "1:1", width: 1, height: 1),
+            Ratio(name: "4:3", width: 4, height: 3),
+            Ratio(name: "3:4", width: 3, height: 4),
+            Ratio(name: "2:3", width: 2, height: 3),
+            Ratio(name: "3:2", width: 3, height: 2),
+            Ratio(name: "16:9", width: 16, height: 9),
+            Ratio(name: "9:16", width: 9, height: 16),
+        ]
+    }
+
+    var body: some View {
+        Menu {
+            ForEach(Self.ratios) { ratio in
+                Button {
+                    apply(ratio)
+                } label: {
+                    if ratio.name == current {
+                        SwiftUI.Label(ratio.name, systemImage: "checkmark")
+                    } else {
+                        Text(ratio.name)
+                    }
+                }
+            }
+        } label: {
+            label(current)
+        }
+        .accessibilityValue("\(current), \(Int(widthValue)) by \(Int(heightValue))")
         .sensoryFeedback(.selection, trigger: applied)
     }
 
@@ -481,7 +629,6 @@ struct AspectRatioRow: View {
         return Self.ratios.first { abs(value / ($0.width / $0.height) - 1) < 0.03 }?.name ?? "Custom"
     }
 
-    /// Keeps the current long edge, rounds both sides to multiples of 64 and stays in range.
     private func apply(_ ratio: Ratio) {
         let long = max(widthValue, heightValue)
         var newWidth = long
@@ -493,8 +640,8 @@ struct AspectRatioRow: View {
         }
         newWidth = clamp(roundedTo64(newWidth), to: ControlRange.size(width))
         newHeight = clamp(roundedTo64(newHeight), to: ControlRange.size(height))
-        model.setValue(control: width, value: .number(newWidth))
-        model.setValue(control: height, value: .number(newHeight))
+        model.setValue(control: model.control(id: width.id) ?? width, value: .number(newWidth))
+        model.setValue(control: model.control(id: height.id) ?? height, value: .number(newHeight))
         applied += 1
     }
 
@@ -556,6 +703,18 @@ enum ControlGrouping {
     /// The Model card: checkpoint, UNet, text encoders and VAE, never a LoRA name.
     static func modelControls(_ controls: [Control]) -> [Control] {
         controls.filter { modelKeys.contains($0.key) }
+    }
+
+    static let primaryModelKeys: Set<String> = ["ckpt_name", "unet_name", "model_name"]
+
+    /// The model files a run is named by: checkpoint, UNet or diffusion model.
+    static func primaryModelControls(_ controls: [Control]) -> [Control] {
+        controls.filter { primaryModelKeys.contains($0.key) }
+    }
+
+    /// Text encoders and VAE, which live under Advanced.
+    static func encoderControls(_ controls: [Control]) -> [Control] {
+        controls.filter { modelKeys.contains($0.key) && !primaryModelKeys.contains($0.key) }
     }
 
     /// One entry per node with a `lora_name` control. Its strength controls belong to this card.
