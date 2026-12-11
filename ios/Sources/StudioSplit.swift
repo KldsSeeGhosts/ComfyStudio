@@ -28,17 +28,13 @@ enum StudioLayout: Equatable {
 
 /// The picture pane leads and this pane trails (brief 9.3), so both platforms read
 /// "picture, then controls". Run row, Prompt, then the shared sections, with Auto, Stop
-/// and Generate pinned at the bottom in a safe-area inset above the keyboard.
+/// and Generate pinned at the bottom in a safe-area inset above the keyboard. The pane
+/// scrolls on its own; the picture pane beside it never moves with it or the keyboard.
 struct EditPane: View {
     @Bindable var model: StudioModel
 
     var body: some View {
         VStack(spacing: 0) {
-            // The workflow tabs stay at hand above the form, the same row as the composer's.
-            if model.workflowList.count >= 2 {
-                WorkflowSwitcher(model: model)
-                    .padding(.horizontal, 16)
-            }
             ScrollView {
                 EditSections(model: model)
                     .padding(.top, 14)
@@ -46,7 +42,7 @@ struct EditPane: View {
             }
             .scrollIndicators(.hidden)
             .scrollDismissesKeyboard(.interactively)
-            // No system edge line under the tabs; the fade below does that job.
+            // No system edge line under the header; the fade below does that job.
             .scrollEdgeEffectHidden(true, for: .vertical)
             // Rows soften into the tabs and the action bar instead of cutting off.
             .mask {
@@ -68,9 +64,9 @@ struct EditPane: View {
 
 // MARK: - Edit sections (sheet and wide pane)
 
-/// The desktop panel's order: run row, Prompt, Avoid, Workflow, Model, Size, settings,
-/// LoRAs, all controls. Prompt binds the same control as the floating composer, so the
-/// draft, caret and suggestions carry across layouts.
+/// Run row, Prompt, then the look of the next run (model, ratio and size, LoRAs, seed)
+/// and Advanced. Prompt binds the same control as the composer, so the draft, caret and
+/// suggestions carry across layouts. A graph with no editable prompt says so plainly.
 struct EditSections: View {
     @Bindable var model: StudioModel
     /// True when the monitoring strip already shows progress and Stop: the run row
@@ -116,6 +112,11 @@ struct EditSections: View {
                     }
                 }
                 .padding(.horizontal, 16)
+            } else if model.workflow != nil || model.pendingWorkflowName == nil {
+                NoPromptNotice(hasWorkflow: model.workflow != nil)
+                    .padding(14)
+                    .background(Palette.raised, in: .rect(cornerRadius: 12, style: .continuous))
+                    .padding(.horizontal, 16)
             }
             TuneSections(model: model)
         }
