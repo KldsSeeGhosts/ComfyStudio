@@ -228,6 +228,9 @@ impl StudioApp {
                 );
             }
             self.sync_prompt_edits_to_workflow();
+            // The carried subject is part of how this draft arrived, so an
+            // untouched stay must not overwrite an earlier stash for it.
+            self.snapshot_active_draft();
         }
     }
     fn ensure_route(&self, w: &Workflow) {
@@ -797,6 +800,9 @@ impl StudioApp {
                 && !self.alt_held
                 && matches!(a, ActionKind::Vary | ActionKind::Upscale),
         );
+        // The armed draft as it arrived, source prompt included, is the
+        // baseline for the stash guard on the way out.
+        self.snapshot_active_draft();
     }
     pub fn detach_source(&mut self) {
         self.change_source_intent();
@@ -815,6 +821,7 @@ impl StudioApp {
             self.prompt_edit.replace_text(text)
         }
         self.batch_runs = 1;
+        self.snapshot_active_draft();
     }
     pub fn run_disabled(&self) -> Option<&'static str> {
         if !self.demo_mode && self.connection != ConnectionState::Connected {

@@ -492,6 +492,34 @@ impl SavedBaseline {
     }
 }
 
+/// Unsaved edits kept aside when leaving a saved server workflow, keyed by
+/// server and file in `StudioApp::stashed_drafts`. Switching back loads the
+/// destination as saved; the stash returns only through
+/// `restore_stashed_draft`. `quality` and `finish` are the draft-specific
+/// choices the leaving draft had made on purpose (`None` when it made none,
+/// so a restored draft runs Full and Off unless it chose otherwise).
+#[derive(Clone, Debug, PartialEq)]
+pub struct StashedDraft {
+    pub prompt: Prompt,
+    pub bypassed: Vec<String>,
+    pub pinned: Vec<String>,
+    pub quality: Option<comfy_core::models::Quality>,
+    pub finish: Option<comfy_core::finish::Finish>,
+}
+
+/// The active draft as it was loaded on arrival, for the stash guard: leaving
+/// a workflow whose draft still matches its arrival snapshot made no new
+/// edits, so an earlier stash for it must survive untouched.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DraftSnapshot {
+    key: String,
+    prompt: Prompt,
+    bypassed: Vec<String>,
+    pinned: Vec<String>,
+    quality: Option<comfy_core::models::Quality>,
+    finish: Option<comfy_core::finish::Finish>,
+}
+
 /// What the next ordinary Generate would actually submit, versus the saved copy.
 /// Computed on demand and memoised on the draft and graph revisions, so idle
 /// frames never rescan or clone the graph. `changed_fields` compares the
@@ -499,10 +527,11 @@ impl SavedBaseline {
 /// seed control owns it). LoRA strengths ride in `DraftField::Loras`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EffectiveRunSummary {
-    /// Quality the next run uses: Full when the draft is untouched and no
-    /// explicit quality choice was made this session.
+    /// Quality the next run uses: Full unless this draft chose Fast on purpose.
+    /// A quality restored from settings alone never applies on its own.
     pub quality: comfy_core::models::Quality,
-    /// Finish the next run uses, under the same rule.
+    /// Finish the next run uses, under the same rule: Off unless this draft
+    /// chose one on purpose.
     pub finish: comfy_core::finish::Finish,
     /// Whether any finish could be offered for this workflow right now.
     pub finish_available: bool,
@@ -519,7 +548,9 @@ pub struct EffectiveRunSummary {
     pub blocked_reason: Option<String>,
 }
 
-/// The panel settings the viewer swaps when it follows a take.
+/// The panel settings the viewer swaps when it follows a take. `quality` and
+/// `finish` hold only choices made on purpose for the panel's workflow
+/// (`None` when it made none), never values merely restored from settings.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PanelDraft {
     action: ActionKind,
@@ -527,7 +558,7 @@ pub struct PanelDraft {
     workflow: Option<Workflow>,
     prompt: String,
     negative: String,
-    quality: comfy_core::models::Quality,
+    quality: Option<comfy_core::models::Quality>,
     finish: Option<comfy_core::finish::Finish>,
     batch_runs: u32,
 }
@@ -695,12 +726,26 @@ pub struct StudioApp {
     pub saved_baselines: HashMap<String, SavedBaseline>,
     /// Memoised `effective_run_summary`, keyed by revisions and choices.
     pub effective_summary_cache: std::cell::RefCell<Option<(String, EffectiveRunSummary)>>,
-    /// The quality chip was chosen this session. A quality restored from
-    /// settings alone does not count, so an untouched draft runs Full.
+    /// Quality chosen on purpose per draft, keyed by `baseline_key`. Only a
+    /// choice recorded here changes a run; the persisted `quality` restored
+    /// from settings never applies on its own. An entry is removed by Reset
+    /// to saved and by loading a saved server workflow on switching back.
+    pub draft_quality: HashMap<String, comfy_core::models::Quality>,
+    /// Whether the active draft has an explicit quality choice. Mirrors
+    /// `draft_quality` for the active workflow; runs read the map.
     pub quality_explicit: bool,
     /// Workflows whose finish chip was chosen this session (cycled, or
     /// restored from a take on purpose). Loaded finishes alone do not count.
     pub finish_explicit: HashSet<String>,
+    /// Unsaved drafts kept aside when leaving a saved server workflow, keyed
+    /// by server and file (`baseline_key`). Restored only on purpose through
+    /// `restore_stashed_draft`.
+    pub stashed_drafts: HashMap<String, StashedDraft>,
+    /// The active draft as loaded on arrival, guarding the stash against an
+    /// untouched revisit overwriting an earlier stash.
+    pub active_draft_snapshot: Option<DraftSnapshot>,
+    /// Memoised `has_stashed_draft`, keyed by revisions and field texts.
+    pub has_stash_cache: std::cell::RefCell<Option<(String, bool)>>,
     /// A workflow's own prompt a kept-prompt switch set aside, for its toast (4.4).
     pub workflow_prompt_restore: Option<(String, String, String)>,
     /// Each workflow's own prompt and Avoid as loaded (the server copy for server
@@ -1265,8 +1310,12 @@ impl StudioApp {
             panel_controls_open: settings.panel_controls_open,
             saved_baselines: HashMap::new(),
             effective_summary_cache: Default::default(),
+            draft_quality: HashMap::new(),
             quality_explicit: false,
             finish_explicit: HashSet::new(),
+            stashed_drafts: HashMap::new(),
+            active_draft_snapshot: None,
+            has_stash_cache: Default::default(),
             workflow_prompt_restore: None,
             prompt_templates: HashMap::new(),
             quick_pins: settings.quick_pins.clone(),
@@ -1409,6 +1458,7 @@ impl StudioApp {
         for wf in &loaded {
             app.capture_baseline(wf);
         }
+        app.snapshot_active_draft();
         app
     }
 
@@ -1432,6 +1482,291 @@ impl StudioApp {
     /// The saved copy for `wf`, when one was captured.
     pub fn baseline_for(&self, wf: &Workflow) -> Option<&SavedBaseline> {
         self.saved_baselines.get(&Self::baseline_key(wf))
+    }
+
+    /// Whether `wf` is a saved server workflow: loaded from a server file on
+    /// a named server, with a captured saved copy. Switching back to one
+    /// loads it as saved (see `load_saved_into`); local tabs, presets,
+    /// starters and history copies keep their drafts across switches as they
+    /// stand. The bundled Anima starter also reports a server source but has
+    /// no server, so it stays on the keep-draft side.
+    pub fn is_saved_server_workflow(&self, wf: &Workflow) -> bool {
+        wf.source == WorkflowSource::Server
+            && wf.server.is_some()
+            && wf.server_file.is_some()
+            && self.baseline_for(wf).is_some()
+    }
+
+    /// The quality this draft chose on purpose, when it chose one.
+    pub fn explicit_quality_for(&self, wf: &Workflow) -> Option<comfy_core::models::Quality> {
+        self.draft_quality.get(&Self::baseline_key(wf)).copied()
+    }
+
+    /// The finish this draft chose on purpose, when it chose one. An explicit
+    /// Off counts as a choice beside none at all only for stash bookkeeping;
+    /// either way the next run finishes Off.
+    pub fn explicit_finish_for(&self, wf: &Workflow) -> Option<comfy_core::finish::Finish> {
+        self.finish_explicit.contains(&wf.id).then(|| self.finish_for(wf))
+    }
+
+    fn draft_options_of(&self, wf: &Workflow) -> (Option<comfy_core::models::Quality>, Option<comfy_core::finish::Finish>) {
+        (self.explicit_quality_for(wf), self.explicit_finish_for(wf))
+    }
+
+    /// Record a deliberate quality choice for the active draft. The persisted
+    /// `quality` mirror follows, so settings keep naming the last choice;
+    /// runs read only the per-draft map.
+    pub(crate) fn choose_quality_for_active(&mut self, quality: comfy_core::models::Quality) {
+        if let Some(wf) = self.active_workflow().cloned() {
+            self.draft_quality.insert(Self::baseline_key(&wf), quality);
+        }
+        self.quality = quality;
+        self.sync_quality_explicit_flag();
+    }
+
+    /// Record a deliberate finish choice for a workflow, or clear it when the
+    /// choice is none.
+    fn choose_finish(&mut self, wf: &Workflow, finish: Option<comfy_core::finish::Finish>) {
+        match finish {
+            Some(f) => {
+                self.finish_explicit.insert(wf.id.clone());
+                if f == comfy_core::finish::Finish::Off {
+                    self.finishes.remove(&wf.id);
+                } else {
+                    self.finishes.insert(wf.id.clone(), f);
+                }
+            }
+            None => {
+                self.finish_explicit.remove(&wf.id);
+                self.finishes.remove(&wf.id);
+            }
+        }
+    }
+
+    /// Drop a workflow's deliberate Fast and Finish choices, explicit flags
+    /// included. The visible seed and output preferences are separate and
+    /// stay as they are.
+    fn clear_draft_options(&mut self, wf: &Workflow) {
+        self.draft_quality.remove(&Self::baseline_key(wf));
+        self.choose_finish(wf, None);
+        self.preferences_dirty = true;
+    }
+
+    fn sync_quality_explicit_flag(&mut self) {
+        self.quality_explicit = self
+            .active_workflow()
+            .is_some_and(|wf| self.explicit_quality_for(wf).is_some());
+    }
+
+    /// Remember the active draft exactly as loaded, for the stash guard.
+    pub(crate) fn snapshot_active_draft(&mut self) {
+        let Some(wf) = self.active_workflow().cloned() else {
+            self.active_draft_snapshot = None;
+            return;
+        };
+        let (quality, finish) = self.draft_options_of(&wf);
+        self.active_draft_snapshot = Some(DraftSnapshot {
+            key: Self::baseline_key(&wf),
+            prompt: self.effective_prompt_of(&wf),
+            bypassed: wf.bypassed.clone(),
+            pinned: wf.pinned.clone(),
+            quality,
+            finish,
+        });
+    }
+
+    fn sorted(values: &[String]) -> Vec<String> {
+        let mut out = values.to_vec();
+        out.sort();
+        out
+    }
+
+    fn draft_matches_snapshot(&self, wf: &Workflow) -> bool {
+        let Some(snap) = &self.active_draft_snapshot else {
+            return false;
+        };
+        if snap.key != Self::baseline_key(wf) {
+            return false;
+        }
+        let (quality, finish) = self.draft_options_of(wf);
+        snap.prompt == self.effective_prompt_of(wf)
+            && Self::sorted(&snap.bypassed) == Self::sorted(&wf.bypassed)
+            && snap.pinned == wf.pinned
+            && snap.quality == quality
+            && snap.finish == finish
+    }
+
+    /// Keep the active workflow's unsaved edits aside before leaving it, when
+    /// it is a saved server workflow. An untouched revisit (the draft still
+    /// matches its arrival snapshot) and a draft back at its saved copy leave
+    /// any earlier stash alone, so earlier edits are never destroyed by
+    /// simply passing through.
+    pub(crate) fn stash_outgoing_draft(&mut self) {
+        let Some(wf) = self.active_workflow().cloned() else {
+            return;
+        };
+        if !self.is_saved_server_workflow(&wf) {
+            return;
+        }
+        if self.draft_matches_snapshot(&wf) {
+            return;
+        }
+        let (quality, finish) = self.draft_options_of(&wf);
+        if quality.is_none()
+            && finish.is_none()
+            && self.draft_is_pristine_for(&wf)
+        {
+            return;
+        }
+        let stash = StashedDraft {
+            prompt: self.effective_prompt_of(&wf),
+            bypassed: wf.bypassed.clone(),
+            pinned: wf.pinned.clone(),
+            quality,
+            finish,
+        };
+        self.stashed_drafts.insert(Self::baseline_key(&wf), stash);
+    }
+
+    /// Replace a workflow's draft with its latest saved copy and clear its
+    /// deliberate Fast and Finish choices, which wait in its stash when it has
+    /// one. Returns false when the workflow has no saved copy to load.
+    fn load_saved_into(&mut self, workflow_id: &str) -> bool {
+        let Some(wf) = self.workflows.iter().find(|w| w.id == workflow_id).cloned() else {
+            return false;
+        };
+        if !self.is_saved_server_workflow(&wf) {
+            return false;
+        }
+        let Some(base) = self.baseline_for(&wf).cloned() else {
+            return false;
+        };
+        if let Some(slot) = self.workflows.iter_mut().find(|w| w.id == workflow_id) {
+            slot.prompt = base.prompt.clone();
+            slot.original = base.original.clone();
+            slot.bypassed = base.bypassed.clone();
+            slot.pinned = base.pinned.clone();
+            slot.issues = base.issues.clone();
+            slot.synced_hash = base.synced_hash.clone();
+            slot.server_revision = base.server_revision.clone();
+        }
+        self.clear_draft_options(&wf);
+        let neg = negative_prompt_text(&base.prompt)
+            .map(|(_, _, t)| t)
+            .unwrap_or_default();
+        self.negative_baselines.insert(workflow_id.to_string(), neg);
+        self.graph_revision = self.graph_revision.wrapping_add(1);
+        self.draft_revision = self.draft_revision.wrapping_add(1);
+        self.route_cache.get_mut().remove(workflow_id);
+        *self.effective_summary_cache.borrow_mut() = None;
+        true
+    }
+
+    /// Whether the active workflow has a stashed draft worth restoring: one
+    /// kept from an earlier visit that differs from the draft now loaded
+    /// (seeds aside, as with the pristine check). Memoised on the revisions
+    /// and field texts, so idle frames only clone the answer.
+    #[allow(dead_code)] // called by the views once the UI integration lands
+    pub fn has_stashed_draft(&self) -> bool {
+        let Some(wf) = self.active_workflow() else {
+            return false;
+        };
+        let key = Self::baseline_key(wf);
+        let Some(stash) = self.stashed_drafts.get(&key) else {
+            return false;
+        };
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.prompt_edit.text.hash(&mut hasher);
+        self.negative_edit.text.hash(&mut hasher);
+        let memo = format!(
+            "{}|{}|{}|{:x}|{:?}|{:?}",
+            key,
+            self.graph_revision,
+            self.draft_revision,
+            hasher.finish(),
+            self.explicit_quality_for(wf),
+            self.explicit_finish_for(wf),
+        );
+        if let Some((k, value)) = self.has_stash_cache.borrow().as_ref()
+            && *k == memo
+        {
+            return *value;
+        }
+        let (quality, finish) = self.draft_options_of(wf);
+        let mut stash_bypassed = stash.bypassed.clone();
+        let mut bypassed = wf.bypassed.clone();
+        stash_bypassed.sort();
+        bypassed.sort();
+        let value = Self::masked_seeds(&self.effective_prompt_of(wf))
+            != Self::masked_seeds(&stash.prompt)
+            || bypassed != stash_bypassed
+            || stash.pinned != wf.pinned
+            || stash.quality != quality
+            || stash.finish != finish;
+        *self.has_stash_cache.borrow_mut() = Some((memo, value));
+        value
+    }
+
+    /// Put the draft kept from an earlier visit to the active workflow back,
+    /// edits and deliberate Fast and Finish choices included, in place of the
+    /// loaded saved graph. Switching back alone never does this. Returns
+    /// false when nothing worth restoring is stashed; a stash equal to the
+    /// loaded draft is consumed either way.
+    #[allow(dead_code)] // called by the views once the UI integration lands
+    pub fn restore_stashed_draft(&mut self) -> bool {
+        let Some(wf) = self.active_workflow().cloned() else {
+            return false;
+        };
+        let key = Self::baseline_key(&wf);
+        let Some(stash) = self.stashed_drafts.remove(&key) else {
+            return false;
+        };
+        let id = wf.id.clone();
+        let (quality, finish) = self.draft_options_of(&wf);
+        let mut stash_bypassed = stash.bypassed.clone();
+        let mut bypassed = wf.bypassed.clone();
+        stash_bypassed.sort();
+        bypassed.sort();
+        let differs = Self::masked_seeds(&self.effective_prompt_of(&wf))
+            != Self::masked_seeds(&stash.prompt)
+            || bypassed != stash_bypassed
+            || stash.pinned != wf.pinned
+            || stash.quality != quality
+            || stash.finish != finish;
+        if !differs {
+            return false;
+        }
+        if let Some(slot) = self.workflows.iter_mut().find(|w| w.id == id) {
+            slot.prompt = stash.prompt.clone();
+            slot.bypassed = stash.bypassed.clone();
+            slot.pinned = stash.pinned.clone();
+        }
+        match stash.quality {
+            Some(q) => {
+                self.draft_quality.insert(key, q);
+                self.quality = q;
+            }
+            None => {
+                self.draft_quality.remove(&key);
+                self.quality = comfy_core::models::Quality::Final;
+            }
+        }
+        self.choose_finish(&wf, stash.finish);
+        self.graph_revision = self.graph_revision.wrapping_add(1);
+        self.draft_revision = self.draft_revision.wrapping_add(1);
+        self.route_cache.get_mut().remove(&id);
+        *self.effective_summary_cache.borrow_mut() = None;
+        *self.draft_diff_cache.borrow_mut() = None;
+        self.prompt_edit.replace_text(&prompt_text(&stash.prompt));
+        let neg = negative_prompt_text(&stash.prompt)
+            .map(|(_, _, t)| t)
+            .unwrap_or_default();
+        self.negative_edit.replace_text(&neg);
+        self.preferences_dirty = true;
+        self.sync_quality_explicit_flag();
+        self.snapshot_active_draft();
+        true
     }
 
     pub fn setup_runtime(&mut self, waker: Waker) {
@@ -1882,17 +2217,40 @@ impl StudioApp {
         if let Some(wf) = self.active_workflow().cloned() {
             self.load_workflow_fields(&wf);
         }
+        self.snapshot_active_draft();
     }
 
+    /// Select a workflow. Leaving a saved server workflow keeps its unsaved
+    /// edits in its stash, and arriving at one loads its latest saved copy;
+    /// other drafts (local tabs, presets, history copies) are kept as they
+    /// stand. Selecting the open workflow again keeps its edits.
     pub fn select_workflow(&mut self, workflow_id: &str) {
+        self.select_workflow_mode(workflow_id, true);
+    }
+
+    /// Select a workflow exactly as its draft now stands, with no stash on
+    /// the way out and no saved reload on arrival. For callers that just put
+    /// the destination draft in place themselves (history reuse, viewer
+    /// restore), where a saved reload would discard what they applied.
+    pub(crate) fn select_workflow_as_is(&mut self, workflow_id: &str) {
+        self.select_workflow_mode(workflow_id, false);
+    }
+
+    fn select_workflow_mode(&mut self, workflow_id: &str, saved_mode: bool) {
         if self.active_workflow_id == workflow_id {
             // Selecting the open workflow again keeps what was typed: commit the
             // field texts into its graph and leave the fields (and caret) alone.
             self.sync_prompt_edits_to_workflow();
             return;
         }
+        if saved_mode {
+            self.stash_outgoing_draft();
+        }
         self.change_source_intent();
         self.remember_template(workflow_id);
+        if saved_mode {
+            self.load_saved_into(workflow_id);
+        }
         let Some(wf) = self.workflows.iter().find(|w| w.id == workflow_id).cloned() else {
             return;
         };
@@ -1901,6 +2259,8 @@ impl StudioApp {
         }
         self.active_workflow_id = workflow_id.to_string();
         self.load_workflow_fields(&wf);
+        self.sync_quality_explicit_flag();
+        self.snapshot_active_draft();
     }
 
     pub fn close_tab(&mut self, workflow_id: &str) {
@@ -2006,11 +2366,12 @@ impl StudioApp {
         self.workspace_mode = WorkspaceMode::App;
     }
 
-    /// Choose how hard runs work. This is an explicit choice this session, unlike a
-    /// quality restored from settings at launch.
+    /// Choose how hard runs work. This is a deliberate choice for the active
+    /// draft only, unlike a quality restored from settings at launch, which
+    /// never applies on its own. The choice follows the draft into its stash
+    /// and never leaks to another workflow.
     pub fn set_quality(&mut self, quality: comfy_core::models::Quality) {
-        self.quality = quality;
-        self.quality_explicit = true;
+        self.choose_quality_for_active(quality);
         self.draft_revision = self.draft_revision.wrapping_add(1);
         self.preferences_dirty = true;
     }
@@ -2065,32 +2426,20 @@ impl StudioApp {
             && Self::masked_seeds(&self.effective_prompt_of(wf)) == Self::masked_seeds(&base.prompt)
     }
 
-    /// Quality the next run of the active workflow uses. An untouched draft runs
-    /// Full unless a quality was chosen explicitly this session, so a sticky
-    /// Draft restored from settings never rewrites a saved graph on its own.
+    /// Quality the next run of a workflow uses: Full unless that draft chose
+    /// Fast on purpose. A Draft restored from settings never applies on its
+    /// own, so typing, a LoRA change or a carried subject can never make
+    /// legacy settings reappear mid-draft.
     fn next_run_quality(&self, wf: &Workflow) -> comfy_core::models::Quality {
-        if wf.id == self.active_workflow_id
-            && !self.quality_explicit
-            && self.draft_is_pristine_for(wf)
-        {
-            comfy_core::models::Quality::Final
-        } else {
-            self.quality
-        }
+        self.explicit_quality_for(wf)
+            .unwrap_or(comfy_core::models::Quality::Final)
     }
 
-    /// Finish the next run of a workflow uses, under the same untouched rule as
-    /// `next_run_quality`: no extra finish on an untouched draft unless one was
-    /// chosen explicitly this session.
+    /// Finish the next run of a workflow uses, under the same rule as
+    /// `next_run_quality`: Off unless that draft chose a finish on purpose.
     fn next_run_finish(&self, wf: &Workflow) -> comfy_core::finish::Finish {
-        if wf.id == self.active_workflow_id
-            && !self.finish_explicit.contains(&wf.id)
-            && self.draft_is_pristine_for(wf)
-        {
-            comfy_core::finish::Finish::Off
-        } else {
-            self.finish_for(wf)
-        }
+        self.explicit_finish_for(wf)
+            .unwrap_or(comfy_core::finish::Finish::Off)
     }
 
     /// Why the saved copy cannot be replayed exactly, when it cannot. Conversion
@@ -2128,8 +2477,13 @@ impl StudioApp {
         None
     }
 
-    /// Restore the active workflow's draft from its latest saved copy: prompt,
-    /// disabled nodes, pins and field texts. Returns false when no copy exists.
+    /// Restore the active workflow's draft from its latest saved copy: the
+    /// whole graph including every saved seed value, disabled nodes, pins and
+    /// field texts. Deliberate Fast and Finish choices are cleared with their
+    /// explicit flags, and any stashed draft for this workflow is dropped, so
+    /// Reset leaves the draft pristine as saved. The visible seed and output
+    /// preferences are separate and stay as they are. Returns false when no
+    /// copy exists.
     pub fn reset_to_saved(&mut self) -> bool {
         let Some(wf) = self.active_workflow().cloned() else {
             return false;
@@ -2150,9 +2504,15 @@ impl StudioApp {
             slot.synced_hash = base.synced_hash.clone();
             slot.server_revision = base.server_revision.clone();
         }
+        self.clear_draft_options(&wf);
+        self.stashed_drafts.remove(&Self::baseline_key(&wf));
+        self.quality = comfy_core::models::Quality::Final;
         self.graph_revision = self.graph_revision.wrapping_add(1);
         self.draft_revision = self.draft_revision.wrapping_add(1);
         self.route_cache.get_mut().remove(&id);
+        *self.effective_summary_cache.borrow_mut() = None;
+        *self.draft_diff_cache.borrow_mut() = None;
+        *self.has_stash_cache.borrow_mut() = None;
         self.prompt_edit
             .replace_text(&prompt_text(&base.prompt));
         let neg = negative_prompt_text(&base.prompt)
@@ -2160,6 +2520,8 @@ impl StudioApp {
             .unwrap_or_default();
         self.negative_edit.replace_text(&neg);
         self.negative_baselines.insert(id, neg);
+        self.sync_quality_explicit_flag();
+        self.snapshot_active_draft();
         true
     }
 
@@ -2188,6 +2550,10 @@ impl StudioApp {
             self.status_banner = Some(reason.clone());
             return Err(reason);
         }
+        // Run as saved is a one-shot exact replay. Auto must not follow it with
+        // an unintended generic draft run, so it turns off here.
+        self.auto_queue = false;
+        self.auto_finished_at = -1.0;
         let mut exact = wf;
         exact.prompt = base.prompt;
         exact.bypassed = base.bypassed;
@@ -2217,8 +2583,12 @@ impl StudioApp {
             .copied()
             .unwrap_or_default();
         let finish_was_explicit = self.finish_explicit.contains(&active_id);
+        let (quality_choice, finish_choice) = self
+            .active_workflow()
+            .map(|w| self.draft_options_of(w))
+            .unwrap_or((None, None));
         let key = format!(
-            "{}|{}|{}|{:?}|{}|{:?}|{}|{}|{}",
+            "{}|{}|{}|{:?}|{}|{:?}|{}|{}|{}|{:?}|{:?}",
             self.graph_revision,
             self.draft_revision,
             active_id,
@@ -2228,6 +2598,8 @@ impl StudioApp {
             finish_was_explicit,
             self.seed_mode as u8,
             self.action.label(),
+            quality_choice,
+            finish_choice,
         );
         if let Some((k, summary)) = self.effective_summary_cache.borrow().as_ref()
             && *k == key
@@ -2802,15 +3174,20 @@ impl StudioApp {
         comfy_core::finish::finishes_for(&wf.prompt, has)
     }
 
-    /// The finish chosen for a workflow, when it can still take it.
+    /// The finish this draft chose on purpose for a workflow, when it can
+    /// still take it. A finish merely restored from settings never counts, so
+    /// the result is Off until the draft chooses one.
     pub fn finish_for(&self, wf: &Workflow) -> comfy_core::finish::Finish {
+        if !self.finish_explicit.contains(&wf.id) {
+            return comfy_core::finish::Finish::Off;
+        }
         let chosen = self.finishes.get(&wf.id).copied().unwrap_or_default();
         if self.finish_options(wf).contains(&chosen) { chosen } else { Default::default() }
     }
 
     /// The next finish for the active workflow: off, 4×, then 2× refined where it fits.
-    /// Cycling is an explicit choice this session, so it counts even on an
-    /// untouched draft whose loaded finish alone would not.
+    /// Cycling starts from the finish the next run would actually use, and is
+    /// itself a deliberate choice for this draft.
     pub fn cycle_finish(&mut self) {
         let Some(wf) = self.active_workflow() else { return };
         let options = self.finish_options(wf);
@@ -4225,14 +4602,18 @@ impl StudioApp {
     }
 
     fn panel_draft(&self) -> PanelDraft {
+        let (quality, finish) = self
+            .active_workflow()
+            .map(|wf| self.draft_options_of(wf))
+            .unwrap_or((None, None));
         PanelDraft {
             action: self.action,
             source: self.source.clone(),
             workflow: self.active_workflow().cloned(),
             prompt: self.prompt_edit.text.clone(),
             negative: self.negative_edit.text.clone(),
-            quality: self.quality,
-            finish: self.finishes.get(&self.active_workflow_id).copied(),
+            quality,
+            finish,
             batch_runs: self.batch_runs,
         }
     }
@@ -4247,6 +4628,7 @@ impl StudioApp {
         if current != vp.loaded || current == before {
             return;
         }
+        let had_workflow = before.workflow.is_some();
         if let Some(wf) = before.workflow {
             let id = wf.id.clone();
             match self.workflows.iter_mut().find(|w| w.id == id) {
@@ -4262,17 +4644,39 @@ impl StudioApp {
                 // it again, which would sync the take's texts over it.
                 self.reload_active_workflow_fields();
             } else {
-                self.select_workflow(&id);
+                // As-is: the slot above already holds the restored draft, so a
+                // saved reload on arrival would discard it.
+                self.select_workflow_as_is(&id);
             }
             match before.finish {
                 Some(f) => {
                     self.finish_explicit.insert(id.clone());
-                    self.finishes.insert(id, f);
+                    if f == comfy_core::finish::Finish::Off {
+                        self.finishes.remove(&id);
+                    } else {
+                        self.finishes.insert(id.clone(), f);
+                    }
                 }
                 None => {
+                    self.finish_explicit.remove(&id);
                     self.finishes.remove(&id);
                 }
             };
+            let restored_key = self
+                .workflows
+                .iter()
+                .find(|w| w.id == id)
+                .map(Self::baseline_key);
+            if let Some(key) = restored_key {
+                match before.quality {
+                    Some(q) => {
+                        self.draft_quality.insert(key, q);
+                    }
+                    None => {
+                        self.draft_quality.remove(&key);
+                    }
+                }
+            }
         }
         if self.source != before.source || self.action != before.action {
             self.change_source_intent();
@@ -4281,9 +4685,15 @@ impl StudioApp {
         self.source = before.source;
         self.prompt_edit.replace_text(&before.prompt);
         self.negative_edit.replace_text(&before.negative);
-        self.quality = before.quality;
+        self.quality = before
+            .quality
+            .unwrap_or(comfy_core::models::Quality::Final);
         self.batch_runs = before.batch_runs;
         self.preferences_dirty = true;
+        self.sync_quality_explicit_flag();
+        if had_workflow {
+            self.snapshot_active_draft();
+        }
     }
 
     fn restore_take_settings(&mut self, res: &GenerationResult, quiet: bool) {
@@ -4397,18 +4807,25 @@ impl StudioApp {
         } else {
             self.source.clone()
         };
-        self.select_workflow(&id);
+        // As-is: the destination graph already carries the take's values, so a
+        // saved reload on arrival would discard them.
+        self.select_workflow_as_is(&id);
         self.source = source;
         if !quiet && take_seed(&res.prompt).is_some() {
             self.seed_mode = SeedMode::Fixed;
         }
-        self.quality = if was_draft {
+        let take_quality = if was_draft {
             comfy_core::models::Quality::Draft
         } else {
             comfy_core::models::Quality::Final
         };
-        // History reuse is explicit: the take's quality and finish count as chosen.
-        self.quality_explicit = true;
+        self.quality = take_quality;
+        // History reuse is explicit for the take's own draft only: its quality
+        // and finish count as chosen there and nowhere else.
+        if let Some(wf) = self.workflows.iter().find(|w| w.id == id).cloned() {
+            self.draft_quality.insert(Self::baseline_key(&wf), take_quality);
+        }
+        self.sync_quality_explicit_flag();
         // An upscaled take brings its upscale back too.
         match comfy_core::finish::finish_of(&res.prompt) {
             comfy_core::finish::Finish::Off => {
@@ -4428,6 +4845,8 @@ impl StudioApp {
         self.negative_edit.replace_text(&neg);
         self.sync_prompt_edits_to_workflow();
         self.preferences_dirty = true;
+        self.sync_quality_explicit_flag();
+        self.snapshot_active_draft();
     }
 
     /// Put the active workflow's own prompt and Avoid, as loaded, back in the fields.
@@ -6557,8 +6976,14 @@ impl StudioApp {
                         slot.synced_hash = baseline.synced_hash.clone();
                         slot.server_revision = baseline.server_revision.clone();
                         let key = Self::baseline_key(slot);
-                        self.saved_baselines.insert(key, baseline);
+                        self.saved_baselines.insert(key.clone(), baseline);
+                        // The saved draft is the baseline now, so no stash for
+                        // this workflow may resurrect the pre-save edits.
+                        self.stashed_drafts.remove(&key);
                         self.draft_revision = self.draft_revision.wrapping_add(1);
+                        if self.active_workflow_id == workflow_id {
+                            self.snapshot_active_draft();
+                        }
                     }
                 }
                 WorkerMessage::ErrorMessage(err) => {
@@ -8248,6 +8673,396 @@ mod tests {
         app.cycle_finish();
         let summary = app.effective_run_summary();
         assert_eq!(summary.finish, comfy_core::finish::Finish::Upscale, "{summary:?}");
+    }
+
+    /// Adds a saved server workflow with its own texts as its latest saved
+    /// copy, as a fetch from a server would leave it.
+    fn add_saved_server(
+        app: &mut StudioApp,
+        id: &str,
+        name: &str,
+        server: &str,
+        positive: &str,
+        negative: &str,
+    ) -> String {
+        let mut w = app
+            .workflows
+            .iter()
+            .find(|w| w.id == "starter-anima")
+            .unwrap()
+            .clone();
+        w.id = id.into();
+        w.name = name.into();
+        w.source = WorkflowSource::Server;
+        w.server = Some(server.into());
+        w.server_file = Some(format!("workflows/{name}.json"));
+        if let Some((nid, key, _)) = primary_prompt_target(&w.prompt) {
+            w.prompt
+                .get_mut(&nid)
+                .unwrap()
+                .inputs
+                .insert(key, positive.into());
+        }
+        if let Some((nid, key, _)) = negative_prompt_text(&w.prompt) {
+            w.prompt
+                .get_mut(&nid)
+                .unwrap()
+                .inputs
+                .insert(key, negative.into());
+        }
+        app.workflows.push(w.clone());
+        app.capture_baseline(&w);
+        app.prompt_templates.insert(id.into(), PromptTemplate::of(&w.prompt));
+        id.into()
+    }
+
+    fn input_node(prompt: &Prompt, key: &str) -> String {
+        prompt
+            .iter()
+            .find(|(_, n)| n.inputs.contains_key(key))
+            .map(|(id, _)| id.clone())
+            .unwrap_or_else(|| panic!("no node carries {key}"))
+    }
+
+    #[test]
+    fn legacy_fast_and_finish_never_reappear_after_typing_lora_changes_or_carry() {
+        let mut app = StudioApp::init();
+        app.queue.clear();
+        app.run_phase = ActiveRunPhase::Idle;
+        app.select_workflow("starter-anima");
+        let saved = app
+            .baseline_for(app.active_workflow().unwrap())
+            .unwrap()
+            .prompt
+            .clone();
+        // Settings as a previous build could have left them: loaded, not chosen.
+        app.quality = comfy_core::models::Quality::Draft;
+        app.finishes
+            .insert("starter-anima".into(), comfy_core::finish::Finish::Upscale);
+
+        // Typing alone must not resurrect them in the summary or the job.
+        app.prompt_edit
+            .replace_text("masterpiece, best quality, safe, a lighthouse");
+        let summary = app.effective_run_summary();
+        assert_eq!(summary.quality, comfy_core::models::Quality::Final, "{summary:?}");
+        assert_eq!(summary.finish, comfy_core::finish::Finish::Off, "{summary:?}");
+        assert_eq!(
+            steps_of(&app.draft_prompt().unwrap().prompt),
+            steps_of(&saved),
+            "the draft the summary describes still runs the saved steps"
+        );
+        app.generate(0.0);
+        let job = app.queue.last().expect("run queued").clone();
+        assert_eq!(job.quality, comfy_core::models::Quality::Final);
+        assert_eq!(job.finish, comfy_core::finish::Finish::Off);
+        assert_eq!(steps_of(&job.prompt), steps_of(&saved));
+        assert_eq!(comfy_core::finish::finish_of(&job.prompt), comfy_core::finish::Finish::Off);
+
+        // A LoRA change alone must not resurrect them either.
+        app.queue.clear();
+        app.run_phase = ActiveRunPhase::Idle;
+        app.toggle_lora("8");
+        let summary = app.effective_run_summary();
+        assert_eq!(summary.quality, comfy_core::models::Quality::Final, "{summary:?}");
+        assert_eq!(summary.finish, comfy_core::finish::Finish::Off, "{summary:?}");
+        app.generate(0.0);
+        let job = app.queue.last().expect("run queued").clone();
+        assert_eq!(job.quality, comfy_core::models::Quality::Final);
+        assert_eq!(job.finish, comfy_core::finish::Finish::Off);
+        assert!(!job.prompt.contains_key("8"), "the LoRA switch still applies");
+
+        // Nor does carrying the subject to another workflow.
+        app.queue.clear();
+        app.run_phase = ActiveRunPhase::Idle;
+        app.pick_workflow("starter-krea2-create");
+        let summary = app.effective_run_summary();
+        assert_eq!(summary.quality, comfy_core::models::Quality::Final, "{summary:?}");
+        assert_eq!(summary.finish, comfy_core::finish::Finish::Off, "{summary:?}");
+
+        // A deliberate choice stays with its own draft only.
+        app.pick_workflow("starter-anima");
+        app.set_quality(comfy_core::models::Quality::Draft);
+        assert_eq!(
+            app.effective_run_summary().quality,
+            comfy_core::models::Quality::Draft
+        );
+        app.pick_workflow("starter-krea2-create");
+        assert_eq!(
+            app.effective_run_summary().quality,
+            comfy_core::models::Quality::Final,
+            "explicit Fast on Anima never leaks to Krea 2"
+        );
+        app.pick_workflow("starter-anima");
+        assert_eq!(
+            app.effective_run_summary().quality,
+            comfy_core::models::Quality::Draft,
+            "and it is still Anima's own choice on return"
+        );
+    }
+
+    #[test]
+    fn explicit_fast_and_finish_then_reset_restores_the_saved_graph() {
+        let mut app = StudioApp::init();
+        app.queue.clear();
+        app.run_phase = ActiveRunPhase::Idle;
+        app.select_workflow("starter-anima");
+        let base = app
+            .baseline_for(app.active_workflow().unwrap())
+            .unwrap()
+            .clone();
+        app.seed_mode = SeedMode::Increment;
+        app.output_mode = OutputMode::Preview;
+
+        app.set_quality(comfy_core::models::Quality::Draft);
+        app.cycle_finish();
+        let chosen_finish = app.effective_run_summary().finish;
+        assert_ne!(chosen_finish, comfy_core::finish::Finish::Off);
+
+        app.prompt_edit.replace_text("draft only subject");
+        app.negative_edit.replace_text("draft only negative");
+        app.toggle_lora("8");
+        if let Some(wf) = app.active_workflow_mut() {
+            for n in wf.prompt.values_mut() {
+                for key in ["seed", "noise_seed"] {
+                    if n.inputs.contains_key(key) {
+                        n.inputs.insert(key.into(), json!(424242));
+                    }
+                }
+            }
+        }
+        let summary = app.effective_run_summary();
+        assert_eq!(summary.quality, comfy_core::models::Quality::Draft, "{summary:?}");
+        assert_eq!(summary.finish, chosen_finish, "{summary:?}");
+        assert!(summary.changed_fields.contains(&DraftField::Quality), "{summary:?}");
+
+        assert!(app.reset_to_saved());
+        let wf = app.active_workflow().unwrap().clone();
+        assert_eq!(wf.prompt, base.prompt, "the whole graph is the saved copy, seeds included");
+        assert_eq!(seeds_of(&wf.prompt), seeds_of(&base.prompt));
+        assert_eq!(wf.bypassed, base.bypassed);
+        assert_eq!(app.prompt_edit.text, prompt_text(&base.prompt));
+        assert_eq!(
+            app.negative_edit.text,
+            negative_prompt_text(&base.prompt).map(|(_, _, t)| t).unwrap_or_default()
+        );
+        let summary = app.effective_run_summary();
+        assert!(summary.pristine, "{summary:?}");
+        assert_eq!(summary.quality, comfy_core::models::Quality::Final);
+        assert_eq!(summary.finish, comfy_core::finish::Finish::Off);
+        assert!(summary.changed_fields.is_empty(), "{summary:?}");
+        assert_eq!(app.quality, comfy_core::models::Quality::Final);
+        assert!(!app.quality_explicit);
+        assert!(app.explicit_quality_for(&wf).is_none());
+        assert!(app.explicit_finish_for(&wf).is_none());
+        assert!(!app.finish_explicit.contains(&wf.id));
+        assert!(app.finishes.get(&wf.id).is_none(), "the chosen finish is cleared");
+        assert!(!app.has_stashed_draft());
+        // Visible seed and output preferences are independent of the reset.
+        assert_eq!(app.seed_mode, SeedMode::Increment);
+        assert_eq!(app.output_mode, OutputMode::Preview);
+
+        app.queue.clear();
+        app.run_phase = ActiveRunPhase::Idle;
+        app.generate(0.0);
+        let job = app.queue.last().expect("run queued").clone();
+        assert_eq!(job.quality, comfy_core::models::Quality::Final);
+        assert_eq!(job.finish, comfy_core::finish::Finish::Off);
+        assert_eq!(steps_of(&job.prompt), steps_of(&base.prompt));
+    }
+
+    #[test]
+    fn saved_server_switch_stashes_edits_and_restores_only_on_request() {
+        let mut app = StudioApp::init();
+        app.queue.clear();
+        app.run_phase = ActiveRunPhase::Idle;
+        let a = add_saved_server(
+            &mut app,
+            "srv-a",
+            "Alpha",
+            "http://srv-a.test:8188",
+            "masterpiece, best quality, safe, makima, red hair",
+            "neg a saved",
+        );
+        let b = add_saved_server(
+            &mut app,
+            "srv-b",
+            "Beta",
+            "http://srv-a.test:8188",
+            "manga_sketch, full color illustration, vibrant colors, a castle",
+            "neg b saved",
+        );
+        let base_a = app.saved_baselines[&StudioApp::baseline_key(
+            &app.workflows.iter().find(|w| w.id == a).unwrap().clone(),
+        )]
+        .clone();
+        let base_b = app.saved_baselines[&StudioApp::baseline_key(
+            &app.workflows.iter().find(|w| w.id == b).unwrap().clone(),
+        )]
+        .clone();
+        app.select_workflow(&a);
+
+        // Unsaved edits on A: subject, Avoid, model, size, a LoRA bypass, and
+        // deliberate Fast and Finish choices.
+        app.prompt_edit
+            .replace_text("masterpiece, best quality, safe, makima in the rain");
+        app.negative_edit.replace_text("neg a edited");
+        let model_node = input_node(&app.active_workflow().unwrap().prompt, "ckpt_name");
+        app.update_control_value(&model_node, "ckpt_name", json!("edited-model.safetensors"));
+        let size_node = input_node(&app.active_workflow().unwrap().prompt, "width");
+        app.update_control_value(&size_node, "width", json!(640));
+        app.toggle_lora("8");
+        app.set_quality(comfy_core::models::Quality::Draft);
+        app.cycle_finish();
+        let chosen_finish = app.effective_run_summary().finish;
+        assert_ne!(chosen_finish, comfy_core::finish::Finish::Off);
+        assert_eq!(
+            app.effective_run_summary().quality,
+            comfy_core::models::Quality::Draft
+        );
+
+        // On B only the edited subject carries, under B's own head. B's Avoid,
+        // model, size and bypasses are its saved ones, and none of A's draft
+        // choices leak.
+        app.pick_workflow(&b);
+        assert_eq!(
+            app.prompt_edit.text,
+            "manga_sketch, full color illustration, vibrant colors, makima in the rain"
+        );
+        assert_eq!(app.negative_edit.text, "neg b saved");
+        let wf_b = app.active_workflow().unwrap().clone();
+        assert_eq!(inputs_of(&wf_b.prompt, "ckpt_name"), inputs_of(&base_b.prompt, "ckpt_name"));
+        assert_eq!(inputs_of(&wf_b.prompt, "width"), inputs_of(&base_b.prompt, "width"));
+        assert_eq!(wf_b.bypassed, base_b.bypassed);
+        let summary = app.effective_run_summary();
+        assert_eq!(summary.quality, comfy_core::models::Quality::Final, "{summary:?}");
+        assert_eq!(summary.finish, comfy_core::finish::Finish::Off, "{summary:?}");
+        assert!(!app.has_stashed_draft(), "B has no stash of its own yet");
+
+        // Back on A: its latest saved copy with only the carried subject, and
+        // its earlier edits waiting in the stash.
+        app.pick_workflow(&a);
+        assert_eq!(
+            app.prompt_edit.text,
+            "masterpiece, best quality, safe, makima in the rain"
+        );
+        assert_eq!(app.negative_edit.text, "neg a saved");
+        let wf_a = app.active_workflow().unwrap().clone();
+        assert_eq!(inputs_of(&wf_a.prompt, "ckpt_name"), inputs_of(&base_a.prompt, "ckpt_name"));
+        assert_eq!(inputs_of(&wf_a.prompt, "width"), inputs_of(&base_a.prompt, "width"));
+        assert_eq!(wf_a.bypassed, base_a.bypassed);
+        let summary = app.effective_run_summary();
+        assert_eq!(summary.quality, comfy_core::models::Quality::Final, "{summary:?}");
+        assert_eq!(summary.finish, comfy_core::finish::Finish::Off, "{summary:?}");
+        assert!(app.has_stashed_draft());
+
+        // An untouched revisit destroys nothing: pass through B and back
+        // without editing A, and the stash is still there.
+        app.pick_workflow(&b);
+        app.pick_workflow(&a);
+        assert_eq!(app.negative_edit.text, "neg a saved", "still the saved copy");
+        assert!(app.has_stashed_draft(), "the untouched revisit kept the stash");
+
+        // Selecting the open workflow again keeps what was typed.
+        app.prompt_edit
+            .replace_text("masterpiece, best quality, safe, untouched typed subject");
+        app.select_workflow(&a);
+        assert_eq!(
+            app.prompt_edit.text,
+            "masterpiece, best quality, safe, untouched typed subject"
+        );
+        app.pick_workflow(&a);
+        assert_eq!(
+            app.prompt_edit.text,
+            "masterpiece, best quality, safe, untouched typed subject"
+        );
+
+        // Restoration is explicit, and brings every edit and choice back.
+        assert!(app.restore_stashed_draft());
+        assert_eq!(
+            app.prompt_edit.text,
+            "masterpiece, best quality, safe, makima in the rain"
+        );
+        assert_eq!(app.negative_edit.text, "neg a edited");
+        let wf_a = app.active_workflow().unwrap().clone();
+        assert_eq!(inputs_of(&wf_a.prompt, "ckpt_name"), vec![json!("edited-model.safetensors")]);
+        assert_eq!(inputs_of(&wf_a.prompt, "width"), vec![json!(640)]);
+        assert!(wf_a.bypassed.contains(&"8".to_string()), "the LoRA bypass is back");
+        let summary = app.effective_run_summary();
+        assert_eq!(summary.quality, comfy_core::models::Quality::Draft, "{summary:?}");
+        assert_eq!(summary.finish, chosen_finish, "{summary:?}");
+        let draft = app.draft_prompt().expect("draft prompt");
+        assert_eq!(comfy_core::finish::finish_of(&draft.prompt), summary.finish);
+        assert_ne!(steps_of(&draft.prompt), steps_of(&base_a.prompt), "Fast lowers the steps");
+        assert!(!app.has_stashed_draft());
+        assert!(!app.restore_stashed_draft(), "the stash was consumed");
+
+        // A stash never copies across servers: the same file name on another
+        // server loads its own saved copy and finds no stash there.
+        app.negative_edit.replace_text("neg a edited again");
+        app.pick_workflow(&b);
+        let c = add_saved_server(
+            &mut app,
+            "srv-c",
+            "Alpha",
+            "http://srv-b.test:8188",
+            "manga_sketch, a castle on another server",
+            "neg c saved",
+        );
+        app.pick_workflow(&c);
+        assert_eq!(app.negative_edit.text, "neg c saved");
+        assert!(!app.has_stashed_draft(), "A's stash stays on A's server");
+        assert!(!app.restore_stashed_draft());
+        app.pick_workflow(&a);
+        assert!(app.has_stashed_draft(), "and it is still waiting on A");
+    }
+
+    #[test]
+    fn a_local_tab_without_a_baseline_keeps_its_draft_across_switches() {
+        let mut app = StudioApp::init();
+        let mut local = app
+            .workflows
+            .iter()
+            .find(|w| w.id == "starter-anima")
+            .unwrap()
+            .clone();
+        local.id = "local-tab".into();
+        local.source = WorkflowSource::Preset;
+        local.server = None;
+        local.server_file = None;
+        app.workflows.push(local);
+        // No baseline is captured for it.
+        app.select_workflow("local-tab");
+        app.prompt_edit.replace_text("local only words");
+        app.sync_prompt_edits_to_workflow();
+        app.pick_workflow("starter-anima");
+        app.pick_workflow("local-tab");
+        assert_eq!(app.prompt_edit.text, "local only words");
+        assert!(!app.has_stashed_draft());
+    }
+
+    #[test]
+    fn run_as_saved_turns_auto_off_so_no_generic_run_follows() {
+        let mut app = StudioApp::init();
+        app.queue.clear();
+        app.run_phase = ActiveRunPhase::Idle;
+        app.select_workflow("starter-anima");
+        let saved = app
+            .baseline_for(app.active_workflow().unwrap())
+            .unwrap()
+            .prompt
+            .clone();
+        app.prompt_edit.replace_text("draft only subject");
+        app.auto_queue = true;
+        app.auto_finished_at = 10.0;
+        app.clock = 20.0;
+        app.run_as_saved(20.0).expect("saved graph runs");
+        assert_eq!(app.queue.len(), 1, "only the exact replay is queued");
+        let job = app.queue.last().unwrap().clone();
+        assert_eq!(job.prompt, saved);
+        assert_eq!(job.quality, comfy_core::models::Quality::Final);
+        assert_eq!(job.finish, comfy_core::finish::Finish::Off);
+        assert!(!app.auto_queue, "Auto must not follow with a generic draft run");
+        assert!(app.auto_due().is_none());
     }
 
     #[test]
