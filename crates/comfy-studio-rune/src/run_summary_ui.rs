@@ -7,9 +7,8 @@
 use crate::state::{EffectiveRunSummary, StudioApp};
 use crate::theme::{StudioTheme, Type};
 use crate::ui;
-use comfy_core::finish::Finish;
-use comfy_core::types::ActionKind;
-use rune::{Cursor, El, col, el, row, spacer, text};
+use comfy_core::types::{ActionKind, OutputMode, SeedMode};
+use rune::{Cursor, El, ScrollSpec, col, el, row, spacer, text};
 
 /// Why Run as saved cannot start right now, if it cannot.
 pub fn run_as_saved_blocker(s: &StudioApp, summary: &EffectiveRunSummary) -> Option<String> {
@@ -27,17 +26,42 @@ pub fn run_as_saved_blocker(s: &StudioApp, summary: &EffectiveRunSummary) -> Opt
     None
 }
 
-/// One short line naming what the next run uses: quality, then the finish when the
-/// workflow offers one.
-pub fn next_run_line(summary: &EffectiveRunSummary) -> String {
-    let quality = summary.quality.label();
-    if !summary.finish_available {
-        return format!("{quality} quality");
+/// The seed row: the mode the next run uses, with the locked value while Fixed.
+fn seed_line(summary: &EffectiveRunSummary) -> String {
+    match summary.seed_mode {
+        SeedMode::Random => "Random each run".into(),
+        SeedMode::Increment => "Increment".into(),
+        SeedMode::Fixed => match summary.fixed_seed {
+            Some(seed) => format!("Fixed {seed}"),
+            None => "Fixed".into(),
+        },
     }
-    match summary.finish {
-        Finish::Off => format!("{quality} quality, no upscale"),
-        f => format!("{quality} quality, {} finish", f.label().to_lowercase()),
+}
+
+/// The output row, in the words the output control uses.
+fn output_line(summary: &EffectiveRunSummary) -> String {
+    match summary.output_mode {
+        OutputMode::Workflow => "Workflow".into(),
+        OutputMode::Save => "Save".into(),
+        OutputMode::Preview => "Temp".into(),
     }
+}
+
+/// A LoRA strength without trailing zeros: 1, 0.8, 0.55.
+fn strength_line(strength: f64) -> String {
+    let text = format!("{strength:.2}");
+    text.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// One labelled row of the next-run details.
+fn detail_row(t: &StudioTheme, label: &str, value: String) -> El {
+    row()
+        .w_full()
+        .gap(6.0)
+        .center_y()
+        .child(text(label.to_string()).font(Type::SMALL).color(t.p.muted))
+        .child(spacer())
+        .child(text(value).font(Type::SMALL).color(t.p.ink))
 }
 
 /// The change indicator: a faint "Saved" while the draft equals the saved workflow, an
@@ -109,8 +133,11 @@ pub fn changes_chip(s: &StudioApp, t: &StudioTheme, summary: &EffectiveRunSummar
 }
 
 /// The details behind the indicator: which fields differ from the saved workflow, what
-/// the next run uses, why it cannot run if it cannot, and the two ways back to the saved
-/// copy. Run as saved is one run of the saved graph; the draft stays as it is.
+/// the next run uses (quality, finish, seed, output and the LoRAs on), why it cannot
+/// run if it cannot, and the ways back: Reset to saved discards draft edits, Run as
+/// saved replays the saved graph once and leaves the draft, and Restore brings back
+/// the draft kept from an earlier visit when there is one. Restore stays available
+/// while the loaded draft matches saved, since the stash is a different draft.
 pub fn changes_body(s: &StudioApp, t: &StudioTheme) -> El {
     let summary = s.effective_run_summary();
     let unsaved = s.active_workflow().is_some_and(|w| s.baseline_for(w).is_none());
@@ -159,18 +186,103 @@ pub fn changes_body(s: &StudioApp, t: &StudioTheme) -> El {
             body = body.child(fields);
         }
     }
-    body = body.child(
-        row()
-            .key("changes-next-run")
-            .w_full()
-            .gap(6.0)
-            .center_y()
-            .child(text("Next run").font(Type::SMALL).color(t.p.muted))
-            .child(spacer())
-            .child(text(next_run_line(&summary)).font(Type::SMALL).color(t.p.ink)),
-    );
+    // What the next run uses, including the runtime preferences (seed mode and
+    // output) that never count as draft edits on their own.
+    let finish_line = if summary.finish_available {
+        summary.finish.label().to_string()
+    } else {
+        "Not offered".into()
+    };
+    let mut next_run = col()
+        .key("changes-next-run")
+        .w_full()
+        .gap(5.0)
+        .child(text("Next run").font(Type::SMALL).color(t.p.muted))
+        .child(detail_row(t, "Quality", format!("{} quality", summary.quality.label())))
+        .child(detail_row(t, "Finish", finish_line))
+        .child(detail_row(t, "Seed", seed_line(&summary)))
+        .child(detail_row(t, "Output", output_line(&summary)));
+    if !summary.active_loras.is_empty() {
+        let mut loras = col().w_full().gap(3.0);
+        for (name, strength) in &summary.active_loras {
+            loras = loras.child(
+                row()
+                    .w_full()
+                    .gap(6.0)
+                    .center_y()
+                    .child(
+                        text(crate::composer::lora_label(name))
+                            .font(Type::SMALL)
+                            .color(t.p.ink)
+                            .truncate()
+                            .grow(1.0),
+                    )
+                    .child(
+                        text(strength_line(*strength))
+                            .font(Type::SMALL)
+                            .color(t.p.muted),
+                    ),
+            );
+        }
+        next_run = next_run
+            .child(text("LoRAs on").font(Type::SMALL).color(t.p.muted))
+            .child(
+                col()
+                    .key("changes-loras")
+                    .w_full()
+                    .min_h(0.0)
+                    .max_h(96.0)
+                    .scroll(ScrollSpec { stick_bottom: false })
+                    .child(loras),
+            );
+    }
+    body = body.child(next_run);
 
-    // The way back. A later pass adds restoring the previous draft here.
+    // The way back. Restore is separate from Reset: it replaces the loaded
+    // draft with the one kept from an earlier visit, even when the loaded
+    // draft itself matches saved and Reset has nothing to undo.
+    if s.has_stashed_draft() {
+        let restore = ui::button(
+            "Restore earlier draft",
+            ui::ButtonVariant::Secondary,
+            ui::ButtonSize::Sm,
+            false,
+            t,
+            |s: &mut StudioApp| {
+                if s.restore_stashed_draft() {
+                    s.open_chip = None;
+                }
+            },
+        )
+        .key("restore-earlier-draft")
+        .help(
+            "Bring back the edits kept from your last visit to this workflow, replacing \
+             the draft now loaded. Reset to saved instead discards edits."
+                .to_string(),
+        );
+        body = body.child(
+            col()
+                .key("changes-restore")
+                .w_full()
+                .gap(5.0)
+                .child(
+                    row()
+                        .w_full()
+                        .center_y()
+                        .gap(6.0)
+                        .child(text("Earlier draft").font(Type::SMALL).color(t.p.muted))
+                        .child(spacer())
+                        .child(restore),
+                )
+                .child(
+                    text("Edits kept aside when you left this workflow earlier. Restoring \
+                          replaces the draft now loaded, Fast and Finish choices included.")
+                        .font(Type::SMALL)
+                        .color(t.p.muted)
+                        .wrap(),
+                ),
+        );
+    }
     let reset_blocker = s
         .active_workflow()
         .is_none_or(|w| s.baseline_for(w).is_none())
@@ -210,7 +322,10 @@ pub fn changes_body(s: &StudioApp, t: &StudioTheme) -> El {
     .help(
         saved_blocker
             .clone()
-            .unwrap_or_else(|| "One run of the saved graph at its saved seed".into()),
+            .unwrap_or_else(|| {
+                "One run of the saved graph at its saved seed. It may make more than one picture."
+                    .into()
+            }),
     );
     body = body.child(
         row()
@@ -223,7 +338,9 @@ pub fn changes_body(s: &StudioApp, t: &StudioTheme) -> El {
     );
     body.child(
         text(saved_blocker.unwrap_or_else(|| {
-            "Run as saved makes one picture from the saved graph and seed. Your draft stays.".into()
+            "Run as saved queues one run of the saved graph at its saved seed. That run \
+             may make more than one picture. Your draft stays."
+                .into()
         }))
         .key("run-as-saved-note")
         .font(Type::SMALL)
@@ -235,6 +352,7 @@ pub fn changes_body(s: &StudioApp, t: &StudioTheme) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use comfy_core::finish::Finish;
     use comfy_core::models::Quality;
 
     fn summary() -> EffectiveRunSummary {
@@ -242,6 +360,10 @@ mod tests {
             quality: Quality::Final,
             finish: Finish::Off,
             finish_available: false,
+            seed_mode: SeedMode::Random,
+            fixed_seed: None,
+            output_mode: OutputMode::Workflow,
+            active_loras: vec![],
             changed_fields: vec![],
             pristine: true,
             saved_available: true,
@@ -251,13 +373,22 @@ mod tests {
     }
 
     #[test]
-    fn the_next_run_line_names_quality_and_only_an_offered_finish() {
+    fn the_detail_lines_name_the_actual_seed_output_and_strengths() {
         let mut s = summary();
-        assert_eq!(next_run_line(&s), "Full quality");
-        s.finish_available = true;
-        assert_eq!(next_run_line(&s), "Full quality, no upscale");
-        s.quality = Quality::Draft;
-        s.finish = Finish::Upscale;
-        assert!(next_run_line(&s).starts_with("Fast quality, "), "{}", next_run_line(&s));
+        assert_eq!(seed_line(&s), "Random each run");
+        assert_eq!(output_line(&s), "Workflow");
+        s.seed_mode = SeedMode::Fixed;
+        assert_eq!(seed_line(&s), "Fixed");
+        s.fixed_seed = Some(424242);
+        assert_eq!(seed_line(&s), "Fixed 424242");
+        s.seed_mode = SeedMode::Increment;
+        assert_eq!(seed_line(&s), "Increment");
+        s.output_mode = OutputMode::Save;
+        assert_eq!(output_line(&s), "Save");
+        s.output_mode = OutputMode::Preview;
+        assert_eq!(output_line(&s), "Temp");
+        assert_eq!(strength_line(1.0), "1");
+        assert_eq!(strength_line(0.8), "0.8");
+        assert_eq!(strength_line(0.55), "0.55");
     }
 }

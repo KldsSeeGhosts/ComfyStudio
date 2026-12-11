@@ -1784,6 +1784,179 @@ mod tests {
     }
 
     #[test]
+    fn fast_alone_and_finish_alone_mark_edited_and_reset_from_the_popover() {
+        let mut rt = test_runtime();
+        let mut now = 0.01;
+        rt.update(|s, _| {
+            s.select_workflow("starter-anima");
+            // Record the loaded copy as saved, as a real load does.
+            if let Some(wf) = s.active_workflow().cloned() {
+                s.capture_baseline(&wf);
+            }
+            s.graph_revision = s.graph_revision.wrapping_add(1);
+            s.open_chip = None;
+            s.queue.clear();
+            s.run_phase = ActiveRunPhase::Idle;
+            s.page = Page::Studio;
+            s.workspace_mode = WorkspaceMode::App;
+            s.panel_single = true;
+            s.panel_details = false;
+        });
+        let click = |rt: &mut Runtime<StudioApp>, key: &str, now: &mut f64| {
+            rt.frame(*now);
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("Missing {key}"));
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            *now += 0.1;
+            rt.frame(*now);
+        };
+        rt.frame(now);
+        assert!(rt.state.effective_run_summary().pristine, "starts as saved");
+
+        // Fast alone, on the panel quality radio: the indicator leaves
+        // Saved and the popover Reset undoes it.
+        for _ in 0..6 {
+            now += 0.05;
+            rt.frame(now);
+        }
+        let fast = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.label.as_deref() == Some("Fast") && e.role.contains("radio"))
+            .expect("Fast radio in the panel");
+        let (fx, fy) = (fast.rect[0] + fast.rect[2] / 2.0, fast.rect[1] + fast.rect[3] / 2.0);
+        rt.pointer_move(fx, fy);
+        rt.pointer_down(fx, fy);
+        rt.pointer_up(fx, fy);
+        now += 0.1;
+        rt.frame(now);
+        let summary = rt.state.effective_run_summary();
+        assert_eq!(summary.quality, comfy_core::models::Quality::Draft);
+        assert!(!summary.pristine, "Fast alone is edited: {summary:?}");
+        click(&mut rt, "chip-changes", &mut now);
+        assert_eq!(rt.state.open_chip.as_deref(), Some("changes"));
+        assert!(rt.find("changes-next-run").is_some());
+        click(&mut rt, "reset-to-saved", &mut now);
+        let summary = rt.state.effective_run_summary();
+        assert!(summary.pristine, "Reset clears Fast: {summary:?}");
+        assert_eq!(summary.quality, comfy_core::models::Quality::Final);
+        assert_eq!(rt.state.open_chip, None);
+
+        // Finish alone, cycled on its chip: same way out.
+        click(&mut rt, "chip-upscale", &mut now);
+        let summary = rt.state.effective_run_summary();
+        assert_ne!(summary.finish, comfy_core::finish::Finish::Off, "{summary:?}");
+        assert!(!summary.pristine, "Finish alone is edited: {summary:?}");
+        click(&mut rt, "chip-changes", &mut now);
+        click(&mut rt, "reset-to-saved", &mut now);
+        let summary = rt.state.effective_run_summary();
+        assert!(summary.pristine, "Reset clears Finish: {summary:?}");
+        assert_eq!(summary.finish, comfy_core::finish::Finish::Off);
+    }
+
+    #[test]
+    fn restore_earlier_draft_works_while_pristine_and_auto_blocks_replay() {
+        let mut rt = test_runtime();
+        let mut now = 0.01;
+        rt.update(|s, _| {
+            s.page = Page::Studio;
+            s.workspace_mode = WorkspaceMode::App;
+            s.open_chip = None;
+            s.queue.clear();
+            s.run_phase = ActiveRunPhase::Idle;
+            for (id, name) in [("srv-a", "Alpha"), ("srv-b", "Beta")] {
+                let mut w = s
+                    .workflows
+                    .iter()
+                    .find(|w| w.id == "starter-anima")
+                    .unwrap()
+                    .clone();
+                w.id = id.into();
+                w.name = name.into();
+                w.source = comfy_core::types::WorkflowSource::Server;
+                w.server = Some("http://srv.test:8188".into());
+                w.server_file = Some(format!("workflows/{name}.json"));
+                s.workflows.push(w.clone());
+                s.capture_baseline(&w);
+            }
+            s.graph_revision = s.graph_revision.wrapping_add(1);
+            s.select_workflow("srv-a");
+            // Edits on A that leaving will keep aside: steps and Fast.
+            let wf = s.active_workflow().unwrap().clone();
+            if let Some(c) = s.controls(&wf).into_iter().find(|c| c.key == "steps") {
+                let cur = c.value.as_u64().unwrap_or(20);
+                s.update_control_value(&c.node_id, &c.key, serde_json::json!(cur + 6));
+            }
+            s.set_quality(comfy_core::models::Quality::Draft);
+            s.pick_workflow("srv-b");
+            s.pick_workflow("srv-a");
+        });
+        let click = |rt: &mut Runtime<StudioApp>, key: &str, now: &mut f64| {
+            rt.frame(*now);
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("Missing {key}"));
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            *now += 0.1;
+            rt.frame(*now);
+        };
+        rt.frame(now);
+        let summary = rt.state.effective_run_summary();
+        assert!(summary.pristine, "back on A as saved: {summary:?}");
+        assert!(rt.state.has_stashed_draft(), "A's edits wait in the stash");
+
+        // The popover offers Restore while pristine; Reset is disabled and a
+        // press on it changes nothing.
+        click(&mut rt, "chip-changes", &mut now);
+        assert_eq!(rt.state.open_chip.as_deref(), Some("changes"));
+        assert!(rt.find("restore-earlier-draft").is_some(), "Restore offered");
+        click(&mut rt, "reset-to-saved", &mut now);
+        assert!(rt.state.has_stashed_draft(), "disabled Reset kept the stash");
+        assert!(rt.state.effective_run_summary().pristine);
+
+        // Restore brings the earlier edits and the Fast choice back.
+        click(&mut rt, "restore-earlier-draft", &mut now);
+        assert_eq!(rt.state.open_chip, None);
+        let summary = rt.state.effective_run_summary();
+        assert!(!summary.pristine, "restored draft is edited: {summary:?}");
+        assert_eq!(summary.quality, comfy_core::models::Quality::Draft);
+        assert!(!rt.state.has_stashed_draft(), "the stash was consumed");
+        // The stashed steps edit is back in the graph.
+        let wf = rt.state.active_workflow().unwrap().clone();
+        let steps_of = |prompt: &comfy_core::types::Prompt| -> Vec<u64> {
+            prompt
+                .values()
+                .filter_map(|n| n.inputs.get("steps"))
+                .filter_map(|v| v.as_u64())
+                .collect()
+        };
+        assert_ne!(
+            steps_of(&wf.prompt),
+            steps_of(&rt.state.baseline_for(&wf).unwrap().prompt),
+            "restored steps differ from saved"
+        );
+
+        // With Generate forever on, Run as saved is disabled: pressing it
+        // queues nothing.
+        rt.update(|s, _| {
+            s.auto_queue = true;
+            s.open_chip = Some("changes".into());
+        });
+        rt.frame(now);
+        let queued = rt.state.queue.len();
+        click(&mut rt, "run-as-saved", &mut now);
+        assert_eq!(rt.state.queue.len(), queued, "Auto replay queued nothing");
+        assert!(
+            crate::run_summary_ui::run_as_saved_blocker(
+                &rt.state,
+                &rt.state.effective_run_summary()
+            )
+            .is_some()
+        );
+    }
+
+    #[test]
     fn pins_reorder_and_a_lora_switches_from_the_composer() {
         let mut rt = test_runtime();
         let mut now = 0.01;

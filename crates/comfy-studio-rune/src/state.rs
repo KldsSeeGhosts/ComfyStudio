@@ -522,9 +522,18 @@ pub(crate) struct DraftSnapshot {
 
 /// What the next ordinary Generate would actually submit, versus the saved copy.
 /// Computed on demand and memoised on the draft and graph revisions, so idle
-/// frames never rescan or clone the graph. `changed_fields` compares the
-/// effective draft against the saved baseline (seed excluded: the visible
-/// seed control owns it). LoRA strengths ride in `DraftField::Loras`.
+/// frames never rescan or clone the graph. Two kinds of difference stay apart:
+///
+/// - Draft changes against the saved graph: prompt, controls, bypassed nodes,
+///   LoRA strengths, a seed value edited while seeds are Fixed, and this
+///   draft's deliberate Fast quality or Finish choices. Reset to saved undoes
+///   exactly these.
+/// - Runtime preferences the visible controls own: the seed mode and the
+///   output mode. They shape the next run but are never draft edits, so they
+///   never clear `pristine` on their own; the details show them separately.
+///
+/// `changed_fields` names the first kind. LoRA strengths otherwise ride in
+/// `DraftField::Loras`; the active ones are also listed for the details.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EffectiveRunSummary {
     /// Quality the next run uses: Full unless this draft chose Fast on purpose.
@@ -535,9 +544,21 @@ pub struct EffectiveRunSummary {
     pub finish: comfy_core::finish::Finish,
     /// Whether any finish could be offered for this workflow right now.
     pub finish_available: bool,
+    /// Seed mode the next run uses. A preference, not a draft edit: Random
+    /// hands out a new seed each run and counts nothing here.
+    pub seed_mode: SeedMode,
+    /// The first seed value in the draft graph, when the workflow has one.
+    /// Shown in the details while seeds are Fixed; Reset restores it.
+    pub fixed_seed: Option<i64>,
+    /// Output choice the next run uses. A preference, not a draft edit.
+    pub output_mode: OutputMode,
+    /// LoRAs switched on for the next run, with their strengths.
+    pub active_loras: Vec<(String, f64)>,
     /// Fields whose effective value differs from the saved copy.
     pub changed_fields: Vec<comfy_core::capabilities::DraftField>,
-    /// True when the draft still equals the saved copy (seeds aside).
+    /// True when the next run matches the saved copy: no draft change above,
+    /// deliberate Fast or Finish included, and no seed value edited while
+    /// seeds are Fixed. False with no saved copy to compare against.
     pub pristine: bool,
     /// True when Run as saved can replay the saved graph exactly.
     pub saved_available: bool,
@@ -2588,7 +2609,7 @@ impl StudioApp {
             .map(|w| self.draft_options_of(w))
             .unwrap_or((None, None));
         let key = format!(
-            "{}|{}|{}|{:?}|{}|{:?}|{}|{}|{}|{:?}|{:?}",
+            "{}|{}|{}|{:?}|{}|{:?}|{}|{}|{}|{:?}|{:?}|{}",
             self.graph_revision,
             self.draft_revision,
             active_id,
@@ -2600,6 +2621,7 @@ impl StudioApp {
             self.action.label(),
             quality_choice,
             finish_choice,
+            self.output_mode as u8,
         );
         if let Some((k, summary)) = self.effective_summary_cache.borrow().as_ref()
             && *k == key
@@ -2611,12 +2633,29 @@ impl StudioApp {
         summary
     }
 
+    /// Every numeric seed value in a prompt, by node, for the Fixed check.
+    fn seed_values(prompt: &Prompt) -> Vec<(String, serde_json::Number)> {
+        let mut out = Vec::new();
+        for (id, node) in prompt {
+            for key in ["seed", "noise_seed"] {
+                if let Some(v) = node.inputs.get(key).and_then(Value::as_number) {
+                    out.push((format!("{id}:{key}"), v.clone()));
+                }
+            }
+        }
+        out
+    }
+
     fn compute_effective_run_summary(&self) -> EffectiveRunSummary {
         let Some(wf) = self.active_workflow().cloned() else {
             return EffectiveRunSummary {
                 quality: comfy_core::models::Quality::Final,
                 finish: comfy_core::finish::Finish::Off,
                 finish_available: false,
+                seed_mode: self.seed_mode,
+                fixed_seed: None,
+                output_mode: self.output_mode,
+                active_loras: Vec::new(),
                 changed_fields: Vec::new(),
                 pristine: false,
                 saved_available: false,
@@ -2624,12 +2663,20 @@ impl StudioApp {
                 blocked_reason: None,
             };
         };
-        let pristine = self.draft_is_pristine_for(&wf);
         let quality = self.next_run_quality(&wf);
         let finish = self.next_run_finish(&wf);
         let finish_available = !self.finish_options(&wf).is_empty();
         let saved_reason = self.saved_exact_blocker(&wf);
         let effective = self.effective_prompt_of(&wf);
+        let fixed_seed = Self::seed_values(&effective)
+            .first()
+            .and_then(|(_, v)| v.as_i64());
+        let active_loras: Vec<(String, f64)> = self
+            .workflow_loras(&wf)
+            .into_iter()
+            .filter(|(_, _, _, on)| *on)
+            .map(|(_, name, strength, _)| (name, strength))
+            .collect();
         let blocked_reason = if wf.bypassed.is_empty() {
             None
         } else {
@@ -2656,19 +2703,47 @@ impl StudioApp {
                     .unwrap_or_else(|_| draft_wf.prompt.clone())
             };
             changed_fields = comfy_core::capabilities::draft_diff(&saved_shape, &draft_shape);
-            changed_fields.retain(|f| *f != DraftField::Seed);
+            // A seed value is a draft edit only while seeds are Fixed. Random
+            // hands out a new seed each run and Increment counts up from the
+            // graph value, so in those modes the runtime owns the numbers and
+            // a moved seed is no edit (nor is choosing the mode itself).
+            if self.seed_mode != SeedMode::Fixed {
+                changed_fields.retain(|f| *f != DraftField::Seed);
+            }
             if quality == comfy_core::models::Quality::Draft
                 && !changed_fields.contains(&DraftField::Quality)
             {
                 changed_fields.push(DraftField::Quality);
             }
+            // A chosen finish rewrites the end of the graph; when the diff
+            // found nothing else to name it, Settings carries it.
+            if finish != comfy_core::finish::Finish::Off
+                && !changed_fields.contains(&DraftField::Settings)
+            {
+                changed_fields.push(DraftField::Settings);
+            }
             changed_fields.sort();
             changed_fields.dedup();
         }
+        // Pristine means Reset would have nothing to undo: the graph matches
+        // the saved copy with seeds set aside only where the mode owns them,
+        // and no deliberate Fast or Finish choice stands. With no saved copy
+        // there is nothing to match.
+        let pristine = self.baseline_for(&wf).is_some_and(|base| {
+            self.draft_is_pristine_for(&wf)
+                && quality == comfy_core::models::Quality::Final
+                && finish == comfy_core::finish::Finish::Off
+                && (self.seed_mode != SeedMode::Fixed
+                    || Self::seed_values(&effective) == Self::seed_values(&base.prompt))
+        });
         EffectiveRunSummary {
             quality,
             finish,
             finish_available,
+            seed_mode: self.seed_mode,
+            fixed_seed,
+            output_mode: self.output_mode,
+            active_loras,
             changed_fields,
             pristine,
             saved_available: saved_reason.is_none(),
@@ -8871,6 +8946,140 @@ mod tests {
     }
 
     #[test]
+    fn fast_alone_and_finish_alone_mark_edited_and_reset_clears() {
+        let mut app = StudioApp::init();
+        app.queue.clear();
+        app.run_phase = ActiveRunPhase::Idle;
+        app.select_workflow("starter-anima");
+        let summary = app.effective_run_summary();
+        assert!(summary.pristine, "starts as saved: {summary:?}");
+        // The active LoRAs ride along for the details, at their graph strengths.
+        let on: Vec<(String, f64)> = app
+            .workflow_loras(app.active_workflow().unwrap())
+            .into_iter()
+            .filter(|(_, _, _, on)| *on)
+            .map(|(_, name, strength, _)| (name, strength))
+            .collect();
+        assert!(!on.is_empty() && summary.active_loras == on, "{summary:?}");
+
+        // Fast alone is an edit Reset can undo.
+        app.set_quality(comfy_core::models::Quality::Draft);
+        let summary = app.effective_run_summary();
+        assert_eq!(summary.quality, comfy_core::models::Quality::Draft);
+        assert!(!summary.pristine, "Fast alone leaves saved: {summary:?}");
+        assert!(summary.changed_fields.contains(&DraftField::Quality), "{summary:?}");
+        assert!(app.reset_to_saved());
+        let summary = app.effective_run_summary();
+        assert!(summary.pristine && summary.quality == comfy_core::models::Quality::Final, "{summary:?}");
+
+        // Finish alone is an edit Reset can undo.
+        app.cycle_finish();
+        let summary = app.effective_run_summary();
+        assert_ne!(summary.finish, comfy_core::finish::Finish::Off, "{summary:?}");
+        assert!(!summary.pristine, "Finish alone leaves saved: {summary:?}");
+        assert!(!summary.changed_fields.is_empty(), "{summary:?}");
+        assert!(app.reset_to_saved());
+        let summary = app.effective_run_summary();
+        assert!(summary.pristine && summary.finish == comfy_core::finish::Finish::Off, "{summary:?}");
+
+        // Turning a LoRA off drops it from the active list the details show.
+        let before = app.effective_run_summary().active_loras.len();
+        app.toggle_lora("8");
+        assert_eq!(app.effective_run_summary().active_loras.len(), before - 1);
+    }
+
+    #[test]
+    fn a_fixed_seed_edit_is_an_edit_but_the_modes_are_not() {
+        let mut app = StudioApp::init();
+        app.queue.clear();
+        app.run_phase = ActiveRunPhase::Idle;
+        app.select_workflow("starter-anima");
+        let base_seeds = seeds_of(&app.active_workflow().unwrap().prompt);
+        assert!(base_seeds.iter().all(|s| *s != 424242), "{base_seeds:?}");
+
+        // Choosing Fixed alone changes no value: still as saved.
+        app.seed_mode = SeedMode::Fixed;
+        let summary = app.effective_run_summary();
+        assert!(summary.pristine, "the mode alone is no edit: {summary:?}");
+        assert_eq!(summary.seed_mode, SeedMode::Fixed);
+
+        // A manual seed edit while Fixed is a draft edit named Seed.
+        if let Some(wf) = app.active_workflow_mut() {
+            for n in wf.prompt.values_mut() {
+                for key in ["seed", "noise_seed"] {
+                    if n.inputs.contains_key(key) {
+                        n.inputs.insert(key.into(), json!(424242));
+                    }
+                }
+            }
+        }
+        app.graph_revision = app.graph_revision.wrapping_add(1);
+        let summary = app.effective_run_summary();
+        assert!(!summary.pristine, "Fixed seed edit leaves saved: {summary:?}");
+        assert!(summary.changed_fields.contains(&DraftField::Seed), "{summary:?}");
+        assert_eq!(summary.fixed_seed, Some(424242), "{summary:?}");
+
+        // Reset restores the saved seed and keeps the Fixed mode preference.
+        assert!(app.reset_to_saved());
+        assert_eq!(seeds_of(&app.active_workflow().unwrap().prompt), base_seeds);
+        let summary = app.effective_run_summary();
+        assert!(summary.pristine && summary.seed_mode == SeedMode::Fixed, "{summary:?}");
+
+        // In Random the runtime owns the numbers: the same graph edit is no
+        // edit, and neither is the output choice.
+        app.seed_mode = SeedMode::Random;
+        if let Some(wf) = app.active_workflow_mut() {
+            for n in wf.prompt.values_mut() {
+                for key in ["seed", "noise_seed"] {
+                    if n.inputs.contains_key(key) {
+                        n.inputs.insert(key.into(), json!(777));
+                    }
+                }
+            }
+        }
+        app.graph_revision = app.graph_revision.wrapping_add(1);
+        app.output_mode = OutputMode::Preview;
+        let summary = app.effective_run_summary();
+        assert!(summary.pristine, "Random owns the seed values: {summary:?}");
+        assert!(!summary.changed_fields.contains(&DraftField::Seed), "{summary:?}");
+        assert_eq!(summary.output_mode, OutputMode::Preview);
+        // Back to Fixed, that value is what the next run would use.
+        app.seed_mode = SeedMode::Fixed;
+        let summary = app.effective_run_summary();
+        assert!(!summary.pristine && summary.fixed_seed == Some(777), "{summary:?}");
+    }
+
+    #[test]
+    fn a_workflow_without_a_saved_copy_is_never_pristine() {
+        let mut app = StudioApp::init();
+        app.seed_mode = SeedMode::Fixed;
+        app.output_mode = OutputMode::Save;
+        let mut wf = app
+            .workflows
+            .iter()
+            .find(|w| w.id == "starter-anima")
+            .unwrap()
+            .clone();
+        wf.id = "srv-unbaselined".into();
+        wf.name = "Unbaselined".into();
+        wf.source = WorkflowSource::Server;
+        wf.server = Some("http://127.0.0.1:8188".into());
+        wf.server_file = Some("workflows/Unbaselined.json".into());
+        app.workflows.push(wf);
+        app.select_workflow("srv-unbaselined");
+        let summary = app.effective_run_summary();
+        assert!(!summary.pristine, "{summary:?}");
+        assert!(!summary.saved_available, "{summary:?}");
+        assert!(
+            summary.saved_unavailable_reason.as_deref().is_some_and(|r| r.contains("no saved copy")),
+            "{summary:?}"
+        );
+        assert_eq!(summary.seed_mode, SeedMode::Fixed);
+        assert_eq!(summary.output_mode, OutputMode::Save);
+        assert!(!app.reset_to_saved(), "nothing to reset to");
+    }
+
+    #[test]
     fn saved_server_switch_stashes_edits_and_restores_only_on_request() {
         let mut app = StudioApp::init();
         app.queue.clear();
@@ -9076,6 +9285,7 @@ mod tests {
         let summary = app.effective_run_summary();
         let blocked = summary.blocked_reason.clone().expect("blocked reason");
         assert!(blocked.contains("Cannot bypass"), "{blocked}");
+        assert!(!summary.pristine, "an unsupported bypass is a draft edit: {summary:?}");
         let wf = app.active_workflow().unwrap().clone();
         assert!(app.workflow_blocker(&wf).is_some(), "the blocker names the bypass");
         app.generate(0.0);
