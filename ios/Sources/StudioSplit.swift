@@ -28,17 +28,35 @@ enum StudioLayout: Equatable {
 
 /// The picture pane leads and this pane trails (brief 9.3), so both platforms read
 /// "picture, then controls". Run row, Prompt, then the shared sections, with Auto, Stop
-/// and Generate pinned at the bottom in a safe-area inset above the keyboard.
+/// and Generate pinned at the bottom in a safe-area inset above the keyboard. The pane
+/// scrolls on its own; the picture pane beside it never moves with it or the keyboard.
+///
+/// The pane ignores the system keyboard inset and lifts the action bar by the keyboard
+/// frame's measured overlap instead. With a hardware keyboard only the prompt's suggestion
+/// strip shows, and the system inset left the bar partly under it.
 struct EditPane: View {
     @Bindable var model: StudioModel
 
+    /// The docked keyboard's frame in window coordinates, `.null` while hidden.
+    @State private var keyboardFrame: CGRect = .null
+    @State private var windowHeight: CGFloat = 0
+    /// The pane's bottom edge in window coordinates, without any keyboard inset.
+    @State private var paneBottom: CGFloat = 0
+
+    /// How far a docked keyboard reaches above the pane's bottom edge. Zero when hidden,
+    /// floating or undocked (a frame that does not reach the window's bottom).
+    static func keyboardOverlap(keyboard: CGRect, windowHeight: CGFloat, paneBottom: CGFloat) -> CGFloat {
+        guard !keyboard.isNull, keyboard.height > 0, windowHeight > 0,
+              keyboard.maxY >= windowHeight - 1 else { return 0 }
+        return max(0, paneBottom - keyboard.minY)
+    }
+
+    private var keyboardOverlap: CGFloat {
+        Self.keyboardOverlap(keyboard: keyboardFrame, windowHeight: windowHeight, paneBottom: paneBottom)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            // The workflow tabs stay at hand above the form, the same row as the composer's.
-            if model.workflowList.count >= 2 {
-                WorkflowSwitcher(model: model)
-                    .padding(.horizontal, 16)
-            }
             ScrollView {
                 EditSections(model: model)
                     .padding(.top, 14)
@@ -46,7 +64,7 @@ struct EditPane: View {
             }
             .scrollIndicators(.hidden)
             .scrollDismissesKeyboard(.interactively)
-            // No system edge line under the tabs; the fade below does that job.
+            // No system edge line under the header; the fade below does that job.
             .scrollEdgeEffectHidden(true, for: .vertical)
             // Rows soften into the tabs and the action bar instead of cutting off.
             .mask {
@@ -62,15 +80,36 @@ struct EditPane: View {
         .background(Palette.ground)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             EditActionBar(model: model)
+                .padding(.bottom, keyboardOverlap)
+                .background(Palette.ground)
         }
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { paneBottom = $0 }
+        .ignoresSafeArea(.keyboard, edges: .bottom)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+            updateKeyboard(note)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            withAnimation(Motion.snappy) { keyboardFrame = .null }
+        }
+    }
+
+    private func updateKeyboard(_ note: Notification) {
+        guard let raw = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue,
+              let window = UIApplication.shared.connectedScenes
+                  .compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first
+        else { return }
+        // The end frame is in screen coordinates; the pane measures in its window's.
+        let frame = window.convert(raw.cgRectValue, from: window.screen.coordinateSpace)
+        windowHeight = window.bounds.height
+        withAnimation(Motion.snappy) { keyboardFrame = frame }
     }
 }
 
 // MARK: - Edit sections (sheet and wide pane)
 
-/// The desktop panel's order: run row, Prompt, Avoid, Workflow, Model, Size, settings,
-/// LoRAs, all controls. Prompt binds the same control as the floating composer, so the
-/// draft, caret and suggestions carry across layouts.
+/// Run row, Prompt, then the look of the next run (model, ratio and size, LoRAs, seed)
+/// and Advanced. Prompt binds the same control as the composer, so the draft, caret and
+/// suggestions carry across layouts. A graph with no editable prompt says so plainly.
 struct EditSections: View {
     @Bindable var model: StudioModel
     /// True when the monitoring strip already shows progress and Stop: the run row
@@ -116,6 +155,11 @@ struct EditSections: View {
                     }
                 }
                 .padding(.horizontal, 16)
+            } else if model.workflow != nil || model.pendingWorkflowName == nil {
+                NoPromptNotice(hasWorkflow: model.workflow != nil)
+                    .padding(14)
+                    .background(Palette.raised, in: .rect(cornerRadius: 12, style: .continuous))
+                    .padding(.horizontal, 16)
             }
             TuneSections(model: model)
         }

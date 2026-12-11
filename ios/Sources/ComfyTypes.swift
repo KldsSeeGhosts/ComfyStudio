@@ -296,6 +296,87 @@ struct NodeDefinition: Codable, Sendable {
         case outputNode = "output_node"
         case output
     }
+
+    /// Reads `/object_info` one node at a time, mirroring `parse_node_definitions` in
+    /// the desktop core, so one custom node with an unusual shape does not hide every
+    /// other node. Returns the definitions that decoded and how many nodes were skipped.
+    static func parseDefinitions(_ value: JSONValue) -> (definitions: NodeDefinitions, skipped: Int) {
+        guard let map = value.objectValue else { return ([:], 0) }
+        var definitions: NodeDefinitions = [:]
+        var skipped = 0
+        for (name, node) in map {
+            guard let normalized = normalized(node),
+                  let data = try? Data(CanonicalJSON.serialize(.object(normalized)).utf8),
+                  let definition = try? JSONDecoder().decode(NodeDefinition.self, from: data) else {
+                skipped += 1
+                continue
+            }
+            definitions[name] = definition
+        }
+        return (definitions, skipped)
+    }
+
+    /// The node object with the shapes the typed fields cannot hold taken out or
+    /// replaced, field by field, so valid neighbors survive a bad entry.
+    private static func normalized(_ value: JSONValue) -> [String: JSONValue]? {
+        guard var node = value.objectValue else { return nil }
+        for key in ["output", "output_name"] {
+            switch node[key] {
+            case .array(let items):
+                // A combo list among the outputs: the type is a combo either way,
+                // and replacing in place keeps every other slot at its index.
+                node[key] = .array(items.map { $0.stringValue != nil ? $0 : .string("COMBO") })
+            case .string:
+                node[key] = .array([node[key]!])
+            case .some:
+                node[key] = nil
+            case nil:
+                break
+            }
+        }
+        for key in ["display_name", "category", "description"] {
+            if let field = node[key], field.stringValue == nil {
+                node[key] = nil
+            }
+        }
+        if let field = node["output_node"], field.boolValue == nil {
+            node["output_node"] = .bool(field.numberValue == 1)
+        }
+        switch node["input"] {
+        case .object(var input):
+            for part in ["required", "optional"] {
+                switch input[part] {
+                case .object(let specs):
+                    // Keep the entries the typed spec can hold and drop only the rest.
+                    input[part] = .object(specs.filter { $0.value.arrayValue != nil })
+                case .some:
+                    input[part] = nil
+                case nil:
+                    break
+                }
+            }
+            node["input"] = .object(input)
+        case .some:
+            node["input"] = nil
+        case nil:
+            break
+        }
+        switch node["input_order"] {
+        case .object(let order):
+            var cleaned: [String: JSONValue] = [:]
+            for (key, field) in order {
+                if case .array(let items) = field {
+                    cleaned[key] = .array(items.filter { $0.stringValue != nil })
+                }
+            }
+            node["input_order"] = .object(cleaned)
+        case .some:
+            node["input_order"] = nil
+        case nil:
+            break
+        }
+        return node
+    }
 }
 
 typealias NodeDefinitions = [String: NodeDefinition]

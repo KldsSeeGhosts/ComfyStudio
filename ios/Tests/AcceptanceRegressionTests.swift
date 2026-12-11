@@ -141,6 +141,148 @@ private final class StubRefreshRaceURLProtocol: URLProtocol {
     override func stopLoading() {}
 }
 
+/// Serves /prompt, /queue, /history, /history/{id} and /view for missed-event recovery
+/// tests: submissions are recorded with their client id, the queue and each history
+/// entry are set by the test, and /view returns one tiny PNG.
+private final class StubMissedEventStore: @unchecked Sendable {
+    static let shared = StubMissedEventStore()
+    private let lock = NSLock()
+    private var storedSubmissions: [(promptId: String, clientId: String)] = []
+    private var storedHistory: [String: String] = [:]
+    private var storedRunning: [String] = []
+    private var storedPending: [String] = []
+    private var storedPromptDelay: TimeInterval = 0
+
+    static let pngData = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=") ?? Data()
+
+    var submissions: [(promptId: String, clientId: String)] { lock.lock(); defer { lock.unlock() }; return storedSubmissions }
+    var promptDelay: TimeInterval { lock.lock(); defer { lock.unlock() }; return storedPromptDelay }
+
+    func reset() {
+        lock.lock(); defer { lock.unlock() }
+        storedSubmissions = []
+        storedHistory = [:]
+        storedRunning = []
+        storedPending = []
+        storedPromptDelay = 0
+    }
+
+    func recordSubmission(promptId: String, clientId: String) {
+        lock.lock(); defer { lock.unlock() }
+        storedSubmissions.append((promptId, clientId))
+    }
+
+    func setHistory(_ promptId: String, _ entryJSON: String) {
+        lock.lock(); defer { lock.unlock() }
+        storedHistory[promptId] = entryJSON
+    }
+
+    func setQueue(running: [String], pending: [String]) {
+        lock.lock(); defer { lock.unlock() }
+        storedRunning = running
+        storedPending = pending
+    }
+
+    func setPromptDelay(_ delay: TimeInterval) {
+        lock.lock(); defer { lock.unlock() }
+        storedPromptDelay = delay
+    }
+
+    func queueJSON() -> String {
+        lock.lock(); defer { lock.unlock() }
+        func items(_ ids: [String]) -> [[Any]] {
+            ids.enumerated().map { [Double($0.offset + 1), $0.element, [String: Any](), [String: Any]()] }
+        }
+        let object: [String: Any] = ["queue_running": items(storedRunning), "queue_pending": items(storedPending)]
+        guard let data = try? JSONSerialization.data(withJSONObject: object) else { return "{}" }
+        return String(data: data, encoding: .utf8) ?? "{}"
+    }
+
+    func historyJSON() -> String {
+        lock.lock(); defer { lock.unlock() }
+        return "{" + storedHistory.map { "\"\($0.key)\":\($0.value)" }.joined(separator: ",") + "}"
+    }
+
+    func entryJSON(for promptId: String) -> String {
+        lock.lock(); defer { lock.unlock() }
+        guard let entry = storedHistory[promptId] else { return "{}" }
+        return "{\"\(promptId)\":\(entry)}"
+    }
+}
+
+private final class StubMissedEventURLProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool {
+        guard let path = request.url?.path else { return false }
+        return path == "/prompt" || path == "/queue" || path == "/history"
+            || path.hasPrefix("/history/") || path == "/view" || path == "/interrupt"
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    private func requestBody(_ request: URLRequest) -> Data? {
+        if let body = request.httpBody { return body }
+        guard let stream = request.httpBodyStream else { return nil }
+        stream.open()
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while stream.hasBytesAvailable {
+            let count = stream.read(&buffer, maxLength: buffer.count)
+            if count <= 0 { break }
+            data.append(buffer, count: count)
+        }
+        stream.close()
+        return data
+    }
+
+    private func respond(_ data: Data, contentType: String = "application/json") {
+        guard let url = request.url,
+              let response = HTTPURLResponse(
+                url: url, statusCode: 200, httpVersion: nil,
+                headerFields: ["Content-Type": contentType]) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func startLoading() {
+        guard let url = request.url else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        let store = StubMissedEventStore.shared
+        let path = url.path
+        switch path {
+        case "/prompt":
+            var promptId = "stub"
+            var clientId = ""
+            if let body = requestBody(request),
+               let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any] {
+                promptId = object["prompt_id"] as? String ?? promptId
+                clientId = object["client_id"] as? String ?? ""
+            }
+            store.recordSubmission(promptId: promptId, clientId: clientId)
+            if store.promptDelay > 0 { Thread.sleep(forTimeInterval: store.promptDelay) }
+            respond(Data("{\"prompt_id\":\"\(promptId)\",\"number\":1,\"node_errors\":{}}".utf8))
+        case "/queue":
+            respond(Data((request.httpMethod == "POST" ? "{}" : store.queueJSON()).utf8))
+        case "/history":
+            respond(Data(store.historyJSON().utf8))
+        case "/view":
+            respond(StubMissedEventStore.pngData, contentType: "image/png")
+        case "/interrupt":
+            respond(Data("{}".utf8))
+        default:
+            let promptId = String(path.dropFirst("/history/".count))
+            respond(Data(store.entryJSON(for: promptId).utf8))
+        }
+    }
+
+    override func stopLoading() {}
+}
+
 /// Regression coverage for the confirmed acceptance blockers: workflow-switch keeping,
 /// Auto eligibility across the typing pause, cancelled asset fetches, and viewer paging.
 final class AcceptanceRegressionTests: XCTestCase {
@@ -744,6 +886,296 @@ final class PromptHeadTests: XCTestCase {
         }
         let backfillCalls = StubRefreshRaceStore.shared.paths.filter { $0 == "/history/vanished-run-1" }
         XCTAssertEqual(backfillCalls.count, 2)
+    }
+
+    // MARK: Missed live events never strand a foreground run
+
+    private func missedEventPrompt() -> Prompt {
+        [
+            "1": PromptNode(classType: "CheckpointLoaderSimple", inputs: ["ckpt_name": .string("fixture.safetensors")]),
+            "3": PromptNode(classType: "CLIPTextEncode", inputs: ["text": .string("alpine lake"), "clip": .array([.string("1"), .number(1)])]),
+            "6": PromptNode(classType: "CLIPTextEncode", inputs: ["text": .string("blurry"), "clip": .array([.string("1"), .number(1)])]),
+            "4": PromptNode(classType: "EmptyLatentImage", inputs: ["width": .number(512), "height": .number(512), "batch_size": .number(1)]),
+            "5": PromptNode(classType: "KSampler", inputs: [
+                "seed": .number(42), "steps": .number(20), "cfg": .number(7),
+                "positive": .array([.string("3"), .number(0)]),
+                "negative": .array([.string("6"), .number(0)]),
+            ]),
+        ]
+    }
+
+    @MainActor
+    private func missedEventModel() throws -> StudioModel {
+        StubMissedEventStore.shared.reset()
+        let configuration = URLSessionConfiguration.default
+        configuration.protocolClasses = [StubMissedEventURLProtocol.self]
+        configuration.urlCache = nil
+        let client = try ComfyClient(
+            server: "http://127.0.0.1:9", session: URLSession(configuration: configuration))
+        let model = StudioModel()
+        var settings = Settings.default
+        settings.notifyWhenDone = false
+        model.settings = settings
+        model.workflow = Workflow(
+            id: "test", name: "Text to image", prompt: missedEventPrompt(),
+            pinned: [], bypassed: [], updated: Date(timeIntervalSince1970: 0), serverFile: nil)
+        model.client = client
+        model.connection = .connected
+        model.runCount = 1
+        model.seedMode = .fixed
+        model.missedEventPollInterval = 0.05
+        return model
+    }
+
+    @MainActor
+    private func waitUntil(timeout: TimeInterval = 10, condition: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        throw StubSyncError.timeout
+    }
+
+    @MainActor
+    private func waitForSubmission(at index: Int = 0) async throws -> (promptId: String, clientId: String) {
+        try await waitUntil { StubMissedEventStore.shared.submissions.count > index }
+        return StubMissedEventStore.shared.submissions[index]
+    }
+
+    private func successEntryJSON(promptId: String) -> String {
+        """
+        {"prompt":[1,"\(promptId)",{"3":{"class_type":"CLIPTextEncode","inputs":{"text":"alpine lake"}}},{"studio_workflow":"Text to image","create_time":1763201000000}],"outputs":{"9":{"images":[{"filename":"take_0001.png","subfolder":"","type":"output"}]}},"status":{"status_str":"success","completed":true,"messages":[["execution_start",{"prompt_id":"\(promptId)","timestamp":1763201000000}],["execution_success",{"prompt_id":"\(promptId)","timestamp":1763201005000}]]}}
+        """
+    }
+
+    private func errorEntryJSON(promptId: String) -> String {
+        """
+        {"prompt":[1,"\(promptId)",{},{"studio_workflow":"Text to image","create_time":1763201000000}],"outputs":{},"status":{"status_str":"error","completed":true,"messages":[["execution_start",{"prompt_id":"\(promptId)","timestamp":1763201000000}],["execution_error",{"prompt_id":"\(promptId)","node_type":"KSampler","exception_message":"CUDA out of memory","timestamp":1763201005000}]]}}
+        """
+    }
+
+    @MainActor func testTerminalOutcomeClassification() throws {
+        func entry(statusStr: String?, completed: Bool?, messages: String) throws -> HistoryEntry {
+            let statusJSON = statusStr.map { "\"\($0)\"" } ?? "null"
+            let completedJSON = completed.map { "\($0)" } ?? "null"
+            let json = "{\"status\":{\"status_str\":\(statusJSON),\"completed\":\(completedJSON),\"messages\":\(messages)}}"
+            return try JSONDecoder().decode(HistoryEntry.self, from: Data(json.utf8))
+        }
+        XCTAssertNil(StudioModel.terminalOutcome(of: nil))
+        XCTAssertNil(try StudioModel.terminalOutcome(of: entry(statusStr: "success", completed: false, messages: "[]")))
+        XCTAssertNil(try StudioModel.terminalOutcome(of: entry(statusStr: "success", completed: nil, messages: "[]")))
+        XCTAssertEqual(try StudioModel.terminalOutcome(of: entry(statusStr: "success", completed: true, messages: "[]")), .success)
+        XCTAssertEqual(
+            try StudioModel.terminalOutcome(of: entry(statusStr: "success", completed: true, messages: #" [["execution_success",{"prompt_id":"x"}]]"#)),
+            .success)
+        XCTAssertEqual(
+            try StudioModel.terminalOutcome(of: entry(statusStr: "error", completed: true, messages: #" [["execution_error",{"node_type":"KSampler","exception_message":"CUDA out of memory"}]]"#)),
+            .error("KSampler: CUDA out of memory"))
+        XCTAssertEqual(
+            try StudioModel.terminalOutcome(of: entry(statusStr: "error", completed: true, messages: "[]")),
+            .error("Execution failed."))
+        XCTAssertEqual(
+            try StudioModel.terminalOutcome(of: entry(statusStr: "success", completed: true, messages: #" [["execution_interrupted",{"prompt_id":"x"}]]"#)),
+            .interrupted)
+        // An error message wins over success-shaped fields: never a false success.
+        XCTAssertEqual(
+            try StudioModel.terminalOutcome(of: entry(statusStr: "success", completed: true, messages: #" [["execution_success",{}],["execution_error",{"exception_message":"boom"}]]"#)),
+            .error("Workflow: boom"))
+    }
+
+    /// The production shape: POST succeeds, no socket event ever arrives, and the
+    /// server has long finished. Recovery proves the finish from history and
+    /// settles through the normal completion path.
+    @MainActor func testMissedEventSuccessAfterPostWithNoWebSocketEvents() async throws {
+        let model = try missedEventModel()
+        defer { model.disconnect() }
+        await model.generate()
+        let submission = try await waitForSubmission()
+        XCTAssertEqual(model.runState, .queued)
+        XCTAssertFalse(submission.clientId.isEmpty)
+
+        StubMissedEventStore.shared.setHistory(submission.promptId, successEntryJSON(promptId: submission.promptId))
+        try await waitUntil { model.runState == .done && model.finishedRuns == 1 }
+
+        XCTAssertTrue(model.results.contains { $0.promptId == submission.promptId })
+        XCTAssertNotNil(model.latestImage)
+        XCTAssertTrue(model.submittedPromptIds.isEmpty)
+        XCTAssertNil(model.activeSnapshotPromptId)
+        XCTAssertFalse(model.isRunning)
+
+        // Settled once: further recovery ticks change nothing and submit nothing.
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(model.finishedRuns, 1)
+        XCTAssertEqual(StubMissedEventStore.shared.submissions.count, 1)
+    }
+
+    /// Missing history while the server still lists the run, then a transient empty
+    /// queue slot with history still missing: neither settles the run.
+    @MainActor func testMissingHistoryWhileQueuedOrRunningNeverSettles() async throws {
+        let model = try missedEventModel()
+        defer { model.disconnect() }
+        await model.generate()
+        let submission = try await waitForSubmission()
+
+        StubMissedEventStore.shared.setQueue(running: [submission.promptId], pending: [])
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(model.runState, .queued)
+        XCTAssertEqual(model.finishedRuns, 0)
+        XCTAssertTrue(model.isRunning)
+        XCTAssertTrue(model.submittedPromptIds.contains(submission.promptId))
+
+        StubMissedEventStore.shared.setQueue(running: [], pending: [])
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(model.runState, .queued)
+        XCTAssertEqual(model.finishedRuns, 0)
+        XCTAssertTrue(model.submittedPromptIds.contains(submission.promptId))
+
+        StubMissedEventStore.shared.setHistory(submission.promptId, successEntryJSON(promptId: submission.promptId))
+        try await waitUntil { model.runState == .done && model.finishedRuns == 1 }
+    }
+
+    /// A missed execution_error proves from history as a failure, never a success,
+    /// and stops Auto like the live event does.
+    @MainActor func testMissedEventServerErrorSettlesFailedNotSuccess() async throws {
+        let model = try missedEventModel()
+        defer { model.disconnect() }
+        model.auto = true
+        await model.generate()
+        let submission = try await waitForSubmission()
+
+        StubMissedEventStore.shared.setHistory(submission.promptId, errorEntryJSON(promptId: submission.promptId))
+        try await waitUntil { model.runState == .failed }
+
+        XCTAssertEqual(model.failedRuns, 1)
+        XCTAssertEqual(model.finishedRuns, 0)
+        XCTAssertFalse(model.auto)
+        XCTAssertEqual(model.errorText, "KSampler: CUDA out of memory")
+        XCTAssertNil(model.latestImage)
+        XCTAssertTrue(model.submittedPromptIds.isEmpty)
+
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(model.failedRuns, 1)
+        XCTAssertEqual(StubMissedEventStore.shared.submissions.count, 1)
+    }
+
+    /// Recovery settles the finish and Auto queues the next run; late duplicate
+    /// success events for the settled run must not queue another one.
+    @MainActor func testLateDuplicateSuccessAfterRecoveryDoesNotRepeatAuto() async throws {
+        let model = try missedEventModel()
+        defer { model.disconnect() }
+        model.auto = true
+        await model.generate()
+        let first = try await waitForSubmission()
+
+        StubMissedEventStore.shared.setHistory(first.promptId, successEntryJSON(promptId: first.promptId))
+        try await waitUntil { StubMissedEventStore.shared.submissions.count == 2 && model.finishedRuns == 1 }
+        _ = try await waitForSubmission(at: 1)
+
+        model.handle(ComfyEvent(type: "execution_success", data: ["prompt_id": .string(first.promptId)]))
+        model.handle(ComfyEvent(type: "execution_success", data: ["prompt_id": .string(first.promptId)]))
+        // Late start/progress for the settled run must not resurrect its state either.
+        model.handle(ComfyEvent(type: "execution_start", data: ["prompt_id": .string(first.promptId)]))
+        model.handle(ComfyEvent(type: "progress", data: ["prompt_id": .string(first.promptId), "value": .number(3), "max": .number(10)]))
+        try await Task.sleep(for: .milliseconds(400))
+
+        XCTAssertEqual(StubMissedEventStore.shared.submissions.count, 2)
+        XCTAssertEqual(model.finishedRuns, 1)
+        XCTAssertEqual(model.runState, .queued)
+    }
+
+    /// Ordinary live success plus Auto: recovery ticks afterwards must not settle
+    /// the finished run again or queue a duplicate Auto run.
+    @MainActor func testWebSocketSuccessAutoSafetyNotDuplicatedByRecovery() async throws {
+        let model = try missedEventModel()
+        defer { model.disconnect() }
+        model.auto = true
+        await model.generate()
+        let first = try await waitForSubmission()
+
+        StubMissedEventStore.shared.setHistory(first.promptId, successEntryJSON(promptId: first.promptId))
+        model.handle(ComfyEvent(type: "execution_start", data: ["prompt_id": .string(first.promptId)]))
+        model.handle(ComfyEvent(type: "execution_success", data: ["prompt_id": .string(first.promptId)]))
+        try await waitUntil { StubMissedEventStore.shared.submissions.count == 2 && model.finishedRuns == 1 }
+
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(StubMissedEventStore.shared.submissions.count, 2)
+        XCTAssertEqual(model.finishedRuns, 1)
+    }
+
+    /// The sid the server reports on status events becomes the client_id of later
+    /// POSTs, so queued runs route to the live socket session.
+    @MainActor func testServerSessionIdAdoptedForSubsequentSubmits() async throws {
+        let model = try missedEventModel()
+        defer { model.disconnect() }
+        await model.generate()
+        let first = try await waitForSubmission()
+        XCTAssertFalse(first.clientId.isEmpty)
+        XCTAssertNotEqual(first.clientId, "server-assigned-sid")
+
+        model.handle(ComfyEvent(type: "status", data: ["sid": .string("server-assigned-sid"), "status": .object([:])]))
+        await model.generate()
+        let second = try await waitForSubmission(at: 1)
+        XCTAssertEqual(second.clientId, "server-assigned-sid")
+
+        model.handle(ComfyEvent(type: "status", data: ["sid": .string("server-assigned-sid"), "status": .object([:])]))
+        await model.generate()
+        let third = try await waitForSubmission(at: 2)
+        XCTAssertEqual(third.clientId, "server-assigned-sid")
+    }
+
+    /// A finish that lands while the POST is still in flight settles once, and the
+    /// recovery loop started after the POST never counts it again.
+    @MainActor func testFastFinishBeforePostReturnsSettlesOnce() async throws {
+        let model = try missedEventModel()
+        defer { model.disconnect() }
+        StubMissedEventStore.shared.setPromptDelay(0.8)
+        let generate = Task { await model.generate() }
+        let submission = try await waitForSubmission()
+
+        StubMissedEventStore.shared.setHistory(submission.promptId, successEntryJSON(promptId: submission.promptId))
+        model.handle(ComfyEvent(type: "execution_success", data: ["prompt_id": .string(submission.promptId)]))
+        await generate.value
+        try await waitUntil {
+            model.runState == .done && model.results.contains { $0.promptId == submission.promptId }
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        let settledCount = model.finishedRuns
+        XCTAssertTrue(model.submittedPromptIds.isEmpty)
+        XCTAssertNil(model.activeSnapshotPromptId)
+        XCTAssertNotNil(model.latestImage)
+
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(model.finishedRuns, settledCount)
+        XCTAssertEqual(StubMissedEventStore.shared.submissions.count, 1)
+    }
+
+    /// A queued batch settles in order with no socket events at all: Auto holds
+    /// while the second run is still queued, then fires exactly once at the last
+    /// (one more batch of runCount runs, never a duplicate for the first entry).
+    @MainActor func testRecoverySettlesQueuedBatchInOrder() async throws {
+        let model = try missedEventModel()
+        defer { model.disconnect() }
+        model.runCount = 2
+        model.auto = true
+        await model.generate()
+        let first = try await waitForSubmission(at: 0)
+        let second = try await waitForSubmission(at: 1)
+        XCTAssertNotEqual(first.promptId, second.promptId)
+
+        StubMissedEventStore.shared.setQueue(running: [], pending: [second.promptId])
+        StubMissedEventStore.shared.setHistory(first.promptId, successEntryJSON(promptId: first.promptId))
+        try await waitUntil { model.finishedRuns == 1 }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(StubMissedEventStore.shared.submissions.count, 2)
+        XCTAssertTrue(model.auto)
+
+        StubMissedEventStore.shared.setQueue(running: [], pending: [])
+        StubMissedEventStore.shared.setHistory(second.promptId, successEntryJSON(promptId: second.promptId))
+        try await waitUntil { model.finishedRuns == 2 && StubMissedEventStore.shared.submissions.count == 4 }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(model.finishedRuns, 2)
+        XCTAssertEqual(StubMissedEventStore.shared.submissions.count, 4)
     }
 }
 
@@ -1678,5 +2110,123 @@ final class SavedGraphStateTests: XCTestCase {
         XCTAssertEqual(summary.model, "sick_ollie_krea2_mxfp8.safetensors")
         XCTAssertTrue(summary.samplers.contains { $0.contains("at steps 0-2") }, "\(summary.samplers)")
         XCTAssertTrue(summary.samplers.contains { $0.contains("at steps 2-10000") }, "\(summary.samplers)")
+    }
+}
+
+/// `/object_info` decoding is per node, mirroring `parse_node_definitions` on desktop:
+/// nested combo outputs become COMBO in place, one bad entry never hides its valid
+/// neighbors, and a node that is not an object at all is skipped on its own.
+final class ObjectInfoDecodeTests: XCTestCase {
+    private func jsonValue(_ text: String) throws -> JSONValue {
+        try JSONDecoder().decode(JSONValue.self, from: Data(text.utf8))
+    }
+
+    func testParseNormalizesNestedComboOutputsAndSkipsOnlyTheBrokenNode() throws {
+        let value = try jsonValue("""
+        {
+          "KSampler": {"input": {"required": {"seed": ["INT"]}}, "output": ["LATENT"], "output_node": false},
+          "Context Big (rgthree)": {
+            "input": {"required": {}},
+            "output": ["MODEL", [], ["euler", "simple"], "INT", 42, null],
+            "output_name": [["CONTEXT"]]
+          },
+          "ImpactSchedulerAdapter": {
+            "input": {"required": {"scheduler": [["normal", "karras"]]}, "optional": null},
+            "output": [["normal", "karras"]],
+            "output_name": [["normal", "karras"]],
+            "display_name": null,
+            "input_order": {"required": ["scheduler"], "optional": null}
+          },
+          "SingletonOutput": {"output": "IMAGE", "output_node": 1},
+          "OddOutputNode": {"output_node": "yes"},
+          "Broken": "not a node"
+        }
+        """)
+        let (definitions, skipped) = NodeDefinition.parseDefinitions(value)
+        XCTAssertEqual(skipped, 1)
+        XCTAssertEqual(Set(definitions.keys), ["KSampler", "Context Big (rgthree)", "ImpactSchedulerAdapter", "SingletonOutput", "OddOutputNode"])
+        XCTAssertEqual(definitions["KSampler"]?.output, ["LATENT"])
+        XCTAssertEqual(definitions["KSampler"]?.input?.required?["seed"]?.first?.stringValue, "INT")
+        // Every non-string slot becomes COMBO at its own index; string slots stay put.
+        XCTAssertEqual(
+            definitions["Context Big (rgthree)"]?.output,
+            ["MODEL", "COMBO", "COMBO", "INT", "COMBO", "COMBO"])
+        XCTAssertEqual(definitions["ImpactSchedulerAdapter"]?.output, ["COMBO"])
+        XCTAssertEqual(definitions["ImpactSchedulerAdapter"]?.input?.required?.keys.sorted(), ["scheduler"])
+        XCTAssertEqual(definitions["ImpactSchedulerAdapter"]?.inputOrder?["required"], ["scheduler"])
+        XCTAssertNil(definitions["ImpactSchedulerAdapter"]?.inputOrder?["optional"])
+        XCTAssertEqual(definitions["SingletonOutput"]?.output, ["IMAGE"])
+        XCTAssertEqual(definitions["SingletonOutput"]?.outputNode, true)
+        XCTAssertEqual(definitions["OddOutputNode"]?.outputNode, false)
+    }
+
+    func testParseDropsOnlyTheInvalidInputNeighbors() throws {
+        let value = try jsonValue("""
+        {
+          "Mixed": {
+            "input": {
+              "required": {
+                "scale_by": ["FLOAT", {"default": 0.375}],
+                "bad": "INT",
+                "method": [["area", "bicubic"]]
+              },
+              "optional": {"opt_bad": 42, "opt_good": ["FLOAT"]}
+            },
+            "input_order": {"required": ["scale_by", "bad", "method", 9], "optional": "oops"},
+            "output": ["IMAGE", ["nearest", "area"]]
+          }
+        }
+        """)
+        let (definitions, skipped) = NodeDefinition.parseDefinitions(value)
+        XCTAssertEqual(skipped, 0)
+        let mixed = try XCTUnwrap(definitions["Mixed"])
+        XCTAssertEqual(Set((mixed.input?.required ?? [:]).keys), ["scale_by", "method"])
+        XCTAssertEqual(mixed.input?.required?["scale_by"]?[1].objectValue?["default"]?.numberValue, 0.375)
+        XCTAssertEqual(mixed.input?.required?["method"]?.first?.arrayValue?.compactMap(\.stringValue), ["area", "bicubic"])
+        XCTAssertEqual(Set((mixed.input?.optional ?? [:]).keys), ["opt_good"])
+        XCTAssertEqual(mixed.inputOrder?["required"], ["scale_by", "bad", "method"])
+        XCTAssertNil(mixed.inputOrder?["optional"])
+        XCTAssertEqual(mixed.output, ["IMAGE", "COMBO"])
+    }
+
+    /// An ImageScaleBy whose saved values exist only as named widgets reaches no
+    /// input without a definition to map them, so the conversion must report issues
+    /// instead of letting the saved graph claim exactness. With a definition and the
+    /// positional array, the same values map exactly and no issue is raised.
+    func testEditorConversionRefusesExactnessWhenNamedWidgetValuesDrop() throws {
+        let definitionsValue = try jsonValue("""
+        {"ImageScaleBy": {"input": {"required": {
+            "image": ["IMAGE"],
+            "upscale_method": [["nearest-exact", "bilinear", "area", "bicubic", "lanczos"]],
+            "scale_by": ["FLOAT", {"default": 1.0, "step": 0.01}]
+          }}, "input_order": {"required": ["image", "upscale_method", "scale_by"]}, "output": ["IMAGE"]}}
+        """)
+        let definitions = NodeDefinition.parseDefinitions(definitionsValue).definitions
+
+        func graph(namedOnly: Bool) throws -> JSONValue {
+            let widgets = namedOnly ? "" : #""widgets_values": ["area", 0.5],"#
+            return try jsonValue("""
+            {"nodes": [
+              {"id": 8, "type": "VAEDecode", "inputs": [{"name": "samples", "link": null}]},
+              {"id": 87, "type": "ImageScaleBy",
+               "inputs": [{"name": "image", "link": 17}],
+               \(widgets)
+               "widgets_values_named": {"upscale_method": "area", "scale_by": 0.5}}
+            ], "links": [[17, 8, 0, 87, 0, "IMAGE"]]}
+            """)
+        }
+
+        let namedOnly = try XCTUnwrap(EditorGraphConverter.isEditorGraph(graph(namedOnly: true)))
+        let dropped = EditorGraphConverter.convert(namedOnly, definitions: [:])
+        XCTAssertEqual(dropped.prompt["87"]?.inputs.keys.sorted(), ["image"])
+        XCTAssertTrue(dropped.issues.contains { $0.contains("saved widget value upscale_method could not be mapped") }, "\(dropped.issues)")
+        XCTAssertTrue(dropped.issues.contains { $0.contains("saved widget value scale_by could not be mapped") }, "\(dropped.issues)")
+
+        let positional = try XCTUnwrap(EditorGraphConverter.isEditorGraph(graph(namedOnly: false)))
+        let mapped = EditorGraphConverter.convert(positional, definitions: definitions)
+        XCTAssertEqual(mapped.issues, [], "\(mapped.issues)")
+        XCTAssertEqual(mapped.prompt["87"]?.inputs["upscale_method"]?.stringValue, "area")
+        XCTAssertEqual(mapped.prompt["87"]?.inputs["scale_by"]?.numberValue, 0.5)
+        XCTAssertEqual(mapped.prompt["87"]?.inputs["image"], .array([.string("8"), .number(0)]))
     }
 }

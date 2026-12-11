@@ -16,6 +16,9 @@ enum EditorGraphConverter {
         var mode: Int?
         var inputs: [UiInput]
         var widgetsValues: JSONValue?
+        /// The saved `widgets_values_named` object, kept only so the converter can
+        /// refuse exactness when a named saved value was never mapped into the prompt.
+        var widgetsValuesNamed: JSONValue?
     }
 
     struct UiGraph {
@@ -71,7 +74,8 @@ enum EditorGraphConverter {
                 title: node["title"]?.stringValue,
                 mode: node["mode"]?.numberValue.map(Int.init),
                 inputs: inputs,
-                widgetsValues: widgets
+                widgetsValues: widgets,
+                widgetsValuesNamed: node["widgets_values_named"]
             ))
         }
         for link in links {
@@ -200,6 +204,21 @@ enum EditorGraphConverter {
                     inputs[input.name] = value
                 } else {
                     issues.append("\(node.type) #\(node.id): could not resolve \(input.name).")
+                }
+            }
+
+            // A saved named widget value that reached no input was dropped, which
+            // happens when its node has no definition to map the positional array
+            // and the file carries no positional array either. The positional array
+            // stays authoritative where both exist, so a named key already mapped
+            // (or the upload control, which is never an API input) is not flagged.
+            if let named = node.widgetsValuesNamed, !named.isNull {
+                if let namedObject = named.objectValue {
+                    for key in namedObject.keys.sorted() where inputs[key] == nil && key != "upload" {
+                        issues.append("\(node.type) #\(node.id): saved widget value \(key) could not be mapped. Export API format rather than guessing.")
+                    }
+                } else {
+                    issues.append("\(node.type) #\(node.id): saved named widget values could not be read. Export API format rather than guessing.")
                 }
             }
 

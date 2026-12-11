@@ -188,9 +188,8 @@ final class StagePerfTests: XCTestCase {
 
     /// Hosted StageView render/layout over a 661-result model. Unlike the two
     /// model-only measures above, this lays out and draws the real SwiftUI stage
-    /// in a window at phone size. Scope is honest: StageView caps its grid at 60
-    /// images, so the pass cost is the capped stage (header, hero, visible lazy
-    /// grid tiles) over a 661-item history, not 661 live tiles. Tiles need no
+    /// in a window at phone size. The stage shows the hero only (recent takes are
+    /// in the History sheet), so the pass cost is the hero over a 661-item history. Tiles need no
     /// server here: with no client their thumbnail loads return at once.
     @MainActor
     func testPerfHostedStageView661Layout() {
@@ -211,7 +210,9 @@ final class StagePerfTests: XCTestCase {
         hosting.view.frame = window.bounds
         hosting.view.setNeedsLayout()
         hosting.view.layoutIfNeeded()
-        XCTAssertFalse(hosting.view.subviews.isEmpty)
+        // The stage is pure SwiftUI drawing now that recent takes live in History, so it
+        // renders into layers rather than UIKit subviews.
+        XCTAssertFalse(hosting.view.subviews.isEmpty && (hosting.view.layer.sublayers ?? []).isEmpty)
         measure(metrics: [XCTClockMetric(), XCTMemoryMetric()]) {
             MainActor.assumeIsolated {
                 // Alternate the width so every pass performs a fresh layout.

@@ -65,7 +65,8 @@ final class ComfySocket: NSObject, URLSessionWebSocketDelegate, @unchecked Senda
         self.task = task
         lock.unlock()
         task.resume()
-        receive(on: task)
+        // The receive loop arms in didOpen (see the delegate below), once the
+        // handshake has completed, instead of racing the open here.
     }
 
     func stop() {
@@ -265,11 +266,22 @@ extension ComfySocket {
         delay = 1
         state = .connected
         lock.unlock()
+        // Arm the receive loop only now that the handshake completed. Arming it
+        // before open left task state where the first receive could stall with
+        // the socket reading connected and no event ever delivered.
+        receive(on: webSocketTask)
         onState?(.connected)
     }
 
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
         NSLog("ComfySocket: closed with code %d", closeCode.rawValue)
-        scheduleReconnect(from: webSocketTask)
+        // A refused handshake never reaches didOpen, so it never arms a receive
+        // loop to report the failure: check the handshake status here instead.
+        let status = (webSocketTask.response as? HTTPURLResponse)?.statusCode
+        if status == 401 || status == 403 {
+            deny(webSocketTask)
+        } else {
+            scheduleReconnect(from: webSocketTask)
+        }
     }
 }
