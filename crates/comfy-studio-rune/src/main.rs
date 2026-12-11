@@ -1174,6 +1174,25 @@ const SCENES: &[(&str, fn(&mut StudioApp))] = &[
         s.single_view = true;
         s.panel_single = false
     }),
+    // A run underway with no step previews from the server: the last finished take
+    // stays on the stage, unobstructed, until the new one lands.
+    ("studio-generating-quiet", |s| {
+        scene_create_compare(s);
+        s.single_view = true;
+        s.panel_single = false;
+        s.follow_latest = true;
+        s.live_preview = true;
+        s.live_preview_image = None;
+        s.selected_result_id = s.results.first().map(|r| r.id.clone());
+        s.run_phase = ActiveRunPhase::Running {
+            prompt_id: "cmp-live".into(),
+            step: 6,
+            max_steps: 8,
+            node_id: Some("5".into()),
+            started_at: 1.0,
+        };
+        s.clock = 30.0
+    }),
     ("studio-switcher-light", |s| {
         scene_switcher(s);
         s.appearance = AppearanceMode::Light

@@ -227,9 +227,9 @@ pub enum Host {
 pub enum StageState {
     Ready,
     Developing,
-    Starting,
-    NoPreviews,
-    PreviewsOff,
+    /// A followed run with no step frame to show: the last finished take stays up,
+    /// unobstructed, until the new one lands.
+    Generating,
     Loading,
     Offline,
     Connecting,
@@ -244,9 +244,7 @@ impl StageState {
         match self {
             Self::Ready => "stage-ready",
             Self::Developing => "stage-developing",
-            Self::Starting => "stage-starting",
-            Self::NoPreviews => "stage-no-preview",
-            Self::PreviewsOff => "stage-previews-off",
+            Self::Generating => "stage-generating",
             Self::Loading => "stage-loading",
             Self::Offline => "stage-offline",
             Self::Connecting => "stage-connecting",
@@ -271,18 +269,8 @@ fn stage_state_for(s: &StudioApp, _host: Host, sh: &Shown<'_>) -> StageState {
     if sh.live {
         return StageState::Developing;
     }
-    if let ActiveRunPhase::Running {
-        step, started_at, ..
-    } = &s.run_phase
-        && s.follow_latest
-    {
-        if !s.live_preview {
-            return StageState::PreviewsOff;
-        }
-        if *step >= 1 && *started_at > 0.0 && s.clock - *started_at > 3.0 {
-            return StageState::NoPreviews;
-        }
-        return StageState::Starting;
+    if matches!(s.run_phase, ActiveRunPhase::Running { .. }) && s.follow_latest {
+        return StageState::Generating;
     }
     if s.follow_latest && matches!(s.run_phase, ActiveRunPhase::Failed { .. }) {
         return StageState::RunFailed;
@@ -358,9 +346,7 @@ fn stage_a11y_label(_s: &StudioApp, state: StageState, sh: &Shown<'_>) -> String
         StageState::Failed => "could not load".to_string(),
         StageState::Loading => "loading".to_string(),
         StageState::Empty => "no picture yet".to_string(),
-        StageState::Developing | StageState::Starting | StageState::NoPreviews | StageState::PreviewsOff => {
-            "developing".to_string()
-        }
+        StageState::Developing | StageState::Generating => "developing".to_string(),
         StageState::RunFailed => "run failed".to_string(),
         StageState::Connecting => "connecting".to_string(),
         StageState::Ready => sh
@@ -475,7 +461,7 @@ fn build_stage_picture_with(
     };
 
     let inner: El = match state {
-        StageState::Ready | StageState::Developing => {
+        StageState::Ready | StageState::Developing | StageState::Generating => {
             let step = match &s.run_phase {
                 ActiveRunPhase::Running {
                     step, max_steps, ..
@@ -505,79 +491,54 @@ fn build_stage_picture_with(
                     false,
                     if state == StageState::Developing && !s.inspect { step } else { None },
                 )
+            } else if state == StageState::Generating {
+                // Nothing finished to keep up yet: the quiet developing field, no text.
+                // Progress reads from the capsule above the stage and the title strip.
+                let frac = step.map_or(0.0, |(st, max)| {
+                    if max > 0 {
+                        (st as f32 / max as f32).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    }
+                });
+                let animate = if host == Host::Viewer {
+                    s.animations_active() && s.compare_view.is_none() && !s.modal_open()
+                } else {
+                    s.background_animations_active()
+                };
+                el().key(art_key)
+                    .aspect_fit(run_aspect(s))
+                    .radius(StudioTheme::R_MD)
+                    .clip_rounded(StudioTheme::R_MD)
+                    .fill(t.p.well)
+                    .child(crate::dither::well(t, crate::dither::Look::Developing(frac), animate))
             } else {
                 el().key(art_key).size(1.0, 1.0).fill(t.p.well)
             }
         }
-        StageState::Starting
-        | StageState::NoPreviews
-        | StageState::PreviewsOff
-        | StageState::RunFailed => {
+        StageState::RunFailed => {
             let raspect = run_aspect(s);
-            let (step, max) = match &s.run_phase {
-                ActiveRunPhase::Running {
-                    step, max_steps, ..
-                } => (*step, *max_steps),
-                _ => (0, 0),
+            let msg = match &s.run_phase {
+                ActiveRunPhase::Failed { message } => message.clone(),
+                _ => s
+                    .settled
+                    .iter()
+                    .find_map(|j| j.failure().map(|f| f.title.clone()))
+                    .unwrap_or_else(|| "The run did not finish".into()),
             };
-            let step_label = if max > 0 {
-                format!("Step {step} / {max}")
-            } else {
-                "Developing".to_string()
-            };
-            let mut plate = col().center().gap(6.0);
-            let (heading, reason): (String, Option<String>) = match state {
-                StageState::Starting => ("Starting".into(), Some(step_label.clone())),
-                StageState::NoPreviews => {
-                    (step_label.clone(), Some("No step previews from the server".into()))
-                }
-                StageState::PreviewsOff => {
-                    (step_label.clone(), Some("Step previews are off".into()))
-                }
-                _ => {
-                    let msg = match &s.run_phase {
-                        ActiveRunPhase::Failed { message } => message.clone(),
-                        _ => s
-                            .settled
-                            .iter()
-                            .find_map(|j| j.failure().map(|f| f.title.clone()))
-                            .unwrap_or_else(|| "The run did not finish".into()),
-                    };
-                    ("Run failed".into(), Some(msg))
-                }
-            };
-            if state == StageState::RunFailed {
-                plate = plate.child(icon(&icons::ALERT, 20.0).color(t.p.glass_ink));
-            }
-            plate = plate
-                .child(text(heading).font(Type::HEADING).color(t.p.glass_ink));
-            if let Some(reason) = &reason {
-                let mut rrow = row().center().gap(6.0).center_y();
-                rrow = rrow.child(
-                    text(reason.clone())
-                        .font(Type::SMALL)
-                        .color(t.p.glass_muted),
+            let plate = col()
+                .center()
+                .gap(6.0)
+                .child(icon(&icons::ALERT, 20.0).color(t.p.glass_ink))
+                .child(text("Run failed").font(Type::HEADING).color(t.p.glass_ink))
+                .child(
+                    row()
+                        .center()
+                        .gap(6.0)
+                        .center_y()
+                        .child(text(msg).font(Type::SMALL).color(t.p.glass_muted)),
                 );
-                if state == StageState::PreviewsOff {
-                    rrow = rrow.child(ui::keycap("p", t));
-                }
-                plate = plate.child(rrow);
-            }
-            if state == StageState::PreviewsOff {
-                plate = plate.child(
-                    ui::media_pill(
-                        &icons::EYE,
-                        "Turn on",
-                        false,
-                        false,
-                        t,
-                        |s: &mut StudioApp| s.live_preview = true,
-                    )
-                    .key("stage-previews-turn-on"),
-                );
-            }
-            if state == StageState::RunFailed {
-                plate = plate.child(
+            let plate = plate.child(
                     row()
                         .center()
                         .gap(6.0)
@@ -619,8 +580,7 @@ fn build_stage_picture_with(
                             )
                             .key("stage-run-failed-retry"),
                         ),
-                );
-            }
+            );
             let plate = el()
                 .radius(StudioTheme::R_MD)
                 .fill(t.p.glass)

@@ -2044,6 +2044,13 @@ feed layout no longer applies to Create. See `design/create-page.md`.
   strip shows the newest takes as "Recent". It holds at most 40, and "Gallery" leads to
   the rest. Pages shorter than 660 pt give the strip's height to the picture.
 - A failed or stopped run is one line above the take bar with Retry and Dismiss.
+- A run with no step frame to show, starting or with previews off or not sent, puts
+  nothing over the picture. The stage keeps the last finished take at full strength
+  (`stage-generating`) until the new one lands and replaces it; with no take yet it shows
+  the developing dither with no text. Progress reads from the capsule over the stage and
+  the title strip. In side by side the working column keeps its newest take, else the
+  source, with only the 3 px progress line on its bottom edge; the step badge shows only
+  over live frames. Previews are turned on in Settings or with `p`.
 - iPhone, to mirror later: the newest take large, this prompt's takes in a short row
   under it, the workflow row above the prompt, and the full history in the Gallery.
 

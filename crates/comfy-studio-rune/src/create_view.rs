@@ -797,7 +797,7 @@ pub fn side_by_side(s: &StudioApp, t: &StudioTheme) -> El {
         let label = crate::composer::quick_label(&cell.workflow, &names);
 
         let media: El = match (cell.job, cell.take) {
-            (Some((job, true)), _) => {
+            (Some((job, true)), take) => {
                 let frac = live_frac(s);
                 let (step, max) = match &s.run_phase {
                     ActiveRunPhase::Running {
@@ -805,23 +805,24 @@ pub fn side_by_side(s: &StudioApp, t: &StudioTheme) -> El {
                     } => (*step, *max_steps),
                     _ => (0, 0),
                 };
-                let parent = job.parent.as_deref().and_then(|id| s.take(id));
-                let art = match (&s.live_preview_image, parent) {
+                // Until a step frame arrives, the column keeps what it showed before the
+                // run (its newest take, else the source being worked on) with nothing
+                // over it; with neither, the quiet developing field.
+                let held = take.or_else(|| job.parent.as_deref().and_then(|id| s.take(id)));
+                let art = match (&s.live_preview_image, held) {
                     (Some(img), _) => el()
                         .absolute(0.0, 0.0)
                         .w_full()
                         .h_full()
                         .pixels_fit(img.pixels(), SurfaceFit::Fill),
-                    // Working from a take: that take, dimmed, until the first preview.
                     (None, Some(p)) => el().absolute(0.0, 0.0).w_full().h_full().child(
                         loads_when_visible(
                             crate::compare::media(s, p, t, SurfaceFit::Fill)
-                                .key(format!("sbs-parent-{i}-{}", p.id))
+                                .key(format!("sbs-media-{i}-{}", p.id))
                                 .w_full()
-                                .h_full()
-                                .opacity(0.35),
+                                .h_full(),
                             &p.id,
-                            format!("create-sbs-parent-{i}"),
+                            format!("create-sbs-{i}"),
                             true,
                         ),
                     ),
@@ -829,13 +830,16 @@ pub fn side_by_side(s: &StudioApp, t: &StudioTheme) -> El {
                         crate::dither::well(t, crate::dither::Look::Developing(frac), live_anim),
                     ),
                 };
-                el().key("sbs-live")
+                let previewing = s.live_preview_image.is_some();
+                let mut m = el()
+                    .key("sbs-live")
                     .label(format!("{} making, step {step} of {max}", label))
                     .w_full()
                     .h_full()
                     .fill(t.p.well)
-                    .child(art)
-                    .child(
+                    .child(art);
+                if previewing {
+                    m = m.child(
                         el().pin(Some(10.0), Some(10.0), None, None).child(ui::media_badge(
                             &if max > 0 {
                                 format!("{step} / {max}")
@@ -845,24 +849,23 @@ pub fn side_by_side(s: &StudioApp, t: &StudioTheme) -> El {
                             Some(t.p.live),
                             t,
                         )),
-                    )
-                    .child(
-                        row()
-                            .pin(Some(0.0), None, Some(0.0), Some(0.0))
-                            .h(3.0)
-                            .fill(t.p.line_strong)
-                            .child(el().h_full().grow(frac.max(0.001)).fill(t.p.accent))
-                            .child(el().grow((1.0 - frac).max(0.001))),
-                    )
-                    .child(if job.action == ActionKind::Create {
-                        el()
-                    } else {
-                        el().pin(None, Some(10.0), Some(10.0), None).child(ui::media_badge(
-                            job.action.running_label(),
-                            None,
-                            t,
-                        ))
-                    })
+                    );
+                    if job.action != ActionKind::Create {
+                        m = m.child(el().pin(None, Some(10.0), Some(10.0), None).child(
+                            ui::media_badge(job.action.running_label(), None, t),
+                        ));
+                    }
+                }
+                // The one cue on the picture: a thin line along its bottom edge, so the
+                // working column is clear among the others.
+                m.child(
+                    row()
+                        .pin(Some(0.0), None, Some(0.0), Some(0.0))
+                        .h(3.0)
+                        .fill(t.p.line_strong)
+                        .child(el().h_full().grow(frac.max(0.001)).fill(t.p.accent))
+                        .child(el().grow((1.0 - frac).max(0.001))),
+                )
             }
             (_, Some(r)) => {
                 let id = r.id.clone();

@@ -866,7 +866,8 @@ fn stage_states_matrix() {
     // Missing file beats the rest.
     s.selected_result_id = Some("take-100".into());
     assert_eq!(stage_state(&s, Host::Single), StageState::Missing);
-    // Running with previews off: PreviewsOff even before any frame.
+    // A followed run with no step frame is Generating, previews on or off, and the
+    // last finished take stays the picture with nothing over it.
     s.selected_result_id = Some("take-200".into());
     s.follow_latest = true;
     s.clock = 10.0;
@@ -879,8 +880,7 @@ fn stage_states_matrix() {
         node_id: None,
         started_at: 9.0,
     };
-    assert_eq!(stage_state(&s, Host::Single), StageState::PreviewsOff);
-    // Previews on, step 1 reached 4 s ago, still no frame: NoPreviews.
+    assert_eq!(stage_state(&s, Host::Single), StageState::Generating);
     s.live_preview = true;
     s.run_phase = crate::state::ActiveRunPhase::Running {
         prompt_id: "job-x".into(),
@@ -889,16 +889,8 @@ fn stage_states_matrix() {
         node_id: None,
         started_at: 6.0,
     };
-    assert_eq!(stage_state(&s, Host::Single), StageState::NoPreviews);
-    // Just started: Starting.
-    s.run_phase = crate::state::ActiveRunPhase::Running {
-        prompt_id: "job-x".into(),
-        step: 1,
-        max_steps: 24,
-        node_id: None,
-        started_at: 9.5,
-    };
-    assert_eq!(stage_state(&s, Host::Single), StageState::Starting);
+    assert_eq!(stage_state(&s, Host::Single), StageState::Generating);
+    assert_eq!(stage_state(&s, Host::Viewer), StageState::Generating);
     // A failed run while following: RunFailed.
     s.run_phase = crate::state::ActiveRunPhase::Failed {
         message: "KSampler: out of memory".into(),
@@ -925,6 +917,34 @@ fn stage_offline_key_in_single_and_viewer() {
     rt.frame(0.032);
     assert!(rt.find("stage-offline").is_some(), "viewer host offline well");
     assert!(rt.find("stage-loading").is_none());
+}
+
+/// A followed run with no step frame keeps the last finished take on the stage at full
+/// strength, with no plate, step text or previews button over it.
+#[test]
+fn generating_without_previews_keeps_the_picture_clear() {
+    use crate::viewer::{Host, StageState, stage_state};
+    let mut s = library_661();
+    s.connection = ConnectionState::Connected;
+    s.single_view = true;
+    s.follow_latest = true;
+    s.selected_result_id = Some("take-200".into());
+    cache_1x1(&mut s, &["take-200".into()]);
+    s.live_preview = false;
+    s.live_preview_image = None;
+    s.run_phase = crate::state::ActiveRunPhase::Running {
+        prompt_id: "job-x".into(),
+        step: 9,
+        max_steps: 24,
+        node_id: None,
+        started_at: 1.0,
+    };
+    assert_eq!(stage_state(&s, Host::Single), StageState::Generating);
+    let mut rt = Runtime::new(s, crate::view, (1440., 900.), Env::new(true, 1.));
+    rt.frame(0.016);
+    assert!(rt.find("stage-generating").is_some(), "generating stage");
+    assert!(rt.find("single-pic-take-200").is_some(), "the last take stays up");
+    assert!(rt.find("stage-previews-turn-on").is_none(), "no previews button");
 }
 
 /// Offline selection, on a real tokio runtime: the disk lookup runs async,
