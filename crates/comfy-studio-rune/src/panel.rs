@@ -246,6 +246,16 @@ fn panel_version(s: &StudioApp, width: f32, t: &StudioTheme) -> u64 {
             .count();
         loras.hash(&mut h);
     }
+    // What the next run uses against the saved copy: memoised, so this is a clone.
+    let summary = s.effective_run_summary();
+    summary.quality.label().hash(&mut h);
+    summary.finish.label().hash(&mut h);
+    (summary.finish_available, summary.pristine, summary.saved_available).hash(&mut h);
+    for f in &summary.changed_fields {
+        f.label().hash(&mut h);
+    }
+    summary.blocked_reason.hash(&mut h);
+    summary.saved_unavailable_reason.hash(&mut h);
     s.open_chip.as_deref().hash(&mut h);
     s.open_select.as_deref().hash(&mut h);
     s.selected_result_id.as_deref().hash(&mut h);
@@ -432,7 +442,7 @@ fn diff_value(s: &StudioApp, job: &crate::state::QueuedJob, field: DraftField) -
         return (job.workflow_name.clone(), draft);
     }
     if field == DraftField::Quality {
-        return (job.quality.label().into(), s.quality.label().into());
+        return (job.quality.label().into(), s.effective_run_summary().quality.label().into());
     }
     if field == DraftField::Images {
         return (job.batch_runs.to_string(), s.batch_runs.max(1).to_string());
@@ -469,10 +479,7 @@ fn diff_value(s: &StudioApp, job: &crate::state::QueuedJob, field: DraftField) -
         }
         // No generic parameter moved: the Settings badge came from the
         // finish, action or source choice instead.
-        let draft_finish = s
-            .active_workflow()
-            .map(|w| s.finish_for(w))
-            .unwrap_or_default();
+        let draft_finish = s.effective_run_summary().finish;
         return (job.finish.label().into(), draft_finish.label().into());
     }
     let get = |prompt: &comfy_core::types::Prompt, key: &str| {
@@ -746,12 +753,8 @@ fn build_prompt_section(s: &StudioApp, t: &StudioTheme, width: f32) -> El {
     let k = &t.kit;
     let suggestions = s.current_tag_suggestions();
     let avoid_focused = s.tag_field() == Some(crate::state::TagField::Avoid);
+    let _ = width;
     let mut section = col().w_full().gap(6.0);
-    if s.source.is_none()
-        && let Some(strip) = composer::quick_switcher(s, t, width - 32.0)
-    {
-        section = section.child(strip);
-    }
     section = section.child(ui::section_label("Prompt", t));
     let has_prompt = s
         .active_workflow()
@@ -1047,6 +1050,8 @@ fn build_settings_grid(s: &StudioApp, t: &StudioTheme) -> El {
         .find(|c| matches!(c.key.as_str(), "seed" | "noise_seed"))
         .cloned();
 
+    // Quality and finish show what the next run uses, not the sticky preference.
+    let summary = s.effective_run_summary();
     // Quality: Fast and Full, help shows the step counts.
     if let (Some(sc), Some(w)) = (&steps_ctrl, wf) {
         use comfy_core::models::Quality;
@@ -1057,7 +1062,7 @@ fn build_settings_grid(s: &StudioApp, t: &StudioTheme) -> El {
         let mut seg = row()
             .key("chip-quality")
             .role("radiogroup")
-            .label(format!("Quality {}", s.quality.label()))
+            .label(format!("Quality {}", summary.quality.label()))
             .h(28.0)
             .padding(2.0)
             .gap(2.0)
@@ -1068,7 +1073,7 @@ fn build_settings_grid(s: &StudioApp, t: &StudioTheme) -> El {
                 "Fast uses {fast_steps} steps for quick ideas. Full uses all {full_steps}."
             ));
         for q in [Quality::Draft, Quality::Final] {
-            let on = s.quality == q;
+            let on = summary.quality == q;
             seg = seg.child(
                 el()
                     .role("radio")
@@ -1171,8 +1176,8 @@ fn build_settings_grid(s: &StudioApp, t: &StudioTheme) -> El {
     }
 
     // Upscale finish.
-    if let Some(w) = wf.filter(|w| !s.finish_options(w).is_empty()) {
-        let finish = s.finish_for(w);
+    if wf.is_some() && summary.finish_available {
+        let finish = summary.finish;
         let on = finish != comfy_core::finish::Finish::Off;
         let chip = composer::ghost_button(t, "chip-upscale", &format!("Upscale {}", finish.label()), on, |s: &mut StudioApp| {
             s.cycle_finish();
@@ -1351,6 +1356,10 @@ fn build_footer(s: &StudioApp, t: &StudioTheme) -> El {
             .grow(1.0),
         );
         return row_inner;
+    }
+    let summary = s.effective_run_summary();
+    if let Some(chip) = crate::run_summary_ui::changes_chip(s, t, &summary) {
+        row_inner = row_inner.child(chip);
     }
     let reason = s.run_disabled();
     let enabled = reason.is_none();

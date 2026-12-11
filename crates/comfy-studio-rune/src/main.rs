@@ -23,6 +23,7 @@ mod perf_tests;
 mod platform;
 mod preset_art;
 mod projects;
+mod run_summary_ui;
 mod settings;
 mod shell_ui;
 mod shortcuts;
@@ -35,6 +36,7 @@ mod theme;
 mod ui;
 mod updates;
 mod viewer;
+mod workflow_chooser;
 
 use dialogs::mount_dialogs;
 use graph_view::build_node_graph_mode;
@@ -802,6 +804,8 @@ fn scene_create_compare(s: &mut StudioApp) {
         s.enter_demo();
     }
     scene_server_workflows(s);
+    // The compare scenes show the side by side stage, which is an explicit choice now.
+    s.single_view = false;
     let subject = "1girl, solo, observatory dome, starlight, brass telescope, cel shading, crisp lineart";
     let base = s.results.iter().find(|r| r.prompt_id == "run-02").map(|r| (**r).clone());
     let Some(base) = base else { return };
@@ -851,6 +855,29 @@ fn scene_create_compare(s: &mut StudioApp) {
 fn scene_switcher(s: &mut StudioApp) {
     scene_studio_live(s);
     scene_server_workflows(s);
+}
+
+/// The switcher scene with the draft edited away from the saved workflow (steps and the
+/// LoRA strength) and the change details open.
+fn scene_create_changes(s: &mut StudioApp) {
+    scene_switcher(s);
+    // The fixture's workflows come from no server, so record the loaded copy as saved
+    // the way a real load does, then edit the draft.
+    if let Some(wf) = s.active_workflow().cloned() {
+        s.capture_baseline(&wf);
+        s.graph_revision = s.graph_revision.wrapping_add(1);
+        let controls = s.controls(&wf);
+        if let Some(c) = controls.iter().find(|c| c.key == "steps") {
+            let steps = c.value.as_u64().unwrap_or(20) + 6;
+            let (node, key) = (c.node_id.clone(), c.key.clone());
+            s.update_control_value(&node, &key, serde_json::json!(steps));
+        }
+        if let Some((node, _, strength, _)) = s.workflow_loras(&wf).first().cloned() {
+            s.update_control_value(&node, "strength_model", serde_json::json!(strength + 0.15));
+        }
+    }
+    s.open_chip = Some("changes".into());
+    s.chip_anchor = None;
 }
 
 /// Every job state on the feed at once: running, two waiting, one failed, one stopped.
@@ -1198,7 +1225,30 @@ const SCENES: &[(&str, fn(&mut StudioApp))] = &[
     ("studio-switcher-more", |s| {
         scene_switcher(s);
         s.open_chip = Some("quick-more".into());
-        s.chip_anchor = Some("quick-wf-more".into())
+        s.chip_anchor = None
+    }),
+    // One picture with the workflow chooser open over it.
+    ("studio-create-picker", |s| {
+        scene_switcher(s);
+        s.open_chip = Some("workflow".into());
+        s.chip_anchor = None
+    }),
+    ("studio-create-picker-light", |s| {
+        scene_switcher(s);
+        s.appearance = AppearanceMode::Light;
+        s.open_chip = Some("workflow".into());
+        s.chip_anchor = None
+    }),
+    // An edited draft with the change details open by Generate.
+    ("studio-create-changes", scene_create_changes),
+    ("studio-create-changes-light", |s| {
+        scene_create_changes(s);
+        s.appearance = AppearanceMode::Light
+    }),
+    ("studio-create-advanced", |s| {
+        scene_switcher(s);
+        s.open_chip = Some("settings".into());
+        s.chip_anchor = None
     }),
     ("studio-switcher-panel", |s| {
         scene_switcher(s);
@@ -1677,10 +1727,60 @@ mod tests {
         assert!(rt.state.prompt_edit.text.ends_with("makima, red hair"), "{}", rt.state.prompt_edit.text);
         assert!(!rt.state.prompt_edit.text.contains(']'), "the bracket was typed");
 
-        // One press on a tab in the switcher goes straight back.
-        click(&mut rt, &format!("quick-wf-{before}"), &mut now);
+        // The workflow chooser goes straight back in one pick.
+        click(&mut rt, "chip-workflow", &mut now);
+        assert_eq!(rt.state.open_chip.as_deref(), Some("workflow"));
+        click(&mut rt, &format!("preset-{before}"), &mut now);
+        assert_eq!(rt.state.open_chip, None, "a pick closes the chooser");
         assert_eq!(rt.state.active_workflow_id, before);
         assert!(rt.state.prompt_edit.text.ends_with("makima, red hair"));
+    }
+
+    #[test]
+    fn the_change_indicator_resets_and_runs_the_saved_copy_once() {
+        let mut rt = test_runtime();
+        let mut now = 0.01;
+        rt.update(|s, _| {
+            scene_create_changes(s);
+            s.open_chip = None;
+            s.queue.clear();
+            s.run_phase = ActiveRunPhase::Idle;
+            s.page = Page::Studio;
+            s.workspace_mode = WorkspaceMode::App;
+        });
+        let click = |rt: &mut Runtime<StudioApp>, key: &str, now: &mut f64| {
+            rt.frame(*now);
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("Missing {key}"));
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            *now += 0.1;
+            rt.frame(*now);
+        };
+        let summary = rt.state.effective_run_summary();
+        assert!(!summary.pristine && !summary.changed_fields.is_empty(), "{summary:?}");
+
+        // The indicator opens the details; Run as saved is off while Generate forever runs.
+        click(&mut rt, "chip-changes", &mut now);
+        assert_eq!(rt.state.open_chip.as_deref(), Some("changes"));
+        assert!(rt.find("changes-fields").is_some());
+        rt.update(|s, _| s.auto_queue = true);
+        assert!(crate::run_summary_ui::run_as_saved_blocker(&rt.state, &rt.state.effective_run_summary()).is_some());
+        rt.update(|s, _| s.auto_queue = false);
+
+        // Run as saved queues one run and leaves the draft as it was.
+        let draft = rt.state.prompt_edit.text.clone();
+        let queued = rt.state.queue.len();
+        click(&mut rt, "run-as-saved", &mut now);
+        assert_eq!(rt.state.queue.len(), queued + 1, "one run of the saved copy");
+        assert_eq!(rt.state.prompt_edit.text, draft);
+        assert!(!rt.state.effective_run_summary().pristine, "the draft keeps its edits");
+
+        // Reset to saved puts the draft back.
+        rt.update(|s, _| s.open_chip = Some("changes".into()));
+        click(&mut rt, "reset-to-saved", &mut now);
+        assert!(rt.state.effective_run_summary().pristine);
+        assert_eq!(rt.state.open_chip, None);
     }
 
     #[test]
@@ -1704,12 +1804,18 @@ mod tests {
             *now += 0.1;
             rt.frame(*now);
         };
-        // Every pinned workflow is one press away; the long names fit one row.
+        // The workflow and its model file are separate chips; no tab row above the prompt.
+        assert!(rt.find("chip-workflow").is_some() && rt.find("chip-model").is_some());
+        assert!(rt.find("quick-workflows").is_none());
+        // The chooser lists the pinned workflows first, in pin order.
+        click(&mut rt, "chip-workflow", &mut now);
+        let (order, pinned) = crate::workflow_chooser::ordered(&rt.state);
+        assert_eq!(pinned, rt.state.quick_pins.len());
+        assert_eq!(order[0].id, rt.state.quick_pins[0]);
         for id in ["srv-janima-bunny", "srv-janima-clean", "srv-anima-aesthetic", "srv-krea2-ollie"] {
-            assert!(rt.find(&format!("quick-wf-{id}")).is_some(), "{id} shows");
+            assert!(rt.find(&format!("preset-{id}")).is_some(), "{id} shows");
         }
-        // The workflow's name shows once: the model chip names only the model file.
-        assert!(composer::quick_row_shown(&rt.state));
+        rt.update(|s, _| s.open_chip = None);
 
         // The LoRA chip opens the switches; turning BunnySlop off takes its trigger out.
         assert!(rt.state.prompt_edit.text.starts_with("@sl0p, "));
@@ -1721,17 +1827,18 @@ mod tests {
         assert!(!rt.state.prompt_edit.text.contains("@sl0p"), "{}", rt.state.prompt_edit.text);
         rt.update(|s, _| s.open_chip = None);
 
-        // The overflow list reorders pins.
-        click(&mut rt, "quick-wf-more", &mut now);
-        assert_eq!(rt.state.open_chip.as_deref(), Some("quick-more"));
+        // The chooser reorders and unpins favorites.
+        click(&mut rt, "chip-workflow", &mut now);
+        assert_eq!(rt.state.open_chip.as_deref(), Some("workflow"));
         click(&mut rt, "quick-pin-left-srv-janima-clean", &mut now);
         assert_eq!(rt.state.quick_pins[0], "srv-janima-clean");
         click(&mut rt, "quick-pin-srv-krea2-ollie", &mut now);
         assert!(!rt.state.quick_pins.contains(&"srv-krea2-ollie".to_string()));
         rt.update(|s, _| s.open_chip = None);
 
-        // A tab press switches and keeps the subject under the new head.
-        click(&mut rt, "quick-wf-srv-janima-clean", &mut now);
+        // A pick switches and keeps the subject under the new head.
+        click(&mut rt, "chip-workflow", &mut now);
+        click(&mut rt, "preset-srv-janima-clean", &mut now);
         assert_eq!(rt.state.active_workflow_id, "srv-janima-clean");
         assert!(rt.state.prompt_edit.text.starts_with("masterpiece, best quality, amazing quality"));
         assert!(rt.state.prompt_edit.text.ends_with("crisp lineart"));
@@ -2637,8 +2744,8 @@ mod tests {
         // Create mounts no gallery grid.
         assert!(rt.find("gallery-grid").is_none());
         let bar = rt.presented("prompt-composer").unwrap().0;
-        let more = rt.presented("quick-wf-more").expect("five tabs do not fit here").0;
-        assert!(more[0] + more[2] <= bar[0] + bar[2], "overflow outside the bar: {more:?} in {bar:?}");
+        let chooser = rt.presented("chip-workflow").expect("workflow chip").0;
+        assert!(chooser[0] + chooser[2] <= bar[0] + bar[2], "workflow chip outside the bar: {chooser:?} in {bar:?}");
         // A press on a column's name switches to that workflow, keeping the subject.
         let before = rt.state.active_workflow_id.clone();
         let (x, y) = rt.find("sbs-use-0").unwrap();
@@ -2713,6 +2820,8 @@ mod tests {
     #[test]
     fn the_picture_flies_from_its_tile_into_the_viewer() {
         let mut rt = test_runtime();
+        // The tile lives on the side by side stage.
+        rt.update(|s, _| s.single_view = false);
         let id = rt
             .state
             .feed_results()

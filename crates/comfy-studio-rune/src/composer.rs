@@ -7,7 +7,7 @@ use comfy_core::capabilities::ModelFamily;
 use comfy_core::tags::{adjust_prompt_weight, category_name, format_count};
 use comfy_core::types::ActionKind;
 use comfy_core::types::{Control, ControlKind, SeedMode};
-use comfy_core::workflows::{is_lora_class, lora_choices};
+use comfy_core::workflows::lora_choices;
 use rune::{
     Color, Cursor, El, IntoPressHandler, Key, KeyEvent, ScrollSpec, Tx, col, el, icon, row,
     scene_clock, spacer, text,
@@ -56,7 +56,7 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
     let deck = col()
         .key("prompt-composer")
         .w_full()
-        .max_w(780.0)
+        .max_w(880.0)
         .min_w(0.0)
         .pl(12.0)
         .pr(10.0)
@@ -184,16 +184,6 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
                 .key("composer-source")
                 .transition(rune::Transition::offset(0., 6.).combined(rune::Transition::opacity())),
         )
-    }
-
-    // 0. With no picture attached, the workflows you switch between most sit on one quiet
-    // row above the prompt: one press, or Mod+[ and Mod+], runs the same subject on another
-    // model with that model's own trigger and quality tags.
-    let row_width = if s.composer_width > 0.0 { s.composer_width - 22.0 } else { 756.0 };
-    if src.is_none()
-        && let Some(strip) = quick_switcher(s, t, row_width)
-    {
-        deck = deck.child(strip);
     }
 
     // 1. Tag suggestions: a quiet row of soft pills just above the field being typed in.
@@ -373,59 +363,69 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
         .iter()
         .find(|c| matches!(c.key.as_str(), "seed" | "noise_seed"));
 
-    // At narrow widths the model name truncates first, then the aspect label hides.
-    let narrow = s.composer_width > 0.0 && s.composer_width < 620.0;
+    // At narrow widths the names truncate harder and the LoRA and aspect labels hide,
+    // so the ratio and LoRA strength stay in view at the 920 px minimum window.
+    // The bar's laid out width from the last frame, else the width its layout reported.
+    let bar_w = rune::memo::window_layout_with("prompt-composer", |[_, _, w, _]| w)
+        .filter(|w| *w > 0.0)
+        .unwrap_or(s.composer_width);
+    let narrow = bar_w > 0.0 && bar_w < 760.0;
     let mut leading = row().min_w(0.0).gap(4.0).center_y();
-    // One picker says what makes the picture: the workflow by the kind of model it
-    // runs, then the model file it loads.
+    // The workflow, by name, opens the one searchable chooser. The model file is its own
+    // chip: picking one changes only the model.
     {
-        let is_open = s.open_chip.as_deref() == Some("model");
+        let is_open = matches!(s.open_chip.as_deref(), Some("workflow" | "quick-more"));
         let preset = wf
             .as_ref()
             .map_or_else(|| "Pick a workflow".to_string(), |w| s.preset_name(w));
-        let file = model_ctrl.as_ref().map(|mc| {
-            if s.run_disabled() == Some("Pick a model") {
-                ("Pick a model".to_string(), t.p.warn)
-            } else {
-                (
-                    mc.value
-                        .as_str()
-                        .map(shorten_model_name)
-                        .unwrap_or_else(|| "Model".into()),
-                    t.p.muted,
-                )
-            }
-        });
         let fg = if is_open { t.p.accent_text } else { t.p.ink };
-        // With the quick switcher above naming the workflow, this chip names only the
-        // model file, so the workflow's name shows once.
-        let by_row = quick_row_shown(s) && file.is_some();
-        let mut chip = ghost_button(t, "chip-model", "Workflow and model", is_open, |s: &mut StudioApp| {
-            toggle_chip(s, "model");
-        })
-        .min_w(0.0)
-        .help(format!("{preset}. Pick the workflow and model"));
-        if !by_row {
-            chip = chip.child(
+        leading = leading.child(
+            ghost_button(t, "chip-workflow", &format!("Workflow: {preset}"), is_open, |s: &mut StudioApp| {
+                toggle_chip(s, "workflow");
+            })
+            .min_w(0.0)
+            .help(format!("{preset}. Search and switch workflows"))
+            .child(
                 text(preset)
                     .font(Type::LABEL)
                     .color(fg)
-                    .max_w(if narrow { 110. } else { 170. })
+                    .max_w(if narrow { 130. } else { 200. })
                     .truncate(),
-            );
-        }
-        if let Some((name, color)) = file
-            && (by_row || !narrow || color == t.p.warn)
-        {
-            chip = chip.child(
+            )
+            .child(icon(&icons::CHEVRON_DOWN, 11.).color(t.p.faint)),
+        );
+    }
+    if let Some(mc) = model_ctrl {
+        let is_open = matches!(s.open_chip.as_deref(), Some("model" | "model-only"));
+        let missing = s.run_disabled() == Some("Pick a model");
+        let full = mc.value.as_str().unwrap_or("Model").to_string();
+        let name = if missing {
+            "Pick a model".to_string()
+        } else {
+            mc.value.as_str().map(shorten_model_name).unwrap_or_else(|| "Model".into())
+        };
+        let fg = if missing {
+            t.p.warn
+        } else if is_open {
+            t.p.accent_text
+        } else {
+            t.p.muted
+        };
+        leading = leading.child(
+            ghost_button(t, "chip-model", &format!("Model: {full}"), is_open, |s: &mut StudioApp| {
+                toggle_chip(s, "model-only");
+            })
+            .min_w(0.0)
+            .help(format!("{full}. Pick the model file"))
+            .child(icon(&icons::MODELS, 13.).color(fg))
+            .child(
                 text(name)
-                    .font(if by_row { Type::LABEL } else { Type::SMALL })
-                    .color(if by_row && color != t.p.warn { fg } else { color })
-                    .max_w(if by_row && narrow { 120. } else { 150. })
+                    .font(Type::LABEL)
+                    .color(fg)
+                    .max_w(if narrow { 72. } else { 130. })
                     .truncate(),
-            );
-        }
-        leading = leading.child(chip.child(icon(&icons::CHEVRON_DOWN, 11.).color(t.p.faint)));
+            ),
+        );
     }
     // The workflow's LoRAs, one press from their switches.
     if let Some(chip) = lora_chip(s, t, narrow) {
@@ -451,7 +451,8 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
                 toggle_chip(s, "size")
             })
             .child(el().size(rw * 0.8, rh * 0.8).radius(1.5).border(1.25, fg))
-            .child(if narrow {
+            // The ratio is worth its few pixels; it hides only on a very narrow bar.
+            .child(if bar_w > 0.0 && bar_w < 600.0 {
                 el()
             } else {
                 text(aspect_label(w, h, s.active_family())).font(Type::LABEL).color(fg)
@@ -511,10 +512,13 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
             )
         }
     }
-    if matches!(
-        s.action,
-        ActionKind::Create | ActionKind::Vary | ActionKind::Edit
-    ) {
+    // Images per run lives in Advanced; the chip shows only while it is above one.
+    if s.batch_runs > 1
+        && matches!(
+            s.action,
+            ActionKind::Create | ActionKind::Vary | ActionKind::Edit
+        )
+    {
         leading = leading.child(
             ghost_button(
                 t,
@@ -546,9 +550,10 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
     }
     // Upscale: a Create run can end with a 4x upscale, or a 2x refine, so one job makes
     // the finished picture. Each press steps to the next; the choice is kept per workflow.
-    if let Some(w) = wf.as_ref().filter(|w| !s.finish_options(w).is_empty()) {
+    let summary = s.effective_run_summary();
+    if let Some(w) = wf.as_ref().filter(|_| summary.finish_available) {
         use comfy_core::finish::Finish;
-        let finish = s.finish_for(w);
+        let finish = summary.finish;
         let on = finish != Finish::Off;
         let model = s.finish_upscaler(w).unwrap_or_default();
         let model = model.rsplit_once('.').map_or(model.as_str(), |(m, _)| m).to_string();
@@ -574,8 +579,9 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
         leading = leading.child(chip);
     }
     // Fast or Full. Fast lowers the sampler steps for this run only, so a quick look
-    // and the keeper share one workflow. Both halves show, so it reads as a choice.
-    if let Some(sc) = steps_ctrl {
+    // and the keeper share one workflow. The choice lives in Advanced; the row shows it
+    // only while the next run is Fast, with both halves so it reads as a choice.
+    if let Some(sc) = steps_ctrl.filter(|_| summary.quality == comfy_core::models::Quality::Draft) {
         use comfy_core::models::Quality;
         let full_steps = sc.value.as_u64().unwrap_or(0);
         let fast_steps = wf
@@ -586,7 +592,7 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
         let mut seg = row()
             .key("chip-quality")
             .role("group")
-            .label(format!("Quality {}", s.quality.label()))
+            .label(format!("Quality {}", summary.quality.label()))
             .h(30.0)
             .padding(2.0)
             .gap(2.0)
@@ -597,7 +603,7 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
                 "Fast uses {fast_steps} steps for quick ideas. Full uses all {full_steps}."
             ));
         for q in [Quality::Draft, Quality::Final] {
-            let on = s.quality == q;
+            let on = summary.quality == q;
             seg = seg.child(
                 row()
                     .key(format!("quality-{}", q.label().to_lowercase()))
@@ -657,35 +663,6 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
             ),
         );
     }
-    if has_negative {
-        let mut avoid = ghost_button(
-            t,
-            "chip-avoid",
-            "Avoid",
-            s.show_negative,
-            |s: &mut StudioApp, tx: &mut Tx| {
-                s.show_negative = !s.show_negative;
-                if s.show_negative {
-                    tx.focus("negative-prompt-field", true);
-                }
-            },
-        )
-        .help("Things to leave out".to_string())
-        .child(text("Avoid").font(Type::LABEL).color(if s.show_negative {
-            t.p.accent_text
-        } else {
-            t.p.ink
-        }));
-        if s.negative_changed() {
-            avoid = avoid.child(
-                el().key("chip-avoid-dot")
-                    .size(5., 5.)
-                    .radius(2.5)
-                    .fill(t.p.accent_text),
-            );
-        }
-        leading = leading.child(avoid);
-    }
     // The LoRA chip shows LoRAs now, so the settings button carries no mark for them.
     let settings_open = s.open_chip.as_deref() == Some("settings");
     let settings_icon =
@@ -699,13 +676,14 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
     let settings_btn = ghost_button(
         t,
         "chip-settings",
-        "Settings",
+        "Advanced",
         settings_open,
         |s: &mut StudioApp| toggle_chip(s, "settings"),
     )
-    .help("More settings".to_string())
+    .help("Advanced: sampling, seed, Avoid and every control".to_string())
     .child(settings_icon);
-    leading = leading.child(settings_btn);
+    // Advanced stays in view on the trailing side; the leading chips may scroll.
+    let advanced = settings_btn;
     // Feed host only: the panel toggle lives in the chip row (brief 3.1). In Single
     // it is the capsule button; in the Viewer it is the / button.
     if s.page == crate::state::Page::Studio && !s.single_view && !s.viewer_fullscreen {
@@ -734,7 +712,11 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
         .h(30.0)
         .gap(4.0)
         .center_y()
-        .child(leading.scroll_x().grow(1.).min_w(0.));
+        .child(leading.scroll_x().grow(1.).min_w(0.))
+        .child(advanced);
+    if let Some(chip) = crate::run_summary_ui::changes_chip(s, t, &summary) {
+        control_row = control_row.child(chip);
+    }
 
     if busy {
         control_row = control_row.child(
@@ -1204,26 +1186,7 @@ pub(crate) fn settings_loras(s: &StudioApp, t: &StudioTheme) -> El {
     let mut items = col().w_full().gap(8.0);
 
     if let Some(wf) = s.active_workflow() {
-        let lora_nodes: Vec<(String, String, f64, bool)> = wf
-            .prompt
-            .iter()
-            .filter(|(_, n)| is_lora_class(&n.class_type, &s.definitions))
-            .map(|(id, n)| {
-                let name = n
-                    .inputs
-                    .get("lora_name")
-                    .and_then(Value::as_str)
-                    .unwrap_or("LoRA")
-                    .to_string();
-                let strength = n
-                    .inputs
-                    .get("strength_model")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(1.0);
-                let enabled = !wf.bypassed.contains(id);
-                (id.clone(), name, strength, enabled)
-            })
-            .collect();
+        let lora_nodes = s.workflow_loras(wf);
 
         if lora_nodes.is_empty() {
             items = items.child(
@@ -1233,68 +1196,74 @@ pub(crate) fn settings_loras(s: &StudioApp, t: &StudioTheme) -> El {
             );
         }
 
+        // One row per LoRA: its switch, name and known trigger, the strength the run
+        // really uses, and remove.
         for (nid, lora_name, strength, enabled) in lora_nodes {
             let nid_toggle = nid.clone();
             let nid_dec = nid.clone();
             let nid_inc = nid.clone();
             let nid_rm = nid.clone();
             let short = lora_label(&lora_name);
-
+            let trigger = comfy_core::prompt_head::lora_trigger(&lora_name);
+            let mut names = col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(1.0)
+                .child(
+                    text(short.clone())
+                        .font(Type::LABEL)
+                        .color(if enabled { t.p.ink } else { t.p.faint })
+                        .truncate(),
+                );
+            if let Some(trigger) = trigger {
+                names = names.child(
+                    text(format!("Trigger {trigger}"))
+                        .font(Type::SMALL)
+                        .color(t.p.muted)
+                        .truncate(),
+                );
+            }
             items = items.child(
-                col()
+                row()
+                    .key(format!("lora-row-{nid}"))
                     .w_full()
-                    .padding(8.0)
-                    .gap(6.0)
+                    .min_h(44.0)
+                    .px(8.0)
+                    .py(6.0)
+                    .gap(8.0)
+                    .center_y()
                     .radius(StudioTheme::R_SM)
                     .fill(t.p.canvas)
+                    .child(labeled_switch(t, enabled, &short, move |s| {
+                        s.toggle_lora(&nid_toggle);
+                    }))
+                    .child(names)
+                    .child(step_button(t, "\u{2212}", move |s| {
+                        let next = ((strength - 0.05) * 100.0).round() / 100.0;
+                        s.update_control_value(&nid_dec, "strength_model", json!(next));
+                    }))
                     .child(
-                        row()
-                            .w_full()
-                            .center_y()
-                            .gap(8.0)
-                            .child(labeled_switch(t, enabled, &short, move |s| {
-                                s.toggle_lora(&nid_toggle);
-                            }))
-                            .child(text(short).font(Type::SMALL).color(if enabled {
-                                t.p.ink
-                            } else {
-                                t.p.faint
-                            }))
-                            .child(spacer())
-                            .child(
-                                el().role("button")
-                                    .label("Remove LoRA")
-                                    .cursor(Cursor::Pointer)
-                                    .size(24.0, 24.0)
-                                    .radius(8.0)
-                                    .center()
-                                    .hover(t.p.ink.alpha(0.06))
-                                    .on_press(move |s: &mut StudioApp| {
-                                        s.remove_lora_from_active(&nid_rm);
-                                    })
-                                    .child(icon(&icons::TRASH, 12.0).color(t.p.muted)),
-                            ),
+                        text(format!("{strength:.2}"))
+                            .font(Type::NUM)
+                            .color(if enabled { t.p.ink } else { t.p.faint })
+                            .help("Strength the next run uses".to_string()),
                     )
+                    .child(step_button(t, "+", move |s| {
+                        let next = ((strength + 0.05) * 100.0).round() / 100.0;
+                        s.update_control_value(&nid_inc, "strength_model", json!(next));
+                    }))
                     .child(
-                        row()
-                            .w_full()
-                            .center_y()
-                            .gap(6.0)
-                            .child(text("Strength").font(Type::SMALL).color(t.p.muted))
-                            .child(spacer())
-                            .child(step_button(t, "\u{2212}", move |s| {
-                                let next = ((strength - 0.1) * 100.0).round() / 100.0;
-                                s.update_control_value(&nid_dec, "strength_model", json!(next));
-                            }))
-                            .child(
-                                text(format!("{strength:.2}"))
-                                    .font(Type::SMALL)
-                                    .color(t.p.ink),
-                            )
-                            .child(step_button(t, "+", move |s| {
-                                let next = ((strength + 0.1) * 100.0).round() / 100.0;
-                                s.update_control_value(&nid_inc, "strength_model", json!(next));
-                            })),
+                        el().role("button")
+                            .label(format!("Remove {short}"))
+                            .cursor(Cursor::Pointer)
+                            .size(24.0, 24.0)
+                            .radius(8.0)
+                            .center()
+                            .hover(t.p.ink.alpha(0.06))
+                            .on_press(move |s: &mut StudioApp| {
+                                s.remove_lora_from_active(&nid_rm);
+                            })
+                            .child(icon(&icons::TRASH, 12.0).color(t.p.muted)),
                     ),
             );
         }
@@ -1534,21 +1503,23 @@ pub(crate) fn mount_chip_popover(
                 }
             }
         }
-        "model" => body = Some(model_picker(s, t, model_ctrl, wf, PickerSection::Both)),
-        "quick-more" => body = Some(quick_more_list(s, t)),
+        "model" | "model-only" => {
+            body = Some(model_picker(s, t, model_ctrl, wf, PickerSection::Model))
+        }
+        "workflow" | "quick-more" => {
+            if s.chip_anchor.is_none() {
+                anchor_key = "chip-workflow".to_string();
+            }
+            body = Some(crate::workflow_chooser::body(s, t))
+        }
+        "changes" => body = Some(crate::run_summary_ui::changes_body(s, t)),
         "lora" => {
             body = Some(
                 col()
                     .key("lora-popover")
                     .w(320.0)
                     .gap(8.0)
-                    .child(popover_label(t, "LoRAs"))
-                    .child(
-                        text("Switches apply to the next run. Runs already queued keep theirs.")
-                            .font(Type::SMALL)
-                            .color(t.p.muted)
-                            .wrap(),
-                    )
+                    .child(popover_label(t, "LoRAs for the next run"))
                     .child(
                         col()
                             .w_full()
@@ -1558,12 +1529,6 @@ pub(crate) fn mount_chip_popover(
                             .child(settings_loras(s, t)),
                     ),
             )
-        }
-        "workflow" => {
-            body = Some(model_picker(s, t, model_ctrl, wf, PickerSection::Workflow))
-        }
-        "model-only" => {
-            body = Some(model_picker(s, t, model_ctrl, wf, PickerSection::Model))
         }
         "size" => {
             let cur_w = width_ctrl.and_then(|c| c.value.as_i64()).unwrap_or(1024);
@@ -1645,7 +1610,7 @@ pub(crate) fn mount_chip_popover(
             let mut sc = col()
                 .w_full()
                 .gap(8.0)
-                .child(popover_label(t, "Steps and CFG"));
+                .child(popover_label(t, "Sampling"));
             if let Some(steps) = steps_ctrl {
                 sc = sc.child(settings_number(s, t, "chip-steps", steps));
             }
@@ -1836,15 +1801,76 @@ pub(crate) fn mount_chip_popover(
                 }
             }
 
+            // Quality: what the next run uses, Fast or Full.
+            if steps_ctrl.is_some() {
+                let q = s.effective_run_summary().quality;
+                sections = sections.child(
+                    row()
+                        .key("settings-quality")
+                        .w_full()
+                        .center_y()
+                        .gap(8.0)
+                        .child(text("Quality").font(Type::SMALL).color(t.p.ink))
+                        .child(spacer())
+                        .child(
+                            ui::segmented(
+                                &["Fast", "Full"],
+                                if q == comfy_core::models::Quality::Draft { 0 } else { 1 },
+                                t,
+                                |s: &mut StudioApp, idx| {
+                                    s.set_quality(if idx == 0 {
+                                        comfy_core::models::Quality::Draft
+                                    } else {
+                                        comfy_core::models::Quality::Final
+                                    })
+                                },
+                            )
+                            .label("Quality"),
+                        ),
+                );
+            }
+            // Images per run.
+            if matches!(s.action, ActionKind::Create | ActionKind::Vary | ActionKind::Edit) {
+                let idx = match s.batch_runs {
+                    1 => 0,
+                    2 => 1,
+                    _ => 2,
+                };
+                sections = sections
+                    .child(
+                        row()
+                            .key("settings-batch")
+                            .w_full()
+                            .center_y()
+                            .gap(8.0)
+                            .child(text("Images per run").font(Type::SMALL).color(t.p.ink))
+                            .child(spacer())
+                            .child(
+                                ui::segmented(&["1", "2", "4"], idx, t, |s: &mut StudioApp, idx| {
+                                    s.batch_runs = [1, 2, 4][idx.min(2)];
+                                    if s.action == ActionKind::Vary {
+                                        s.vary_count = s.batch_runs;
+                                    }
+                                    s.draft_revision = s.draft_revision.wrapping_add(1);
+                                })
+                                .label("Images per run"),
+                            ),
+                    )
+                    .child(section_divider(t));
+            }
+
             // Prompt toggles, then the footer link to the Tune drawer.
-            sections = sections
-                .child(switch_row(
+            let avoid_label = if s.negative_changed() { "Avoid (edited)" } else { "Avoid" };
+            if has_negative(s) {
+                sections = sections.child(switch_row(
                     t,
                     "settings-negative",
-                    "Negative prompt",
+                    avoid_label,
                     s.show_negative,
                     |s: &mut StudioApp| s.show_negative = !s.show_negative,
-                ))
+                ));
+            }
+            sections = sections
                 .child(switch_row(
                     t,
                     "auto-queue-toggle",
@@ -1947,7 +1973,7 @@ pub(crate) fn mount_chip_popover(
         );
         // A picker hands focus back to the row that opened it when it
         // closes (Esc, a pick, or the scrim).
-        if matches!(open_id, "workflow" | "model-only" | "model") {
+        if matches!(open_id, "workflow" | "quick-more" | "model-only" | "model" | "changes") {
             card = card.focus_return(anchor_key.clone());
         }
         popups.push(popover::anchored(
@@ -2019,7 +2045,7 @@ fn model_picker(
                 id == s.active_workflow_id,
                 t,
                 move |s: &mut StudioApp| {
-                    s.switch_workflow_keeping_prompt(&id);
+                    s.pick_workflow(&id);
                     s.chip_search.text.clear();
                     if section == PickerSection::Workflow {
                         s.open_chip = None;
@@ -2335,296 +2361,6 @@ pub(crate) fn quick_label(name: &str, names: &[String]) -> String {
     }
 }
 
-/// About how wide a label is in Inter 13 medium, for fitting tabs before layout.
-fn label_width(label: &str) -> f32 {
-    label.chars().map(|c| if c.is_uppercase() { 8.4 } else if c == ' ' { 3.6 } else { 7.0 }).sum()
-}
-
-/// The longest a quick switcher label draws before it truncates.
-const QUICK_LABEL_MAX: f32 = 150.0;
-
-/// Whether the quick switcher shows in the composer, so the model chip can leave the
-/// workflow's name to it.
-pub(crate) fn quick_row_shown(s: &StudioApp) -> bool {
-    s.source.is_none() && s.quick_all().len() >= 2
-}
-
-/// What fits in the quick switcher row at `width`: how many of the set's tabs show (in
-/// order), with room kept for the overflow button whenever something is left out.
-pub(crate) fn quick_fit(labels: &[String], more_label: Option<&str>, width: f32, overflow: bool) -> usize {
-    let tab = |l: &str| label_width(l).min(QUICK_LABEL_MAX) + 18.0 + 2.0;
-    // The overflow button: 8 px padding each side, a 4 px gap and an 11 pt chevron
-    // around its label ("+2" is about 16 px), so 48 px for the count alone.
-    let more = |n: usize| match (more_label, n < labels.len() || overflow) {
-        (Some(l), _) => label_width(l).min(120.0) + 32.0,
-        (None, true) => 48.0,
-        (None, false) => 0.0,
-    };
-    let mut used = 0.0;
-    for (i, l) in labels.iter().enumerate() {
-        used += tab(l);
-        if used + more(i + 1) > width {
-            return i;
-        }
-    }
-    labels.len()
-}
-
-/// The quick workflow switcher: the set `quick_workflows` gives as quiet tabs in one row,
-/// the active one in the accent, then an overflow button for the rest. A press keeps the
-/// prompt's subject and swaps the head tags; a run already queued is not touched. Tabs
-/// that don't fit `width` move to the overflow list, and when the active workflow is not
-/// showing, the overflow button names it. `None` when there is nothing to switch to.
-pub(crate) fn quick_switcher(s: &StudioApp, t: &StudioTheme, width: f32) -> Option<El> {
-    let all = s.quick_all();
-    if all.len() < 2 {
-        return None;
-    }
-    let set = s.quick_workflows();
-    let names: Vec<String> = all.iter().map(|w| s.preset_name(w)).collect();
-    let labels: Vec<String> = set.iter().map(|w| quick_label(&s.preset_name(w), &names)).collect();
-    let active_in_set = set.iter().any(|w| w.id == s.active_workflow_id);
-    let active_label = s
-        .active_workflow()
-        .map(|w| quick_label(&s.preset_name(w), &names))
-        .unwrap_or_default();
-    let more_items = all.len() > set.len();
-    let mut shown = quick_fit(&labels, None, width, more_items);
-    let active_pos = set.iter().position(|w| w.id == s.active_workflow_id);
-    let active_hidden = active_pos.is_none_or(|p| p >= shown);
-    if active_hidden {
-        shown = quick_fit(&labels, Some(&active_label), width, true);
-    }
-    let mut strip = row()
-        .key("quick-workflows")
-        .role("tablist")
-        .label("Workflows")
-        .w_full()
-        .min_w(0.0)
-        .h(28.0)
-        .gap(2.0)
-        .center_y();
-    for (w, label) in set.iter().zip(&labels).take(shown) {
-        let active = w.id == s.active_workflow_id;
-        let name = s.preset_name(w);
-        let id = w.id.clone();
-        let mut tab = row()
-            .key(format!("quick-wf-{}", w.id))
-            .role("tab")
-            .label(name.clone())
-            .help(name)
-            .checked(active)
-            .min_w(0.0)
-            .h(26.0)
-            .px(9.0)
-            .center_y()
-            .radius(13.0)
-            .cursor(Cursor::Pointer)
-            .focus_ring(2.0, 2.0, t.p.accent_text)
-            .preserve_focus_on_press(true)
-            .child(
-                text(label.clone())
-                    .font(Type::LABEL)
-                    .color(if active { t.p.accent_text } else { t.p.muted })
-                    .max_w(QUICK_LABEL_MAX)
-                    .truncate(),
-            );
-        tab = if active {
-            tab.fill(t.p.accent_bg)
-        } else {
-            tab.hover(t.p.hover)
-                .press_scale(0.96)
-                .on_press(move |s: &mut StudioApp| s.pick_workflow(&id))
-        };
-        strip = strip.child(tab);
-    }
-    let hidden = all.len() - shown.min(set.len());
-    if hidden > 0 || active_hidden {
-        let open = s.open_chip.as_deref() == Some("quick-more");
-        let lit = open || (active_hidden && !active_in_set) || active_hidden;
-        let mut more = row()
-            .key("quick-wf-more")
-            .role("button")
-            .label(if active_hidden {
-                format!("{active_label}, more workflows")
-            } else {
-                format!("{hidden} more workflows")
-            })
-            .help("All workflows. Pin the ones you switch between".to_string())
-            .min_w(0.0)
-            .h(26.0)
-            .px(8.0)
-            .gap(4.0)
-            .center_y()
-            .radius(13.0)
-            .cursor(Cursor::Pointer)
-            .focus_ring(2.0, 2.0, t.p.accent_text)
-            .press_scale(0.96)
-            .fill(if active_hidden { t.p.accent_bg } else { Color::TRANSPARENT })
-            .hover(if active_hidden { t.p.accent_bg } else { t.p.hover })
-            .on_press(|s: &mut StudioApp| toggle_chip_at(s, "quick-more", Some("quick-wf-more")));
-        let fg = if lit { t.p.accent_text } else { t.p.muted };
-        if active_hidden {
-            more = more.child(text(active_label).font(Type::LABEL).color(fg).max_w(120.0).truncate());
-        } else {
-            more = more.child(text(format!("+{hidden}")).font(Type::NUM).color(fg));
-        }
-        strip = strip.child(more.child(icon(&icons::CHEVRON_DOWN, 11.0).color(t.p.faint)));
-    }
-    // The key hint only when every tab shows with room to spare.
-    let tabs_w: f32 = labels.iter().map(|l| label_width(l).min(QUICK_LABEL_MAX) + 20.0).sum();
-    let hint = hidden == 0 && !active_hidden && tabs_w + 64.0 <= width;
-    Some(strip.child(spacer()).child(if hint { quick_keys_hint(t) } else { el() }))
-}
-
-/// The Mod+[ Mod+] hint at the row's end.
-fn quick_keys_hint(t: &StudioTheme) -> El {
-    let keys = format!(
-        "{} {}",
-        crate::shortcuts::format_chord("mod+["),
-        crate::shortcuts::format_chord("mod+]")
-    );
-    text(keys)
-        .font(Type::NUM_SM)
-        .color(t.p.faint)
-        .help("Step through these workflows, keeping your prompt".to_string())
-}
-
-/// The quick switcher's overflow list: every workflow for this action, the pinned ones
-/// with a filled pin and arrows to reorder them. A press on a name switches to it.
-fn quick_more_list(s: &StudioApp, t: &StudioTheme) -> El {
-    let all = s.quick_all();
-    let names: Vec<String> = all.iter().map(|w| s.preset_name(w)).collect();
-    let mut list = col().w_full().gap(2.0);
-    let pins = s.quick_pins.len();
-    for w in all {
-        let name = s.preset_name(w);
-        let active = w.id == s.active_workflow_id;
-        let pin_at = s.quick_pins.iter().position(|p| p == &w.id);
-        let pinned = pin_at.is_some();
-        let (id_pick, id_pin, id_left, id_right) = (w.id.clone(), w.id.clone(), w.id.clone(), w.id.clone());
-        let mut line = row()
-            .key(format!("quick-more-{}", w.id))
-            .w_full()
-            .h(34.0)
-            .gap(4.0)
-            .center_y()
-            .radius(10.0)
-            .fill(if active { t.p.accent_bg } else { Color::TRANSPARENT })
-            .child(
-                row()
-                    .key(format!("quick-pin-{}", w.id))
-                    .role("button")
-                    .label(if pinned { format!("Unpin {name}") } else { format!("Pin {name}") })
-                    .checked(pinned)
-                    .size(30.0, 30.0)
-                    .center()
-                    .radius(9.0)
-                    .cursor(Cursor::Pointer)
-                    .hover(t.p.hover)
-                    .focus_ring(2.0, 2.0, t.p.accent_text)
-                    .on_press(move |s: &mut StudioApp| s.toggle_quick_pin(&id_pin))
-                    .child(
-                        icon(if pinned { &icons::PIN_ON } else { &icons::PIN }, 13.0)
-                            .color(if pinned { t.p.accent_text } else { t.p.faint }),
-                    ),
-            )
-            .child(
-                row()
-                    .role("button")
-                    .label(name.clone())
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .h_full()
-                    .px(4.0)
-                    .gap(8.0)
-                    .center_y()
-                    .radius(8.0)
-                    .cursor(Cursor::Pointer)
-                    .hover(if active { t.p.accent_bg } else { t.p.hover })
-                    .on_press(move |s: &mut StudioApp| {
-                        s.open_chip = None;
-                        s.chip_anchor = None;
-                        s.pick_workflow(&id_pick);
-                    })
-                    .child(
-                        text(quick_label(&name, &names))
-                            .font(Type::LABEL)
-                            .color(if active { t.p.accent_text } else { t.p.ink })
-                            .min_w(0.0)
-                            .truncate(),
-                    )
-                    // The full name, when the row's label shortened it.
-                    .child(if quick_label(&name, &names) != name {
-                        text(name.clone())
-                            .font(Type::SMALL)
-                            .color(t.p.faint)
-                            .min_w(0.0)
-                            .grow(1.0)
-                            .truncate()
-                    } else {
-                        el()
-                    }),
-            );
-        if let Some(at) = pin_at {
-            let arrow = |key: String, label: &str, glyph: &'static rune::Icon, enabled: bool, f: Box<dyn Fn(&mut StudioApp)>| {
-                let b = row()
-                    .key(key)
-                    .role("button")
-                    .label(label.to_string())
-                    .size(26.0, 26.0)
-                    .center()
-                    .radius(8.0)
-                    .child(icon(glyph, 11.0).color(if enabled { t.p.muted } else { t.p.line_strong }));
-                if enabled {
-                    b.cursor(Cursor::Pointer).hover(t.p.hover).on_press(move |s: &mut StudioApp| f(s))
-                } else {
-                    b.disabled(true)
-                }
-            };
-            line = line
-                .child(arrow(
-                    format!("quick-pin-left-{}", w.id),
-                    "Move left",
-                    &icons::CHEVRON_LEFT,
-                    at > 0,
-                    Box::new(move |s| s.move_quick_pin(&id_left, -1)),
-                ))
-                .child(arrow(
-                    format!("quick-pin-right-{}", w.id),
-                    "Move right",
-                    &icons::CHEVRON_RIGHT,
-                    at + 1 < pins,
-                    Box::new(move |s| s.move_quick_pin(&id_right, 1)),
-                ));
-        }
-        list = list.child(line);
-    }
-    col()
-        .w(340.0)
-        .gap(8.0)
-        .child(popover_label(t, "Workflows"))
-        .child(
-            text(format!(
-                "Pin up to {} for the row above the prompt. {} and {} step through them.",
-                crate::state::QUICK_WORKFLOWS,
-                crate::shortcuts::format_chord("mod+["),
-                crate::shortcuts::format_chord("mod+]")
-            ))
-            .font(Type::SMALL)
-            .color(t.p.muted)
-            .wrap(),
-        )
-        .child(
-            col()
-                .w_full()
-                .max_h(320.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec { stick_bottom: false })
-                .child(list),
-        )
-}
-
 /// A LoRA file's name for people: no folder or extension, underscores as spaces.
 pub(crate) fn lora_label(file: &str) -> String {
     shorten_model_name(file).replace('_', " ")
@@ -2643,15 +2379,33 @@ pub(crate) fn lora_chip(s: &StudioApp, t: &StudioTheme, narrow: bool) -> Option<
     let on = loras.iter().filter(|l| l.3).count();
     let any_on = on > 0;
     let fg = if open || any_on { t.p.accent_text } else { t.p.faint };
-    let (label, detail) = if let [(_, name, strength, enabled)] = loras.as_slice() {
-        let short = lora_label(name);
-        let help = if *enabled { format!("{short} is on at {strength:.2}") } else { format!("{short} is off") };
-        (short, (if *enabled { format!("{strength:.2}") } else { "Off".into() }, help))
-    } else {
-        (
-            "LoRAs".to_string(),
-            (format!("{on}/{}", loras.len()), format!("{on} of {} LoRAs on", loras.len())),
-        )
+    // The first LoRA that is on, by name and the strength the run uses, and how many
+    // more are on; with none on, the first by name as off.
+    let enabled: Vec<_> = loras.iter().filter(|l| l.3).collect();
+    let (label, detail) = match enabled.as_slice() {
+        [] => {
+            let short = lora_label(&loras[0].1);
+            let help = if loras.len() == 1 {
+                format!("{short} is off")
+            } else {
+                format!("All {} LoRAs are off", loras.len())
+            };
+            (short, ("Off".to_string(), help))
+        }
+        [first, rest @ ..] => {
+            let short = lora_label(&first.1);
+            let value = if rest.is_empty() {
+                format!("{:.2}", first.2)
+            } else {
+                format!("{:.2} +{}", first.2, rest.len())
+            };
+            let help = enabled
+                .iter()
+                .map(|l| format!("{} at {:.2}", lora_label(&l.1), l.2))
+                .collect::<Vec<_>>()
+                .join(", ");
+            (short, (value, format!("{help} on")))
+        }
     };
     let (value, help) = detail;
     let mut chip = ghost_button(t, "chip-lora", &format!("LoRA {help}"), open, |s: &mut StudioApp| {
@@ -2827,12 +2581,6 @@ mod size_tests {
             labels,
             ["BunnySlop HiRes", "Clean HiRes", "Anima Aesthetic v1.1", "One Obsession Anima v5 Turbo", "Krea2 Sick Ollie", "SDXL"]
         );
-        // Five tabs fit the floating composer; a narrow panel keeps two and the overflow.
-        assert_eq!(quick_fit(&labels[..5], None, 756.0, true), 5);
-        let narrow = quick_fit(&labels[..5], None, 268.0, true);
-        assert!((1..5).contains(&narrow), "{narrow}");
-        // With the active workflow hidden, its name on the overflow button takes room.
-        assert!(quick_fit(&labels[..5], Some("Krea2 Sick Ollie"), 268.0, true) <= narrow);
     }
 
     #[test]
