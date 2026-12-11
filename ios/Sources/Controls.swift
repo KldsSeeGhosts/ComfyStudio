@@ -24,6 +24,8 @@ enum ComposerPrompt {
 struct TuneSections: View {
     @Bindable var model: StudioModel
     @SceneStorage("create.advancedOpen") private var advancedOpen = false
+    /// Preset choices read after the draft settles, never while rendering or typing.
+    @State private var presets = PresetChoicesState()
 
     var body: some View {
         let controls = model.controls
@@ -66,14 +68,16 @@ struct TuneSections: View {
             }
             if AdvancedSections.hasContent(controls) {
                 DisclosureGroup(isExpanded: $advancedOpen) {
-                    AdvancedSections(model: model)
-                        .padding(.top, 12)
+                    AdvancedSections(model: model, presets: presets.choices(for: model)) {
+                        presets.refresh(model)
+                    }
+                    .padding(.top, 12)
                 } label: {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Advanced")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(Palette.text1)
-                        Text(AdvancedSections.summary(controls))
+                        Text(AdvancedSections.summary(controls, hasPresets: !presets.choices(for: model).isEmpty))
                             .font(.footnote)
                             .foregroundStyle(Palette.text3)
                             .lineLimit(2)
@@ -86,6 +90,17 @@ struct TuneSections: View {
             }
         }
         .padding(.horizontal, 16)
+        // Matching walks the graph, so it waits for the draft to settle and reruns only
+        // when the draft or workflow changes. Applying a choice refreshes at once.
+        .task(id: "\(model.workflowName)-\(model.draftRevision)") {
+            if presets.workflowName != model.workflowName {
+                presets.refresh(model)
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            presets.refresh(model)
+        }
     }
 
     private func section<Content: View>(_ title: String, count: String? = nil, @ViewBuilder content: () -> Content) -> some View {
@@ -158,6 +173,8 @@ struct ModelChoiceRow: View {
 /// the remaining raw controls. Labels name the node when two passes share a field.
 struct AdvancedSections: View {
     @Bindable var model: StudioModel
+    var presets: [PromptTransform.PresetChoice] = []
+    var onApplyPreset: () -> Void = {}
     @Environment(\.colorSchemeContrast) private var contrast
 
     static func hasContent(_ controls: [Control]) -> Bool {
@@ -169,8 +186,9 @@ struct AdvancedSections: View {
     }
 
     /// One line under the Advanced title naming what it holds.
-    static func summary(_ controls: [Control]) -> String {
+    static func summary(_ controls: [Control], hasPresets: Bool = false) -> String {
         var parts: [String] = []
+        if hasPresets { parts.append("presets") }
         if ComposerPrompt.others(controls).contains(where: { $0.label == "Negative prompt" }) { parts.append("Avoid") }
         if !ControlGrouping.encoderControls(controls).isEmpty { parts.append("encoders and VAE") }
         let sampling = ControlGrouping.sampling(controls)
@@ -190,6 +208,11 @@ struct AdvancedSections: View {
         let encoders = ControlGrouping.encoderControls(controls)
         let passes = Self.passes(sampling.numbers + sampling.choices)
         VStack(alignment: .leading, spacing: 18) {
+            if !presets.isEmpty {
+                group("Presets for this workflow") {
+                    PresetChoicesCard(model: model, choices: presets, onApply: onApplyPreset)
+                }
+            }
             ForEach(ComposerPrompt.others(controls)) { control in
                 group(control.label == "Negative prompt" ? "Avoid" : control.label) {
                     PromptEditor(
@@ -314,6 +337,123 @@ struct AdvancedSections: View {
             get: { model.control(id: control.id)?.value.stringValue ?? "" },
             set: { model.setValue(control: model.control(id: control.id) ?? control, value: .string($0)) }
         )
+    }
+}
+
+// MARK: - Preset choices
+
+/// The preset choices last read from the draft, and the workflow they were read for.
+/// Choices from another workflow are never shown, so a switch cannot leave stale rows.
+struct PresetChoicesState: Equatable {
+    var workflowName = ""
+    var revision = -1
+    var list: [PromptTransform.PresetChoice] = []
+
+    @MainActor func choices(for model: StudioModel) -> [PromptTransform.PresetChoice] {
+        workflowName == model.workflowName && model.pendingWorkflowName == nil ? list : []
+    }
+
+    @MainActor mutating func refresh(_ model: StudioModel) {
+        guard revision != model.draftRevision || workflowName != model.workflowName else { return }
+        workflowName = model.workflowName
+        revision = model.draftRevision
+        list = model.presetChoices
+    }
+}
+
+/// Opt-in values known to suit this workflow's model, shown only when the draft's graph
+/// matches one. Each row names the value it sets and the value now; the one the draft
+/// already uses is marked Current. Nothing applies until a row is tapped, and a tap
+/// changes only that value in the draft.
+struct PresetChoicesCard: View {
+    @Bindable var model: StudioModel
+    let choices: [PromptTransform.PresetChoice]
+    var onApply: () -> Void
+    @State private var applied = 0
+
+    /// Why a choice cannot apply right now: Auto would pick it up mid-run, and a
+    /// workflow still loading would get a choice meant for the one before it.
+    static func blockedReason(_ model: StudioModel) -> String? {
+        if let pending = model.pendingWorkflowName { return "Waiting for \(pending) to load." }
+        if model.auto { return "Turn off Auto first, so a preset does not change Auto's runs." }
+        return nil
+    }
+
+    var body: some View {
+        let reason = Self.blockedReason(model)
+        Card {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(choices, id: \.id) { choice in
+                    Button {
+                        guard Self.blockedReason(model) == nil, !choice.selected else { return }
+                        if model.applyPresetChoice(id: choice.id) { applied += 1 }
+                        onApply()
+                    } label: {
+                        row(choice)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(reason != nil)
+                    .accessibilityLabel(Self.spoken(choice.label))
+                    .accessibilityValue(choice.selected ? "Current" : "")
+                    .accessibilityAddTraits(choice.selected ? .isSelected : [])
+                    .accessibilityHint(choice.selected ? "" : (reason ?? "Changes only this value in the draft"))
+                    .accessibilityIdentifier("preset-\(choice.id)")
+                }
+                Text(reason ?? "Changes only that value in this draft. Reset to saved puts it back.")
+                    .font(.footnote)
+                    .foregroundStyle(reason == nil ? Palette.text3 : Palette.text2)
+                    .padding(.top, 4)
+            }
+        }
+        .sensoryFeedback(.selection, trigger: applied)
+    }
+
+    private func row(_ choice: PromptTransform.PresetChoice) -> some View {
+        let parts = Self.split(choice.label)
+        return HStack(spacing: 10) {
+            Image(systemName: choice.selected ? "checkmark.circle.fill" : "circle")
+                .font(.body)
+                .foregroundStyle(choice.selected ? Palette.accentText : Palette.text3)
+                .frame(width: 22)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(parts.action)
+                    .font(.body)
+                    .foregroundStyle(Palette.text1)
+                    .multilineTextAlignment(.leading)
+                if let now = parts.now {
+                    Text(now)
+                        .font(.footnote)
+                        .foregroundStyle(Palette.text3)
+                }
+            }
+            Spacer(minLength: 8)
+            if choice.selected {
+                Text("Current")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(Palette.accentText)
+                    .padding(.horizontal, 8)
+                    .frame(minHeight: 24)
+                    .background(Palette.accentWash, in: .capsule)
+            }
+        }
+        .frame(minHeight: 48)
+        .contentShape(.rect)
+    }
+
+    /// "Set steps to 24 (now 28)" reads as the change, then "Now 28" below it.
+    static func split(_ label: String) -> (action: String, now: String?) {
+        guard label.hasSuffix(")"), let open = label.range(of: " (now ", options: .backwards) else {
+            return (label, nil)
+        }
+        let action = String(label[..<open.lowerBound])
+        let now = String(label[open.upperBound..<label.index(before: label.endIndex)])
+        return (action, "Now \(now)")
+    }
+
+    static func spoken(_ label: String) -> String {
+        let parts = split(label)
+        return parts.now.map { "\(parts.action), \($0.lowercased())" } ?? parts.action
     }
 }
 

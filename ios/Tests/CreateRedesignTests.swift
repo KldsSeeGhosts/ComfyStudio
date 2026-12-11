@@ -89,4 +89,74 @@ final class CreateRedesignTests: XCTestCase {
             }
         }
     }
+
+    // MARK: Preset choices in Advanced
+
+    func testPresetLabelSplitsIntoChangeAndCurrentValue() {
+        let split = PresetChoicesCard.split("Set steps to 24 (now 28)")
+        XCTAssertEqual(split.action, "Set steps to 24")
+        XCTAssertEqual(split.now, "Now 28")
+        XCTAssertEqual(PresetChoicesCard.split("Set steps to 28").now, nil)
+        XCTAssertEqual(PresetChoicesCard.spoken("Set second denoise to 0.45 (now 0.4)"),
+                       "Set second denoise to 0.45, now 0.4")
+        XCTAssertEqual(AdvancedSections.summary([], hasPresets: true), "Presets")
+    }
+
+    func testDraftDetailsShowEachLoraWithItsStrength() {
+        XCTAssertEqual(DraftDetailsSheet.loraLine("style/manga.safetensors @ 0.55"), "manga, strength 0.55")
+        XCTAssertEqual(DraftDetailsSheet.loraLine("plain.safetensors"), "plain")
+    }
+
+    @MainActor func testPresetsAreBlockedDuringAutoAndNeverOfferedForAnotherWorkflow() {
+        let model = StudioModel()
+        XCTAssertNil(PresetChoicesCard.blockedReason(model))
+        model.auto = true
+        XCTAssertEqual(PresetChoicesCard.blockedReason(model), "Turn off Auto first, so a preset does not change Auto's runs.")
+        let state = PresetChoicesState(workflowName: "Other", revision: 0,
+                                       list: [.init(id: "x", label: "Set steps to 24", selected: false)])
+        XCTAssertTrue(state.choices(for: model).isEmpty, "choices read for another workflow stay hidden")
+    }
+
+    #if DEBUG
+    /// The offline demo offers choices for its matching workflows and none for the rest,
+    /// applies one into the draft only, and Reset to saved puts it back.
+    @MainActor func testDemoPresetApplyAndReset() async throws {
+        let model = CreateDemo.makeModel()
+        // The demo opens its first workflow itself; let that land before switching.
+        for _ in 0..<200 where model.workflowName.isEmpty {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(model.workflowName, CreateDemo.workflows[0])
+        for name in ["Landscape SDXL", "Anime portrait"] {
+            await model.loadWorkflow(name: name)
+            XCTAssertEqual(model.workflowName, name)
+            XCTAssertTrue(model.presetChoices.isEmpty, "\(name) matches no preset")
+        }
+
+        await model.loadWorkflow(name: "Anima Aesthetic portrait")
+        var state = PresetChoicesState()
+        state.refresh(model)
+        XCTAssertEqual(state.choices(for: model).map(\.label), ["Set steps to 24 (now 28)", "Set steps to 28"])
+        XCTAssertEqual(state.choices(for: model).map(\.selected), [false, true])
+        XCTAssertTrue(model.applyPresetChoice(id: "aesthetic-steps-24"))
+        XCTAssertEqual(model.control(id: "5:steps")?.value, .number(24))
+        XCTAssertEqual(model.editedFieldsVsSaved, ["Settings"])
+        state.refresh(model)
+        XCTAssertEqual(state.choices(for: model).map(\.selected), [true, false])
+        XCTAssertTrue(model.effectiveNextRunSettings?.samplers.first?.contains("24 steps") == true)
+        XCTAssertTrue(model.resetDraftToSaved())
+        XCTAssertEqual(model.control(id: "5:steps")?.value, .number(28))
+        XCTAssertEqual(model.editedFieldsVsSaved, [])
+
+        await model.loadWorkflow(name: "Krea manga sketch")
+        XCTAssertEqual(model.presetChoices.map(\.id), ["krea-manga-030", "krea-manga-055"])
+        XCTAssertTrue(model.presetChoices[0].selected)
+        XCTAssertTrue(model.applyPresetChoice(id: "krea-manga-055"))
+        XCTAssertEqual(model.control(id: "10:strength_model")?.value, .number(0.55))
+        XCTAssertEqual(model.editedFieldsVsSaved, ["LoRAs"])
+        XCTAssertTrue(model.effectiveNextRunSettings?.loras.contains { $0.hasSuffix("@ 0.55") } == true)
+        XCTAssertTrue(model.resetDraftToSaved())
+        XCTAssertEqual(model.control(id: "10:strength_model")?.value, .number(0.3))
+    }
+    #endif
 }

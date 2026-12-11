@@ -166,13 +166,20 @@ struct DraftDetailsSheet: View {
         }
         if let file = next.model { detailRow("Model", LoraCard.displayName(file)) }
         if let size = next.size { detailRow("Size", size) }
-        detailRow("LoRAs", next.loras.isEmpty ? "None on" : next.loras.map { ChoiceNames.base($0).replacingOccurrences(of: ".safetensors", with: "") }.joined(separator: "\n"), lines: 6)
+        detailRow("LoRAs", next.loras.isEmpty ? "None on" : next.loras.map(Self.loraLine).joined(separator: "\n"), lines: 6)
         ForEach(next.samplers, id: \.self) { sampler in
             detailRow("Sampling", sampler, lines: 3)
         }
         detailRow("Seed", seedText(next.seedMode))
         detailRow("Output", outputText)
         detailRow("Runs", model.runCount == 1 ? "1 run per Generate" : "\(model.runCount) runs per Generate")
+    }
+
+    /// "style/x.safetensors @ 0.3" reads as "x, strength 0.3", the value the run uses.
+    static func loraLine(_ entry: String) -> String {
+        let parts = entry.components(separatedBy: " @ ")
+        let name = LoraCard.displayName(ChoiceNames.base(parts[0]))
+        return parts.count > 1 ? "\(name), strength \(parts[1])" : name
     }
 
     private func detailRow(_ title: String, _ value: String, lines: Int = 2) -> some View {
@@ -318,7 +325,7 @@ struct RunAsSavedButton: View {
 }
 
 /// The one confirmation before a saved run, shared by the Run as saved button and
-/// Generate's menu. Its button rechecks the gate, so Auto turned on meanwhile blocks it.
+/// Generate's accessibility action. Its button rechecks the gate, so Auto turned on meanwhile blocks it.
 struct RunAsSavedConfirmation: ViewModifier {
     @Bindable var model: StudioModel
     @Binding var isPresented: Bool

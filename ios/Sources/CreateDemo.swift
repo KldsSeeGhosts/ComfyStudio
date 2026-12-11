@@ -21,7 +21,15 @@ enum CreateDemo {
         "Anima Turbo with refiner and 2x upscale pass for very tall character sheets",
         "Landscape SDXL",
         "Sketch to color (no prompt)",
+        "Anima Aesthetic portrait",
+        "Krea manga sketch",
     ]
+
+    /// `-SimComfyDemoWorkflow "<name>"` opens that demo workflow instead of the first.
+    static var startWorkflow: String {
+        let name = UserDefaults.standard.string(forKey: "SimComfyDemoWorkflow") ?? ""
+        return workflows.contains(name) ? name : workflows[0]
+    }
 
     @MainActor
     static func makeModel() -> StudioModel {
@@ -39,7 +47,7 @@ enum CreateDemo {
         model.latestImage = art
         model.results = takes()
         Task { @MainActor in
-            await model.loadWorkflow(name: workflows[0])
+            await model.loadWorkflow(name: startWorkflow)
             if startsEdited, let prompt = ComposerPrompt.main(model.controls) {
                 model.setValue(control: prompt, value: .string("masterpiece, best quality, @sl0p, 1girl, silver hair, rain-soaked neon street, looking back"))
                 if let strength = model.controls.first(where: { $0.nodeId == "10" && $0.key == "strength_model" }) {
@@ -94,6 +102,8 @@ enum CreateDemo {
         case workflows[1]: turboJSON
         case workflows[2]: landscapeJSON
         case workflows[3]: noPromptJSON
+        case workflows[4]: aestheticJSON
+        case workflows[5]: kreaJSON
         default: nil
         }
     }
@@ -139,13 +149,45 @@ enum CreateDemo {
      "9":{"class_type":"SaveImage","inputs":{"filename_prefix":"sketch","images":["5",0]}}}
     """#
 
+    /// Matches the Anima Aesthetic preset: one res_multistep pass through CFGOverride.
+    private static let aestheticJSON = #"""
+    {"1":{"class_type":"CheckpointLoaderSimple","inputs":{"ckpt_name":"anima/anima_aestheticv11.safetensors"}},
+     "2":{"class_type":"CFGOverride","inputs":{"model":["1",0],"cfg_override":1.5}},
+     "3":{"class_type":"CLIPTextEncode","inputs":{"text":"masterpiece, best quality, 1girl, silver hair, rainy window, soft light","clip":["1",1]}},
+     "6":{"class_type":"CLIPTextEncode","inputs":{"text":"lowres, bad anatomy, watermark","clip":["1",1]}},
+     "4":{"class_type":"EmptyLatentImage","inputs":{"width":832,"height":1216,"batch_size":1}},
+     "5":{"class_type":"KSampler","inputs":{"seed":21,"steps":28,"cfg":4,"sampler_name":"res_multistep","scheduler":"simple","denoise":1,"model":["2",0],"positive":["3",0],"negative":["6",0],"latent_image":["4",0]}},
+     "8":{"class_type":"VAEDecode","inputs":{"samples":["5",0],"vae":["1",2]}},
+     "9":{"class_type":"SaveImage","inputs":{"filename_prefix":"aesthetic","images":["8",0]}}}
+    """#
+
+    /// Matches the Krea manga preset: Manga then SDA LoRA, two chained advanced
+    /// passes and a model upscale before the save.
+    private static let kreaJSON = #"""
+    {"1":{"class_type":"UNETLoader","inputs":{"unet_name":"krea/sick_ollie_krea2_mxfp8.safetensors","weight_dtype":"default"}},
+     "2":{"class_type":"CLIPLoader","inputs":{"clip_name":"qwen_3_06b_base.safetensors","type":"stable_diffusion"}},
+     "20":{"class_type":"VAELoader","inputs":{"vae_name":"ae.safetensors"}},
+     "10":{"class_type":"LoraLoaderModelOnly","inputs":{"model":["1",0],"lora_name":"style/anime-sketch-style-krea-krea-2-base-epoch-11.safetensors","strength_model":0.3},"_meta":{"title":"Manga"}},
+     "11":{"class_type":"LoraLoaderModelOnly","inputs":{"model":["10",0],"lora_name":"krea2_turbo_sda_v1.0_comfy.safetensors","strength_model":1},"_meta":{"title":"SDA"}},
+     "3":{"class_type":"CLIPTextEncode","inputs":{"text":"manga panel, 1girl, ink lines, screentone","clip":["2",0]}},
+     "6":{"class_type":"CLIPTextEncode","inputs":{"text":"","clip":["2",0]}},
+     "4":{"class_type":"EmptyLatentImage","inputs":{"width":896,"height":1152,"batch_size":1}},
+     "5":{"class_type":"KSamplerAdvanced","inputs":{"model":["11",0],"add_noise":"enable","noise_seed":11,"steps":8,"cfg":1,"sampler_name":"euler","scheduler":"beta","positive":["3",0],"negative":["6",0],"latent_image":["4",0],"start_at_step":0,"end_at_step":2,"return_with_leftover_noise":"enable"},"_meta":{"title":"Lead pass"}},
+     "12":{"class_type":"KSamplerAdvanced","inputs":{"model":["10",0],"add_noise":"disable","noise_seed":11,"steps":8,"cfg":1,"sampler_name":"euler","scheduler":"beta","positive":["3",0],"negative":["6",0],"latent_image":["5",0],"start_at_step":2,"end_at_step":10000,"return_with_leftover_noise":"disable"},"_meta":{"title":"Finish pass"}},
+     "8":{"class_type":"VAEDecode","inputs":{"samples":["12",0],"vae":["20",0]}},
+     "13":{"class_type":"UpscaleModelLoader","inputs":{"model_name":"4x-AnimeSharp.pth"}},
+     "14":{"class_type":"ImageUpscaleWithModel","inputs":{"upscale_model":["13",0],"image":["8",0]}},
+     "9":{"class_type":"SaveImage","inputs":{"filename_prefix":"krea","images":["14",0]}}}
+    """#
+
     private static let definitionsJSON = #"""
-    {"CheckpointLoaderSimple":{"input":{"required":{"ckpt_name":[["illustrious/waiIllustriousSDXL_v150.safetensors","illustrious/noobaiXL_eps_v11.safetensors","sdxl/juggernautXL_v9.safetensors","pony/ponyDiffusionV6XL.safetensors"]]}}},
-     "UNETLoader":{"input":{"required":{"unet_name":[["anima/anima_turbo_v1.safetensors","anima/anima_base.safetensors"]],"weight_dtype":[["default","fp8_e4m3fn"]]}}},
+    {"CheckpointLoaderSimple":{"input":{"required":{"ckpt_name":[["illustrious/waiIllustriousSDXL_v150.safetensors","anima/anima_aestheticv11.safetensors","illustrious/noobaiXL_eps_v11.safetensors","sdxl/juggernautXL_v9.safetensors","pony/ponyDiffusionV6XL.safetensors"]]}}},
+     "UNETLoader":{"input":{"required":{"unet_name":[["anima/anima_turbo_v1.safetensors","anima/anima_base.safetensors","krea/sick_ollie_krea2_mxfp8.safetensors"]],"weight_dtype":[["default","fp8_e4m3fn"]]}}},
      "CLIPLoader":{"input":{"required":{"clip_name":[["qwen_3_06b_base.safetensors","t5xxl_fp16.safetensors"]],"type":[["stable_diffusion","flux"]]}}},
      "VAELoader":{"input":{"required":{"vae_name":[["sdxl_vae.safetensors","ae.safetensors"]]}}},
      "LoraLoader":{"input":{"required":{"lora_name":[["style/bunnyslop_style_v2.safetensors","lighting/soft_rim_light.safetensors","detail/add_detail_xl.safetensors"]],"strength_model":["FLOAT",{"default":1,"min":-10,"max":10,"step":0.01}],"strength_clip":["FLOAT",{"default":1,"min":-10,"max":10,"step":0.01}]}}},
-     "KSampler":{"input":{"required":{"seed":["INT",{"default":0,"min":0,"max":18446744073709551615}],"steps":["INT",{"default":20,"min":1,"max":10000}],"cfg":["FLOAT",{"default":8,"min":0,"max":100,"step":0.1}],"sampler_name":[["euler","euler_ancestral","dpmpp_2m","dpmpp_2m_sde"]],"scheduler":[["normal","karras","simple","sgm_uniform"]],"denoise":["FLOAT",{"default":1,"min":0,"max":1,"step":0.01}]}}},
+     "KSampler":{"input":{"required":{"seed":["INT",{"default":0,"min":0,"max":18446744073709551615}],"steps":["INT",{"default":20,"min":1,"max":10000}],"cfg":["FLOAT",{"default":8,"min":0,"max":100,"step":0.1}],"sampler_name":[["euler","euler_ancestral","dpmpp_2m","dpmpp_2m_sde","res_multistep","er_sde"]],"scheduler":[["normal","karras","simple","sgm_uniform","beta"]],"denoise":["FLOAT",{"default":1,"min":0,"max":1,"step":0.01}]}}},
+     "LoraLoaderModelOnly":{"input":{"required":{"lora_name":[["style/anime-sketch-style-krea-krea-2-base-epoch-11.safetensors","krea2_turbo_sda_v1.0_comfy.safetensors"]],"strength_model":["FLOAT",{"default":1,"min":-10,"max":10,"step":0.01}]}}},
      "EmptyLatentImage":{"input":{"required":{"width":["INT",{"default":1024,"min":16,"max":16384,"step":8}],"height":["INT",{"default":1024,"min":16,"max":16384,"step":8}],"batch_size":["INT",{"default":1,"min":1,"max":4096}]}}}}
     """#
 }

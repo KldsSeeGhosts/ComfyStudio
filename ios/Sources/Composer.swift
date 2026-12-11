@@ -465,16 +465,12 @@ struct GenerateButtonView: View {
         .buttonStyle(GenerateStyle(disabled: disabled))
         .disabled(disabled)
         .modifier(GenerateShortcut(enabled: takesShortcut))
-        .contextMenu {
-            Button { confirmSaved = true } label: {
-                Label("Run once as saved", systemImage: "doc.badge.clock")
-            }
-            .disabled(RunAsSavedButton.blockedReason(model) != nil)
-        }
+        // No touch-and-hold menu here: a long press must never be one gesture away from
+        // an ordinary run. Run once as saved has its own button in Edit and in the draft.
         .runAsSavedConfirmation(model: model, isPresented: $confirmSaved)
         .sensoryFeedback(.impact(flexibility: .soft), trigger: generated)
         .accessibilityLabel("Generate")
-        .accessibilityHint(model.generateDisabledReason ?? "Queues \(model.runCount) run\(model.runCount == 1 ? "" : "s"). Touch and hold to run once as saved.")
+        .accessibilityHint(model.generateDisabledReason ?? "Queues \(model.runCount) run\(model.runCount == 1 ? "" : "s").")
         .accessibilityActions {
             if RunAsSavedButton.blockedReason(model) == nil {
                 Button("Run once as saved") { confirmSaved = true }
