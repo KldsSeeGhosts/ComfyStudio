@@ -1687,7 +1687,6 @@ impl StudioApp {
     /// kept from an earlier visit that differs from the draft now loaded
     /// (seeds aside, as with the pristine check). Memoised on the revisions
     /// and field texts, so idle frames only clone the answer.
-    #[allow(dead_code)] // called by the views once the UI integration lands
     pub fn has_stashed_draft(&self) -> bool {
         let Some(wf) = self.active_workflow() else {
             return false;
@@ -1734,7 +1733,6 @@ impl StudioApp {
     /// loaded saved graph. Switching back alone never does this. Returns
     /// false when nothing worth restoring is stashed; a stash equal to the
     /// loaded draft is consumed either way.
-    #[allow(dead_code)] // called by the views once the UI integration lands
     pub fn restore_stashed_draft(&mut self) -> bool {
         let Some(wf) = self.active_workflow().cloned() else {
             return false;
@@ -2400,7 +2398,6 @@ impl StudioApp {
     /// The compact opt-in preset choices the active draft offers right now.
     /// Discovery only reads the draft graph, so nothing applies on its own;
     /// views call this when they show the choices.
-    #[allow(dead_code)] // called by the views once the UI integration lands
     pub fn preset_choices(&self) -> Vec<comfy_core::presets::PresetChoice> {
         let Some(wf) = self.active_workflow() else {
             return Vec::new();
@@ -2414,7 +2411,6 @@ impl StudioApp {
     /// field the choice names into the draft graph and bumps the revisions
     /// and change tracking with it, so Reset to saved, a stashed draft and
     /// the run summary all see the edit; the saved copy never moves.
-    #[allow(dead_code)] // called by the views once the UI integration lands
     pub fn apply_preset_choice(&mut self, choice_id: &str) -> bool {
         let Some(wf) = self.active_workflow().cloned() else {
             return false;

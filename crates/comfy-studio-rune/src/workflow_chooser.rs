@@ -82,6 +82,24 @@ pub fn first_match(s: &StudioApp) -> Option<String> {
     list.into_iter().find(|w| matches(s, w, &query)).map(|w| w.id.clone())
 }
 
+/// Keys on a focused workflow row: P pins or unpins it, Alt+Up and Alt+Down move a
+/// pinned one. The search field has its own focus, so typing P there still types.
+pub(crate) fn row_keys(s: &mut StudioApp, id: &str, ev: &rune::KeyEvent) -> bool {
+    use rune::Key;
+    let plain = !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt;
+    match &ev.key {
+        Key::Text(k) if plain && k.eq_ignore_ascii_case("p") => {
+            s.toggle_quick_pin(id);
+            true
+        }
+        Key::Up | Key::Down if ev.mods.alt && s.quick_pins.iter().any(|p| p == id) => {
+            s.move_quick_pin(id, if ev.key == Key::Up { -1 } else { 1 });
+            true
+        }
+        _ => false,
+    }
+}
+
 fn pick(s: &mut StudioApp, id: &str) {
     s.pick_workflow(id);
     s.chip_search.replace_text("");
@@ -199,11 +217,12 @@ pub fn body(s: &StudioApp, t: &StudioTheme) -> El {
         let detail = detail_line(s, w);
         let pin_at = s.quick_pins.iter().position(|p| p == &w.id);
         let pinned = pin_at.is_some();
-        let (id_pick, id_pin) = (w.id.clone(), w.id.clone());
+        let (id_pick, id_pin, id_key) = (w.id.clone(), w.id.clone(), w.id.clone());
         let star = row()
             .key(format!("quick-pin-{}", w.id))
             .role("button")
             .label(if pinned { format!("Unpin {name}") } else { format!("Pin {name}") })
+            .help(format!("{} (P)", if pinned { "Unpin" } else { "Pin" }))
             .checked(pinned)
             .focusable(false)
             .size(26.0, 26.0)
@@ -236,6 +255,10 @@ pub fn body(s: &StudioApp, t: &StudioTheme) -> El {
             .fill(if active { t.p.accent_bg } else { Color::TRANSPARENT })
             .hover(if active { t.p.accent_bg } else { t.p.hover })
             .on_press(move |s: &mut StudioApp| pick(s, &id_pick))
+            // The pin and reorder buttons stay out of the Up and Down walk, so the
+            // focused row takes their keys: P pins or unpins, Alt+Up and Alt+Down move
+            // a pinned workflow.
+            .on_key(move |s: &mut StudioApp, ev, _| row_keys(s, &id_key, ev))
             .child(thumb(s, t, w, &latest))
             .child(
                 col()
@@ -275,7 +298,7 @@ pub fn body(s: &StudioApp, t: &StudioTheme) -> El {
             line = line
                 .child(arrow(
                     format!("quick-pin-left-{}", w.id),
-                    "Move up",
+                    "Move up (Alt+Up)",
                     &icons::CHEVRON_UP,
                     at > 0,
                     -1,
@@ -283,7 +306,7 @@ pub fn body(s: &StudioApp, t: &StudioTheme) -> El {
                 ))
                 .child(arrow(
                     format!("quick-pin-right-{}", w.id),
-                    "Move down",
+                    "Move down (Alt+Down)",
                     &icons::CHEVRON_DOWN,
                     at + 1 < pins,
                     1,

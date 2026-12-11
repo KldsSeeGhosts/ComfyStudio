@@ -1175,6 +1175,28 @@ fn build_settings_grid(s: &StudioApp, t: &StudioTheme) -> El {
         grid = grid.child(grid_row("Seed", t, seed_row));
     }
 
+    // Matched preset: shown only when the draft matches a known lead. It opens Advanced
+    // here, where the choices sit above the per-pass sampling fields.
+    if wf.is_some() && s.action == ActionKind::Create {
+        let choices = s.preset_choices();
+        if !choices.is_empty() {
+            let open = s.open_chip.as_deref() == Some("settings")
+                && s.chip_anchor.as_deref() == Some("chip-preset");
+            let current = choices.iter().any(|c| c.selected);
+            let value = if current { "Matched" } else { "Choose" };
+            let btn = composer::ghost_button(
+                t,
+                "chip-preset",
+                "Matched preset",
+                open,
+                |s: &mut StudioApp| composer::toggle_chip_at(s, "settings", Some("chip-preset")),
+            )
+            .child(icon(&icons::FILTER, 13.0).color(if open { t.p.accent_text } else { t.p.muted }))
+            .child(text(value).font(Type::LABEL).color(if open { t.p.accent_text } else { t.p.ink }));
+            grid = grid.child(grid_row("Preset", t, btn));
+        }
+    }
+
     // Upscale finish.
     if wf.is_some() && summary.finish_available {
         let finish = summary.finish;

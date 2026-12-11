@@ -239,6 +239,24 @@ pub fn all_shortcuts() -> &'static [ShortcutDef] {
             group: "Prompt",
         },
         ShortcutDef {
+            id: "chooser-pin",
+            label: "Pin or unpin the focused workflow",
+            chord: "p",
+            group: "Workflow chooser",
+        },
+        ShortcutDef {
+            id: "chooser-move-up",
+            label: "Move a pinned workflow up",
+            chord: "alt+up",
+            group: "Workflow chooser",
+        },
+        ShortcutDef {
+            id: "chooser-move-down",
+            label: "Move a pinned workflow down",
+            chord: "alt+down",
+            group: "Workflow chooser",
+        },
+        ShortcutDef {
             id: "result-prev",
             label: "Previous result",
             chord: "left",

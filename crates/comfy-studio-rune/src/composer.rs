@@ -1423,6 +1423,170 @@ fn settings_select(s: &StudioApp, t: &StudioTheme, ctrl: &Control, layer: &mut V
         .build(&t.kit, layer)
 }
 
+/// The sampler nodes of a multi-pass graph in run order: a pass that samples the latent of
+/// another comes after it. Only nodes with a steps control count, so a graph with one
+/// sampler returns one entry and keeps the plain Sampling section.
+pub(crate) fn sampling_passes(prompt: &comfy_core::types::Prompt, controls: &[Control]) -> Vec<String> {
+    use std::collections::{BTreeSet, VecDeque};
+    let mut samplers: Vec<String> = Vec::new();
+    for c in controls.iter().filter(|c| c.key == "steps") {
+        let is_sampler = prompt
+            .get(&c.node_id)
+            .is_some_and(|n| n.class_type.to_ascii_lowercase().contains("sampler"));
+        if is_sampler && !samplers.contains(&c.node_id) {
+            samplers.push(c.node_id.clone());
+        }
+    }
+    if samplers.len() < 2 {
+        return samplers;
+    }
+    // How many other samplers run upstream of each one.
+    let upstream = |from: &str| -> usize {
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        let mut queue: VecDeque<String> = VecDeque::from([from.to_string()]);
+        while let Some(id) = queue.pop_front() {
+            let Some(node) = prompt.get(&id) else { continue };
+            for v in node.inputs.values() {
+                if let Some((src, _)) = comfy_core::workflows::as_link(v, prompt)
+                    && seen.insert(src.clone())
+                {
+                    queue.push_back(src);
+                }
+            }
+        }
+        samplers.iter().filter(|s| s.as_str() != from && seen.contains(*s)).count()
+    };
+    let mut ranked: Vec<(usize, String)> =
+        samplers.iter().map(|id| (upstream(id), id.clone())).collect();
+    ranked.sort_by(|a, b| {
+        a.0.cmp(&b.0).then_with(|| {
+            let num = |s: &str| s.parse::<u64>().unwrap_or(u64::MAX);
+            num(&a.1).cmp(&num(&b.1)).then_with(|| a.1.cmp(&b.1))
+        })
+    });
+    ranked.into_iter().map(|(_, id)| id).collect()
+}
+
+/// The name of pass `i` in a multi-pass Sampling section.
+pub(crate) fn pass_name(i: usize) -> String {
+    match i {
+        0 => "First pass".into(),
+        1 => "Second pass".into(),
+        2 => "Third pass".into(),
+        n => format!("Pass {}", n + 1),
+    }
+}
+
+/// One pass of a multi-pass Sampling section: its name, then steps, CFG, sampler and
+/// scheduler and, past the first pass, denoise. The first pass keeps the plain
+/// `chip-steps` and `chip-cfg` keys.
+fn pass_block(
+    s: &StudioApp,
+    t: &StudioTheme,
+    i: usize,
+    node: &str,
+    controls: &[Control],
+    menus: &mut Vec<El>,
+) -> El {
+    let get = |key: &str| controls.iter().find(|c| c.node_id == node && c.key == key);
+    let suffix = if i == 0 { String::new() } else { format!("-{node}") };
+    let mut block = col()
+        .key(format!("settings-pass-{node}"))
+        .role("group")
+        .label(pass_name(i))
+        .w_full()
+        .gap(8.0)
+        .pt(if i == 0 { 0.0 } else { 8.0 })
+        .child(text(pass_name(i)).font(Type::LABEL).color(t.p.muted));
+    if let Some(c) = get("steps") {
+        block = block.child(settings_number(s, t, &format!("chip-steps{suffix}"), c));
+    }
+    if let Some(c) = get("cfg") {
+        block = block.child(settings_number(s, t, &format!("chip-cfg{suffix}"), c));
+    }
+    let mut pair = row().key(format!("settings-sampler-row{suffix}")).w_full().gap(8.0);
+    let mut any = false;
+    for c in [get("sampler_name"), get("scheduler")].into_iter().flatten() {
+        any = true;
+        pair = pair.child(el().grow(1.0).min_w(0.0).child(settings_pinned(s, t, c, menus)));
+    }
+    if any {
+        block = block.child(pair);
+    }
+    if i > 0
+        && let Some(c) = get("denoise")
+    {
+        block = block.child(settings_number(s, t, &format!("chip-denoise{suffix}"), c));
+    }
+    block
+}
+
+/// The matched preset choices for the active draft, or `None` when its graph matches no
+/// known lead. Each choice names the pass or LoRA it sets and the value now in force; the
+/// one already in force is checked. A tap edits the draft only, so Reset and Restore see it.
+pub(crate) fn preset_section(s: &StudioApp, t: &StudioTheme) -> Option<El> {
+    let choices = s.preset_choices();
+    if choices.is_empty() {
+        return None;
+    }
+    let mut list = col()
+        .key("preset-choices")
+        .role("group")
+        .label("Matched preset")
+        .w_full()
+        .gap(2.0);
+    for choice in choices {
+        let id = choice.id.clone();
+        let on = choice.selected;
+        list = list.child(
+            row()
+                .key(format!("preset-choice-{}", choice.id))
+                .role("menuitemradio")
+                .label(choice.label.clone())
+                .checked(on)
+                .focusable(true)
+                .press_on_return()
+                .focus_ring(2.0, 2.0, t.p.accent_text)
+                .cursor(Cursor::Pointer)
+                .w_full()
+                .min_h(30.0)
+                .px(8.0)
+                .py(5.0)
+                .gap(8.0)
+                .center_y()
+                .radius(8.0)
+                .fill(if on { t.p.accent_bg } else { Color::TRANSPARENT })
+                .hover(if on { t.p.accent_bg } else { t.p.hover })
+                .on_press(move |s: &mut StudioApp| {
+                    s.apply_preset_choice(&id);
+                })
+                .child(
+                    el().size(14.0, 14.0).center().child(if on {
+                        icon(&icons::CHECK, 13.0).color(t.p.accent_text)
+                    } else {
+                        el()
+                    }),
+                )
+                .child(
+                    text(choice.label)
+                        .font(Type::SMALL)
+                        .color(if on { t.p.accent_text } else { t.p.ink })
+                        .wrap()
+                        .grow(1.0)
+                        .min_w(0.0),
+                ),
+        );
+    }
+    Some(
+        col()
+            .key("settings-presets")
+            .w_full()
+            .gap(6.0)
+            .child(popover_label(t, "Matched preset"))
+            .child(list),
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn mount_chip_popover(
     s: &StudioApp,
@@ -1606,26 +1770,52 @@ pub(crate) fn mount_chip_popover(
             }
             let mut sections = col().w_full().gap(12.0);
 
+            // Matched preset choices, only while the popover is open and the draft
+            // matches a known lead. Discovery reads the graph and applies nothing.
+            if s.action == ActionKind::Create
+                && let Some(section) = preset_section(s, t)
+            {
+                sections = sections.child(section).child(section_divider(t));
+            }
+
+            // A graph with several sampling passes (a hires fix) gets one block per
+            // pass, so a steps or sampler field always says which pass it sets.
+            let passes = match wf {
+                Some(w) if s.action == ActionKind::Create => {
+                    sampling_passes(&w.prompt, all_controls)
+                }
+                _ => Vec::new(),
+            };
+
             // Steps and CFG.
             let mut sc = col()
                 .w_full()
                 .gap(8.0)
                 .child(popover_label(t, "Sampling"));
-            if let Some(steps) = steps_ctrl {
+            if passes.len() < 2
+                && let Some(steps) = steps_ctrl
+            {
                 sc = sc.child(settings_number(s, t, "chip-steps", steps));
             }
             let slots = wf.map(|w| {
                 comfy_core::capabilities::action_controls(s.action, &w.prompt, all_controls)
             });
-            if let Some(cfg) = if s.action == ActionKind::Edit {
-                slots.as_ref().and_then(|s| s.guidance).or(cfg_ctrl)
-            } else {
-                cfg_ctrl.or_else(|| slots.as_ref().and_then(|s| s.guidance))
-            } {
+            if passes.len() < 2
+                && let Some(cfg) = if s.action == ActionKind::Edit {
+                    slots.as_ref().and_then(|s| s.guidance).or(cfg_ctrl)
+                } else {
+                    cfg_ctrl.or_else(|| slots.as_ref().and_then(|s| s.guidance))
+                }
+            {
                 sc = sc.child(settings_number(s, t, "chip-cfg", cfg));
             }
+            if passes.len() >= 2 {
+                for (i, node) in passes.iter().enumerate() {
+                    sc = sc.child(pass_block(s, t, i, node, all_controls, &mut menus));
+                }
+            }
             if let Some(slots) = slots {
-                if s.action == ActionKind::Create {
+                if s.action == ActionKind::Create && passes.len() < 2 {
                     // Sampler and Scheduler side by side, as compact selects like the Tune
                     // drawer's.
                     let mut pair = row().key("settings-sampler-row").w_full().gap(8.0);

@@ -851,6 +851,69 @@ fn scene_create_compare(s: &mut StudioApp) {
     s.selected_result_id = Some("demo|cmp-01|9|/cmp-01.png".into());
 }
 
+/// The switcher scene with One Obsession on the real Turbo hires shape: both passes
+/// euler, simple, CFG 1, 10 steps at 1.0 then a 1.5x bislerp latent upscale and 5 steps
+/// at 0.4. The draft matches the Turbo lead, so Advanced offers its preset choices.
+fn scene_create_preset(s: &mut StudioApp) {
+    scene_switcher(s);
+    let id = "srv-one-obsession";
+    let Ok(prompt) = serde_json::from_value::<comfy_core::types::Prompt>(serde_json::json!({
+        "71": {"class_type": "CLIPLoader", "inputs": {"clip_name": "qwen_3_06b_base.safetensors", "type": "stable_diffusion"}},
+        "72": {"class_type": "VAELoader", "inputs": {"vae_name": "qwen_image_vae.safetensors"}},
+        "74": {"class_type": "EmptyLatentImage", "inputs": {"width": 832, "height": 1216, "batch_size": 1}},
+        "75": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["71", 0], "text": "worst quality, low quality, blurry"}},
+        "76": {"class_type": "KSampler", "inputs": {"model": ["78", 0], "positive": ["77", 0], "negative": ["75", 0], "latent_image": ["74", 0], "seed": 11, "steps": 10, "cfg": 1, "sampler_name": "euler", "scheduler": "simple", "denoise": 1}},
+        "77": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["71", 0], "text": "masterpiece, best quality, 1girl, solo, beach, sunset"}},
+        "78": {"class_type": "UNETLoader", "inputs": {"unet_name": "One obsession_animaV5turbo.safetensors", "weight_dtype": "default"}},
+        "82": {"class_type": "SaveImage", "inputs": {"images": ["93", 0], "filename_prefix": "ComfyStudio"}},
+        "91": {"class_type": "LatentUpscaleBy", "inputs": {"samples": ["76", 0], "upscale_method": "bislerp", "scale_by": 1.5}},
+        "92": {"class_type": "KSampler", "inputs": {"model": ["78", 0], "positive": ["77", 0], "negative": ["75", 0], "latent_image": ["91", 0], "seed": 11, "steps": 5, "cfg": 1, "sampler_name": "euler", "scheduler": "simple", "denoise": 0.4}},
+        "93": {"class_type": "VAEDecode", "inputs": {"samples": ["92", 0], "vae": ["72", 0]}}
+    })) else {
+        return;
+    };
+    for class in ["CLIPLoader", "VAELoader", "UNETLoader", "LatentUpscaleBy", "VAEDecode", "SaveImage"] {
+        s.definitions.entry(class.into()).or_default();
+    }
+    let Some(slot) = s.workflows.iter_mut().find(|w| w.id == id) else {
+        return;
+    };
+    slot.prompt = prompt;
+    // A saved server copy, the way a real load records it, so Reset and Restore work.
+    slot.server = Some("http://demo-server.test:8188".into());
+    slot.bypassed.clear();
+    slot.pinned.clear();
+    let w = slot.clone();
+    s.prompt_templates.insert(id.into(), state::PromptTemplate::of(&w.prompt));
+    s.select_workflow(id);
+    s.capture_baseline(&w);
+    s.graph_revision = s.graph_revision.wrapping_add(1);
+    s.open_chip = Some("settings".into());
+    s.chip_anchor = None;
+}
+
+/// The preset scene after a tap on er_sde: both passes changed in the draft, the saved
+/// copy unchanged, and the change chip by Generate.
+fn scene_create_preset_applied(s: &mut StudioApp) {
+    scene_create_preset(s);
+    s.apply_preset_choice("turbo-er_sde");
+}
+
+/// The preset scene opened from the docked Create panel's Preset row.
+fn scene_create_preset_docked(s: &mut StudioApp) {
+    scene_create_preset(s);
+    s.panel_feed = true;
+    s.panel_single = true;
+    s.chip_anchor = Some("chip-preset".into());
+}
+
+/// The preset scene with the first pass moved off the lead (12 steps): no choices, the
+/// plain per-pass fields only.
+fn scene_create_preset_unmatched(s: &mut StudioApp) {
+    scene_create_preset(s);
+    s.update_control_value("76", "steps", serde_json::json!(12));
+}
+
 /// The live feed with the real workflow names in the switcher.
 fn scene_switcher(s: &mut StudioApp) {
     scene_studio_live(s);
@@ -1245,6 +1308,22 @@ const SCENES: &[(&str, fn(&mut StudioApp))] = &[
         scene_create_changes(s);
         s.appearance = AppearanceMode::Light
     }),
+    ("studio-create-preset", scene_create_preset),
+    ("studio-create-preset-light", |s| {
+        scene_create_preset(s);
+        s.appearance = AppearanceMode::Light
+    }),
+    ("studio-create-preset-applied", scene_create_preset_applied),
+    ("studio-create-preset-applied-light", |s| {
+        scene_create_preset_applied(s);
+        s.appearance = AppearanceMode::Light
+    }),
+    ("studio-create-preset-docked", scene_create_preset_docked),
+    ("studio-create-preset-docked-light", |s| {
+        scene_create_preset_docked(s);
+        s.appearance = AppearanceMode::Light
+    }),
+    ("studio-create-preset-unmatched", scene_create_preset_unmatched),
     ("studio-create-advanced", |s| {
         scene_switcher(s);
         s.open_chip = Some("settings".into());
@@ -2108,6 +2187,166 @@ mod tests {
         click(&mut rt, "tag-sug-0", &mut now);
         assert!(rt.state.negative_edit.focused, "Avoid lost focus");
         assert!(!rt.state.negative_edit.text.ends_with("obser"), "{}", rt.state.negative_edit.text);
+    }
+
+    /// Matched preset choices through the real Advanced popover: a tap edits the draft
+    /// for both passes, Reset to saved and Restore earlier draft both work from the
+    /// change details, an off-lead graph offers nothing, and the docked panel opens the
+    /// same choices.
+    #[test]
+    fn matched_preset_applies_resets_and_restores_through_create() {
+        let mut rt = test_runtime();
+        let mut now = 0.01;
+        fn click(rt: &mut Runtime<StudioApp>, key: &str, now: &mut f64) {
+            rt.frame(*now);
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("Missing {key}"));
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            *now += 0.1;
+            rt.frame(*now);
+        }
+        let sampler = |rt: &Runtime<StudioApp>, node: &str| {
+            rt.state.draft_prompt().unwrap().prompt[node].inputs["sampler_name"].clone()
+        };
+        rt.update(|s, _| {
+            scene_create_preset(s);
+            s.queue.clear();
+            s.run_phase = ActiveRunPhase::Idle;
+            s.open_chip = None;
+        });
+        rt.frame(now);
+        assert!(rt.find("preset-choices").is_none(), "nothing is built while Advanced is closed");
+
+        click(&mut rt, "chip-settings", &mut now);
+        assert!(rt.find("preset-choice-turbo-er_sde").is_some());
+        assert!(rt.find("preset-choice-turbo-euler_ancestral").is_some());
+        // Each pass has its own fields.
+        assert!(rt.find("settings-pass-76").is_some() && rt.find("settings-pass-92").is_some());
+        assert!(rt.find("chip-steps").is_some() && rt.find("chip-steps-92").is_some());
+        assert!(rt.find("chip-denoise-92").is_some());
+        assert_eq!(sampler(&rt, "76"), serde_json::json!("euler"));
+
+        click(&mut rt, "preset-choice-turbo-er_sde", &mut now);
+        assert_eq!(sampler(&rt, "76"), serde_json::json!("er_sde"));
+        assert_eq!(sampler(&rt, "92"), serde_json::json!("er_sde"));
+        assert_eq!(rt.state.open_chip.as_deref(), Some("settings"), "Advanced stays open");
+        assert!(rt.state.preset_choices()[0].selected);
+        assert!(!rt.state.effective_run_summary().pristine);
+        let saved = rt.state.baseline_for(rt.state.active_workflow().unwrap()).unwrap();
+        assert_eq!(saved.prompt["76"].inputs["sampler_name"], serde_json::json!("euler"));
+
+        // Reset to saved from the change details.
+        rt.update(|s, _| s.open_chip = None);
+        click(&mut rt, "chip-changes", &mut now);
+        click(&mut rt, "reset-to-saved", &mut now);
+        assert_eq!(sampler(&rt, "76"), serde_json::json!("euler"));
+        assert_eq!(sampler(&rt, "92"), serde_json::json!("euler"));
+        assert!(rt.state.effective_run_summary().pristine);
+
+        // Apply again, leave and come back, then Restore the earlier draft.
+        click(&mut rt, "chip-settings", &mut now);
+        click(&mut rt, "preset-choice-turbo-euler_ancestral", &mut now);
+        assert_eq!(sampler(&rt, "92"), serde_json::json!("euler_ancestral"));
+        rt.update(|s, _| {
+            s.open_chip = None;
+            s.pick_workflow("srv-janima-bunny");
+            s.pick_workflow("srv-one-obsession");
+        });
+        rt.frame(now);
+        assert_eq!(sampler(&rt, "76"), serde_json::json!("euler"), "back as saved");
+        click(&mut rt, "chip-changes", &mut now);
+        click(&mut rt, "restore-earlier-draft", &mut now);
+        assert_eq!(sampler(&rt, "76"), serde_json::json!("euler_ancestral"));
+        assert_eq!(sampler(&rt, "92"), serde_json::json!("euler_ancestral"));
+
+        // Off the lead: the per-pass fields stay, the choices go.
+        rt.update(|s, _| {
+            s.open_chip = None;
+            s.update_control_value("76", "steps", serde_json::json!(12));
+        });
+        click(&mut rt, "chip-settings", &mut now);
+        assert!(rt.find("preset-choices").is_none());
+        assert!(rt.find("settings-pass-92").is_some());
+        rt.update(|s, _| {
+            s.open_chip = None;
+            s.update_control_value("76", "steps", serde_json::json!(10));
+        });
+
+        // Docked Create shows a Preset row that opens the same choices.
+        rt.update(|s, _| {
+            s.panel_feed = true;
+            s.panel_single = true;
+        });
+        rt.frame(now);
+        click(&mut rt, "chip-preset", &mut now);
+        assert_eq!(rt.state.open_chip.as_deref(), Some("settings"));
+        assert_eq!(rt.state.chip_anchor.as_deref(), Some("chip-preset"));
+        assert!(rt.find("preset-choice-turbo-er_sde").is_some());
+    }
+
+    /// The chooser's pin and reorder buttons stay out of the Up and Down walk; the
+    /// focused row takes P to pin or unpin and Alt+Up or Alt+Down to move a pin, and
+    /// focus stays on that row.
+    #[test]
+    fn workflow_chooser_pins_and_reorders_from_the_keyboard() {
+        let mut rt = test_runtime();
+        let focused = |rt: &Runtime<StudioApp>| {
+            rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key)
+        };
+        let key = |rt: &mut Runtime<StudioApp>, key: Key, alt: bool| {
+            rt.key(KeyEvent { key, mods: Mods { alt, ..Default::default() } });
+            rt.frame(0.2);
+        };
+        rt.update(|s, _| {
+            scene_switcher(s);
+            s.queue.clear();
+            s.run_phase = ActiveRunPhase::Idle;
+            s.panel_single = true;
+            s.panel_feed = true;
+            s.select_workflow("srv-anima-aesthetic");
+        });
+        rt.frame(0.1);
+        let (x, y) = rt.find("panel-workflow").expect("docked workflow row");
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.15);
+        assert_eq!(rt.state.open_chip.as_deref(), Some("workflow"));
+        assert_eq!(focused(&rt).as_deref(), Some("preset-srv-anima-aesthetic"));
+        let pins = rt.state.quick_pins.clone();
+        let at = pins.iter().position(|p| p == "srv-anima-aesthetic").expect("pinned in the fixture");
+        assert!(at > 0);
+
+        key(&mut rt, Key::Up, true);
+        assert_eq!(rt.state.quick_pins.iter().position(|p| p == "srv-anima-aesthetic"), Some(at - 1));
+        assert_eq!(focused(&rt).as_deref(), Some("preset-srv-anima-aesthetic"), "focus follows the row");
+        key(&mut rt, Key::Down, true);
+        assert_eq!(rt.state.quick_pins, pins, "Alt+Down puts it back");
+
+        key(&mut rt, Key::Text("p".into()), false);
+        assert!(!rt.state.quick_pins.iter().any(|p| p == "srv-anima-aesthetic"), "P unpins");
+        assert_eq!(rt.state.open_chip.as_deref(), Some("workflow"), "the chooser stays open");
+        assert_eq!(rt.state.active_workflow_id, "srv-anima-aesthetic", "pinning never picks");
+        key(&mut rt, Key::Text("p".into()), false);
+        assert!(rt.state.quick_pins.iter().any(|p| p == "srv-anima-aesthetic"), "P pins again");
+    }
+
+    /// A graph with one sampler keeps the plain Sampling fields and no pass headings.
+    #[test]
+    fn a_single_pass_graph_keeps_the_plain_sampling_fields() {
+        let mut rt = test_runtime();
+        rt.update(|s, _| {
+            s.select_workflow("starter-anima");
+            s.open_chip = Some("settings".into());
+            s.chip_anchor = None;
+        });
+        rt.frame(0.1);
+        assert!(rt.find("chip-steps").is_some());
+        assert!(rt.find("settings-sampler-row").is_some());
+        assert!(rt.find("preset-choices").is_none());
+        let tree = format!("{:?}", rt.find("settings-pass-5"));
+        assert_eq!(tree, "None");
     }
 
     #[test]
