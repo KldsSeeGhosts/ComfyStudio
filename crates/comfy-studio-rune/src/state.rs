@@ -2397,6 +2397,51 @@ impl StudioApp {
         self.preferences_dirty = true;
     }
 
+    /// The compact opt-in preset choices the active draft offers right now.
+    /// Discovery only reads the draft graph, so nothing applies on its own;
+    /// views call this when they show the choices.
+    #[allow(dead_code)] // called by the views once the UI integration lands
+    pub fn preset_choices(&self) -> Vec<comfy_core::presets::PresetChoice> {
+        let Some(wf) = self.active_workflow() else {
+            return Vec::new();
+        };
+        comfy_core::presets::preset_choices(&self.effective_prompt_of(wf), &wf.bypassed)
+    }
+
+    /// Apply one preset choice to the active draft by id. The graph is
+    /// revalidated as it stands now: a stale, disabled, ambiguous or
+    /// off-pattern path changes nothing and says so. A fit writes only the
+    /// field the choice names into the draft graph and bumps the revisions
+    /// and change tracking with it, so Reset to saved, a stashed draft and
+    /// the run summary all see the edit; the saved copy never moves.
+    #[allow(dead_code)] // called by the views once the UI integration lands
+    pub fn apply_preset_choice(&mut self, choice_id: &str) -> bool {
+        let Some(wf) = self.active_workflow().cloned() else {
+            return false;
+        };
+        let current = self.effective_prompt_of(&wf);
+        let Some(next) = comfy_core::presets::apply_preset(&current, &wf.bypassed, choice_id)
+        else {
+            self.status_banner =
+                Some("That choice no longer fits this workflow. Nothing was changed.".into());
+            return false;
+        };
+        if next == current {
+            return true;
+        }
+        if let Some(slot) = self.workflows.iter_mut().find(|w| w.id == wf.id) {
+            slot.prompt = next;
+        }
+        self.graph_revision = self.graph_revision.wrapping_add(1);
+        self.draft_revision = self.draft_revision.wrapping_add(1);
+        self.route_cache.get_mut().remove(&wf.id);
+        *self.effective_summary_cache.borrow_mut() = None;
+        *self.draft_diff_cache.borrow_mut() = None;
+        *self.has_stash_cache.borrow_mut() = None;
+        self.preferences_dirty = true;
+        true
+    }
+
     /// The prompt with numeric seed values masked, so an untouched draft compares
     /// equal to its saved copy even after the seed controls moved or a locked-seed
     /// run counted the draft seeds up.
@@ -9272,6 +9317,174 @@ mod tests {
         assert_eq!(job.finish, comfy_core::finish::Finish::Off);
         assert!(!app.auto_queue, "Auto must not follow with a generic draft run");
         assert!(app.auto_due().is_none());
+    }
+
+    /// Adds a saved server workflow running the Turbo hires shape: a 10-step
+    /// first pass, a 1.5x latent upscale, then a 5-step second pass.
+    fn add_preset_turbo_server(app: &mut StudioApp, id: &str, name: &str) -> String {
+        let mut w = app
+            .workflows
+            .iter()
+            .find(|w| w.id == "starter-anima")
+            .unwrap()
+            .clone();
+        w.id = id.into();
+        w.name = name.into();
+        w.source = WorkflowSource::Server;
+        w.server = Some("http://srv-a.test:8188".into());
+        w.server_file = Some(format!("workflows/{name}.json"));
+        w.prompt = serde_json::from_value(json!({
+            "71": {"class_type": "CLIPLoader", "inputs": {"clip_name": "qwen_3_06b_base.safetensors"}},
+            "72": {"class_type": "VAELoader", "inputs": {"vae_name": "qwen_image_vae.safetensors"}},
+            "74": {"class_type": "EmptyLatentImage", "inputs": {"width": 832, "height": 1216, "batch_size": 1}},
+            "75": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["71", 0], "text": "neg"}},
+            "76": {"class_type": "KSampler", "inputs": {"model": ["78", 0], "positive": ["77", 0], "negative": ["75", 0], "latent_image": ["74", 0], "seed": 11, "steps": 10, "cfg": 1, "sampler_name": "euler", "scheduler": "simple", "denoise": 1}},
+            "77": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["71", 0], "text": "pos"}},
+            "78": {"class_type": "UNETLoader", "inputs": {"unet_name": "One obsession_animaV5turbo.safetensors"}},
+            "82": {"class_type": "PreviewImage", "inputs": {"images": ["93", 0]}},
+            "91": {"class_type": "LatentUpscaleBy", "inputs": {"samples": ["76", 0], "upscale_method": "bislerp", "scale_by": 1.5}},
+            "92": {"class_type": "KSampler", "inputs": {"model": ["78", 0], "positive": ["77", 0], "negative": ["75", 0], "latent_image": ["91", 0], "seed": 11, "steps": 5, "cfg": 1, "sampler_name": "euler", "scheduler": "simple", "denoise": 0.4}},
+            "93": {"class_type": "VAEDecode", "inputs": {"samples": ["92", 0], "vae": ["72", 0]}}
+        }))
+        .unwrap();
+        w.bypassed = Vec::new();
+        w.pinned = Vec::new();
+        w.issues = Vec::new();
+        w.original = None;
+        app.workflows.push(w.clone());
+        app.capture_baseline(&w);
+        app.prompt_templates
+            .insert(id.into(), PromptTemplate::of(&w.prompt));
+        // The demo definitions do not carry these classes; register bare
+        // ones so routing sees the graph as complete.
+        for class in [
+            "CLIPLoader",
+            "VAELoader",
+            "EmptyLatentImage",
+            "CLIPTextEncode",
+            "KSampler",
+            "UNETLoader",
+            "PreviewImage",
+            "LatentUpscaleBy",
+            "VAEDecode",
+        ] {
+            app.definitions.insert(class.into(), Default::default());
+        }
+        id.into()
+    }
+
+    #[test]
+    fn preset_choice_applies_to_the_draft_only() {
+        let mut app = StudioApp::init();
+        app.queue.clear();
+        app.run_phase = ActiveRunPhase::Idle;
+        let a = add_preset_turbo_server(&mut app, "srv-turbo", "TurboHires");
+        app.select_workflow(&a);
+        let saved = app
+            .baseline_for(app.active_workflow().unwrap())
+            .unwrap()
+            .prompt
+            .clone();
+
+        // Discovery alone applies nothing: the next run is the saved graph.
+        let choices = app.preset_choices();
+        assert_eq!(choices.len(), 2, "{choices:?}");
+        assert_eq!(choices[0].id, "turbo-er_sde");
+        assert_eq!(choices[0].label, "Set both samplers to er_sde (now euler)");
+        assert!(!choices[0].selected);
+        assert_eq!(choices[1].label, "Set both samplers to euler_ancestral (now euler)");
+        assert!(!choices[1].selected);
+        let draft = app.draft_prompt().expect("draft prompt");
+        assert_eq!(draft.prompt["76"].inputs["sampler_name"], json!("euler"));
+        assert!(app.effective_run_summary().pristine);
+
+        // Applying rewrites both passes in the draft and its change tracking.
+        assert!(app.apply_preset_choice("turbo-er_sde"));
+        let draft = app.draft_prompt().expect("draft prompt");
+        assert_eq!(draft.prompt["76"].inputs["sampler_name"], json!("er_sde"));
+        assert_eq!(draft.prompt["92"].inputs["sampler_name"], json!("er_sde"));
+        assert_eq!(steps_of(&draft.prompt), vec![10, 5]);
+        let summary = app.effective_run_summary();
+        assert!(!summary.pristine, "{summary:?}");
+        assert!(summary.changed_fields.contains(&DraftField::Settings), "{summary:?}");
+        assert_eq!(
+            app.baseline_for(app.active_workflow().unwrap()).unwrap().prompt["76"].inputs["sampler_name"],
+            json!("euler"),
+            "the saved copy never moves"
+        );
+        // Tapping the choice already in force is a no-op success.
+        assert!(app.apply_preset_choice("turbo-er_sde"));
+
+        // Submission prep carries the choice into the queued prompt.
+        assert_eq!(app.run_disabled(), None, "banner: {:?}", app.status_banner);
+        app.generate(0.0);
+        let job = app.queue.last().expect("run queued").clone();
+        assert_eq!(job.prompt["76"].inputs["sampler_name"], json!("er_sde"));
+        assert_eq!(job.prompt["92"].inputs["sampler_name"], json!("er_sde"));
+
+        // A stale graph refuses the tap and changes nothing.
+        app.update_control_value("76", "steps", json!(12));
+        assert!(!app.apply_preset_choice("turbo-euler_ancestral"));
+        assert!(
+            app.status_banner.as_deref().unwrap_or_default().contains("no longer fits"),
+            "{:?}",
+            app.status_banner
+        );
+        assert_eq!(app.draft_prompt().unwrap().prompt["76"].inputs["sampler_name"], json!("er_sde"));
+        app.update_control_value("76", "steps", json!(10));
+
+        // A disabled pass refuses too.
+        app.toggle_node_bypass("92");
+        assert!(app.preset_choices().is_empty());
+        assert!(!app.apply_preset_choice("turbo-euler_ancestral"));
+        app.toggle_node_bypass("92");
+        assert_eq!(app.preset_choices().len(), 2);
+
+        // Exact replay ignores the draft choice and turns Auto off.
+        app.auto_queue = true;
+        app.run_as_saved(0.0).expect("saved graph runs");
+        let replay = app.queue.last().unwrap().clone();
+        assert_eq!(replay.prompt, saved, "the saved graph, preset included nowhere");
+        assert!(!app.auto_queue, "exact replay must not trigger Auto");
+        assert_eq!(app.draft_prompt().unwrap().prompt["76"].inputs["sampler_name"], json!("er_sde"));
+
+        // Reset restores the baseline choice entirely.
+        assert!(app.reset_to_saved());
+        assert_eq!(app.draft_prompt().unwrap().prompt["76"].inputs["sampler_name"], json!("euler"));
+        assert!(app.effective_run_summary().pristine);
+        assert!(app.preset_choices().iter().all(|c| !c.selected), "back to the saved euler pair");
+    }
+
+    #[test]
+    fn preset_edit_rides_along_in_the_stash_and_keeps_the_baseline() {
+        let mut app = StudioApp::init();
+        app.queue.clear();
+        app.run_phase = ActiveRunPhase::Idle;
+        let a = add_preset_turbo_server(&mut app, "srv-turbo", "TurboHires");
+        let b = add_saved_server(
+            &mut app,
+            "srv-b",
+            "Beta",
+            "http://srv-a.test:8188",
+            "manga_sketch, full color illustration, vibrant colors, a castle",
+            "neg b saved",
+        );
+        app.select_workflow(&a);
+        assert!(app.apply_preset_choice("turbo-er_sde"));
+
+        app.pick_workflow(&b);
+        app.pick_workflow(&a);
+        // Back as saved, with the preset edit waiting in the stash.
+        assert_eq!(app.draft_prompt().unwrap().prompt["76"].inputs["sampler_name"], json!("euler"));
+        assert!(app.has_stashed_draft());
+        assert!(app.restore_stashed_draft());
+        assert_eq!(app.draft_prompt().unwrap().prompt["76"].inputs["sampler_name"], json!("er_sde"));
+        assert_eq!(app.draft_prompt().unwrap().prompt["92"].inputs["sampler_name"], json!("er_sde"));
+        assert_eq!(
+            app.baseline_for(app.active_workflow().unwrap()).unwrap().prompt["76"].inputs["sampler_name"],
+            json!("euler"),
+            "restoring the stash never touches the saved copy"
+        );
     }
 
     #[test]

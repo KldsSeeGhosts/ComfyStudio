@@ -55,22 +55,27 @@ final class StudioModel {
     private(set) var draftRevision = 0
     private var diffCacheKey = ""
     private var diffCache: [String] = []
-    /// Sampler values a distilled-model switch replaced, per workflow and
-    /// loader, so switching back to a full model restores them. A value the
-    /// person edited by hand no longer equals `applied` and is left alone.
-    private struct SamplerValueRestore {
-        var nodeId: String
-        var key: String
-        var original: JSONValue
-        var applied: JSONValue
-    }
-    private var samplerRestores: [String: [SamplerValueRestore]] = [:]
     /// When the Prompt or Avoid field last changed, for the Auto typing pause.
     private(set) var lastPromptEditAt: Date?
     /// True while Auto waits for typing to pause before queuing the next run.
     var autoWaitingForTyping = false
-    /// Avoid text kept aside while the active workflow has no negative prompt field.
-    private var storedAvoidDraft: String?
+    /// The loaded workflow exactly as saved on the server. Draft edits never touch it.
+    private(set) var savedBaseline: SavedGraphBaseline?
+    private var baselineRevision = 0
+    /// Unsaved drafts kept aside when leaving a workflow, by server and workflow name.
+    /// Switching back loads the destination as saved; a stashed draft returns only
+    /// through `restoreStashedDraft()`.
+    private struct WorkflowDraftStash {
+        var prompt: Prompt
+        var bypassed: [String]
+    }
+    private var stashedDrafts: [String: WorkflowDraftStash] = [:]
+    /// The loaded draft exactly as it arrived (seeds masked), for the stash
+    /// guard: leaving a workflow whose draft still matches its arrival made
+    /// no new edits, so an earlier stash for it must survive untouched.
+    private var arrivalDraftSnapshot: (key: String, prompt: Prompt, bypassed: [String])?
+    private var editedFieldsCacheKey = ""
+    private var editedFieldsCache: [String] = []
     /// Only the newest workflow load may apply its file; older completions never win.
     private var workflowLoadRevision = 0
     /// The workflow a switch is loading, shown on its tab until it lands or is cancelled.
@@ -205,6 +210,10 @@ final class StudioModel {
             latestImage = nil
             cancelledPromptIds = []
             backfillAttempts = [:]
+            // Drafts stay keyed to their server; the saved baseline belongs to the old one.
+            savedBaseline = nil
+            arrivalDraftSnapshot = nil
+            baselineRevision += 1
         }
         tags = []
         tagAvailability = .idle
@@ -395,35 +404,75 @@ final class StudioModel {
     }
 
     /// Reads one server workflow JSON. Editor-format graphs convert to API prompts via the
-    /// ported uiToPrompt; conversion issues mark the workflow unusable for running.
-    /// Prompt and Avoid carry over from the current draft (brief 4.4): switching workflow or
-    /// model never drops what the user typed. Avoid with nowhere to go is kept aside and
-    /// restored when a workflow with a negative prompt is selected again. The selected take
-    /// and the gallery are untouched.
-    /// What a finished workflow load applies to the draft. Edits made while the file was in
-    /// flight win over the snapshot taken at request time, an intentional clear included.
-    /// Avoid with no field in the new workflow is stored aside instead of dropped.
-    struct WorkflowKeepDecision: Equatable {
-        var promptToApply: String?
-        var avoidToApply: String?
-        var avoidToStore: String?
+    /// ported uiToPrompt; conversion issues keep the workflow runnable as a draft but
+    /// never claimable as an exact replay.
+    /// What a finished workflow load carries over. Only a user-edited subject carries:
+    /// when the draft subject still matches the saved workflow's subject, the
+    /// destination loads exactly as saved. Avoid never carries across workflows.
+    /// Prompt edits made while the file was in flight win over the snapshot taken at
+    /// request time, an intentional clear included. The selected take and the gallery
+    /// are untouched, and the leaving workflow's draft is stashed for explicit restore.
+    struct WorkflowCarryDecision: Equatable {
+        /// Draft text whose subject carries to the destination, or nil to load it as saved.
+        var subjectDraftText: String?
     }
 
-    static func workflowKeepDecision(
-        capturedPrompt: String, capturedNegative: String,
-        livePrompt: String, liveNegative: String, editedDuringFlight: Bool,
-        newHasNegative: Bool
-    ) -> WorkflowKeepDecision {
-        func effective(captured: String, live: String) -> String? {
-            if editedDuringFlight { return live }
-            return captured.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : captured
+    static func workflowCarryDecision(
+        sourceBaselinePromptText: String?,
+        capturedPrompt: String, livePrompt: String, promptEditedDuringFlight: Bool,
+        knownTags: Set<String>
+    ) -> WorkflowCarryDecision {
+        let effective = promptEditedDuringFlight ? livePrompt : capturedPrompt
+        if let baseline = sourceBaselinePromptText {
+            let effectiveSubject = PromptHead.split(effective, known: knownTags).subject
+            let baselineSubject = PromptHead.split(baseline, known: knownTags).subject
+            if effectiveSubject == baselineSubject { return WorkflowCarryDecision(subjectDraftText: nil) }
+            return WorkflowCarryDecision(subjectDraftText: effective)
         }
-        let prompt = effective(captured: capturedPrompt, live: livePrompt)
-        let avoid = effective(captured: capturedNegative, live: liveNegative)
-        if newHasNegative {
-            return WorkflowKeepDecision(promptToApply: prompt, avoidToApply: avoid, avoidToStore: nil)
+        // No baseline to prove the draft untouched (a reused run, say). An empty draft
+        // loads the destination as saved; typing during the flight still wins.
+        if effective.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !promptEditedDuringFlight {
+            return WorkflowCarryDecision(subjectDraftText: nil)
         }
-        return WorkflowKeepDecision(promptToApply: prompt, avoidToApply: nil, avoidToStore: avoid)
+        return WorkflowCarryDecision(subjectDraftText: effective)
+    }
+
+    static func draftKey(server: String, workflowName: String) -> String {
+        "\(server)|\(workflowName)"
+    }
+
+    /// The server drafts and baselines are scoped to: the connected client's server
+    /// when there is one, else the configured address.
+    var currentServerKey: String { client?.server.absoluteString ?? serverURL }
+
+    /// Remember the loaded draft exactly as it arrived, for the stash guard.
+    private func snapshotArrivalDraft() {
+        guard let workflow, !workflowName.isEmpty else {
+            arrivalDraftSnapshot = nil
+            return
+        }
+        arrivalDraftSnapshot = (
+            key: Self.draftKey(server: currentServerKey, workflowName: workflowName),
+            prompt: PromptTransform.maskedSeeds(workflow.prompt),
+            bypassed: workflow.bypassed)
+    }
+
+    /// Keep the leaving workflow's unsaved edits aside, unless the draft
+    /// still matches its arrival snapshot or sits back at its saved copy.
+    /// Both leave any earlier stash alone, so passing through a workflow
+    /// never destroys edits kept from an earlier visit.
+    private func stashLeavingDraftIfEdited() {
+        guard let leaving = workflow, !workflowName.isEmpty else { return }
+        let key = Self.draftKey(server: currentServerKey, workflowName: workflowName)
+        let masked = PromptTransform.maskedSeeds(leaving.prompt)
+        if let snap = arrivalDraftSnapshot, snap.key == key,
+           snap.prompt == masked,
+           snap.bypassed.sorted() == leaving.bypassed.sorted() { return }
+        if let baseline = savedBaseline, baseline.workflowName == workflowName,
+           baseline.serverKey == currentServerKey,
+           PromptTransform.maskedSeeds(baseline.prompt) == masked,
+           Set(baseline.bypassed) == Set(leaving.bypassed) { return }
+        stashedDrafts[key] = WorkflowDraftStash(prompt: leaving.prompt, bypassed: leaving.bypassed)
     }
 
     /// Whether Auto may queue the next run for the run that just finished. Checked again
@@ -530,16 +579,32 @@ final class StudioModel {
 
     func loadWorkflow(name: String) async {
         guard let client, !name.isEmpty else { return }
+        // Reloading the workflow already loaded must not clobber its draft edits.
+        if name == workflowName, workflow != nil, pendingWorkflowName == nil,
+           savedBaseline?.serverKey == client.server.absoluteString {
+            return
+        }
         workflowLoadRevision += 1
         let token = workflowLoadRevision
         defer {
             if workflowLoadRevision == token, pendingWorkflowName == name { pendingWorkflowName = nil }
         }
         let startRevision = draftRevision
+        let capturedServer = client.server.absoluteString
+        let sourceName = workflowName
         let capturedPrompt = promptText
-        let capturedNegative = controls.contains { $0.label == "Negative prompt" } ? negativeText : (storedAvoidDraft ?? "")
+        let sourceBaselinePromptText: String? = {
+            guard let baseline = savedBaseline, baseline.workflowName == sourceName,
+                  baseline.serverKey == capturedServer else { return nil }
+            return PromptTransform.promptText(baseline.prompt)
+        }()
         let capturedFocusedField = focusedPromptField
-        guard let value = try? await client.readServerFile("workflows/\(name).json") else { return }
+        guard let value = try? await client.readServerFile("workflows/\(name).json") else {
+            if workflowLoadRevision == token, self.client === client {
+                errorText = "Couldn't load \(name). Staying on \(sourceName.isEmpty ? "the current workflow" : sourceName)."
+            }
+            return
+        }
         // A newer switch, a reuse, or a new server superseded this request while it flew.
         guard workflowLoadRevision == token, self.client === client else { return }
         var prompt: Prompt?
@@ -550,12 +615,16 @@ final class StudioModel {
             let converted = EditorGraphConverter.convert(graph, definitions: definitions)
             guard !converted.prompt.isEmpty else {
                 NSLog("ComfySocket: workflow \(name) unconvertible: \(converted.issues.joined(separator: "; "))")
+                errorText = "Couldn't load \(name): \(converted.issues.first ?? "it is not a usable workflow"). Staying on \(sourceName.isEmpty ? "the current workflow" : sourceName)."
                 return
             }
             prompt = converted.prompt
             issues = converted.issues
         }
-        guard let prompt else { return }
+        guard let prompt else {
+            errorText = "Couldn't load \(name). Staying on \(sourceName.isEmpty ? "the current workflow" : sourceName)."
+            return
+        }
         let workflow = Workflow(
             id: "server:\(client.server):\(name)", name: name, prompt: prompt,
             pinned: [], bypassed: [], updated: Date(), serverFile: "workflows/\(name).json"
@@ -563,38 +632,36 @@ final class StudioModel {
         let newControls = PromptTransform.controlsFor(prompt, definitions: definitions)
         let newHasNegative = newControls.contains { $0.label == "Negative prompt" }
         let livePrompt = promptText
-        let liveNegative = controls.contains { $0.label == "Negative prompt" } ? negativeText : (storedAvoidDraft ?? "")
         let editedDuringFlight = draftRevision != startRevision
-        let decision = Self.workflowKeepDecision(
-            capturedPrompt: capturedPrompt, capturedNegative: capturedNegative,
-            livePrompt: livePrompt, liveNegative: liveNegative,
-            editedDuringFlight: editedDuringFlight,
-            newHasNegative: newHasNegative
-        )
+        // Keep the leaving workflow's draft, edits made during the flight included.
+        // The workflow still in place here is the source draft, untouched by the load.
+        if !sourceName.isEmpty, sourceName != name {
+            stashLeavingDraftIfEdited()
+        }
         self.workflow = workflow
         self.workflowName = name
-        samplerRestores = [:]
+        savedBaseline = SavedGraphBaseline(
+            prompt: prompt, bypassed: [], conversionIssues: issues,
+            workflowName: name, serverKey: capturedServer)
+        baselineRevision += 1
         controls = newControls
         workflowDefaultPromptText = PromptTransform.promptText(prompt)
         workflowDefaultNegativeText = newControls.first { $0.label == "Negative prompt" }?.value.stringValue ?? ""
         // The head comes from the server copy just read, never from an edited draft.
         let targetHead = PromptHead.templateHead(workflowDefaultPromptText ?? "")
         knownWorkflowHeads[name] = targetHead
-        if let kept = decision.promptToApply, let control = ComposerPrompt.main(controls) {
-            // The subject carries over; the head (trigger and quality tags) is the new
-            // workflow's own, so each model keeps the tags it was set up with.
-            let known = PromptHead.knownTags(knownWorkflowHeads.values)
-            setValue(control: control, value: .string(PromptHead.carry(kept, targetHead: targetHead, known: known)))
+        let known = PromptHead.knownTags(knownWorkflowHeads.values)
+        let decision = Self.workflowCarryDecision(
+            sourceBaselinePromptText: sourceBaselinePromptText,
+            capturedPrompt: capturedPrompt, livePrompt: livePrompt,
+            promptEditedDuringFlight: livePrompt != capturedPrompt,
+            knownTags: known)
+        if let carried = decision.subjectDraftText, let control = ComposerPrompt.main(controls) {
+            // The edited subject carries over; the head (trigger and quality tags) is the
+            // new workflow's own, so each model keeps the tags it was set up with. Avoid,
+            // model, size, sampler, bypass and LoRA edits never carry.
+            setValue(control: control, value: .string(PromptHead.carry(carried, targetHead: targetHead, known: known)))
         }
-        if let negative = controls.first(where: { $0.label == "Negative prompt" }) {
-            if let kept = decision.avoidToApply {
-                setValue(control: negative, value: .string(kept))
-            } else if let stored = storedAvoidDraft, !stored.isEmpty {
-                setValue(control: negative, value: .string(stored))
-                storedAvoidDraft = nil
-            }
-        }
-        if let store = decision.avoidToStore { storedAvoidDraft = store }
         // Refocus the field that has focus, when it still exists in the new workflow.
         let focusField = editedDuringFlight ? focusedPromptField : capturedFocusedField
         if focusField == "prompt" {
@@ -604,6 +671,7 @@ final class StudioModel {
         } else {
             pendingPromptFocusRestore = nil
         }
+        snapshotArrivalDraft()
         draftRevision += 1
         if !issues.isEmpty {
             NSLog("ComfySocket: workflow \(name) conversion issues: \(issues.joined(separator: "; "))")
@@ -900,11 +968,64 @@ final class StudioModel {
 
     // MARK: Generate (mirrors generate in src/useStudio.ts)
 
-    func generate() async {
+    enum RunKind: Sendable { case draft, saved }
+
+    /// Normal Generate: the saved graph plus the draft's explicit edits, this run's
+    /// seed handling, bypassed nodes rewired out, and the output setting applied.
+    func generate() async { await submitRuns(.draft) }
+
+    /// Run as saved: exactly one unchanged saved API graph. Every fixed seed, output
+    /// node, sampler pass, LoRA and dimension goes out as read from the server, with
+    /// no seed, bypass or output rewrites. The draft and preferences are untouched.
+    /// Unavailable without an exact baseline; see `runAsSavedDisabledReason`.
+    func runAsSaved() async { await submitRuns(.saved) }
+
+    private func submitRuns(_ kind: RunKind) async {
         guard let client, let workflow, connection == .connected, !submitting else { return }
+        // A switch still landing must not be answered with the old workflow.
+        guard pendingWorkflowName == nil else { return }
+        let workflowNameAtSubmit = workflow.name
+        let prepared: [Prompt]
+        let count: Int
+        do {
+            switch kind {
+            case .draft:
+                if seedMode == .increment, PromptTransform.hasSeedPrecisionRisk(workflow.prompt) {
+                    throw ComfyError.workflow("A seed in this workflow is too large to increment exactly. Use Random or Fixed seeds for this run.")
+                }
+                count = max(1, runCount)
+                prepared = try (0..<count).map { iteration in
+                    try PromptTransform.prepareDraftRun(
+                        workflow.prompt, bypassed: workflow.bypassed, seedMode: seedMode,
+                        iteration: iteration, outputMode: settings.outputMode,
+                        workflowName: workflow.name, definitions: definitions)
+                }
+            case .saved:
+                count = 1
+                if let reason = savedGraphUnavailableReason {
+                    throw ComfyError.workflow(reason)
+                }
+                // The baseline graph itself, byte for byte as values: no rewrites at all.
+                prepared = [savedBaseline!.prompt]
+            }
+        } catch {
+            // Nothing was claimed or submitted: no queued flag to unwind, and Auto
+            // must not retry a batch that can never prepare.
+            guard self.client === client, !Task.isCancelled else { return }
+            runState = .failed
+            auto = false
+            errorText = (error as? ComfyError)?.errorDescription ?? error.localizedDescription
+            NSLog("ComfySocket: run preparation failed: %@", errorText ?? "")
+            return
+        }
+        // Exact replay is one-shot: Auto must not follow it with a generic
+        // draft run when the saved graph finishes.
+        if kind == .saved {
+            auto = false
+            autoWaitingForTyping = false
+        }
         submitting = true
         defer { submitting = false }
-        let count = max(1, runCount)
         // The permission prompt comes with the first Generate, where its purpose is clear.
         if settings.notifyWhenDone { Task { await notifier.requestAuthorization() } }
         batchCancelled = false
@@ -916,14 +1037,12 @@ final class StudioModel {
         if slotFree { runState = .queued }
         for iteration in 0..<count {
             if batchCancelled || Task.isCancelled || self.client !== client { break }
-            var prompt = workflow.prompt
-            prompt = PromptTransform.runPrompt(prompt, seedMode: seedMode, iteration: iteration)
-            prompt = (try? PromptTransform.bypassNodes(prompt, ids: workflow.bypassed, definitions: definitions)) ?? prompt
-            prompt = PromptTransform.applyOutputMode(prompt, mode: settings.outputMode, workflowName: workflow.name)
+            let prompt = prepared[iteration]
             // ComfyUI only accepts canonical lowercase UUIDs; Swift's uuidString is uppercase.
             let promptId = UUID().uuidString.lowercased()
-            // The run is a snapshot of this draft. Later edits change only the next run.
-            let snapshot = (prompt: workflow.prompt, workflow: workflow.name)
+            // The recorded snapshot is the effective graph actually submitted, actual
+            // seeds included. Later edits change only the next run.
+            let snapshot = (prompt: prompt, workflow: workflowNameAtSubmit)
             let claimsActive = slotFree && iteration == 0
             if claimsActive {
                 runningSnapshotPrompt = snapshot.prompt
@@ -979,8 +1098,10 @@ final class StudioModel {
                 return
             }
         }
-        // +1 each run: the next batch continues after the last seed used.
-        if !Task.isCancelled, self.client === client, seedMode == .increment, let prompt = self.workflow?.prompt {
+        // +1 each run: the next batch continues after the last seed used. A saved run
+        // never advances the draft, and an imprecise seed is never advanced lossily.
+        if kind == .draft, !Task.isCancelled, self.client === client, seedMode == .increment,
+           let prompt = self.workflow?.prompt, !PromptTransform.hasSeedPrecisionRisk(prompt) {
             self.workflow?.prompt = PromptTransform.runPrompt(prompt, seedMode: .increment, iteration: count)
             controls = PromptTransform.controlsFor(self.workflow?.prompt ?? prompt, definitions: definitions)
         }
@@ -1225,55 +1346,75 @@ final class StudioModel {
 
     func setValue(control: Control, value: JSONValue) {
         guard let workflow else { return }
-        var prompt = PromptTransform.withInput(workflow.prompt, nodeId: control.nodeId, key: control.key, value: value)
-        if ["ckpt_name", "unet_name", "model_name"].contains(control.key), let name = value.stringValue {
-            prompt = applyingModelSampling(to: prompt, control: control, name: name)
-        }
+        // Changing only the model changes only the model. Size, steps, sampler,
+        // scheduler and CFG stay as they are; recommendations are opt-in below.
+        let prompt = PromptTransform.withInput(workflow.prompt, nodeId: control.nodeId, key: control.key, value: value)
         self.workflow?.prompt = prompt
         controls = PromptTransform.controlsFor(prompt, definitions: definitions)
         draftRevision += 1
         if control.group == .prompt { lastPromptEditAt = Date() }
     }
 
-    /// Follows a model switch at the sampler nodes fed by the loader. A
-    /// distilled file gets its recommended steps, CFG, sampler and scheduler,
-    /// and the values it replaced are remembered for this workflow and
-    /// loader. Switching back to a full model restores each remembered value
-    /// that still holds the profile value. A value edited by hand in between
-    /// no longer matches, so the hand edit wins. Loading a workflow clears
-    /// the remembered values, so its saved sampling stays as it is.
-    private func applyingModelSampling(to prompt: Prompt, control: Control, name: String) -> Prompt {
-        let restoreKey = "\(workflowName)|\(control.nodeId)|\(control.key)"
-        if let profile = PromptTransform.samplingProfile(forModelFile: name) {
-            var prompt = prompt
-            var stored = samplerRestores[restoreKey] ?? []
-            for nodeId in PromptTransform.samplerNodes(forModelNode: control.nodeId, in: prompt) {
-                guard var node = prompt[nodeId] else { continue }
-                for (key, value) in profile.values where node.inputs[key] != nil {
-                    let current = node.inputs[key]!
-                    if let index = stored.firstIndex(where: { $0.nodeId == nodeId && $0.key == key }) {
-                        if stored[index].applied == current {
-                            stored[index].applied = value
-                            node.inputs[key] = value
-                        }
-                    } else {
-                        stored.append(SamplerValueRestore(nodeId: nodeId, key: key, original: current, applied: value))
-                        node.inputs[key] = value
-                    }
-                }
-                prompt[nodeId] = node
+    /// The recommended sampling for the model file the draft currently selects,
+    /// when that file is a known distilled model. Reading it changes nothing.
+    var recommendedSamplingProfile: PromptTransform.SamplingProfile? {
+        for control in controls where ["ckpt_name", "unet_name", "model_name"].contains(control.key) {
+            if let name = control.value.stringValue,
+               let profile = PromptTransform.samplingProfile(forModelFile: name) {
+                return profile
             }
-            samplerRestores[restoreKey] = stored
-            return prompt
         }
-        guard let stored = samplerRestores.removeValue(forKey: restoreKey) else { return prompt }
-        var prompt = prompt
-        for entry in stored {
-            guard var node = prompt[entry.nodeId], node.inputs[entry.key] == entry.applied else { continue }
-            node.inputs[entry.key] = entry.original
-            prompt[entry.nodeId] = node
+        return nil
+    }
+
+    /// Applies the recommended sampling to the sampler nodes fed by the draft's
+    /// model loaders. This is the only path that rewrites sampling values, and
+    /// only when called. Returns false when no recommendation applies.
+    @discardableResult
+    func applyRecommendedSampling() -> Bool {
+        guard let workflow, let profile = recommendedSamplingProfile else { return false }
+        var prompt = workflow.prompt
+        let loaderNodeIds = controls
+            .filter { ["ckpt_name", "unet_name", "model_name"].contains($0.key) }
+            .map(\.nodeId)
+        for nodeId in loaderNodeIds.flatMap({ PromptTransform.samplerNodes(forModelNode: $0, in: prompt) }) {
+            guard var node = prompt[nodeId] else { continue }
+            for (key, value) in profile.values where node.inputs[key] != nil {
+                node.inputs[key] = value
+            }
+            prompt[nodeId] = node
         }
-        return prompt
+        self.workflow?.prompt = prompt
+        controls = PromptTransform.controlsFor(prompt, definitions: definitions)
+        draftRevision += 1
+        return true
+    }
+
+    /// The compact opt-in preset choices the current draft offers right now.
+    /// Discovery only reads the draft graph, so nothing applies on its own;
+    /// views read this when they show the choices.
+    var presetChoices: [PromptTransform.PresetChoice] {
+        guard let workflow else { return [] }
+        return PromptTransform.presetChoices(prompt: workflow.prompt, bypassed: workflow.bypassed)
+    }
+
+    /// Apply one preset choice to the current draft by id. The graph is
+    /// revalidated as it stands now: a stale, disabled, ambiguous or
+    /// off-pattern path changes nothing and says so. A fit writes only the
+    /// field the choice names into the draft graph; the saved baseline
+    /// never moves.
+    @discardableResult
+    func applyPresetChoice(id: String) -> Bool {
+        guard let workflow else { return false }
+        guard let next = PromptTransform.applyPreset(prompt: workflow.prompt, bypassed: workflow.bypassed, id: id) else {
+            errorText = "That choice no longer fits this workflow. Nothing was changed."
+            return false
+        }
+        if next == workflow.prompt { return true }
+        self.workflow?.prompt = next
+        controls = PromptTransform.controlsFor(next, definitions: definitions)
+        draftRevision += 1
+        return true
     }
 
     /// Whether Generate can start now, and why not, in the words the controls carry.
@@ -1283,13 +1424,16 @@ final class StudioModel {
         if connection != .connected { return "Connect to a server first." }
         if workflow == nil { return "Choose a workflow first." }
         if client == nil { return "Connect to a server first." }
+        if let pendingWorkflowName { return "Waiting for \(pendingWorkflowName) to load." }
         return nil
     }
 
     /// Field names whose draft value differs from the running job's snapshot (brief 4.2).
+    /// The snapshot is the effective submitted graph and the draft is prepared the
+    /// same way before comparing, so bypass and output rewrites are not changes.
     /// A random seed is not a change. Memoised on the draft and snapshot revisions.
     var nextRunChanges: [String] {
-        let key = "\(runSnapshotRevision)-\(draftRevision)-\(workflowName)-\(seedMode.rawValue)"
+        let key = "\(runSnapshotRevision)-\(draftRevision)-\(workflowName)-\(seedMode.rawValue)-\(settings.outputMode.rawValue)-\((workflow?.bypassed ?? []).joined(separator: ","))"
         if key == diffCacheKey { return diffCache }
         defer { diffCacheKey = key }
         diffCache = Self.computeNextRunChanges(
@@ -1297,7 +1441,10 @@ final class StudioModel {
             runningWorkflow: runningSnapshotWorkflow,
             draftPrompt: workflow?.prompt,
             draftWorkflow: workflowName,
-            seedMode: seedMode
+            seedMode: seedMode,
+            draftBypassed: workflow?.bypassed ?? [],
+            outputMode: settings.outputMode,
+            definitions: definitions
         )
         return diffCache
     }
@@ -1305,30 +1452,42 @@ final class StudioModel {
     static func computeNextRunChanges(
         runningPrompt: Prompt?, runningWorkflow: String,
         draftPrompt: Prompt?, draftWorkflow: String,
-        seedMode: PromptTransform.SeedMode
+        seedMode: PromptTransform.SeedMode,
+        draftBypassed: [String] = [], outputMode: OutputMode = .workflow,
+        definitions: NodeDefinitions = [:]
     ) -> [String] {
         guard let runningPrompt, let draftPrompt else { return [] }
+        var effectiveDraft = draftPrompt
+        if !draftBypassed.isEmpty {
+            effectiveDraft = (try? PromptTransform.bypassNodes(effectiveDraft, ids: draftBypassed, definitions: definitions)) ?? effectiveDraft
+        }
+        effectiveDraft = PromptTransform.applyOutputMode(
+            effectiveDraft, mode: outputMode, workflowName: draftWorkflow)
         func fields(_ prompt: Prompt) -> [String: [String]] {
             var result: [String: [String]] = [:]
-            for control in PromptTransform.controlsFor(prompt, definitions: [:]) {
+            let allControls = PromptTransform.controlsFor(prompt, definitions: [:])
+            let hasCheckpoint = allControls.contains { $0.key == "ckpt_name" || $0.key == "unet_name" }
+            for control in allControls {
                 let field: String
                 switch control.key {
                 case "text", "prompt", "positive":
                     field = control.label == "Negative prompt" ? "Avoid" : "Prompt"
                 case "negative": field = "Avoid"
-                case "ckpt_name", "unet_name", "model_name": field = "Model"
+                case "ckpt_name", "unet_name": field = "Model"
+                case "model_name": field = hasCheckpoint ? "Settings" : "Model"
                 case "width", "height": field = "Size"
                 case "batch_size", "length", "frames": field = "Images"
                 case "seed", "noise_seed": field = "Seed"
-                case "lora_name": field = "LoRAs"
+                case "lora_name", "strength_model", "strength_clip": field = "LoRAs"
                 default: field = "Settings"
                 }
-                result[field, default: []].append(control.value.stringValue ?? "\(control.value.numberValue ?? 0)")
+                // Canonical JSON keeps large seeds exact where a Double reading would blur them.
+                result[field, default: []].append((try? CanonicalJSON.serialize(control.value)) ?? control.value.stringValue ?? "0")
             }
             return result
         }
         let running = fields(runningPrompt)
-        let draft = fields(draftPrompt)
+        let draft = fields(effectiveDraft)
         var changes: [String] = []
         if runningWorkflow != draftWorkflow, !runningWorkflow.isEmpty, !draftWorkflow.isEmpty { changes.append("Workflow") }
         for field in ["Prompt", "Avoid", "Model", "Size", "Images", "LoRAs", "Settings"] {
@@ -1339,6 +1498,205 @@ final class StudioModel {
         }
         return changes
     }
+
+    // MARK: Saved graph and draft
+
+    /// Whether a server-read baseline exists for the loaded workflow, exact or not.
+    var hasSavedBaseline: Bool { savedBaseline != nil }
+
+    /// Why the saved graph cannot be submitted unchanged, ignoring connection and
+    /// switch state. Nil only when an exact baseline is in hand.
+    var savedGraphUnavailableReason: String? {
+        guard let baseline = savedBaseline else {
+            return "Run as saved needs a workflow loaded from the server."
+        }
+        if baseline.workflowName != workflowName || baseline.serverKey != currentServerKey {
+            return "Run as saved needs \(baseline.workflowName) as saved on its server."
+        }
+        if !baseline.conversionIssues.isEmpty {
+            return "This workflow did not convert exactly, so Run as saved is not available. Run the draft instead."
+        }
+        if baseline.prompt.isEmpty {
+            return "Run as saved needs a workflow loaded from the server."
+        }
+        if PromptTransform.hasSeedPrecisionRisk(baseline.prompt) {
+            return "A saved seed is too large to replay exactly, so Run as saved is not available."
+        }
+        return nil
+    }
+
+    /// Whether Run as saved can start now, and why not, for the run controls.
+    var canRunAsSaved: Bool { runAsSavedDisabledReason == nil }
+
+    var runAsSavedDisabledReason: String? {
+        if connection != .connected { return "Connect to a server first." }
+        if workflow == nil { return "Choose a workflow first." }
+        if client == nil { return "Connect to a server first." }
+        if let pendingWorkflowName { return "Waiting for \(pendingWorkflowName) to load." }
+        return savedGraphUnavailableReason
+    }
+
+    static func computeEditedFields(
+        baselinePrompt: Prompt, baselineBypassed: [String],
+        draftPrompt: Prompt, draftBypassed: [String]
+    ) -> [String] {
+        var fields = computeNextRunChanges(
+            runningPrompt: baselinePrompt, runningWorkflow: "saved",
+            draftPrompt: draftPrompt, draftWorkflow: "saved",
+            seedMode: .fixed, draftBypassed: draftBypassed)
+        let baselineSet = Set(baselineBypassed)
+        let draftSet = Set(draftBypassed)
+        if baselineSet != draftSet {
+            for nodeId in baselineSet.symmetricDifference(draftSet) {
+                let classType = baselinePrompt[nodeId]?.classType ?? draftPrompt[nodeId]?.classType ?? ""
+                let field = classType.lowercased().contains("lora") ? "LoRAs" : "Settings"
+                if !fields.contains(field) { fields.append(field) }
+            }
+        }
+        return ["Prompt", "Avoid", "Model", "Size", "Images", "LoRAs", "Settings", "Seed"]
+            .filter { fields.contains($0) }
+    }
+
+    /// Field names whose draft value differs from the saved baseline, bypasses
+    /// included. Empty when nothing is edited or no baseline is loaded.
+    var editedFieldsVsSaved: [String] {
+        guard let baseline = savedBaseline, baseline.workflowName == workflowName,
+              baseline.serverKey == currentServerKey, let draft = workflow else { return [] }
+        let key = "\(baselineRevision)-\(draftRevision)"
+        if key == editedFieldsCacheKey { return editedFieldsCache }
+        editedFieldsCacheKey = key
+        editedFieldsCache = Self.computeEditedFields(
+            baselinePrompt: baseline.prompt, baselineBypassed: baseline.bypassed,
+            draftPrompt: draft.prompt, draftBypassed: draft.bypassed)
+        return editedFieldsCache
+    }
+
+    var hasUnsavedEdits: Bool { !editedFieldsVsSaved.isEmpty }
+
+    /// Restores every draft override, bypasses included, from the latest known
+    /// good save, and drops any stashed draft for this workflow. False when
+    /// there is no baseline to restore from.
+    @discardableResult
+    func resetDraftToSaved() -> Bool {
+        guard let baseline = savedBaseline, baseline.workflowName == workflowName,
+              baseline.serverKey == currentServerKey, var current = workflow else { return false }
+        current.prompt = baseline.prompt
+        current.bypassed = baseline.bypassed
+        workflow = current
+        controls = PromptTransform.controlsFor(baseline.prompt, definitions: definitions)
+        stashedDrafts.removeValue(
+            forKey: Self.draftKey(server: currentServerKey, workflowName: workflowName))
+        snapshotArrivalDraft()
+        draftRevision += 1
+        return true
+    }
+
+    /// Whether an earlier visit to this workflow left a draft worth restoring.
+    var hasStashedDraft: Bool {
+        guard let stash = stashedDrafts[Self.draftKey(server: currentServerKey, workflowName: workflowName)],
+              let current = workflow else { return false }
+        return PromptTransform.maskedSeeds(stash.prompt) != PromptTransform.maskedSeeds(current.prompt)
+            || stash.bypassed.sorted() != current.bypassed.sorted()
+    }
+
+    /// Puts the draft kept from an earlier visit to this workflow back in place of
+    /// the loaded saved graph. Switching back alone never does this.
+    @discardableResult
+    func restoreStashedDraft() -> Bool {
+        let key = Self.draftKey(server: currentServerKey, workflowName: workflowName)
+        guard var current = workflow, let stash = stashedDrafts[key] else { return false }
+        current.prompt = stash.prompt
+        current.bypassed = stash.bypassed
+        workflow = current
+        controls = PromptTransform.controlsFor(stash.prompt, definitions: definitions)
+        stashedDrafts.removeValue(forKey: key)
+        snapshotArrivalDraft()
+        draftRevision += 1
+        return true
+    }
+
+    private static func displayValue(_ value: JSONValue?) -> String? {
+        switch value {
+        case .string(let text): return text
+        case .largeUnsigned(let number): return String(number)
+        case .number(let number):
+            if let integer = Int64(exactly: number) { return String(integer) }
+            return String(number)
+        default: return nil
+        }
+    }
+
+    /// The settings of the graph a normal Generate would submit next, seeds as
+    /// they stand in the draft (the seed mode says what happens to them), with
+    /// bypassed nodes already rewired out. Nil when preparation would fail.
+    static func effectiveSettings(
+        from prompt: Prompt, seedMode: PromptTransform.SeedMode
+    ) -> EffectiveRunSettings {
+        let controls = PromptTransform.controlsFor(prompt, definitions: [:])
+        var model: String?
+        var size: String?
+        var samplers: [String] = []
+        var loras: [String] = []
+        let sortedNodeIds = prompt.keys.sorted(by: { $0.localizedStandardCompare($1) == .orderedAscending })
+        // The checkpoint wins over a generic upscaler model_name wherever
+        // its loader sits in the graph.
+        for key in ["ckpt_name", "unet_name", "model_name"] where model == nil {
+            for nodeId in sortedNodeIds {
+                if let value = displayValue(prompt[nodeId]?.inputs[key]) { model = value; break }
+            }
+        }
+        for nodeId in sortedNodeIds {
+            guard let node = prompt[nodeId] else { continue }
+            if size == nil, let width = displayValue(node.inputs["width"]),
+               let height = displayValue(node.inputs["height"]) {
+                size = "\(width) × \(height)"
+            }
+            let lowerClass = node.classType.lowercased()
+            if lowerClass.contains("sampler") {
+                var parts: [String] = []
+                if let sampler = displayValue(node.inputs["sampler_name"]) { parts.append(sampler) }
+                if let steps = displayValue(node.inputs["steps"]) { parts.append("\(steps) steps") }
+                if let cfg = displayValue(node.inputs["cfg"]) { parts.append("CFG \(cfg)") }
+                if let scheduler = displayValue(node.inputs["scheduler"]) { parts.append(scheduler) }
+                if let denoise = displayValue(node.inputs["denoise"]) { parts.append("denoise \(denoise)") }
+                if let start = displayValue(node.inputs["start_at_step"]),
+                   let end = displayValue(node.inputs["end_at_step"]) {
+                    parts.append("at steps \(start)-\(end)")
+                }
+                let name = node.title ?? node.classType
+                samplers.append(parts.isEmpty ? "\(name) #\(nodeId)" : "\(name) #\(nodeId): \(parts.joined(separator: ", "))")
+            }
+            if let lora = node.inputs["lora_name"]?.stringValue {
+                if let strength = displayValue(node.inputs["strength_model"]) {
+                    loras.append("\(lora) @ \(strength)")
+                } else {
+                    loras.append(lora)
+                }
+            }
+        }
+        return EffectiveRunSettings(
+            promptText: PromptTransform.promptText(prompt),
+            negativeText: controls.first(where: { $0.label == "Negative prompt" })?.value.stringValue,
+            model: model, size: size, samplers: samplers, loras: loras, seedMode: seedMode)
+    }
+
+    private var effectivePreparation: (settings: EffectiveRunSettings?, error: String?) {
+        guard let workflow else { return (nil, "Choose a workflow first.") }
+        do {
+            let prepared = try PromptTransform.prepareDraftRun(
+                workflow.prompt, bypassed: workflow.bypassed, seedMode: .fixed, iteration: 0,
+                outputMode: settings.outputMode, workflowName: workflow.name, definitions: definitions)
+            return (Self.effectiveSettings(from: prepared, seedMode: seedMode), nil)
+        } catch {
+            return (nil, (error as? ComfyError)?.errorDescription ?? error.localizedDescription)
+        }
+    }
+
+    /// What the next normal Generate would submit, in words. Nil when there is no
+    /// workflow or its preparation would fail; `effectiveNextRunError` says why.
+    var effectiveNextRunSettings: EffectiveRunSettings? { effectivePreparation.settings }
+
+    var effectiveNextRunError: String? { effectivePreparation.error }
 
     func control(id: String) -> Control? {
         controls.first { $0.id == id }
@@ -1374,6 +1732,8 @@ final class StudioModel {
     }
 
     /// Load an exact copy of the completed run as an editable local workflow.
+    /// History reuse stays separate from saved workflows: it sets no baseline, so
+    /// Run as saved and reset stay unavailable until a server workflow loads.
     @discardableResult
     func reuseSettings(of result: ResultItem) -> Bool {
         guard canReuseSettings(of: result) else { return false }
@@ -1381,6 +1741,11 @@ final class StudioModel {
         pendingPromptFocusRestore = nil
         auto = false
         seedMode = .fixed
+        if workflow != nil, !workflowName.isEmpty, workflowName != result.workflow {
+            stashLeavingDraftIfEdited()
+        }
+        savedBaseline = nil
+        baselineRevision += 1
         workflowName = result.workflow
         workflow = Workflow(
             id: "history:\(result.id)", name: result.workflow, prompt: result.prompt,
@@ -1389,6 +1754,7 @@ final class StudioModel {
         controls = PromptTransform.controlsFor(result.prompt, definitions: definitions)
         workflowDefaultPromptText = PromptTransform.promptText(result.prompt)
         workflowDefaultNegativeText = controls.first { $0.label == "Negative prompt" }?.value.stringValue ?? ""
+        snapshotArrivalDraft()
         draftRevision += 1
         lastPromptEditAt = Date()
         return true
@@ -1398,21 +1764,17 @@ final class StudioModel {
     var workflowPromptDiffersFromDefault: Bool {
         guard let defaultPrompt = workflowDefaultPromptText else { return false }
         if promptText != defaultPrompt { return true }
-        let liveNegative = controls.contains { $0.label == "Negative prompt" } ? negativeText : (storedAvoidDraft ?? "")
-        return liveNegative != (workflowDefaultNegativeText ?? "")
+        return negativeText != (workflowDefaultNegativeText ?? "")
     }
 
     /// Explicitly puts the selected workflow's own Prompt and Avoid back in the draft.
+    /// Prompt and Avoid only; `resetDraftToSaved()` restores every override.
     func restoreWorkflowDefaultPrompt() {
         guard let defaultPrompt = workflowDefaultPromptText,
               let control = ComposerPrompt.main(controls) else { return }
         setValue(control: control, value: .string(defaultPrompt))
-        let defaultNegative = workflowDefaultNegativeText ?? ""
         if let negative = controls.first(where: { $0.label == "Negative prompt" }) {
-            setValue(control: negative, value: .string(defaultNegative))
-            storedAvoidDraft = nil
-        } else {
-            storedAvoidDraft = defaultNegative.isEmpty ? nil : defaultNegative
+            setValue(control: negative, value: .string(workflowDefaultNegativeText ?? ""))
         }
     }
 

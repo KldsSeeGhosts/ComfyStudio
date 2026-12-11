@@ -4,6 +4,7 @@ pub mod demo;
 pub mod finish;
 pub mod jobs;
 pub mod models;
+pub mod presets;
 pub mod prompt_head;
 pub mod sampling;
 pub mod saved_state;
