@@ -124,8 +124,48 @@ fn active_samplers(prompt: &Prompt, ancestry: &HashSet<String>, exact_class: &st
     out
 }
 
+/// Whether some output reaches `target` along a path with no bypassed node.
+fn has_live_output_path(prompt: &Prompt, target: &str, off: &HashSet<String>) -> bool {
+    fn dfs(
+        prompt: &Prompt,
+        node: &str,
+        target: &str,
+        off: &HashSet<String>,
+        seen: &mut HashSet<String>,
+    ) -> bool {
+        if node == target {
+            return true;
+        }
+        if off.contains(node) || !seen.insert(node.to_string()) {
+            return false;
+        }
+        let Some(n) = prompt.get(node) else {
+            return false;
+        };
+        let ok = n.inputs.values().any(|value| {
+            as_link(value, prompt).is_some_and(|(src, _)| dfs(prompt, &src, target, off, seen))
+        });
+        seen.remove(node);
+        ok
+    }
+    prompt
+        .keys()
+        .filter(|id| {
+            let lc = class_lower(prompt, id);
+            lc.contains("saveimage") || lc.contains("previewimage")
+        })
+        .any(|output| dfs(prompt, output, target, off, &mut HashSet::new()))
+}
+
+/// Whether every node on the model chain upstream of `from` is live.
+fn model_chain_live(prompt: &Prompt, from: &str, off: &HashSet<String>) -> bool {
+    model_ancestry(prompt, from)
+        .iter()
+        .all(|id| !off.contains(id))
+}
+
 /// The two passes of a hires pair: `second` samples the latent `first`
-/// produced through a `LatentUpscaleBy` of exactly `scale`.
+/// produced through a `LatentUpscaleBy` of exactly `scale`, by `bislerp`.
 fn hires_pair(prompt: &Prompt, scale: f64) -> Option<(String, String, String)> {
     let ancestry = output_ancestry(prompt);
     let samplers = active_samplers(prompt, &ancestry, "ksampler");
@@ -137,7 +177,9 @@ fn hires_pair(prompt: &Prompt, scale: f64) -> Option<(String, String, String)> {
         let Some(up) = link_of(prompt, second, "latent_image") else {
             continue;
         };
-        if class_lower(prompt, &up) != "latentupscaleby" || !num_is(prompt, &up, "scale_by", scale)
+        if class_lower(prompt, &up) != "latentupscaleby"
+            || !num_is(prompt, &up, "scale_by", scale)
+            || !str_is(prompt, &up, "upscale_method", "bislerp")
         {
             continue;
         }
@@ -258,7 +300,7 @@ fn krea_upscale_path(prompt: &Prompt, second: &str, bypassed: &HashSet<String>) 
 }
 
 fn detect(prompt: &Prompt, bypassed: &[String]) -> Option<Lead> {
-    let off: HashSet<&str> = bypassed.iter().map(String::as_str).collect();
+    let off: HashSet<String> = bypassed.iter().cloned().collect();
     let ancestry = output_ancestry(prompt);
     // Exactly one loader may name a lead checkpoint. Zero matches, two
     // loaders for one lead, or two different leads are all refused.
@@ -297,6 +339,9 @@ fn detect(prompt: &Prompt, bypassed: &[String]) -> Option<Lead> {
             || !sampler_is(prompt, &second, 5, 1.0, "simple", 0.4)
             || !model_ancestry(prompt, &first).contains(loader)
             || !model_ancestry(prompt, &second).contains(loader)
+            || !model_chain_live(prompt, &first, &off)
+            || !model_chain_live(prompt, &second, &off)
+            || !has_live_output_path(prompt, &second, &off)
         {
             return None;
         }
@@ -316,8 +361,13 @@ fn detect(prompt: &Prompt, bypassed: &[String]) -> Option<Lead> {
         if !live(sampler)
             || !live(&override_node)
             || class_lower(prompt, &override_node) != "cfgoverride"
+            || !num_is(prompt, &override_node, "cfg", 1.0)
+            || !num_is(prompt, &override_node, "start_percent", 0.7)
+            || !num_is(prompt, &override_node, "end_percent", 1.0)
             || !model_ancestry(prompt, sampler).contains(&override_node)
             || !model_ancestry(prompt, &override_node).contains(loader)
+            || !model_chain_live(prompt, sampler, &off)
+            || !has_live_output_path(prompt, sampler, &off)
             || !str_is(prompt, sampler, "sampler_name", "res_multistep")
             || !num_is(prompt, sampler, "cfg", 4.0)
             || !str_is(prompt, sampler, "scheduler", "simple")
@@ -355,7 +405,11 @@ fn detect(prompt: &Prompt, bypassed: &[String]) -> Option<Lead> {
             || !live(&second)
             || !live(&up)
             || !sampler_is(prompt, &first, 18, 4.0, "simple", 1.0)
+            || !str_is(prompt, &first, "sampler_name", "res_multistep")
             || !second_ok
+            || !model_chain_live(prompt, &first, &off)
+            || !model_chain_live(prompt, &second, &off)
+            || !has_live_output_path(prompt, &second, &off)
         {
             return None;
         }
@@ -366,6 +420,12 @@ fn detect(prompt: &Prompt, bypassed: &[String]) -> Option<Lead> {
             || !live(&second_override)
             || class_lower(prompt, &first_override) != "cfgoverride"
             || class_lower(prompt, &second_override) != "cfgoverride"
+            || !num_is(prompt, &first_override, "cfg", 1.0)
+            || !num_is(prompt, &first_override, "start_percent", 0.55)
+            || !num_is(prompt, &first_override, "end_percent", 1.0)
+            || !num_is(prompt, &second_override, "cfg", 1.0)
+            || !num_is(prompt, &second_override, "start_percent", 0.72)
+            || !num_is(prompt, &second_override, "end_percent", 1.0)
             || !model_ancestry(prompt, &first_override).contains(lora)
             || !model_ancestry(prompt, &second_override).contains(lora)
         {
@@ -384,8 +444,11 @@ fn detect(prompt: &Prompt, bypassed: &[String]) -> Option<Lead> {
     if !live(manga)
         || !live(sda)
         || num(prompt, manga, "strength_model").is_none()
+        || !num_is(prompt, sda, "strength_model", 1.0)
         || !model_ancestry(prompt, manga).contains(loader)
         || !model_ancestry(prompt, sda).contains(manga)
+        || !model_chain_live(prompt, manga, &off)
+        || !model_chain_live(prompt, sda, &off)
     {
         return None;
     }
@@ -421,7 +484,10 @@ fn detect(prompt: &Prompt, bypassed: &[String]) -> Option<Lead> {
         || !pass(second, 2, 10000, "disable", "disable")
         || !model_ancestry(prompt, first).contains(sda)
         || !model_ancestry(prompt, second).contains(manga)
-        || !krea_upscale_path(prompt, second, &off.iter().map(|s| s.to_string()).collect())
+        || model_ancestry(prompt, second).contains(sda)
+        || !model_chain_live(prompt, first, &off)
+        || !model_chain_live(prompt, second, &off)
+        || !krea_upscale_path(prompt, second, &off)
     {
         return None;
     }
@@ -887,6 +953,89 @@ mod tests {
             .inputs
             .insert("model".into(), json!(["78", 0]));
         assert!(preset_choices(&bare, &[]).is_empty());
+    }
+
+    #[test]
+    fn verified_values_and_routes_are_required() {
+        fn set(prompt: &mut Prompt, id: &str, key: &str, value: Value) {
+            prompt.get_mut(id).unwrap().inputs.insert(key.into(), value);
+        }
+        // Hires latent upscale must be bislerp (Turbo pair).
+        let mut p = turbo_prompt("euler", "euler");
+        set(&mut p, "91", "upscale_method", json!("lanczos"));
+        assert!(preset_choices(&p, &[]).is_empty(), "turbo non-bislerp");
+        // Hires latent upscale must be bislerp (Janima pair).
+        let mut p = janima_prompt(0.45);
+        set(&mut p, "9", "upscale_method", json!("nearest"));
+        assert!(preset_choices(&p, &[]).is_empty(), "janima non-bislerp");
+        // Aesthetic override must run cfg 1 from 0.70 to 1.
+        for (key, value) in [
+            ("cfg", json!(2.0)),
+            ("start_percent", json!(0.55)),
+            ("end_percent", json!(0.9)),
+        ] {
+            let mut p = aesthetic_prompt(28);
+            set(&mut p, "85", key, value);
+            assert!(
+                preset_choices(&p, &[]).is_empty(),
+                "aesthetic override {key}"
+            );
+            assert_eq!(
+                apply_preset(&p, &[], "aesthetic-steps-24"),
+                None,
+                "aesthetic override {key}"
+            );
+        }
+        // Janima first sampler must be res_multistep.
+        let mut p = janima_prompt(0.45);
+        set(&mut p, "8", "sampler_name", json!("euler"));
+        assert!(preset_choices(&p, &[]).is_empty(), "janima first sampler");
+        // Janima overrides must be cfg 1, first from 0.55, second from 0.72, both to 1.
+        for (id, key, value) in [
+            ("14", "cfg", json!(4.0)),
+            ("14", "start_percent", json!(0.72)),
+            ("14", "end_percent", json!(0.9)),
+            ("15", "cfg", json!(4.0)),
+            ("15", "start_percent", json!(0.55)),
+            ("15", "end_percent", json!(0.9)),
+        ] {
+            let mut p = janima_prompt(0.45);
+            set(&mut p, id, key, value);
+            assert!(
+                preset_choices(&p, &[]).is_empty(),
+                "janima override {id} {key}"
+            );
+        }
+        // Krea SDA must be enabled at strength 1.
+        let mut p = krea_prompt(0.55, true);
+        set(&mut p, "13", "strength_model", json!(0.5));
+        assert!(preset_choices(&p, &[]).is_empty(), "krea sda strength");
+        assert_eq!(apply_preset(&p, &[], "krea-manga-030"), None);
+        // Krea SDA must feed the first pass only, never the second.
+        let mut p = krea_prompt(0.55, true);
+        set(&mut p, "14", "model", json!(["13", 0]));
+        assert!(
+            preset_choices(&p, &[]).is_empty(),
+            "krea sda on second pass"
+        );
+        // A bypassed decode on the output route refuses the lead.
+        let p = turbo_prompt("euler", "euler");
+        assert!(
+            preset_choices(&p, &["93".into()]).is_empty(),
+            "turbo bypassed decode"
+        );
+        assert_eq!(apply_preset(&p, &["93".into()], "turbo-er_sde"), None);
+        let p = aesthetic_prompt(28);
+        assert!(
+            preset_choices(&p, &["73".into()]).is_empty(),
+            "aesthetic bypassed decode"
+        );
+        // A bypassed SDA refuses Krea even though the links stay.
+        let p = krea_prompt(0.55, true);
+        assert!(
+            preset_choices(&p, &["13".into()]).is_empty(),
+            "krea bypassed sda"
+        );
     }
 
     #[test]
