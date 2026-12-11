@@ -1142,19 +1142,20 @@ fn build_settings_grid(s: &StudioApp, t: &StudioTheme) -> El {
 
     // Seed.
     if let Some(seed) = &seed_ctrl {
-        let value = seed.value.as_u64().map(|v| v.to_string()).unwrap_or_default();
-        let label = match s.seed_mode {
-            SeedMode::Random => "Random".to_string(),
-            SeedMode::Fixed => format!("Locked {value}"),
-            SeedMode::Increment => format!("{value} +1"),
-        };
+        let value = seed.value.as_i64();
+        let count = s.batch_runs.max(1);
+        let label = crate::run_summary_ui::seed_short(s.seed_mode, value, count, s.auto_queue);
         let mut seed_row = composer::ghost_button(
             t,
             "chip-seed",
             "Seed",
             s.seed_mode != SeedMode::Random,
-            |s: &mut StudioApp| composer::toggle_chip_at(s, "settings", Some("chip-seed")),
+            |s: &mut StudioApp| {
+                composer::toggle_chip_at(s, "settings", Some("chip-seed"));
+                s.reveal_key = Some("chip-seed-row".into());
+            },
         )
+        .help(crate::run_summary_ui::seed_text(s.seed_mode, value, count, s.auto_queue))
         .child(icon(&icons::SEED, 13.0).color(t.p.accent_text))
         .child(text(label).font(Type::NUM).color(t.p.ink));
         if s.seed_mode != SeedMode::Random {
@@ -1172,7 +1173,8 @@ fn build_settings_grid(s: &StudioApp, t: &StudioTheme) -> El {
                     .child(icon(&icons::CLOSE, 10.0).color(t.p.accent_text)),
             );
         }
-        grid = grid.child(grid_row("Seed", t, seed_row));
+        // Keyed so Advanced opened here can sit beside the whole row.
+        grid = grid.child(grid_row("Seed", t, seed_row).key("chip-seed-row"));
     }
 
     // Matched preset: shown only when the draft matches a known lead. It opens Advanced
@@ -1184,16 +1186,25 @@ fn build_settings_grid(s: &StudioApp, t: &StudioTheme) -> El {
                 && s.chip_anchor.as_deref() == Some("chip-preset");
             let current = choices.iter().any(|c| c.selected);
             let value = if current { "Matched" } else { "Choose" };
-            let btn = composer::ghost_button(
+            let mut btn = composer::ghost_button(
                 t,
                 "chip-preset",
                 "Matched preset",
                 open,
-                |s: &mut StudioApp| composer::toggle_chip_at(s, "settings", Some("chip-preset")),
+                |s: &mut StudioApp| {
+                    composer::toggle_chip_at(s, "settings", Some("chip-preset"));
+                    // A row cut by the footer comes fully into view beside its card.
+                    s.reveal_key = Some("chip-preset-row".into());
+                },
             )
             .child(icon(&icons::FILTER, 13.0).color(if open { t.p.accent_text } else { t.p.muted }))
             .child(text(value).font(Type::LABEL).color(if open { t.p.accent_text } else { t.p.ink }));
-            grid = grid.child(grid_row("Preset", t, btn));
+            // It still opens during Generate forever, where its switch is, but the
+            // choices inside wait and say why.
+            if let Some(reason) = s.preset_change_blocker() {
+                btn = btn.help(reason);
+            }
+            grid = grid.child(grid_row("Preset", t, btn).key("chip-preset-row"));
         }
     }
 
@@ -1323,7 +1334,17 @@ fn build_all_controls(s: &StudioApp, t: &StudioTheme) -> El {
 fn build_footer(s: &StudioApp, t: &StudioTheme) -> El {
     // The footer carries its own padding (was a wrapper element): same
     // insets, one fewer retained node for the paint walk.
-    let mut row_inner = row().w_full().center_y().gap(8.0).px(16.0).pb(16.0);
+    // Generate keeps its full label: when the leading buttons leave it too little
+    // room (a narrow panel with Stop and Edited showing), it wraps to its own line
+    // at full width instead of running past the panel's edge.
+    let mut row_inner = row()
+        .key("panel-footer")
+        .w_full()
+        .center_y()
+        .gap(8.0)
+        .flex_wrap()
+        .px(16.0)
+        .pb(16.0);
     if s.action == ActionKind::Create || s.auto_queue {
         let enabled = s.run_disabled().is_none() && composer::go_ready(s);
         row_inner = row_inner.child(composer::forever_button(s, t, enabled).size(36.0, 36.0));

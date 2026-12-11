@@ -875,6 +875,18 @@ fn scene_create_preset(s: &mut StudioApp) {
     for class in ["CLIPLoader", "VAELoader", "UNETLoader", "LatentUpscaleBy", "VAEDecode", "SaveImage"] {
         s.definitions.entry(class.into()).or_default();
     }
+    // The demo server lists the Turbo file, so Generate is live as on a real server.
+    if let Some(serde_json::Value::Array(files)) = s
+        .definitions
+        .get_mut("UNETLoader")
+        .and_then(|d| d.input.required.get_mut("unet_name"))
+        .and_then(|spec| spec.get_mut(0))
+    {
+        let turbo = serde_json::json!("One obsession_animaV5turbo.safetensors");
+        if !files.contains(&turbo) {
+            files.push(turbo);
+        }
+    }
     let Some(slot) = s.workflows.iter_mut().find(|w| w.id == id) else {
         return;
     };
@@ -888,6 +900,8 @@ fn scene_create_preset(s: &mut StudioApp) {
     s.select_workflow(id);
     s.capture_baseline(&w);
     s.graph_revision = s.graph_revision.wrapping_add(1);
+    // The route was worked out for the graph this scene replaced.
+    s.route_cache.get_mut().clear();
     s.open_chip = Some("settings".into());
     s.chip_anchor = None;
 }
@@ -899,12 +913,15 @@ fn scene_create_preset_applied(s: &mut StudioApp) {
     s.apply_preset_choice("turbo-er_sde");
 }
 
-/// The preset scene opened from the docked Create panel's Preset row.
+/// The preset scene opened from the docked Create panel's Preset row. The row sits
+/// below the fold of a short window, so the scene scrolls the panel until the row
+/// shows, as a person does before clicking it.
 fn scene_create_preset_docked(s: &mut StudioApp) {
     scene_create_preset(s);
     s.panel_feed = true;
     s.panel_single = true;
     s.chip_anchor = Some("chip-preset".into());
+    s.reveal_key = Some("chip-preset-row".into());
 }
 
 /// The preset scene with the first pass moved off the lead (12 steps): no choices, the
@@ -1642,6 +1659,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use comfy_core::types::SeedMode;
     use rune::{Env, Key, Mods, Runtime};
 
     #[test]
@@ -2282,6 +2300,369 @@ mod tests {
         click(&mut rt, "chip-preset", &mut now);
         assert_eq!(rt.state.open_chip.as_deref(), Some("settings"));
         assert_eq!(rt.state.chip_anchor.as_deref(), Some("chip-preset"));
+        assert!(rt.find("preset-choice-turbo-er_sde").is_some());
+    }
+
+    /// The laid-out rect `[x, y, w, h]` of the live element keyed `key`. `scope/key`
+    /// picks the one inside the element keyed `scope`, for keys the panel and the
+    /// popover share; `scope/~Label` picks the switch labelled `Label` there.
+    fn rect_of(rt: &Runtime<StudioApp>, key: &str) -> Option<[f32; 4]> {
+        let (scope, key) = key.split_once('/').unwrap_or(("", key));
+        rt.elements()
+            .into_iter()
+            .filter(|e| !e.exiting && (scope.is_empty() || e.path.contains(scope)))
+            .find(|e| match key.strip_prefix('~') {
+                Some(label) => e.role == "switch" && e.label.as_deref() == Some(label),
+                None => e.key.as_deref() == Some(key),
+            })
+            // As drawn now, scroll offsets included.
+            .map(|e| e.rect)
+    }
+
+    fn inside(r: [f32; 4], b: [f32; 4]) -> bool {
+        r[0] >= b[0] - 0.5
+            && r[1] >= b[1] - 0.5
+            && r[0] + r[2] <= b[0] + b[2] + 0.5
+            && r[1] + r[3] <= b[1] + b[3] + 0.5
+    }
+
+    fn tap_key(rt: &mut Runtime<StudioApp>, key: &str, now: &mut f64) {
+        rt.frame(*now);
+        let r = rect_of(rt, key).unwrap_or_else(|| panic!("Missing {key}"));
+        let (x, y) = (r[0] + r[2] * 0.5, r[1] + r[3] * 0.5);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        *now += 0.1;
+        rt.frame(*now);
+        *now += 0.05;
+        rt.frame(*now);
+    }
+
+    /// Wheel over `over` until `key` lies fully inside the rect `clip` gives now, at most
+    /// 40 notches. A negative `dy` scrolls further down the content.
+    fn wheel_until_inside(
+        rt: &mut Runtime<StudioApp>,
+        over: &str,
+        key: &str,
+        clip: impl Fn(&Runtime<StudioApp>) -> [f32; 4],
+        dy: f32,
+        now: &mut f64,
+    ) -> [f32; 4] {
+        for _ in 0..40 {
+            // Let the wheel's glide settle, so the rect is where a click lands.
+            for _ in 0..4 {
+                *now += 0.25;
+                rt.frame(*now);
+            }
+            if let Some(r) = rect_of(rt, key)
+                && inside(r, clip(rt))
+            {
+                return r;
+            }
+            let o = rect_of(rt, over).unwrap_or_else(|| panic!("Missing {over}"));
+            rt.wheel(o[0] + o[2] * 0.5, o[1] + o[3] * 0.5, dy);
+            *now += 0.05;
+            rt.frame(*now);
+            *now += 0.3;
+            rt.frame(*now);
+        }
+        panic!("{key} never scrolled inside {:?}: {:?}", clip(rt), rect_of(rt, key));
+    }
+
+    /// The docked Preset row at the minimum window size, reached the way a person
+    /// reaches it: scroll the panel until the row shows, then click it. The popover
+    /// opens beside the panel inside the window, with keyboard focus on the first
+    /// choice, at every scroll position of the row and through a resize; it scrolls
+    /// to its last control, and its rows take the clicks.
+    #[test]
+    fn docked_preset_popover_stays_in_the_window_at_the_minimum_size() {
+        let mut rt = test_runtime();
+        let mut now = 0.01;
+        rt.set_viewport((920.0, 640.0), 2.0);
+        rt.update(|s, _| {
+            scene_create_preset(s);
+            s.open_chip = None;
+            s.chip_anchor = None;
+            s.panel_feed = true;
+            s.panel_single = true;
+        });
+        rt.frame(now);
+        let window = [0.0, 0.0, 920.0, 640.0];
+        // The panel's scroll area ends where the footer begins.
+        let panel_view = |rt: &Runtime<StudioApp>| {
+            let footer = rect_of(rt, "panel-footer").expect("docked footer");
+            let panel = rect_of(rt, "create-panel").expect("docked panel");
+            [panel[0], 0.0, panel[2], footer[1]]
+        };
+        let row = rect_of(&rt, "chip-preset-row").expect("Preset row");
+        assert!(!inside(row, panel_view(&rt)), "the row starts below the fold: {row:?}");
+
+        // Scroll the panel until the row shows, then click it.
+        wheel_until_inside(&mut rt, "create-panel", "chip-preset-row", panel_view, -120.0, &mut now);
+        tap_key(&mut rt, "chip-preset", &mut now);
+        assert_eq!(rt.state.open_chip.as_deref(), Some("settings"));
+        assert_eq!(rt.state.chip_anchor.as_deref(), Some("chip-preset"));
+        let focused = rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
+        assert_eq!(focused.as_deref(), Some("preset-choice-turbo-er_sde"), "focus lands on the first choice");
+        let card = rect_of(&rt, "chip-popover").expect("popover");
+        let row = rect_of(&rt, "chip-preset-row").unwrap();
+        assert!(inside(card, window), "popover {card:?} leaves the window");
+        assert!(card[0] + card[2] <= row[0], "beside the row, not over it: {card:?} {row:?}");
+        assert!(inside(row, panel_view(&rt)), "the row stays in view: {row:?}");
+
+        // At the other end of the panel's scroll the row sits higher; still inside.
+        rt.update(|s, _| {
+            s.open_chip = None;
+            s.chip_anchor = None;
+        });
+        for _ in 0..20 {
+            let o = rect_of(&rt, "create-panel").unwrap();
+            rt.wheel(o[0] + o[2] * 0.5, o[1] + o[3] * 0.5, -120.0);
+            now += 0.35;
+            rt.frame(now);
+        }
+        let high = rect_of(&rt, "chip-preset-row").unwrap();
+        assert!(inside(high, panel_view(&rt)), "{high:?}");
+        tap_key(&mut rt, "chip-preset", &mut now);
+        let card = rect_of(&rt, "chip-popover").unwrap();
+        assert!(inside(card, window), "popover {card:?} at row {high:?}");
+
+        // A resize up and back keeps it inside each window.
+        for (w, h) in [(1440.0, 900.0), (920.0, 640.0)] {
+            rt.set_viewport((w, h), 2.0);
+            now += 0.1;
+            rt.frame(now);
+            now += 0.1;
+            rt.frame(now);
+            let card = rect_of(&rt, "chip-popover").expect("still open after a resize");
+            assert!(inside(card, [0.0, 0.0, w, h]), "popover {card:?} in {w}x{h}");
+        }
+
+        // The list scrolls to its last control, which stays inside the card and takes a click.
+        let clip = |rt: &Runtime<StudioApp>| rect_of(rt, "settings-scroll").expect("popover list");
+        let last = wheel_until_inside(&mut rt, "settings-scroll", "chip-popover/settings-interrupt-generate", clip, -120.0, &mut now);
+        assert!(inside(last, window));
+        let follow = rt.state.follow_latest;
+        let follow_switch = "chip-popover/~Select new takes as they finish";
+        let r = wheel_until_inside(&mut rt, "settings-scroll", follow_switch, clip, -120.0, &mut now);
+        assert!(inside(r, clip(&rt)));
+        tap_key(&mut rt, follow_switch, &mut now);
+        assert_eq!(rt.state.follow_latest, !follow, "the last switches take the click");
+
+        // Back up, a choice takes the click and edits both passes.
+        wheel_until_inside(&mut rt, "settings-scroll", "preset-choice-turbo-er_sde", clip, 120.0, &mut now);
+        tap_key(&mut rt, "preset-choice-turbo-er_sde", &mut now);
+        let p = &rt.state.draft_prompt().unwrap().prompt;
+        assert_eq!(p["76"].inputs["sampler_name"], serde_json::json!("er_sde"));
+        assert_eq!(p["92"].inputs["sampler_name"], serde_json::json!("er_sde"));
+    }
+
+    /// The docked footer at the minimum size, with Stop and the change chip showing:
+    /// Generate wraps to its own line inside the panel, and Stop and Generate each take
+    /// their own click. At 1440 x 900 everything shares one line.
+    #[test]
+    fn docked_footer_fits_and_takes_clicks_at_the_minimum_size() {
+        let mut rt = test_runtime();
+        let mut now = 0.01;
+        // Saved at 1440 fits one line; Edited with Stop, or any state at 920, wraps.
+        for (w, h, edited, one_line) in [
+            (920.0, 640.0, true, false),
+            (920.0, 640.0, false, false),
+            (1440.0, 900.0, true, false),
+            (1440.0, 900.0, false, true),
+        ] {
+            rt.set_viewport((w, h), 2.0);
+            rt.update(|s, _| {
+                scene_create_preset(s);
+                s.open_chip = None;
+                s.chip_anchor = None;
+                s.panel_feed = true;
+                s.panel_single = true;
+                if edited {
+                    // Edited, so the change chip is at its widest.
+                    s.update_control_value("92", "steps", serde_json::json!(6));
+                }
+            });
+            now += 0.1;
+            rt.frame(now);
+            let panel = rect_of(&rt, "create-panel").unwrap();
+            assert!(rt.find("chip-changes").is_some() && rt.find("stop-button").is_some());
+            for key in ["generate-forever", "stop-button", "chip-changes", "generate-button"] {
+                let r = rect_of(&rt, key).unwrap();
+                assert!(inside(r, panel), "{key} {r:?} leaves the panel {panel:?} at {w}x{h}");
+                assert!(inside(r, [0.0, 0.0, w, h]), "{key} {r:?} leaves {w}x{h}");
+            }
+            let stop = rect_of(&rt, "stop-button").unwrap();
+            let go = rect_of(&rt, "generate-button").unwrap();
+            assert_eq!((go[1] - stop[1]).abs() < 1.0, one_line, "{stop:?} {go:?} at {w}x{h}");
+            assert!(go[2] >= 120.0, "Generate keeps its label: {go:?}");
+        }
+        rt.set_viewport((920.0, 640.0), 2.0);
+        now += 0.1;
+        rt.frame(now);
+        tap_key(&mut rt, "stop-button", &mut now);
+        assert!(rt.state.queue.is_empty(), "Stop took the click");
+        rt.update(|s, _| s.run_phase = ActiveRunPhase::Idle);
+        let before = rt.state.queue.len();
+        tap_key(&mut rt, "generate-button", &mut now);
+        assert!(rt.state.queue.len() > before, "Generate took the click");
+    }
+
+    /// While Generate forever runs, the docked preset choices are disabled and say why,
+    /// as on the iPhone; its switch in the same popover still turns it off, and then a
+    /// choice applies.
+    #[test]
+    fn preset_choices_wait_while_generate_forever_runs() {
+        let mut rt = test_runtime();
+        let mut now = 0.01;
+        rt.set_viewport((920.0, 640.0), 2.0);
+        rt.update(|s, _| {
+            scene_create_preset(s);
+            s.open_chip = None;
+            s.chip_anchor = None;
+            s.panel_feed = true;
+            s.panel_single = true;
+            s.auto_queue = true;
+            s.reveal_key = Some("chip-preset-row".into());
+        });
+        rt.frame(now);
+        tap_key(&mut rt, "chip-preset", &mut now);
+        assert!(rt.find("preset-blocked").is_some(), "the reason shows");
+        let choice = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("preset-choice-turbo-er_sde"))
+            .unwrap();
+        assert!(choice.disabled);
+        let focused = rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
+        assert_ne!(focused.as_deref(), Some("preset-choice-turbo-er_sde"));
+        tap_key(&mut rt, "preset-choice-turbo-er_sde", &mut now);
+        let sampler = |rt: &Runtime<StudioApp>| {
+            rt.state.draft_prompt().unwrap().prompt["76"].inputs["sampler_name"].clone()
+        };
+        assert_eq!(sampler(&rt), serde_json::json!("euler"), "no change while it runs");
+        // The state refuses it too, with the same reason.
+        rt.update(|s, _| assert!(!s.apply_preset_choice("turbo-er_sde")));
+        assert_eq!(rt.state.status_banner.as_deref(), rt.state.preset_change_blocker());
+
+        let clip = |rt: &Runtime<StudioApp>| rect_of(rt, "settings-scroll").expect("popover list");
+        let forever = "chip-popover/~Generate forever";
+        wheel_until_inside(&mut rt, "settings-scroll", forever, clip, -120.0, &mut now);
+        tap_key(&mut rt, forever, &mut now);
+        assert!(!rt.state.auto_queue, "turning it off stays open");
+        let probe = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("preset-choice-turbo-er_sde")).map(|e| (e.disabled, e.rect));
+        wheel_until_inside(&mut rt, "settings-scroll", "preset-choice-turbo-er_sde", clip, 120.0, &mut now);
+        tap_key(&mut rt, "preset-choice-turbo-er_sde", &mut now);
+        assert_eq!(sampler(&rt), serde_json::json!("er_sde"));
+    }
+
+    /// The seed words match what Generate submits: one locked seed, a batch that counts
+    /// up from it, and Generate forever counting on after each run. Count and Generate
+    /// forever each refresh the memoised summary on their own.
+    #[test]
+    fn seed_labels_match_the_seeds_generate_submits() {
+        let mut rt = test_runtime();
+        rt.update(|s, _| {
+            scene_create_preset(s);
+            s.queue.clear();
+            s.run_phase = ActiveRunPhase::Idle;
+            s.open_chip = None;
+            s.seed_mode = SeedMode::Fixed;
+            s.batch_runs = 1;
+        });
+        rt.frame(0.1);
+        let words = |s: &StudioApp| {
+            let m = s.effective_run_summary();
+            run_summary_ui::seed_text(m.seed_mode, m.fixed_seed, m.run_count, m.auto_queue)
+        };
+        let seeds = |s: &StudioApp| -> Vec<serde_json::Value> {
+            s.queue.iter().map(|j| j.prompt["76"].inputs["seed"].clone()).collect()
+        };
+        assert_eq!(words(&rt.state), "Fixed 11");
+
+        // Count alone, with no revision bump, refreshes the summary.
+        rt.update(|s, _| s.batch_runs = 4);
+        assert_eq!(rt.state.effective_run_summary().run_count, 4);
+        assert_eq!(words(&rt.state), "11 to 14, one per run");
+        assert_eq!(rt.state.run_disabled(), None);
+        rt.update(|s, _| s.generate(1.0));
+        assert_eq!(seeds(&rt.state), [11, 12, 13, 14].map(|n| serde_json::json!(n)));
+        assert_eq!(words(&rt.state), "11 to 14, one per run", "a locked batch starts at 11 again");
+
+        // Generate forever alone refreshes it too, and counts on after each Generate.
+        rt.update(|s, _| {
+            s.queue.clear();
+            s.batch_runs = 1;
+            s.auto_queue = true;
+        });
+        assert!(rt.state.effective_run_summary().auto_queue);
+        assert_eq!(words(&rt.state), "11, then +1 each run");
+        rt.update(|s, _| s.generate(2.0));
+        assert_eq!(seeds(&rt.state), [serde_json::json!(11)]);
+        assert_eq!(words(&rt.state), "12, then +1 each run");
+        rt.update(|s, _| {
+            s.queue.clear();
+            s.batch_runs = 2;
+        });
+        assert_eq!(words(&rt.state), "12 to 13, then counts up");
+        rt.update(|s, _| s.generate(3.0));
+        assert_eq!(seeds(&rt.state), [12, 13].map(|n| serde_json::json!(n)));
+        assert_eq!(words(&rt.state), "14 to 15, then counts up");
+
+        // Increment counts on without Generate forever.
+        rt.update(|s, _| {
+            s.queue.clear();
+            s.auto_queue = false;
+            s.seed_mode = SeedMode::Increment;
+            s.batch_runs = 1;
+        });
+        assert_eq!(words(&rt.state), "14, then +1 each run");
+        rt.update(|s, _| s.seed_mode = SeedMode::Random);
+        assert_eq!(words(&rt.state), "Random each run");
+
+        // The docked Seed row uses the same plan.
+        rt.update(|s, _| {
+            s.seed_mode = SeedMode::Fixed;
+            s.batch_runs = 4;
+            s.panel_feed = true;
+            s.panel_single = true;
+        });
+        rt.frame(4.0);
+        let label = rt
+            .elements()
+            .into_iter()
+            .filter(|e| e.path.contains("chip-seed") && e.text.is_some())
+            .filter_map(|e| e.text)
+            .collect::<Vec<_>>();
+        assert!(label.iter().any(|t| t == "14 to 17"), "{label:?}");
+    }
+
+    /// The floating composer keeps Advanced above its own chip, inside the window.
+    #[test]
+    fn floating_advanced_still_opens_above_its_chip() {
+        let mut rt = test_runtime();
+        let mut now = 0.01;
+        rt.set_viewport((920.0, 640.0), 2.0);
+        rt.update(|s, _| {
+            scene_create_preset(s);
+            s.open_chip = None;
+            s.chip_anchor = None;
+            s.panel_feed = false;
+            s.panel_single = false;
+        });
+        // The pill measures its own width, so it settles a frame after the resize.
+        for _ in 0..3 {
+            now += 0.2;
+            rt.frame(now);
+        }
+        tap_key(&mut rt, "chip-settings", &mut now);
+        assert_eq!(rt.state.open_chip.as_deref(), Some("settings"));
+        assert!(rt.state.chip_anchor.is_none());
+        let card = rect_of(&rt, "chip-popover").unwrap();
+        let chip = rect_of(&rt, "chip-settings").unwrap();
+        assert!(inside(card, [0.0, 0.0, 920.0, 640.0]), "{card:?}");
+        assert!(card[1] + card[3] <= chip[1] + 0.5, "above the chip: {card:?} {chip:?}");
         assert!(rt.find("preset-choice-turbo-er_sde").is_some());
     }
 

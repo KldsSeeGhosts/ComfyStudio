@@ -550,6 +550,11 @@ pub struct EffectiveRunSummary {
     /// The first seed value in the draft graph, when the workflow has one.
     /// Shown in the details while seeds are Fixed; Reset restores it.
     pub fixed_seed: Option<i64>,
+    /// Runs one Generate queues, as the submit path counts them (`batch_runs`, at
+    /// least 1). A Fixed seed with more than one run counts up inside the batch.
+    pub run_count: u32,
+    /// Whether Generate forever is on. It counts a Fixed seed up after every run.
+    pub auto_queue: bool,
     /// Output choice the next run uses. A preference, not a draft edit.
     pub output_mode: OutputMode,
     /// LoRAs switched on for the next run, with their strengths.
@@ -844,6 +849,9 @@ pub struct StudioApp {
     /// Anchor key for the open chip popover when it is not `chip-{open_chip}`
     /// (the panel opens the same popovers from its own rows).
     pub chip_anchor: Option<String>,
+    /// A keyed element the next poll scrolls into view, once. A docked row that opens
+    /// a popover uses it so the row stays on screen beside its popover.
+    pub reveal_key: Option<String>,
     pub chip_search: TextEdit,
     /// The laid-out width of the prompt composer pill, for narrowing its control row.
     pub composer_width: f32,
@@ -1396,6 +1404,7 @@ impl StudioApp {
             open_select: None,
             open_chip: None,
             chip_anchor: None,
+            reveal_key: None,
             chip_search: TextEdit::new(""),
             composer_width: 0.0,
             controls_filter: TextEdit::new(""),
@@ -2405,6 +2414,14 @@ impl StudioApp {
         comfy_core::presets::preset_choices(&self.effective_prompt_of(wf), &wf.bypassed)
     }
 
+    /// Why a preset choice cannot apply right now. Generate forever picks up the
+    /// draft for each new run, so a preset would change its runs midway; the
+    /// iPhone app blocks the same way while Auto runs. Turning it off stays open.
+    pub fn preset_change_blocker(&self) -> Option<&'static str> {
+        self.auto_queue
+            .then_some("Turn off Generate forever first, so a preset does not change its runs.")
+    }
+
     /// Apply one preset choice to the active draft by id. The graph is
     /// revalidated as it stands now: a stale, disabled, ambiguous or
     /// off-pattern path changes nothing and says so. A fit writes only the
@@ -2412,6 +2429,10 @@ impl StudioApp {
     /// and change tracking with it, so Reset to saved, a stashed draft and
     /// the run summary all see the edit; the saved copy never moves.
     pub fn apply_preset_choice(&mut self, choice_id: &str) -> bool {
+        if let Some(reason) = self.preset_change_blocker() {
+            self.status_banner = Some(reason.into());
+            return false;
+        }
         let Some(wf) = self.active_workflow().cloned() else {
             return false;
         };
@@ -2650,7 +2671,7 @@ impl StudioApp {
             .map(|w| self.draft_options_of(w))
             .unwrap_or((None, None));
         let key = format!(
-            "{}|{}|{}|{:?}|{}|{:?}|{}|{}|{}|{:?}|{:?}|{}",
+            "{}|{}|{}|{:?}|{}|{:?}|{}|{}|{}|{:?}|{:?}|{}|{}|{}",
             self.graph_revision,
             self.draft_revision,
             active_id,
@@ -2663,6 +2684,10 @@ impl StudioApp {
             quality_choice,
             finish_choice,
             self.output_mode as u8,
+            // The seed details name the batch and Generate forever, so a change
+            // to either recomputes the summary.
+            self.batch_runs.max(1),
+            self.auto_queue,
         );
         if let Some((k, summary)) = self.effective_summary_cache.borrow().as_ref()
             && *k == key
@@ -2695,6 +2720,8 @@ impl StudioApp {
                 finish_available: false,
                 seed_mode: self.seed_mode,
                 fixed_seed: None,
+                run_count: self.batch_runs.max(1),
+                auto_queue: self.auto_queue,
                 output_mode: self.output_mode,
                 active_loras: Vec::new(),
                 changed_fields: Vec::new(),
@@ -2783,6 +2810,8 @@ impl StudioApp {
             finish_available,
             seed_mode: self.seed_mode,
             fixed_seed,
+            run_count: self.batch_runs.max(1),
+            auto_queue: self.auto_queue,
             output_mode: self.output_mode,
             active_loras,
             changed_fields,
@@ -6623,6 +6652,10 @@ impl StudioApp {
     pub fn poll(&mut self, now: f64, tx: &mut rune::Tx) -> bool {
         self.clock = now;
         let mut changed = false;
+        if let Some(key) = self.reveal_key.take() {
+            tx.scroll_into_view(key);
+            changed = true;
+        }
         // Chevron idle fade: commit once when visibility flips so the
         // fade starts on time without busy frames in between.
         let chev = self.chevrons_visible();

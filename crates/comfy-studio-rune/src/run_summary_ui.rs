@@ -26,15 +26,55 @@ pub fn run_as_saved_blocker(s: &StudioApp, summary: &EffectiveRunSummary) -> Opt
     None
 }
 
-/// The seed row: the mode the next run uses, with the locked value while Fixed.
+/// The seeds one Generate submits, as `submit_job` and `generate` assign them: a Fixed
+/// seed with more than one run counts up inside the batch, and Increment, or a Fixed seed
+/// under Generate forever, moves the draft seed past the batch after each Generate.
+/// Returns the first and last seed of the batch and whether the next Generate continues
+/// past it.
+pub(crate) fn seed_plan(
+    mode: SeedMode,
+    seed: Option<i64>,
+    count: u32,
+    auto_queue: bool,
+) -> Option<(Option<(i64, i64)>, bool)> {
+    if mode == SeedMode::Random {
+        return None;
+    }
+    let count = count.max(1);
+    let continues = mode == SeedMode::Increment || auto_queue;
+    let span = seed.map(|first| (first, first.saturating_add(i64::from(count) - 1)));
+    Some((span, continues))
+}
+
+/// The seed row: what the next Generate actually submits.
 fn seed_line(summary: &EffectiveRunSummary) -> String {
-    match summary.seed_mode {
-        SeedMode::Random => "Random each run".into(),
-        SeedMode::Increment => "Increment".into(),
-        SeedMode::Fixed => match summary.fixed_seed {
-            Some(seed) => format!("Fixed {seed}"),
-            None => "Fixed".into(),
-        },
+    seed_text(summary.seed_mode, summary.fixed_seed, summary.run_count, summary.auto_queue)
+}
+
+/// The seed row's words, shared with the Seed help on the panel and the composer.
+pub(crate) fn seed_text(mode: SeedMode, seed: Option<i64>, count: u32, auto_queue: bool) -> String {
+    let Some((span, continues)) = seed_plan(mode, seed, count, auto_queue) else {
+        return "Random each run".into();
+    };
+    match (span, continues) {
+        (Some((a, b)), false) if a == b => format!("Fixed {a}"),
+        (Some((a, b)), false) => format!("{a} to {b}, one per run"),
+        (Some((a, b)), true) if a == b => format!("{a}, then +1 each run"),
+        (Some((a, b)), true) => format!("{a} to {b}, then counts up"),
+        (None, false) if count <= 1 => "Fixed".into(),
+        (None, _) => "Counts up each run".into(),
+    }
+}
+
+/// The short seed label on the Seed rows: `Locked 11` only while every run gets that
+/// seed, otherwise the span or `+1`.
+pub(crate) fn seed_short(mode: SeedMode, seed: Option<i64>, count: u32, auto_queue: bool) -> String {
+    match seed_plan(mode, seed, count, auto_queue) {
+        None => "Random".into(),
+        Some((Some((a, b)), false)) if a == b => format!("Locked {a}"),
+        Some((Some((a, b)), false)) => format!("{a} to {b}"),
+        Some((Some((a, _)), true)) => format!("{a} +1"),
+        Some((None, _)) => String::new(),
     }
 }
 
@@ -362,6 +402,8 @@ mod tests {
             finish_available: false,
             seed_mode: SeedMode::Random,
             fixed_seed: None,
+            run_count: 1,
+            auto_queue: false,
             output_mode: OutputMode::Workflow,
             active_loras: vec![],
             changed_fields: vec![],
@@ -382,7 +424,7 @@ mod tests {
         s.fixed_seed = Some(424242);
         assert_eq!(seed_line(&s), "Fixed 424242");
         s.seed_mode = SeedMode::Increment;
-        assert_eq!(seed_line(&s), "Increment");
+        assert_eq!(seed_line(&s), "424242, then +1 each run");
         s.output_mode = OutputMode::Save;
         assert_eq!(output_line(&s), "Save");
         s.output_mode = OutputMode::Preview;

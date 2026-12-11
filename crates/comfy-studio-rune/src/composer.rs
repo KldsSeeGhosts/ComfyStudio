@@ -627,19 +627,18 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
     }
     // A locked seed makes the same picture every run, so it always shows, with a way out.
     if s.seed_mode != SeedMode::Random && seed_ctrl.is_some() {
-        let seed = seed_ctrl
-            .and_then(|c| c.value.as_u64())
-            .map(|v| v.to_string())
-            .unwrap_or_default();
-        let label = match s.seed_mode {
-            SeedMode::Increment => format!("Seed {seed} +1"),
-            _ => format!("Seed {seed}"),
-        };
+        let seed = seed_ctrl.and_then(|c| c.value.as_i64());
+        let count = s.batch_runs.max(1);
+        // The label names what Generate submits: one locked seed, a batch counting up
+        // from it, or a seed that moves on after each Generate.
+        let short = crate::run_summary_ui::seed_short(s.seed_mode, seed, count, s.auto_queue);
+        let label = format!("Seed {}", short.strip_prefix("Locked ").unwrap_or(&short));
+        let detail = crate::run_summary_ui::seed_text(s.seed_mode, seed, count, s.auto_queue);
         leading = leading.child(
             ghost_button(t, "chip-seed", "Seed locked", true, |s: &mut StudioApp| {
                 toggle_chip(s, "settings")
             })
-            .help("Locked seed. Press × for a new seed each run".to_string())
+            .help(format!("Seed {detail}. Press × for a new seed each run"))
             .child(icon(&icons::SEED, 13.).color(t.p.accent_text))
             .child(
                 text(label)
@@ -769,6 +768,7 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
             seed_ctrl,
             &controls,
             wf,
+            false,
             &mut popups,
         );
     }
@@ -816,6 +816,7 @@ pub fn build_panel_popovers(s: &StudioApp, t: &StudioTheme) -> Option<El> {
             seed_ctrl,
             &controls,
             wf,
+            true,
             &mut popups,
         );
     }
@@ -1053,6 +1054,19 @@ pub(crate) fn chip_focus_key(s: &StudioApp) -> Option<String> {
                 .find(|n| n.as_str() == current)
                 .or_else(|| visible.first())
                 .map(|n| format!("model-file-{n}"))
+        }
+        // Advanced opened from the docked Preset row lands on the choice in force, else
+        // the first. While Generate forever blocks the choices nothing takes focus.
+        "settings" if s.chip_anchor.as_deref() == Some("chip-preset") => {
+            if s.preset_change_blocker().is_some() {
+                return None;
+            }
+            let choices = s.preset_choices();
+            choices
+                .iter()
+                .find(|c| c.selected)
+                .or_else(|| choices.first())
+                .map(|c| format!("preset-choice-{}", c.id))
         }
         _ => None,
     }
@@ -1529,6 +1543,9 @@ pub(crate) fn preset_section(s: &StudioApp, t: &StudioTheme) -> Option<El> {
     if choices.is_empty() {
         return None;
     }
+    // Generate forever reads the draft for every new run, so the choices wait until
+    // it is off. Its switch stays live further down this popover.
+    let blocked = s.preset_change_blocker();
     let mut list = col()
         .key("preset-choices")
         .role("group")
@@ -1538,29 +1555,38 @@ pub(crate) fn preset_section(s: &StudioApp, t: &StudioTheme) -> Option<El> {
     for choice in choices {
         let id = choice.id.clone();
         let on = choice.selected;
-        list = list.child(
-            row()
-                .key(format!("preset-choice-{}", choice.id))
-                .role("menuitemradio")
-                .label(choice.label.clone())
-                .checked(on)
+        let mut item = row()
+            .key(format!("preset-choice-{}", choice.id))
+            .role("menuitemradio")
+            .label(choice.label.clone())
+            .checked(on)
+            .w_full()
+            .min_h(30.0)
+            .px(8.0)
+            .py(5.0)
+            .gap(8.0)
+            .center_y()
+            .radius(8.0)
+            .fill(if on { t.p.accent_bg } else { Color::TRANSPARENT });
+        item = match blocked {
+            Some(reason) => item.help(reason).cursor(Cursor::NotAllowed).disabled(true),
+            None => item
                 .focusable(true)
                 .press_on_return()
                 .focus_ring(2.0, 2.0, t.p.accent_text)
                 .cursor(Cursor::Pointer)
-                .w_full()
-                .min_h(30.0)
-                .px(8.0)
-                .py(5.0)
-                .gap(8.0)
-                .center_y()
-                .radius(8.0)
-                .fill(if on { t.p.accent_bg } else { Color::TRANSPARENT })
                 .hover(if on { t.p.accent_bg } else { t.p.hover })
                 .on_press(move |s: &mut StudioApp| {
                     s.apply_preset_choice(&id);
-                })
-                .child(
+                }),
+        };
+        let ink = match (on, blocked.is_some()) {
+            (true, _) => t.p.accent_text,
+            (false, true) => t.p.faint,
+            (false, false) => t.p.ink,
+        };
+        list = list.child(
+            item.child(
                     el().size(14.0, 14.0).center().child(if on {
                         icon(&icons::CHECK, 13.0).color(t.p.accent_text)
                     } else {
@@ -1570,21 +1596,28 @@ pub(crate) fn preset_section(s: &StudioApp, t: &StudioTheme) -> Option<El> {
                 .child(
                     text(choice.label)
                         .font(Type::SMALL)
-                        .color(if on { t.p.accent_text } else { t.p.ink })
+                        .color(ink)
                         .wrap()
                         .grow(1.0)
                         .min_w(0.0),
                 ),
         );
     }
-    Some(
-        col()
-            .key("settings-presets")
-            .w_full()
-            .gap(6.0)
-            .child(popover_label(t, "Matched preset"))
-            .child(list),
-    )
+    let mut section = col()
+        .key("settings-presets")
+        .w_full()
+        .gap(6.0)
+        .child(popover_label(t, "Matched preset"));
+    if let Some(reason) = blocked {
+        section = section.child(
+            text(reason)
+                .key("preset-blocked")
+                .font(Type::SMALL)
+                .color(t.p.muted)
+                .wrap(),
+        );
+    }
+    Some(section.child(list))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1600,6 +1633,7 @@ pub(crate) fn mount_chip_popover(
     seed_ctrl: Option<&Control>,
     all_controls: &[Control],
     wf: Option<&comfy_core::types::Workflow>,
+    docked: bool,
     popups: &mut Vec<El>,
 ) {
     let k = &t.kit;
@@ -2131,11 +2165,15 @@ pub(crate) fn mount_chip_popover(
                         ),
                 );
 
+            // The list shrinks with the card when the window is short, so it scrolls to
+            // its last row instead of running off the window.
             body = Some(
                 col()
+                    .key("settings-scroll")
                     .w(340.0)
                     .max_h(440.0)
                     .min_h(0.0)
+                    .shrink()
                     .scroll(ScrollSpec {
                         stick_bottom: false,
                     })
@@ -2156,6 +2194,7 @@ pub(crate) fn mount_chip_popover(
                 .role("group")
                 // A press on the popover's own padding must not reach the scrim.
                 .on_press(|_: &mut StudioApp| {})
+                .min_h(0.0)
                 .padding(14.0)
                 .radius(StudioTheme::R_MD)
                 .fill(t.p.raised)
@@ -2166,13 +2205,20 @@ pub(crate) fn mount_chip_popover(
         if matches!(open_id, "workflow" | "quick-more" | "model-only" | "model" | "changes") {
             card = card.focus_return(anchor_key.clone());
         }
-        popups.push(popover::anchored(
-            k,
-            card,
-            &anchor_key,
-            Placement::TopStart,
-            6.0,
-        ));
+        // Advanced opened from a docked panel row (Seed, Preset) sits beside the
+        // panel, level with that row. Beside it, the window clamps the card on both
+        // ends and fits its height, wherever the row sits or the window is resized;
+        // above a low row it could run off the bottom. The floating composer keeps
+        // the card above its chip.
+        let docked_row = docked
+            && open_id == "settings"
+            && matches!(s.chip_anchor.as_deref(), Some("chip-preset" | "chip-seed"));
+        let (place_on, placement, gap) = if docked_row {
+            (format!("{anchor_key}-row"), Placement::LeftStart, 22.0)
+        } else {
+            (anchor_key.clone(), Placement::TopStart, 6.0)
+        };
+        popups.push(popover::anchored(k, card, &place_on, placement, gap));
         popups.extend(menus);
     }
 }
