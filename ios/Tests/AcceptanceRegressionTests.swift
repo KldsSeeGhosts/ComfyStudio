@@ -1604,6 +1604,64 @@ final class SavedGraphStateTests: XCTestCase {
         XCTAssertEqual(prompt, turboLeadPrompt())
     }
 
+    func testPresetVerifiedValuesAndRoutesAreRequired() {
+        func set(_ prompt: inout Prompt, _ id: String, _ key: String, _ value: JSONValue) {
+            var node = prompt[id]!
+            node.inputs[key] = value
+            prompt[id] = node
+        }
+        func link(_ id: String) -> JSONValue { .array([.string(id), .number(0)]) }
+
+        // Hires latent upscale must be bislerp, on both hires leads.
+        var turbo = turboLeadPrompt()
+        set(&turbo, "91", "upscale_method", .string("lanczos"))
+        XCTAssertTrue(PromptTransform.presetChoices(prompt: turbo, bypassed: []).isEmpty, "turbo non-bislerp")
+        var janimaBislerp = janimaLeadPrompt()
+        set(&janimaBislerp, "9", "upscale_method", .string("nearest"))
+        XCTAssertTrue(PromptTransform.presetChoices(prompt: janimaBislerp, bypassed: []).isEmpty, "janima non-bislerp")
+
+        // The aesthetic override must run cfg 1 from 0.70 to 1.
+        for (key, value) in [("cfg", JSONValue.number(2)), ("start_percent", .number(0.55)), ("end_percent", .number(0.9))] {
+            var aesthetic = aestheticLeadPrompt()
+            set(&aesthetic, "85", key, value)
+            XCTAssertTrue(PromptTransform.presetChoices(prompt: aesthetic, bypassed: []).isEmpty, "aesthetic override \(key)")
+            XCTAssertNil(PromptTransform.applyPreset(prompt: aesthetic, bypassed: [], id: "aesthetic-steps-24"))
+        }
+
+        // The Janima first sampler must be res_multistep.
+        var janimaSampler = janimaLeadPrompt()
+        set(&janimaSampler, "8", "sampler_name", .string("euler"))
+        XCTAssertTrue(PromptTransform.presetChoices(prompt: janimaSampler, bypassed: []).isEmpty, "janima first sampler")
+
+        // Janima overrides must be cfg 1, first from 0.55, second from 0.72, both to 1.
+        for (id, key, value) in [
+            ("14", "cfg", JSONValue.number(4)), ("14", "start_percent", .number(0.72)), ("14", "end_percent", .number(0.9)),
+            ("15", "cfg", .number(4)), ("15", "start_percent", .number(0.55)), ("15", "end_percent", .number(0.9)),
+        ] {
+            var janima = janimaLeadPrompt()
+            set(&janima, id, key, value)
+            XCTAssertTrue(PromptTransform.presetChoices(prompt: janima, bypassed: []).isEmpty, "janima override \(id) \(key)")
+        }
+
+        // Krea SDA must be enabled at strength 1.
+        var kreaStrength = kreaLeadPrompt()
+        set(&kreaStrength, "13", "strength_model", .number(0.5))
+        XCTAssertTrue(PromptTransform.presetChoices(prompt: kreaStrength, bypassed: []).isEmpty, "krea sda strength")
+        XCTAssertNil(PromptTransform.applyPreset(prompt: kreaStrength, bypassed: [], id: "krea-manga-030"))
+
+        // Krea SDA must feed the first pass only, never the second.
+        var kreaSecond = kreaLeadPrompt()
+        set(&kreaSecond, "14", "model", link("13"))
+        XCTAssertTrue(PromptTransform.presetChoices(prompt: kreaSecond, bypassed: []).isEmpty, "krea sda on second pass")
+
+        // A bypassed decode on the output route refuses the lead.
+        XCTAssertTrue(PromptTransform.presetChoices(prompt: turboLeadPrompt(), bypassed: ["93"]).isEmpty, "turbo bypassed decode")
+        XCTAssertNil(PromptTransform.applyPreset(prompt: turboLeadPrompt(), bypassed: ["93"], id: "turbo-er_sde"))
+        XCTAssertTrue(PromptTransform.presetChoices(prompt: aestheticLeadPrompt(), bypassed: ["73"]).isEmpty, "aesthetic bypassed decode")
+
+        // A bypassed SDA refuses Krea even though the links stay.
+        XCTAssertTrue(PromptTransform.presetChoices(prompt: kreaLeadPrompt(), bypassed: ["13"]).isEmpty, "krea bypassed sda")
+    }
     @MainActor func testEffectiveSummaryPrefersCheckpointAndShowsDenoiseRanges() {
         let turbo = StudioModel.effectiveSettings(from: turboLeadPrompt(), seedMode: .fixed)
         XCTAssertEqual(turbo.model, "One obsession_animaV5turbo.safetensors")

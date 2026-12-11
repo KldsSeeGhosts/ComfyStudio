@@ -553,6 +553,30 @@ enum PromptTransform {
         return String(value)
     }
 
+    /// Whether every node on the model chain upstream of `from` is live.
+    private static func presetModelChainLive(_ prompt: Prompt, from: String, off: Set<String>) -> Bool {
+        presetModelAncestry(prompt, from: from).allSatisfy { !off.contains($0) }
+    }
+
+    /// Whether some output reaches `target` along a path with no bypassed node.
+    private static func presetHasLiveOutputPath(_ prompt: Prompt, target: String, off: Set<String>) -> Bool {
+        func dfs(_ node: String, seen: Set<String>) -> Bool {
+            if node == target { return true }
+            if off.contains(node) || seen.contains(node) { return false }
+            guard let current = prompt[node] else { return false }
+            var nextSeen = seen
+            nextSeen.insert(node)
+            return current.inputs.values.contains { value in
+                isLink(value, prompt: prompt)
+                    && value.arrayValue?.first?.stringValue.map({ dfs($0, seen: nextSeen) }) == true
+            }
+        }
+        return prompt.keys.contains { id in
+            let lc = presetClass(prompt, id)
+            return (lc.contains("saveimage") || lc.contains("previewimage")) && dfs(id, seen: [])
+        }
+    }
+
     private static func presetHiresPair(_ prompt: Prompt, scale: Double) -> (first: String, up: String, second: String)? {
         let ancestry = presetOutputAncestry(prompt)
         let samplers = presetActiveSamplers(prompt, ancestry, exactClass: "ksampler")
@@ -562,6 +586,7 @@ enum PromptTransform {
             guard let up = presetLink(prompt, second, "latent_image"),
                   presetClass(prompt, up) == "latentupscaleby",
                   presetNum(prompt, up, "scale_by") == scale,
+                  presetStrIs(prompt, up, "upscale_method", "bislerp"),
                   let first = presetLink(prompt, up, "samples"),
                   samplers.contains(first), first != second else { continue }
             found.append((first, up, second))
@@ -629,7 +654,10 @@ enum PromptTransform {
                   presetSamplerIs(prompt, first, steps: 10, cfg: 1, scheduler: "simple", denoise: 1),
                   presetSamplerIs(prompt, second, steps: 5, cfg: 1, scheduler: "simple", denoise: 0.4),
                   presetModelAncestry(prompt, from: first).contains(loader),
-                  presetModelAncestry(prompt, from: second).contains(loader) else { return nil }
+                  presetModelAncestry(prompt, from: second).contains(loader),
+                  presetModelChainLive(prompt, from: first, off: off),
+                  presetModelChainLive(prompt, from: second, off: off),
+                  presetHasLiveOutputPath(prompt, target: second, off: off) else { return nil }
             return .turbo(first: first, second: second)
         }
 
@@ -639,8 +667,13 @@ enum PromptTransform {
                   let overrideNode = presetLink(prompt, sampler, "model"),
                   live(sampler), live(overrideNode),
                   presetClass(prompt, overrideNode) == "cfgoverride",
+                  presetNum(prompt, overrideNode, "cfg") == 1,
+                  presetNum(prompt, overrideNode, "start_percent") == 0.7,
+                  presetNum(prompt, overrideNode, "end_percent") == 1,
                   presetModelAncestry(prompt, from: sampler).contains(overrideNode),
                   presetModelAncestry(prompt, from: overrideNode).contains(loader),
+                  presetModelChainLive(prompt, from: sampler, off: off),
+                  presetHasLiveOutputPath(prompt, target: sampler, off: off),
                   presetStrIs(prompt, sampler, "sampler_name", "res_multistep"),
                   presetNum(prompt, sampler, "cfg") == 4,
                   presetStrIs(prompt, sampler, "scheduler", "simple"),
@@ -658,17 +691,27 @@ enum PromptTransform {
                   let (first, up, second) = presetHiresPair(prompt, scale: 1.54),
                   live(first), live(second), live(up),
                   presetSamplerIs(prompt, first, steps: 18, cfg: 4, scheduler: "simple", denoise: 1),
+                  presetStrIs(prompt, first, "sampler_name", "res_multistep"),
                   presetIntIs(prompt, second, "steps", 9),
                   presetNum(prompt, second, "cfg") == 4,
                   presetStrIs(prompt, second, "sampler_name", "res_multistep"),
                   presetStrIs(prompt, second, "scheduler", "simple"),
                   presetNum(prompt, second, "denoise") != nil,
+                  presetModelChainLive(prompt, from: first, off: off),
+                  presetModelChainLive(prompt, from: second, off: off),
+                  presetHasLiveOutputPath(prompt, target: second, off: off),
                   let firstOverride = presetLink(prompt, first, "model"),
                   let secondOverride = presetLink(prompt, second, "model"),
                   firstOverride != secondOverride,
                   live(firstOverride), live(secondOverride),
                   presetClass(prompt, firstOverride) == "cfgoverride",
                   presetClass(prompt, secondOverride) == "cfgoverride",
+                  presetNum(prompt, firstOverride, "cfg") == 1,
+                  presetNum(prompt, firstOverride, "start_percent") == 0.55,
+                  presetNum(prompt, firstOverride, "end_percent") == 1,
+                  presetNum(prompt, secondOverride, "cfg") == 1,
+                  presetNum(prompt, secondOverride, "start_percent") == 0.72,
+                  presetNum(prompt, secondOverride, "end_percent") == 1,
                   presetModelAncestry(prompt, from: firstOverride).contains(lora),
                   presetModelAncestry(prompt, from: secondOverride).contains(lora) else { return nil }
             return .janima(second: second)
@@ -679,8 +722,11 @@ enum PromptTransform {
         guard mangas.count == 1, sdas.count == 1, let manga = mangas.first, let sda = sdas.first,
               live(manga), live(sda),
               presetNum(prompt, manga, "strength_model") != nil,
+              presetNum(prompt, sda, "strength_model") == 1,
               presetModelAncestry(prompt, from: manga).contains(loader),
-              presetModelAncestry(prompt, from: sda).contains(manga) else { return nil }
+              presetModelAncestry(prompt, from: sda).contains(manga),
+              presetModelChainLive(prompt, from: manga, off: off),
+              presetModelChainLive(prompt, from: sda, off: off) else { return nil }
         let samplers = presetActiveSamplers(prompt, ancestry, exactClass: "ksampleradvanced")
         guard samplers.count == 2 else { return nil }
         let chained = samplers.compactMap { second -> (String, String)? in
@@ -705,6 +751,9 @@ enum PromptTransform {
               pass(second, start: 2, end: 10000, noise: "disable", leftover: "disable"),
               presetModelAncestry(prompt, from: first).contains(sda),
               presetModelAncestry(prompt, from: second).contains(manga),
+              !presetModelAncestry(prompt, from: second).contains(sda),
+              presetModelChainLive(prompt, from: first, off: off),
+              presetModelChainLive(prompt, from: second, off: off),
               presetKreaUpscalePath(prompt, second: second, bypassed: off) else { return nil }
         return .krea(manga: manga)
     }
