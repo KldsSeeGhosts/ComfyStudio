@@ -135,9 +135,25 @@ final class StudioModel {
     /// Local notifications for runs that finish while the app is in the background.
     let notifier = RunNotifier()
     /// Prompt ids this device submitted, so notifications only cover its own runs.
-    private var submittedPromptIds: Set<String> = []
+    private(set) var submittedPromptIds: Set<String> = []
     /// Prompt ids confirmed cancelled or interrupted; excluded from history backfill.
     private var cancelledPromptIds: Set<String> = []
+    /// Prompt ids whose terminal outcome this session already handled, by live event or
+    /// by missed-event recovery. Whoever marks an id first owns its completion: counts,
+    /// haptics, notifications and Auto fire once, and a late duplicate event is ignored.
+    /// Kept for the session (cleared only on a server switch) so a duplicate arriving
+    /// after recovery settles cannot queue a second Auto run.
+    private var terminalHandledPromptIds: Set<String> = []
+    /// Cancellable foreground recovery for outstanding submitted runs (see
+    /// `runMissedEventRecovery`). Runs only while the socket reads connected.
+    private var missedEventTask: Task<Void, Never>?
+    /// When each outstanding id was first seen absent from the server queue with no
+    /// history entry yet. Drives the long give-up grace for vanished runs.
+    private var missedEventAbsentSince: [String: Date] = [:]
+    /// Recovery poll cadence and the absence grace after which a run missing from both
+    /// queue and history is settled as failed. Internal so tests can shorten them.
+    var missedEventPollInterval: TimeInterval = 5
+    var missedEventAbsenceGrace: TimeInterval = 60
     /// Failed backfill attempt counts per prompt id so vanished jobs are forgotten.
     private var backfillAttempts: [String: Int] = [:]
     private static let maxBackfillAttempts = 2
@@ -158,8 +174,12 @@ final class StudioModel {
     private(set) var finishedRuns = 0
     private(set) var failedRuns = 0
     /// One id for the life of the app. ComfyUI sends a run's events to the client id it was
-    /// queued with, so a reconnect must keep it or runs already waiting go silent.
-    private let clientId = UUID().uuidString.lowercased()
+    /// queued with, so a reconnect must keep it or runs already waiting go silent. A
+    /// server that assigns its own session id instead of honoring the socket URL's
+    /// clientId is still matched: `adoptServerSessionId` replaces this with the sid the
+    /// server reports on its status events, so the next POST queues under the live
+    /// session. MainActor-confined like the rest of the model.
+    private var clientId = UUID().uuidString.lowercased()
 
     init(settings: Settings = .default) {
         self.settings = settings
@@ -209,6 +229,8 @@ final class StudioModel {
             controls = []
             latestImage = nil
             cancelledPromptIds = []
+            terminalHandledPromptIds = []
+            missedEventAbsentSince = [:]
             backfillAttempts = [:]
             // Drafts stay keyed to their server; the saved baseline belongs to the old one.
             savedBaseline = nil
@@ -262,6 +284,9 @@ final class StudioModel {
                 Task { @MainActor in
                     guard let self, let socket, self.socket === socket,
                           previewGate.isLatest(token) else { return }
+                    // A frame arriving after recovery settled the run belongs to a
+                    // finished execution; it must not replace the final take.
+                    guard self.isRunning else { return }
                     self.frames = [marker]
                     if let image {
                         self.latestImage = image
@@ -338,6 +363,7 @@ final class StudioModel {
                 if tagAvailability == .failed { Task { await loadTags() } }
                 finishInitialConnection()
                 await settleRunState(showNewest: true)
+                startMissedEventRecoveryIfNeeded()
                 return
             } catch {
                 guard !Task.isCancelled else { return }
@@ -375,6 +401,8 @@ final class StudioModel {
     private func stopSocket() {
         recoveryTask?.cancel()
         recoveryTask = nil
+        missedEventTask?.cancel()
+        missedEventTask = nil
         socket?.stop()
         socket = nil
         socketState = nil
@@ -818,6 +846,8 @@ final class StudioModel {
         }
         switch event.type {
         case "execution_start":
+            // A late start for a run recovery already settled must not resurrect it.
+            if let id = event.data["prompt_id"]?.stringValue, terminalHandledPromptIds.contains(id) { return }
             runState = .running
             progressValue = 0
             progressMax = 0
@@ -839,18 +869,23 @@ final class StudioModel {
                 progressNodeTitle = nil
             }
         case "progress":
+            if let id = event.data["prompt_id"]?.stringValue, terminalHandledPromptIds.contains(id) { return }
             runState = .running
             progressValue = event.data["value"]?.numberValue ?? 0
             progressMax = event.data["max"]?.numberValue ?? 0
         case "preview":
             break // Frames arrive via onPreview.
         case "execution_success":
-            runState = .done
             let finishedId = event.data["prompt_id"]?.stringValue ?? progressPromptId
+            // Recovery may have settled this finish already (or a duplicate may
+            // arrive): the first terminal handling owns counts and Auto.
+            if let finishedId, !markTerminalHandled(finishedId) { return }
+            runState = .done
             if finishedId == activeSnapshotPromptId { activeSnapshotPromptId = nil }
             if let finishedId { pendingSnapshots.removeValue(forKey: finishedId) }
             if let client { Task { await handleCompletion(promptId: finishedId, client: client) } }
         case "execution_error":
+            if let id = event.data["prompt_id"]?.stringValue, !markTerminalHandled(id) { return }
             runState = .failed
             // Auto would otherwise stay lit with nothing left to queue it.
             auto = false
@@ -866,12 +901,15 @@ final class StudioModel {
             errorText = "\(nodeType): \(message)"
             Task { await refresh() }
         case "execution_interrupted":
+            if let id = event.data["prompt_id"]?.stringValue ?? progressPromptId,
+               !markTerminalHandled(id) { return }
             runState = .stopped
             if let id = event.data["prompt_id"]?.stringValue ?? progressPromptId {
                 dropCancelledPrompt(id)
             }
             Task { await refresh() }
         case "status", "executed":
+            adoptServerSessionId(event)
             Task { await refresh() }
         default:
             break
@@ -1083,8 +1121,11 @@ final class StudioModel {
                     if (try? await client.deleteQueued(promptId: promptId)) != nil, self.client === client {
                         dropCancelledPrompt(promptId)
                     }
-                } else {
+                } else if !terminalHandledPromptIds.contains(promptId) {
+                    // A fast finish can settle this run before the POST returns; then
+                    // nothing is outstanding and recovery must not count it again.
                     submittedPromptIds.insert(promptId)
+                    startMissedEventRecoveryIfNeeded()
                 }
             } catch {
                 discardSnapshot()
@@ -1275,6 +1316,7 @@ final class StudioModel {
         refreshClock = .distantPast
         if await refresh(), queueRevision == revision {
             await settleRunState()
+            startMissedEventRecoveryIfNeeded()
         }
     }
 
@@ -1300,6 +1342,201 @@ final class StudioModel {
             await generate()
         }
         if missedFinish || showNewest { await showNewestResult() }
+    }
+
+    // MARK: Missed-event recovery
+    //
+    // The socket can read connected while its listener is gone (a replacement
+    // registration dropped server-side, a stalled receive loop), and then no
+    // execution event ever arrives: the run sits Queued with Stop showing long
+    // after the server finished it. While any run this device submitted is
+    // still outstanding, a low-overhead loop proves each one's terminal state
+    // with single history entries and settles it through the same completion
+    // paths the live events use. It never settles on an empty queue or a
+    // missing history entry alone.
+
+    /// Terminal outcome proven by one server history entry.
+    enum TerminalOutcome: Equatable, Sendable {
+        case success
+        case error(String)
+        case interrupted
+    }
+
+    /// The proven terminal outcome of a history entry, or nil while the entry
+    /// is missing or not completed. An error message wins over success-shaped
+    /// fields, so a failed run can never read as a success.
+    static func terminalOutcome(of entry: HistoryEntry?) -> TerminalOutcome? {
+        guard let status = entry?.status, status.completed == true else { return nil }
+        let messages = (status.messages ?? []).compactMap(\.arrayValue)
+        func payload(of message: [JSONValue]) -> [String: JSONValue] {
+            message.last?.objectValue ?? [:]
+        }
+        if let errorMessage = messages.last(where: { $0.first?.stringValue == "execution_error" }) {
+            let data = payload(of: errorMessage)
+            let nodeType = data["node_type"]?.stringValue ?? "Workflow"
+            let text = data["exception_message"]?.stringValue ?? "Execution failed."
+            return .error("\(nodeType): \(text)")
+        }
+        if messages.contains(where: { $0.first?.stringValue == "execution_interrupted" }) {
+            return .interrupted
+        }
+        if status.statusStr == "error" { return .error("Execution failed.") }
+        return .success
+    }
+
+    /// True the first time an id's terminal outcome is handled, false for every
+    /// later claim (late or duplicate live event, recovery recheck).
+    private func markTerminalHandled(_ promptId: String) -> Bool {
+        guard !terminalHandledPromptIds.contains(promptId) else { return false }
+        terminalHandledPromptIds.insert(promptId)
+        return true
+    }
+
+    /// Queues POSTs under the session the server actually assigned. Servers that
+    /// honor the socket URL's clientId echo it back as sid, so this is a no-op
+    /// there; a server that assigns its own sid would otherwise route every
+    /// execution event for our runs to a socket nobody is listening on.
+    private func adoptServerSessionId(_ event: ComfyEvent) {
+        guard let sid = event.data["sid"]?.stringValue, !sid.isEmpty, sid != clientId else { return }
+        NSLog("ComfySocket: server session %@ adopted for queued runs", sid)
+        clientId = sid
+    }
+
+    /// Submitted runs with no proven terminal state yet: ownership, snapshot
+    /// identities and the executing run, minus handled and cancelled ids.
+    /// Queue membership is checked fresh each tick, never cached here.
+    private func missedEventOutstandingIds() -> Set<String> {
+        var ids = submittedPromptIds
+        ids.formUnion(pendingSnapshots.keys)
+        if let active = activeSnapshotPromptId { ids.insert(active) }
+        if runState == .running || runState == .queued, let current = progressPromptId {
+            ids.insert(current)
+        }
+        ids.subtract(terminalHandledPromptIds)
+        ids.subtract(cancelledPromptIds)
+        return ids
+    }
+
+    private func startMissedEventRecoveryIfNeeded() {
+        guard missedEventTask == nil, connection == .connected, let client,
+              !missedEventOutstandingIds().isEmpty else { return }
+        missedEventTask = Task { [weak self] in
+            await self?.runMissedEventRecovery(client: client)
+        }
+    }
+
+    /// Whether this id is the run the visible run state describes, so settling
+    /// a queued-behind batch entry never clobbers the run actually executing.
+    private func isCurrentRun(_ promptId: String) -> Bool {
+        activeSnapshotPromptId == promptId || progressPromptId == promptId
+            || (activeSnapshotPromptId == nil && progressPromptId == nil)
+    }
+
+    private func runMissedEventRecovery(client: ComfyClient) async {
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(max(missedEventPollInterval, 0.05)))
+            guard !Task.isCancelled, self.client === client, connection == .connected else { break }
+            let outstanding = missedEventOutstandingIds()
+            guard !outstanding.isEmpty else { break }
+            missedEventAbsentSince = missedEventAbsentSince.filter { outstanding.contains($0.key) }
+            let revision = queueRevision
+            let queueNow = try? await client.queue()
+            guard !Task.isCancelled, self.client === client else { continue }
+            if let queueNow, queueRevision == revision { self.queue = queueNow }
+            let live = Set(queueNow.map { $0.queueRunning.map(\.promptId) + $0.queuePending.map(\.promptId) } ?? [])
+            for promptId in outstanding.sorted() {
+                guard !Task.isCancelled, self.client === client,
+                      !terminalHandledPromptIds.contains(promptId),
+                      !cancelledPromptIds.contains(promptId) else { continue }
+                if live.contains(promptId) {
+                    // Still queued or running on the server: a stale or missing
+                    // history entry proves nothing yet.
+                    missedEventAbsentSince.removeValue(forKey: promptId)
+                    continue
+                }
+                let entry = try? await client.historyEntry(promptId)
+                guard !Task.isCancelled, self.client === client else { continue }
+                switch Self.terminalOutcome(of: entry) {
+                case .success:
+                    missedEventAbsentSince.removeValue(forKey: promptId)
+                    settleRecoveredSuccess(promptId, client: client)
+                case .error(let message):
+                    missedEventAbsentSince.removeValue(forKey: promptId)
+                    settleRecoveredFailure(promptId, message: message)
+                case .interrupted:
+                    missedEventAbsentSince.removeValue(forKey: promptId)
+                    settleRecoveredInterrupted(promptId)
+                case nil:
+                    // Missing or unfinished history with an empty queue slot is
+                    // transient on its own. Only a long continuous absence from
+                    // both queue and history (a vanished run, for example after
+                    // a server restart cleared its in-memory history) settles.
+                    guard queueNow != nil else { continue }
+                    if let since = missedEventAbsentSince[promptId] {
+                        if Date().timeIntervalSince(since) >= missedEventAbsenceGrace {
+                            missedEventAbsentSince.removeValue(forKey: promptId)
+                            settleRecoveredFailure(
+                                promptId, message: "The run left the server queue without finishing.")
+                        }
+                    } else {
+                        missedEventAbsentSince[promptId] = Date()
+                    }
+                }
+            }
+        }
+        missedEventTask = nil
+    }
+
+    /// Settles a recovery-proven success through the live completion path:
+    /// result refresh, final take on screen, ownership count and Auto, once.
+    private func settleRecoveredSuccess(_ promptId: String, client: ComfyClient) {
+        guard markTerminalHandled(promptId) else { return }
+        let current = isCurrentRun(promptId)
+        if activeSnapshotPromptId == promptId { activeSnapshotPromptId = nil }
+        pendingSnapshots.removeValue(forKey: promptId)
+        if current {
+            runState = .done
+            progressValue = 0
+            progressMax = 0
+            progressNodeTitle = nil
+            frames = []
+        }
+        Task { await handleCompletion(promptId: promptId, client: client) }
+    }
+
+    /// Settles a recovery-proven error (or a vanished run): failed state mirroring
+    /// the live execution_error path, counted once for runs this device owns.
+    private func settleRecoveredFailure(_ promptId: String, message: String) {
+        guard markTerminalHandled(promptId) else { return }
+        let current = isCurrentRun(promptId)
+        if activeSnapshotPromptId == promptId { activeSnapshotPromptId = nil }
+        pendingSnapshots.removeValue(forKey: promptId)
+        if submittedPromptIds.remove(promptId) != nil { failedRuns += 1 }
+        if current {
+            runState = .failed
+            auto = false
+            errorText = message
+            progressValue = 0
+            progressMax = 0
+            progressNodeTitle = nil
+            frames = []
+        }
+        Task { await refresh() }
+    }
+
+    /// Settles a recovery-proven interruption, mirroring the live event path.
+    private func settleRecoveredInterrupted(_ promptId: String) {
+        guard markTerminalHandled(promptId) else { return }
+        let current = isCurrentRun(promptId)
+        dropCancelledPrompt(promptId)
+        if current {
+            runState = .stopped
+            progressValue = 0
+            progressMax = 0
+            progressNodeTitle = nil
+            frames = []
+        }
+        Task { await refresh() }
     }
 
     private func notifyFinished(promptId: String) async {
