@@ -424,20 +424,14 @@ struct StopButtonView: View {
         Button {
             Task { await model.stop() }
         } label: {
-            HStack(spacing: 6) {
-                RoundedRectangle(cornerRadius: 2, style: .continuous)
-                    .fill(Palette.fault)
-                    .frame(width: 8, height: 8)
-                Text("Stop")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(Palette.fault)
+            // Drops to the square alone when the strip is short, never a wrapped label.
+            ViewThatFits(in: .horizontal) {
+                label(showsText: true)
+                label(showsText: false)
             }
-            .padding(.horizontal, 12)
-            .frame(minHeight: 44)
-            .background(Palette.fault.opacity(0.12), in: .capsule)
-            .contentShape(.capsule)
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("Stop")
         .contextMenu {
             Button {
                 Task { await model.stop() }
@@ -451,6 +445,25 @@ struct StopButtonView: View {
             }
         }
         .accessibilityHint("Stops the current run. Touch and hold to clear the queue.")
+    }
+
+    private func label(showsText: Bool) -> some View {
+        HStack(spacing: 6) {
+            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                .fill(Palette.fault)
+                .frame(width: 8, height: 8)
+            if showsText {
+                Text("Stop")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Palette.fault)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+        }
+        .padding(.horizontal, showsText ? 12 : 0)
+        .frame(minWidth: 44, minHeight: 44)
+        .background(Palette.fault.opacity(0.12), in: .capsule)
+        .contentShape(.capsule)
     }
 }
 

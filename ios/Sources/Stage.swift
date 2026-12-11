@@ -1,125 +1,139 @@
 import SwiftUI
 
-// MARK: - Stage (desktop `stage.rs`: the feed, newest first, live run on top)
+// MARK: - Stage (desktop `stage.rs`, the Create page rework)
 
-/// The image side of Studio: a status row, the hero (the live run or the newest image), and
-/// the session's other images in a grid, newest first. Narrow screens give the hero the full
-/// width; wide ones put it beside the newest results so the grid shows from the first frame.
+/// The picture side of Create: the current take large (the live run, the newest image, or a
+/// take picked from the strip), and a short strip of recent takes under it to flip between
+/// and compare across workflows. Nothing here scrolls vertically, so the header above stays
+/// put and the take never slides under it; the Gallery holds everything else.
 struct StageView: View {
     @Bindable var model: StudioModel
     var zoom: Namespace.ID
     var narrow: Bool
     var onOpenNewest: () -> Void
     var onOpen: (String) -> Void
+    var onOpenGallery: () -> Void = {}
 
-    /// Enough for a long Auto session; History has the rest.
-    private static let limit = 60
+    /// A take picked from the strip. Cleared when a new take lands or a run starts.
+    @State private var pickedId: String?
+    @State private var pickedImage: UIImage?
+    @State private var comparing: ComparePair?
+    @State private var picks = 0
 
-    private var images: [ResultItem] {
-        Array(model.results.lazy.filter { $0.media == "image" }.prefix(Self.limit))
+    private var strip: [ResultItem] { CreateStage.strip(model.results, limit: CreateStage.stripLimit) }
+
+    private var picked: ResultItem? {
+        CreateStage.picked(pickedId, in: model.results).flatMap { id in model.results.first { $0.id == id } }
     }
 
-    /// When nothing runs the hero is the newest image, so the grid starts after it.
-    private var heroIsNewest: Bool { !model.isRunning && model.latestImage != nil }
-
-    private var recent: [ResultItem] {
-        heroIsNewest ? Array(images.dropFirst()) : images
+    /// What the hero names under the take: the picked take, else the newest when nothing runs.
+    private var shownTake: ResultItem? {
+        if let picked { return picked }
+        guard !model.isRunning, model.latestImage != nil else { return nil }
+        return model.results.first { $0.media == "image" }
     }
 
     var body: some View {
-        GeometryReader { proxy in
-            let metrics = StageMetrics(size: proxy.size, narrow: narrow)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    StageHeader(model: model, imageCount: images.count)
-                    if model.connection == .offline {
-                        OfflineNotice(model: model)
-                            .transition(.opacity)
+        VStack(alignment: .leading, spacing: narrow ? 10 : 14) {
+            if model.connection == .offline {
+                OfflineNotice(model: model)
+                    .transition(.opacity)
+            }
+            GeometryReader { proxy in
+                let size = CreateStage.heroSize(aspect: heroAspect, in: proxy.size)
+                hero
+                    .frame(width: size.width, height: size.height)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: narrow ? .center : .top)
+            }
+            .frame(minHeight: 160)
+            if !strip.isEmpty {
+                RecentStrip(
+                    model: model, items: strip, zoom: zoom, selectedId: shownTake?.id,
+                    tile: narrow ? 60 : 72,
+                    onPick: pick, onCompare: compareTarget, onOpenGallery: onOpenGallery
+                )
+                .transition(.opacity)
+            }
+        }
+        .padding(.horizontal, narrow ? 12 : 16)
+        .padding(.top, 2)
+        .padding(.bottom, narrow ? 6 : 12)
+        .animation(Motion.snappy, value: model.connection == .offline)
+        .animation(Motion.snappy, value: strip.isEmpty)
+        .sensoryFeedback(.selection, trigger: picks)
+        .task(id: pickedId) { await loadPicked() }
+        // A new take or a new run takes the hero back.
+        .onChange(of: model.results.first?.id) { _, _ in pickedId = nil }
+        .onChange(of: model.isRunning) { _, running in if running { pickedId = nil } }
+        .sheet(item: $comparing) { pair in
+            NavigationStack {
+                CompareView(model: model, first: pair.first, second: pair.second)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Done") { comparing = nil }
+                        }
                     }
-                    if narrow {
-                        hero(width: metrics.contentWidth, height: metrics.narrowHeroHeight(aspect: heroAspect))
-                        grid(Array(recent), metrics: metrics)
-                    } else {
-                        bento(metrics: metrics)
-                    }
-                }
-                .padding(.horizontal, metrics.pad)
-                .padding(.top, 4)
-                .padding(.bottom, 16)
-                .animation(Motion.snappy, value: recent.map(\.id))
-                .animation(Motion.snappy, value: model.connection == .offline)
             }
-            .scrollIndicators(.hidden)
-            .scrollDismissesKeyboard(.interactively)
-            // VoiceOver announces finish, failure and offline only, not every step.
-            .onChange(of: model.runState) { _, state in
-                switch state {
-                case .done: AccessibilityNotification.Announcement("Run finished").post()
-                case .failed: AccessibilityNotification.Announcement("Run failed").post()
-                default: break
-                }
+            .presentationBackground(Palette.ground)
+        }
+        // VoiceOver announces finish, failure and offline only, not every step.
+        .onChange(of: model.runState) { _, state in
+            switch state {
+            case .done: AccessibilityNotification.Announcement("Run finished").post()
+            case .failed: AccessibilityNotification.Announcement("Run failed").post()
+            default: break
             }
-            .onChange(of: model.connection) { _, connection in
-                if connection == .offline {
-                    AccessibilityNotification.Announcement("Offline. Pictures load when ComfyUI is back.").post()
-                }
-            }
-            // Pull down to catch up with the server, or to try again when it was unreachable.
-            .refreshable {
-                if model.connection == .offline {
-                    await model.connect()
-                } else {
-                    await model.refreshNow()
-                }
+        }
+        .onChange(of: model.connection) { _, connection in
+            if connection == .offline {
+                AccessibilityNotification.Announcement("Offline. Pictures load when ComfyUI is back.").post()
             }
         }
     }
 
-    /// The hero spans all but one column, square, with the next newest images stacked beside it.
-    @ViewBuilder
-    private func bento(metrics: StageMetrics) -> some View {
-        let side = Array(recent.prefix(metrics.columns - 1))
-        let rest = Array(recent.dropFirst(side.count))
-        HStack(alignment: .top, spacing: metrics.gap) {
-            hero(width: metrics.heroSide, height: metrics.heroSide)
-            VStack(spacing: metrics.gap) {
-                ForEach(side) { result in
-                    tile(result, size: metrics.tile)
-                }
-            }
-            .frame(width: metrics.tile, alignment: .top)
-        }
-        if !rest.isEmpty {
-            grid(rest, metrics: metrics)
-        }
+    private var hero: some View {
+        HeroTile(
+            model: model, zoom: zoom,
+            newestId: picked == nil && !model.isRunning && model.latestImage != nil ? shownTake?.id : nil,
+            picked: picked.map { PickedTake(result: $0, image: pickedImage) },
+            caption: shownTake.map { CreateStage.caption(for: $0) },
+            onOpen: {
+                if let picked { onOpen(picked.id) } else { onOpenNewest() }
+            },
+            onBackToNewest: { pick(nil) }
+        )
     }
 
-    private func grid(_ items: [ResultItem], metrics: StageMetrics) -> some View {
-        LazyVGrid(
-            columns: Array(repeating: GridItem(.fixed(metrics.tile), spacing: metrics.gap), count: metrics.columns),
-            alignment: .leading,
-            spacing: metrics.gap
-        ) {
-            ForEach(items) { result in
-                tile(result, size: metrics.tile)
-            }
-        }
+    private func pick(_ id: String?) {
+        let newest = model.results.first { $0.media == "image" }?.id
+        // Picking the newest while nothing runs is the same as no pick.
+        let next = (id == newest && !model.isRunning) ? nil : id
+        guard next != pickedId else { return }
+        withAnimation(Motion.snappy) { pickedId = next }
+        picks += 1
     }
 
-    private func tile(_ result: ResultItem, size: CGFloat) -> some View {
-        GalleryTile(model: model, result: result, zoom: zoom)
-            .frame(width: size, height: size)
-            .onTapGesture { onOpen(result.id) }
+    /// Compare the take in the hero with another from the strip, when the hero shows a take.
+    private func compareTarget(_ result: ResultItem) -> (() -> Void)? {
+        guard let shown = shownTake, shown.id != result.id else { return nil }
+        return { comparing = ComparePair(first: shown, second: result) }
     }
 
-    private func hero(width: CGFloat, height: CGFloat) -> some View {
-        HeroTile(model: model, zoom: zoom, newestId: heroIsNewest ? images.first?.id : nil, onOpen: onOpenNewest)
-            .frame(width: width, height: height)
+    private func loadPicked() async {
+        pickedImage = nil
+        guard let picked else { return }
+        let image = await model.thumbnail(for: picked, maxPixel: 1600)
+        guard !Task.isCancelled else { return }
+        withAnimation(.easeOut(duration: Motion.ui)) { pickedImage = image }
     }
 
-    /// Width over height of what the hero shows: the image, else the workflow's own size.
+    /// Width over height of what the hero shows: the picked or newest image, else the
+    /// workflow's own size.
     private var heroAspect: CGFloat {
-        if let image = model.latestImage, image.size.height > 0 {
+        if picked != nil, let image = pickedImage, image.size.height > 0 {
+            return image.size.width / image.size.height
+        }
+        if picked == nil, let image = model.latestImage, image.size.height > 0 {
             return image.size.width / image.size.height
         }
         if let size = model.targetSize { return size.width / size.height }
@@ -127,25 +141,118 @@ struct StageView: View {
     }
 }
 
-/// Column maths for the stage, from its width alone.
-struct StageMetrics {
-    let size: CGSize
-    let narrow: Bool
+/// Two takes to compare, A and B.
+struct ComparePair: Identifiable {
+    let first: ResultItem
+    let second: ResultItem
+    var id: String { first.id + "|" + second.id }
+}
 
-    var pad: CGFloat { narrow ? 12 : 16 }
-    var gap: CGFloat { 8 }
-    var contentWidth: CGFloat { max(size.width - pad * 2, 100) }
-    var columns: Int { narrow ? 3 : (contentWidth >= 600 ? 4 : 3) }
-    var tile: CGFloat {
-        floor((contentWidth - gap * CGFloat(columns - 1)) / CGFloat(columns))
+/// A take picked from the strip, with its image once loaded.
+struct PickedTake {
+    let result: ResultItem
+    let image: UIImage?
+}
+
+/// Create page maths, from the results and the space alone.
+enum CreateStage {
+    static let stripLimit = 24
+
+    /// The newest images, at most `limit`.
+    static func strip(_ results: [ResultItem], limit: Int) -> [ResultItem] {
+        Array(results.lazy.filter { $0.media == "image" }.prefix(limit))
     }
-    var heroSide: CGFloat { tile * CGFloat(columns - 1) + gap * CGFloat(columns - 2) }
 
-    /// Full width at the image's aspect, at most half the stage tall so the grid shows below.
-    func narrowHeroHeight(aspect: CGFloat) -> CGFloat {
-        let natural = contentWidth / max(aspect, 0.2)
-        let cap = max(size.height * 0.5, 200)
-        return min(max(natural, 180), cap)
+    /// The picked take while it still exists; a deleted or removed take drops the pick.
+    static func picked(_ id: String?, in results: [ResultItem]) -> String? {
+        guard let id, results.contains(where: { $0.id == id && $0.media == "image" }) else { return nil }
+        return id
+    }
+
+    /// The largest size of the given aspect inside `space`, never below 120 pt on a side.
+    static func heroSize(aspect: CGFloat, in space: CGSize) -> CGSize {
+        let aspect = min(max(aspect, 0.25), 4)
+        guard space.width > 0, space.height > 0 else { return CGSize(width: 120, height: 120) }
+        var width = space.width
+        var height = width / aspect
+        if height > space.height {
+            height = space.height
+            width = height * aspect
+        }
+        return CGSize(width: max(width.rounded(.down), 120), height: max(height.rounded(.down), 120))
+    }
+
+    /// The line under a take: its workflow and when it was made.
+    static func caption(for result: ResultItem, now: Date = Date(), calendar: Calendar = .current) -> String {
+        let workflow = GalleryQuery.label(for: result.workflow)
+        guard result.created.timeIntervalSince1970 > 946_684_800 else { return workflow }
+        let time = calendar.isDate(result.created, inSameDayAs: now)
+            ? result.created.formatted(date: .omitted, time: .shortened)
+            : result.created.formatted(.dateTime.month(.abbreviated).day())
+        return "\(workflow), \(time)"
+    }
+}
+
+/// The recent takes under the hero, newest first, one tap to show a take large and a touch
+/// and hold for its actions, compare included. Ends with a way into the Gallery.
+struct RecentStrip: View {
+    @Bindable var model: StudioModel
+    let items: [ResultItem]
+    var zoom: Namespace.ID
+    let selectedId: String?
+    let tile: CGFloat
+    var onPick: (String?) -> Void
+    var onCompare: (ResultItem) -> (() -> Void)?
+    var onOpenGallery: () -> Void
+
+    @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
+
+    var body: some View {
+        let side = min(tile * scale, tile * 1.25)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text("Recent")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(Palette.text3)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 8)
+                Button(action: onOpenGallery) {
+                    HStack(spacing: 3) {
+                        Text("Gallery")
+                        Image(systemName: "chevron.right").font(.caption2.weight(.bold))
+                    }
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(Palette.accentText)
+                    .frame(minHeight: 28)
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Opens every take")
+            }
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            ScrollView(.horizontal) {
+                LazyHStack(spacing: 6) {
+                    ForEach(items) { result in
+                        let selected = result.id == selectedId
+                        GalleryTile(model: model, result: result, zoom: zoom, maxPixel: 200,
+                                    cornerRadius: 10, onCompare: onCompare(result))
+                            .frame(width: side, height: side)
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(Palette.accentText, lineWidth: selected ? 2 : 0)
+                            }
+                            .opacity(selected || selectedId == nil ? 1 : 0.82)
+                            .onTapGesture { onPick(result.id) }
+                            .accessibilityAddTraits(selected ? [.isSelected] : [])
+                            .accessibilityHint("Shows this take large")
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+            .scrollIndicators(.hidden)
+            .frame(height: side + 4)
+            .animation(Motion.snappy, value: selectedId)
+        }
     }
 }
 
@@ -215,6 +322,8 @@ struct OfflineNotice: View {
 struct StageHeader: View {
     @Bindable var model: StudioModel
     var imageCount: Int
+    /// In the header under the workflow name: one short line, the queue chip slimmer.
+    var compact = false
     @State private var showsQueue = false
 
     var body: some View {
@@ -230,7 +339,7 @@ struct StageHeader: View {
                     .foregroundStyle(Palette.text3)
             }
         }
-        .frame(minHeight: 32)
+        .frame(minHeight: compact ? 24 : 32)
         .animation(Motion.snappy, value: model.queue.queuePending.isEmpty)
     }
 
@@ -304,9 +413,10 @@ struct StageHeader: View {
             .font(.footnote.weight(.medium))
             .foregroundStyle(Palette.text2)
             .padding(.horizontal, 10)
-            .frame(minHeight: 44)
+            .frame(height: compact ? 26 : 32)
             .background(Palette.fill2, in: .capsule)
-            .contentShape(.capsule)
+            .frame(minHeight: compact ? 24 : 44)
+            .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .popover(isPresented: $showsQueue) {
@@ -415,7 +525,12 @@ struct HeroTile: View {
     var zoom: Namespace.ID
     /// Set when the hero shows the newest finished image, which is the viewer's zoom source.
     var newestId: String?
+    /// A take picked from the strip, shown instead of the newest or the live run.
+    var picked: PickedTake?
+    /// The shown take's workflow and time, on a glass plate at the bottom.
+    var caption: String?
     var onOpen: () -> Void
+    var onBackToNewest: () -> Void = {}
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -427,6 +542,16 @@ struct HeroTile: View {
                 DitherField(look: look, clearing: CGSize(width: 150, height: 56))
                     .transition(.opacity)
             }
+            if let picked {
+                if let image = picked.image {
+                    Image(uiImage: image)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .transition(.opacity)
+                } else {
+                    DitherField(look: .loading)
+                }
+            } else {
             switch state {
             case .empty:
                 placeholder
@@ -478,10 +603,48 @@ struct HeroTile: View {
                 }
                 dimmedPlate
             }
+            }
         }
         .clipShape(.rect(cornerRadius: 16, style: .continuous))
+        .overlay(alignment: .bottomLeading) {
+            if let caption, !model.isRunning || picked != nil {
+                Text(caption)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Palette.glassInk)
+                    .lineLimit(1)
+                    // A label on the picture: it grows a little, never over the take.
+                    .dynamicTypeSize(...DynamicTypeSize.xLarge)
+                    .padding(.horizontal, 9)
+                    .frame(height: 24)
+                    .background(Palette.glass, in: .capsule)
+                    .padding(10)
+                    .transition(.opacity)
+                    .accessibilityHidden(true)
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if picked != nil {
+                Button(action: onBackToNewest) {
+                    HStack(spacing: 5) {
+                        if model.isRunning { LiveDot(color: Color(uiColor: UIColor(hex: "#93A5FF")!)) }
+                        Text(model.isRunning ? "Live" : "Newest")
+                    }
+                    .dynamicTypeSize(...DynamicTypeSize.xLarge)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Palette.glassInk)
+                    .padding(.horizontal, 10)
+                    .frame(height: 28)
+                    .background(Palette.glass, in: .capsule)
+                    .padding(8)
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .transition(.opacity)
+                .accessibilityLabel(model.isRunning ? "Show the live run" : "Show the newest take")
+            }
+        }
         .overlay(alignment: .topLeading) {
-            if state == .developing || state == .queued {
+            if picked == nil, state == .developing || state == .queued {
                 LiveBadge(model: model)
                     .padding(10)
                     .transition(.opacity)
@@ -492,7 +655,8 @@ struct HeroTile: View {
                 progressLine
             }
         }
-        .modifier(ZoomSource(id: newestId, zoom: zoom))
+        .modifier(ZoomSource(id: picked?.result.id ?? newestId, zoom: zoom))
+        .animation(Motion.snappy, value: picked?.result.id)
         .contentShape(.rect(cornerRadius: 16, style: .continuous))
         .onTapGesture { if canOpen { onOpen() } }
         .animation(Motion.smooth, value: model.isRunning)
@@ -508,6 +672,7 @@ struct HeroTile: View {
     /// a still pool offline, and a field that fills in with the steps while a run has no
     /// preview yet.
     private var ditherLook: DitherField.Look? {
+        if picked != nil { return nil }
         switch state {
         case .empty: return .band
         case .connecting, .loading: return .loading
@@ -535,7 +700,7 @@ struct HeroTile: View {
     }
 
     /// The viewer opens whenever there is a take or a run, finished, loading or live.
-    private var canOpen: Bool { newestResult != nil || model.isRunning }
+    private var canOpen: Bool { picked != nil || newestResult != nil || model.isRunning }
 
     private var stepText: String {
         model.progressMax > 0 ? "Step \(Int(model.progressValue)) / \(Int(model.progressMax))" : "Starting"
@@ -606,6 +771,7 @@ struct HeroTile: View {
     }
 
     private var accessibilityText: String {
+        if let picked { return "Picked take, \(picked.result.title)" }
         switch state {
         case .ready:
             return "Newest image, \(newestResult?.title ?? "")"
@@ -758,10 +924,15 @@ struct GalleryTile: View {
     @Bindable var model: StudioModel
     let result: ResultItem
     var zoom: Namespace.ID
+    var maxPixel: CGFloat = 320
+    var cornerRadius: CGFloat = 12
+    /// Compares this take with the one shown large, when there is one.
+    var onCompare: (() -> Void)?
     @State private var image: UIImage?
     @State private var photoSave = PhotoSave()
     @State private var confirmingDelete = false
     @State private var reused = 0
+    @State private var favorited = 0
 
     var body: some View {
         Color.clear
@@ -786,39 +957,81 @@ struct GalleryTile: View {
                     Palette.well
                 }
             }
-            .clipShape(.rect(cornerRadius: 12, style: .continuous))
-            .contentShape(.rect(cornerRadius: 12, style: .continuous))
+            .overlay(alignment: .bottomTrailing) {
+                if model.isFavorite(result) {
+                    Image(systemName: "heart.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Palette.glassInk)
+                        .shadow(color: .black.opacity(0.5), radius: 2)
+                        .padding(6)
+                        .transition(.scale.combined(with: .opacity))
+                        .accessibilityHidden(true)
+                }
+            }
+            .clipShape(.rect(cornerRadius: cornerRadius, style: .continuous))
+            .contentShape(.rect(cornerRadius: cornerRadius, style: .continuous))
+            .contentShape(.contextMenuPreview, .rect(cornerRadius: cornerRadius, style: .continuous))
             .matchedTransitionSource(id: result.id, in: zoom)
             .animation(.easeOut(duration: Motion.ui), value: image != nil)
             .task(id: ThumbnailLoad(id: "\(result.id)#\(model.retryToken(for: result.id))", connected: model.connection == .connected)) {
                 // Kept results can outlive a connection; one that failed offline loads on reconnect.
-                if image == nil { image = await model.thumbnail(for: result, maxPixel: 320) }
+                if image == nil { image = await model.thumbnail(for: result, maxPixel: maxPixel) }
             }
             .accessibilityElement()
             .accessibilityLabel(result.title)
+            .accessibilityValue(model.isFavorite(result) ? "Favorite" : "")
             .accessibilityAddTraits(.isButton)
             .accessibilityHint("Opens the image")
             .contextMenu { menu }
             .photoSave(photoSave)
             .confirmDelete(isPresented: $confirmingDelete) { try? await model.delete(result) }
             .sensoryFeedback(.selection, trigger: reused)
+            .sensoryFeedback(.impact(weight: .light), trigger: favorited)
+            .animation(Motion.snappy, value: model.isFavorite(result))
     }
 
     /// The viewer's actions, one touch and hold away, without leaving the stage.
     @ViewBuilder
     private var menu: some View {
+        Button {
+            model.toggleFavorite(result)
+            favorited += 1
+        } label: {
+            model.isFavorite(result)
+                ? Label("Remove from favorites", systemImage: "heart.slash")
+                : Label("Favorite", systemImage: "heart")
+        }
+        if let onCompare {
+            Button(action: onCompare) {
+                Label("Compare with the shown take", systemImage: "rectangle.split.2x1")
+            }
+        }
         if model.promptText(of: result) != nil {
             Button {
-                if model.reusePrompt(of: result) { reused += 1 }
+                if model.reusePrompt(of: result) {
+                    reused += 1
+                    model.selectedTab = 0
+                }
             } label: {
                 Label("Use this prompt", systemImage: "text.insert")
             }
         }
         if model.canReuseSettings(of: result) {
             Button {
-                if model.reuseSettings(of: result) { reused += 1 }
+                if model.reuseSettings(of: result) {
+                    reused += 1
+                    model.selectedTab = 0
+                }
             } label: {
                 Label("Reuse run settings", systemImage: "slider.horizontal.3")
+            }
+            Button {
+                if model.vary(result) {
+                    reused += 1
+                    model.selectedTab = 0
+                }
+            } label: {
+                Label("Vary", systemImage: "dice")
             }
         }
         Button {
