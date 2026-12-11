@@ -105,7 +105,7 @@ pub fn mount_dialogs(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) {
                 Box::new(move |s: &mut StudioApp| {
                     s.page = Page::Studio;
                     s.leave_graph_mode();
-                    s.switch_workflow_keeping_prompt(&id);
+                    s.pick_workflow(&id);
                 }),
             ));
         }

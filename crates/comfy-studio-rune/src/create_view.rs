@@ -1018,8 +1018,7 @@ pub fn side_by_side(s: &StudioApp, t: &StudioTheme) -> El {
                 .hover(t.p.hover)
                 .focus_ring(2.0, 2.0, t.p.accent_text)
                 .on_press(move |s: &mut StudioApp| {
-                    s.switch_workflow_keeping_prompt(&id);
-                    s.note_quick_use(&id);
+                    s.pick_workflow(&id);
                 });
         } else if is_active {
             name = name.help("The workflow the next run uses".to_string());
