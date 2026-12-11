@@ -23,18 +23,13 @@ pub const BODY_W_WIDE: f32 = 392.0;
 const THUMB: f32 = 36.0;
 
 /// The model file a workflow loads, read from its loader node without building controls.
+/// It follows the same priority as the workflow's capabilities and model control: a
+/// checkpoint, then a diffusion model, then any `model_name`, so a Krea graph with an
+/// upscale loader still names its generator. An upscale-only graph names its upscaler.
 pub fn model_file(w: &Workflow) -> Option<&str> {
-    let mut found: Option<(&String, &str)> = None;
-    for (id, node) in &w.prompt {
-        for key in ["ckpt_name", "unet_name", "model_name"] {
-            if let Some(name) = node.inputs.get(key).and_then(|v| v.as_str())
-                && found.is_none_or(|(fid, _)| id < fid)
-            {
-                found = Some((id, name));
-            }
-        }
-    }
-    found.map(|(_, n)| n)
+    ["ckpt_name", "unet_name", "model_name"]
+        .into_iter()
+        .find_map(|key| w.prompt.values().find_map(|node| node.inputs.get(key)?.as_str()))
 }
 
 /// The short line under a workflow's name: the kind of model, the file it loads, and
@@ -390,5 +385,47 @@ mod tests {
         let starters = comfy_core::workflows::starter_workflows();
         let with_model = starters.iter().filter(|w| model_file(w).is_some()).count();
         assert!(with_model > 0, "a built-in workflow loads a model file");
+    }
+
+    fn krea_like() -> Workflow {
+        let mut w = comfy_core::workflows::starter_workflows().remove(0);
+        w.prompt = serde_json::from_value(serde_json::json!({
+            "3": {"class_type": "UNETLoader", "inputs": {"unet_name": "sick_ollie_krea2_mxfp8.safetensors", "weight_dtype": "default"}},
+            "11": {"class_type": "UpscaleModelLoader", "inputs": {"model_name": "RealESRGAN_x4plus_anime_6B.pth"}}
+        }))
+        .unwrap();
+        w
+    }
+
+    /// Node 11 sorts before node 3 as text; the generator still wins over the upscaler.
+    #[test]
+    fn the_model_line_names_the_generator_before_an_upscaler() {
+        let w = krea_like();
+        assert_eq!(model_file(&w), Some("sick_ollie_krea2_mxfp8.safetensors"));
+        let caps = comfy_core::capabilities::classify(&w.prompt);
+        assert_eq!(
+            caps.family,
+            comfy_core::capabilities::model_family("sick_ollie_krea2_mxfp8.safetensors"),
+            "the chooser and capabilities agree on the model"
+        );
+    }
+
+    #[test]
+    fn an_upscale_only_graph_names_its_upscaler() {
+        let mut w = krea_like();
+        w.prompt.remove("3");
+        assert_eq!(model_file(&w), Some("RealESRGAN_x4plus_anime_6B.pth"));
+    }
+
+    #[test]
+    fn search_finds_the_generator_file() {
+        let mut s = StudioApp::init();
+        let mut w = krea_like();
+        w.id = "krea-search".into();
+        w.name = "Split passes".into();
+        s.workflows.push(w.clone());
+        assert!(matches(&s, &w, "krea2"));
+        assert!(detail_line(&s, &w).to_lowercase().contains("krea2"), "{}", detail_line(&s, &w));
+        assert!(!detail_line(&s, &w).to_lowercase().contains("realesrgan"));
     }
 }
