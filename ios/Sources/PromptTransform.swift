@@ -26,11 +26,11 @@ enum PromptTransform {
                     _ = SecRandomCopyBytes(kSecRandomDefault, 8, &bytes)
                     inputs[key] = .unsignedNumber(bytes)
                 case .increment:
+                    // A seed with no exact UInt64 reading is left alone. Adding to
+                    // its Double reading would silently change its low bits.
                     if let seed = value.unsignedValue, let increment = UInt64(exactly: iteration) {
                         let (sum, overflow) = seed.addingReportingOverflow(increment)
                         inputs[key] = .unsignedNumber(overflow ? UInt64.max : sum)
-                    } else {
-                        inputs[key] = .number(number + Double(iteration))
                     }
                 case .fixed:
                     break
@@ -46,6 +46,44 @@ enum PromptTransform {
     }
 
     private static let seedPattern = try! NSRegularExpression(pattern: "^(seed|noise_seed)$")
+
+    static func isSeedKey(_ key: String) -> Bool {
+        seedPattern.firstMatch(in: key, options: [], range: NSRange(key.startIndex..., in: key)) != nil
+    }
+
+    /// Whether this numeric seed cannot be replayed or incremented exactly. Seeds at or
+    /// above 2^53 stored as Double have already lost low bits, and a fractional seed has
+    /// no exact reading as the integer ComfyUI sends it as. Large unsigned values stay
+    /// exact because they encode as integers.
+    static func seedPrecisionRisk(_ value: JSONValue) -> Bool {
+        switch value {
+        case .largeUnsigned:
+            return false
+        case .number(let number):
+            if number != number.rounded() { return true }
+            return abs(number) >= 9_007_199_254_740_992.0
+        default:
+            return false
+        }
+    }
+
+    static func hasSeedPrecisionRisk(_ prompt: Prompt) -> Bool {
+        prompt.values.contains { node in
+            node.inputs.contains { isSeedKey($0.key) && seedPrecisionRisk($0.value) }
+        }
+    }
+
+    /// The exact graph a normal Generate submits for one run: the draft with this
+    /// run's seed handling, bypassed nodes rewired out, and the output mode applied.
+    /// A bypass that cannot rewire throws instead of submitting the unbypassed graph.
+    static func prepareDraftRun(
+        _ prompt: Prompt, bypassed: [String], seedMode: SeedMode, iteration: Int,
+        outputMode: OutputMode, workflowName: String, definitions: NodeDefinitions
+    ) throws -> Prompt {
+        let seeded = runPrompt(prompt, seedMode: seedMode, iteration: iteration)
+        let unbypassed = try bypassNodes(seeded, ids: bypassed, definitions: definitions)
+        return applyOutputMode(unbypassed, mode: outputMode, workflowName: workflowName)
+    }
 
     /// Drops bypassed nodes and rewires consumers to the bypassed node's matching input,
     /// the way ComfyUI's bypass works.

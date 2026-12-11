@@ -326,6 +326,35 @@ struct Workflow: Identifiable, Equatable, Sendable {
     }
 }
 
+/// The workflow exactly as last read from the server, kept apart from the mutable
+/// draft the person edits. Run as saved submits this graph unchanged. A conversion
+/// with issues still gives a baseline for reset and edit diffs, but it is never
+/// offered as an exact replay.
+struct SavedGraphBaseline: Equatable, Sendable {
+    var prompt: Prompt
+    var bypassed: [String]
+    var conversionIssues: [String]
+    var workflowName: String
+    /// The server the graph was read from (`client.server` absolute string).
+    var serverKey: String
+
+    var isExactReplayable: Bool {
+        conversionIssues.isEmpty && !prompt.isEmpty && !PromptTransform.hasSeedPrecisionRisk(prompt)
+    }
+}
+
+/// What the next normal Generate would submit, in words for the run row. Built from
+/// the prepared graph, so bypassed LoRAs are absent and the output mode is applied.
+struct EffectiveRunSettings: Equatable, Sendable {
+    var promptText: String
+    var negativeText: String?
+    var model: String?
+    var size: String?
+    var samplers: [String]
+    var loras: [String]
+    var seedMode: PromptTransform.SeedMode
+}
+
 // MARK: - Results
 
 struct ResultItem: Identifiable, Equatable, Sendable {
