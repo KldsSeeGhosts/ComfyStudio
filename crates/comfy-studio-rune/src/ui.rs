@@ -24,7 +24,6 @@ pub enum ToastAction {
     OpenServer,
     ViewLogs,
     OpenGallery,
-    UndoSize,
     UseWorkflowPrompt,
 }
 

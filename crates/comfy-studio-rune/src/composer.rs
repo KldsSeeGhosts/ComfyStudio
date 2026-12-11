@@ -609,7 +609,7 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
                     .radius(13.0)
                     .cursor(Cursor::Pointer)
                     .fill(if on { t.p.raised } else { Color::TRANSPARENT })
-                    .on_press(move |s: &mut StudioApp| s.quality = q)
+                    .on_press(move |s: &mut StudioApp| s.set_quality(q))
                     .child(
                         text(q.label())
                             .font(Type::LABEL)

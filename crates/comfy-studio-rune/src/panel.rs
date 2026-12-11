@@ -1081,10 +1081,7 @@ fn build_settings_grid(s: &StudioApp, t: &StudioTheme) -> El {
                     .radius(12.0)
                     .cursor(Cursor::Pointer)
                     .fill(if on { t.p.raised } else { rune::Color::TRANSPARENT })
-                    .on_press(move |s: &mut StudioApp| {
-                        s.quality = q;
-                        s.draft_revision = s.draft_revision.wrapping_add(1);
-                    })
+                    .on_press(move |s: &mut StudioApp| s.set_quality(q))
                     .child(
                         text(q.label())
                             .font(Type::LABEL)

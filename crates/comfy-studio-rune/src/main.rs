@@ -239,7 +239,6 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
                             state::NoticeAction::OpenServer => ToastAction::OpenServer,
                             state::NoticeAction::ViewLogs => ToastAction::ViewLogs,
                             state::NoticeAction::OpenGallery => ToastAction::OpenGallery,
-                            state::NoticeAction::UndoSize => ToastAction::UndoSize,
                             state::NoticeAction::UseWorkflowPrompt => ToastAction::UseWorkflowPrompt,
                             state::NoticeAction::OpenWorkflows => ToastAction::OpenWorkflows,
                         },
@@ -260,7 +259,6 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
                             ToastAction::OpenServer => state::NoticeAction::OpenServer,
                             ToastAction::ViewLogs => state::NoticeAction::ViewLogs,
                             ToastAction::OpenGallery => state::NoticeAction::OpenGallery,
-                            ToastAction::UndoSize => state::NoticeAction::UndoSize,
                             ToastAction::UseWorkflowPrompt => state::NoticeAction::UseWorkflowPrompt,
                             ToastAction::OpenWorkflows => state::NoticeAction::OpenWorkflows,
                         };

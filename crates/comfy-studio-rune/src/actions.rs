@@ -1,4 +1,4 @@
-use crate::state::{NoticeTone, Page, SamplerValueRestore, StudioApp, WorkspaceMode};
+use crate::state::{NoticeTone, Page, StudioApp, WorkspaceMode};
 use comfy_core::{
     capabilities::*,
     types::*,
@@ -14,6 +14,7 @@ pub struct CachedRoute {
     capabilities: WorkflowCapabilities,
     missing: Vec<String>,
     missing_models: Vec<comfy_core::workflows::MissingModel>,
+    bypass_error: Option<String>,
     key: String,
     controls: OnceCell<Rc<[Control]>>,
     layout: OnceCell<Rc<GraphLayout>>,
@@ -120,31 +121,41 @@ impl StudioApp {
         }
         self.mark_projects_changed()
     }
+    /// Switch to a workflow through the one Create policy every entry point shares
+    /// (picker, tabs, shortcuts, image column): carry only a subject the person
+    /// actually edited, under the target workflow's own head. An untouched prompt
+    /// loads the destination as it stands, Avoid never travels between workflows,
+    /// and picking the open workflow again keeps its edits.
     pub fn pick_workflow(&mut self, id: &str) {
-        // Brief 4.4: every Create switch keeps a non-empty draft prompt and Avoid. With
-        // nothing typed, the target's own prompt as loaded comes in.
-        let keep = !self.prompt_edit.text.trim().is_empty()
-            || !self.negative_edit.text.trim().is_empty();
-        self.pick_workflow_inner(id, keep);
+        self.pick_workflow_inner(id);
     }
 
-    pub(crate) fn pick_workflow_inner(&mut self, id: &str, keep: bool) {
+    pub(crate) fn pick_workflow_inner(&mut self, id: &str) {
         let Some(w) = self.workflows.iter().find(|w| w.id == id) else {
             return;
         };
         let actions = self.allowed_actions(w);
         self.preferences_dirty = true;
         // Caret and anchor before the switch resets them.
-        let (caret_pos, caret_neg) = (
+        let (caret_pos, _caret_neg) = (
             (self.prompt_edit.focus, self.prompt_edit.anchor),
             (self.negative_edit.focus, self.negative_edit.anchor),
         );
-        // Capture the draft before switching. The target's own texts come from its stored
-        // template (as loaded), never from its draft, so a cleared or replaced prompt on
-        // one visit never costs the workflow its head.
+        // Capture the draft before switching, then read it against the source
+        // workflow's saved subject: only a subject that differs was edited here.
+        let source_id = self.active_workflow_id.clone();
         self.sync_prompt_edits_to_workflow();
-        let (pos, neg) = (self.prompt_edit.text.clone(), self.negative_edit.text.clone());
+        let (pos, _neg) = (self.prompt_edit.text.clone(), self.negative_edit.text.clone());
         let known = self.known_heads();
+        let subject_of = |text: &str| {
+            comfy_core::prompt_head::split_head_known(text, &known)
+                .1
+                .trim()
+                .to_string()
+        };
+        let edited_subject = self
+            .prompt_template(&source_id)
+            .is_some_and(|tpl| subject_of(&pos) != subject_of(&tpl.positive));
         let own = self.prompt_template(id).map(|mut t| {
             t.head = self.effective_head(id);
             t
@@ -181,50 +192,30 @@ impl StudioApp {
         } else {
             self.select_workflow(id);
         }
-        // Restore the kept draft (never over an armed action's own draft handling). The
-        // subject carries over; the head (trigger and quality tags) is the target
-        // workflow's own, so each model keeps the tags it was set up with. A cleared
-        // prompt gets the head alone; with nothing typed at all (no prompt, no Avoid) the
-        // workflow's own prompt as loaded comes in. Caret and anchor survive the replace.
         if self.active_workflow_id == id {
             self.note_quick_use(id);
         }
-        if !armed && self.active_workflow_id == id {
-            let Some(own) = own else { return };
+        // Create carry, once: an edited subject moves under the target's own head
+        // (exactly once); the target's Avoid stays its own, loaded by the select
+        // above. Untouched prompts and same-workflow picks leave the fields as
+        // loaded. Source actions keep their own handling in `arm_action`.
+        if !armed
+            && self.active_workflow_id == id
+            && source_id != id
+            && self.action == ActionKind::Create
+            && edited_subject
+            && let Some(own) = own
+        {
             use comfy_core::prompt_head::{carry_caret, carry_prompt, split_head_known};
             let (pf, pa) = caret_pos;
-            let (nf, na) = caret_neg;
-            let carried = if keep { carry_prompt(&pos, &own.head, &known) } else { own.positive.clone() };
+            let carried = carry_prompt(&pos, &own.head, &known);
             self.prompt_edit.replace_text(&carried);
             self.prompt_edit.focus = carry_caret(&pos, &carried, pf, &known);
             self.prompt_edit.anchor = carry_caret(&pos, &carried, pa, &known);
-            if !keep {
-                // Nothing typed: the workflow's own Avoid.
-                if own.has_negative {
-                    self.negative_edit.replace_text(&own.negative);
-                }
-            } else if own.has_negative {
-                // An intentionally empty Avoid stays empty.
-                if !neg.trim().is_empty() {
-                    self.negative_edit.replace_text(&neg);
-                } else if let Some(aside) = self.aside_negative.take()
-                    && !aside.trim().is_empty()
-                {
-                    self.negative_edit.replace_text(&aside);
-                } else {
-                    self.negative_edit.replace_text(&neg);
-                }
-                if self.negative_edit.text == neg {
-                    self.negative_edit.focus = nf.min(self.negative_edit.text.len());
-                    self.negative_edit.anchor = na.min(self.negative_edit.text.len());
-                }
-            } else if !neg.trim().is_empty() {
-                self.aside_negative = Some(neg.clone());
-            }
             // Only a different subject is worth a word: flipping back and forth between
             // workflows that already hold this subject stays quiet.
             let subject = |p: &str| split_head_known(p, &known).1.to_string();
-            if keep && subject(&own.positive) != subject(&carried) {
+            if subject(&own.positive) != subject(&carried) {
                 self.workflow_prompt_restore =
                     Some((id.to_string(), own.positive.clone(), own.negative.clone()));
                 self.push_toast(
@@ -245,11 +236,21 @@ impl StudioApp {
             return;
         }
         let resolved;
+        let mut bypass_error = None;
         let prompt = if w.bypassed.is_empty() {
             &w.prompt
         } else {
-            resolved = bypass_nodes(&w.prompt, &w.bypassed, &self.definitions).unwrap_or_default();
-            &resolved
+            match bypass_nodes(&w.prompt, &w.bypassed, &self.definitions) {
+                Ok(done) => {
+                    resolved = done;
+                    &resolved
+                }
+                Err(err) => {
+                    bypass_error = Some(err);
+                    resolved = w.prompt.clone();
+                    &resolved
+                }
+            }
         };
         cache.insert(
             w.id.clone(),
@@ -257,6 +258,7 @@ impl StudioApp {
                 capabilities: classify(prompt),
                 missing: missing_nodes(prompt, &self.definitions),
                 missing_models: comfy_core::workflows::missing_models(prompt, &self.definitions),
+                bypass_error,
                 key: workflow_key(w),
                 controls: Default::default(),
                 layout: Default::default(),
@@ -432,6 +434,9 @@ impl StudioApp {
         self.ensure_route(w);
         let cache = self.route_cache.borrow();
         let route = &cache[&w.id];
+        if let Some(err) = &route.bypass_error {
+            return Some(err.clone());
+        }
         if let Some(node) = route.missing.first() {
             if let Some(min) = minimax_min_version(node)
                 && self.server_older_than(min)
@@ -503,121 +508,49 @@ impl StudioApp {
         name
     }
 
-    /// Picks a model file in the active workflow. When the new model was trained at a
-    /// different size than the old one (Anima or SDXL at about 1 MP, H3 Image at 4 MP),
-    /// the picture size moves to the new model's, keeping its shape.
+    /// Picks a model file in the active workflow. Model only: dimensions and
+    /// sampler passes stay exactly as the workflow and the person left them.
+    /// A distilled file's recommended sampling is available separately through
+    /// `model_sampling_recommendation` and applied only on request with
+    /// `apply_sampling_recommendation`.
     pub fn choose_model(&mut self, node_id: &str, key: &str, name: &str) {
-        use comfy_core::{capabilities::model_family, models::native_area};
-        let before = self
-            .active_workflow()
-            .and_then(|w| w.prompt.get(node_id))
-            .and_then(|n| n.inputs.get(key))
-            .and_then(serde_json::Value::as_str)
-            .map(model_family);
-        let workflow_id = self
-            .active_workflow()
-            .map(|w| w.id.clone())
-            .unwrap_or_default();
         self.update_control_value(node_id, key, serde_json::json!(name));
-        self.apply_model_sampling(&workflow_id, node_id, key, name);
-        let after = native_area(model_family(name));
-        let Some((area, multiple)) = after else {
-            return;
-        };
-        if before.map(native_area) == Some(after) {
-            return;
-        }
-        let size = self.active_workflow().and_then(|w| {
-            w.prompt.iter().find_map(|(id, n)| {
-                let w = n.inputs.get("width")?.as_u64()?;
-                let h = n.inputs.get("height")?.as_u64()?;
-                Some((id.clone(), w as u32, h as u32))
-            })
-        });
-        if let Some((id, w, h)) = size {
-            let (nw, nh) = comfy_core::capabilities::fit_dims(w, h, area, multiple);
-            if (nw, nh) != (w, h) {
-                self.undo_size = Some((id.clone(), u64::from(w), u64::from(h)));
-                self.update_control_value(&id, "width", serde_json::json!(nw));
-                self.update_control_value(&id, "height", serde_json::json!(nh));
-                let family_name =
-                    comfy_core::models::profile(model_family(name)).name;
-                self.push_toast(
-                    crate::state::NoticeTone::Info,
-                    format!("Size changed to {nw} × {nh} for {family_name}"),
-                    Some(("Undo".into(), crate::state::NoticeAction::UndoSize)),
-                );
-            }
-        }
     }
 
-    /// Follows a model switch at the sampler nodes fed by the loader. A
-    /// distilled file (see `comfy_core::sampling`) gets its recommended
-    /// steps, CFG, sampler and scheduler, and the values it replaced are
-    /// remembered for this workflow and loader. Switching back to a full
-    /// model restores each remembered value that still holds the profile
-    /// value. A value edited by hand in between no longer matches, so the
-    /// hand edit wins and nothing restores over it.
-    fn apply_model_sampling(
-        &mut self,
-        workflow_id: &str,
-        node_id: &str,
-        key: &str,
+    /// The recommended sampling steps, CFG, sampler and scheduler for a model
+    /// file, when the file is a distilled one with a profile. Purely a
+    /// recommendation: nothing changes until it is applied on purpose.
+    pub fn model_sampling_recommendation(
+        &self,
         name: &str,
-    ) {
-        use comfy_core::sampling::{sampling_profile_for_model, sampler_nodes_for_model};
-        let restore_key = format!("{workflow_id}|{node_id}|{key}");
-        if let Some(profile) = sampling_profile_for_model(name) {
-            let Some(prompt) = self.active_workflow().map(|w| w.prompt.clone()) else {
-                return;
+    ) -> Option<comfy_core::sampling::SamplingProfile> {
+        comfy_core::sampling::sampling_profile_for_model(name)
+    }
+
+    /// Apply a model file's recommended sampling to the sampler nodes fed by
+    /// the loader at `node_id`, writing only the input keys each sampler
+    /// already has. Explicit opt-in from the model picker; returns false when
+    /// the file has no recommendation.
+    pub fn apply_sampling_recommendation(&mut self, node_id: &str, name: &str) -> bool {
+        use comfy_core::sampling::{apply_sampling_profile, sampling_profile_for_model};
+        let Some(profile) = sampling_profile_for_model(name) else {
+            return false;
+        };
+        let Some(prompt) = self.active_workflow().map(|w| w.prompt.clone()) else {
+            return false;
+        };
+        let next = apply_sampling_profile(&prompt, node_id, profile);
+        for (id, node) in &next {
+            let Some(before) = prompt.get(id) else {
+                continue;
             };
-            let targets = sampler_nodes_for_model(&prompt, node_id);
-            let mut writes: Vec<(String, String, serde_json::Value)> = Vec::new();
-            {
-                let stored = self.sampler_restores.entry(restore_key).or_default();
-                for node in &targets {
-                    let Some(inputs) = prompt.get(node).map(|n| &n.inputs) else {
-                        continue;
-                    };
-                    for (input_key, value) in profile.values() {
-                        let Some(current) = inputs.get(input_key) else {
-                            continue;
-                        };
-                        if let Some(entry) = stored
-                            .iter_mut()
-                            .find(|e| e.node_id == *node && e.key == input_key)
-                        {
-                            if current == &entry.applied {
-                                entry.applied = value.clone();
-                                writes.push((node.clone(), input_key.to_string(), value));
-                            }
-                        } else {
-                            stored.push(SamplerValueRestore {
-                                node_id: node.clone(),
-                                key: input_key.to_string(),
-                                original: current.clone(),
-                                applied: value.clone(),
-                            });
-                            writes.push((node.clone(), input_key.to_string(), value));
-                        }
-                    }
-                }
-            }
-            for (node, input_key, value) in writes {
-                self.update_control_value(&node, &input_key, value);
-            }
-        } else if let Some(entries) = self.sampler_restores.remove(&restore_key) {
-            for entry in entries {
-                let current = self
-                    .active_workflow()
-                    .and_then(|w| w.prompt.get(&entry.node_id))
-                    .and_then(|n| n.inputs.get(&entry.key))
-                    .cloned();
-                if current.as_ref() == Some(&entry.applied) {
-                    self.update_control_value(&entry.node_id, &entry.key, entry.original);
+            for (key, value) in &node.inputs {
+                if before.inputs.get(key) != Some(value) {
+                    self.update_control_value(id, key, value.clone());
                 }
             }
         }
+        true
     }
 
     /// Whether the connected server reports a ComfyUI version below `min`. An unknown
@@ -685,6 +618,8 @@ impl StudioApp {
             .collect();
         if let Some(w) = self.workflows.iter_mut().find(|w| w.id == wid) {
             w.prompt = prompt;
+            let refreshed = w.clone();
+            self.capture_baseline(&refreshed);
         } else {
             let mut w = starter_workflow();
             w.id = wid.clone();
@@ -693,6 +628,7 @@ impl StudioApp {
             w.prompt = prompt;
             w.pinned = pinned;
             w.opens_in_app_mode = true;
+            self.capture_baseline(&w);
             self.workflows.push(w);
         }
         self.route_cache.get_mut().remove(&wid);
@@ -717,6 +653,15 @@ impl StudioApp {
             .filter(|(k, _)| k.ends_with("_name") && !k.starts_with("sampler"))
             .filter_map(|(_, v)| v.as_str().map(str::to_owned))
             .collect();
+        // Adopting the server's model files is provisioning, not a draft edit,
+        // for starters nobody has edited: their adopted graphs become the saved
+        // copies they run from. An edited starter keeps its older saved copy.
+        let pristine_ids: std::collections::HashSet<String> = self
+            .workflows
+            .iter()
+            .filter(|w| w.source == WorkflowSource::Starter && self.draft_is_pristine_for(w))
+            .map(|w| w.id.clone())
+            .collect();
         let defs = std::mem::take(&mut self.definitions);
         for w in self
             .workflows
@@ -726,6 +671,15 @@ impl StudioApp {
             comfy_core::workflows::adopt_server_models(&mut w.prompt, &defs, &prefer);
         }
         self.definitions = defs;
+        let starters: Vec<Workflow> = self
+            .workflows
+            .iter()
+            .filter(|w| pristine_ids.contains(&w.id))
+            .cloned()
+            .collect();
+        for wf in &starters {
+            self.capture_baseline(wf);
+        }
         self.route_cache.get_mut().clear();
         self.graph_revision += 1;
     }
@@ -912,14 +866,16 @@ impl StudioApp {
         };
         let key = format!("take-{}", r.prompt_id);
         if !self.workflows.iter().any(|w| w.id == key) {
-            self.workflows.push(Workflow {
+            let take_wf = Workflow {
                 id: key.clone(),
                 source: WorkflowSource::Result,
                 name: format!("{} (take)", r.workflow),
                 prompt: r.prompt.clone(),
                 pinned: vec![],
                 ..starter_workflow()
-            })
+            };
+            self.capture_baseline(&take_wf);
+            self.workflows.push(take_wf)
         }
         crate::compare::close(self);
         // Opening a take in the graph switches workflows, which replaces the

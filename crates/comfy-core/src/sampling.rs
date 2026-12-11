@@ -1,11 +1,11 @@
 //! Sampling profiles for distilled model files, matched by file name.
 //!
 //! A distilled model was trained to run at few steps and low CFG. A workflow
-//! saved for the full model, or picked for it, would otherwise run the
-//! distilled file at full-model settings. This table says what a distilled
-//! file should run at instead. The desktop and iPhone model pickers read it
-//! when the model file changes; loading a workflow never rewrites its saved
-//! values.
+//! saved for the full model would otherwise run the distilled file at
+//! full-model settings. This table says what a distilled file should run at
+//! instead. Picking a model file never rewrites dimensions or sampler values
+//! on its own: the profile is only a recommendation the person applies
+//! explicitly, and loading a workflow never rewrites its saved values.
 use crate::capabilities::{ModelFamily, model_family};
 use crate::types::Prompt;
 use crate::workflows::as_link;
@@ -130,6 +130,25 @@ pub fn sampler_nodes_for_model(prompt: &Prompt, model_node: &str) -> Vec<String>
     samplers
 }
 
+/// The prompt with one sampler profile written into every sampler fed by the
+/// loader at `model_node`, for the input keys each sampler already has. This
+/// is the explicit opt-in behind the model picker's recommendation; picking
+/// the model file alone never calls it.
+pub fn apply_sampling_profile(prompt: &Prompt, model_node: &str, profile: SamplingProfile) -> Prompt {
+    let mut out = prompt.clone();
+    for node_id in sampler_nodes_for_model(prompt, model_node) {
+        let Some(node) = out.get_mut(&node_id) else {
+            continue;
+        };
+        for (key, value) in profile.values() {
+            if node.inputs.contains_key(key) {
+                node.inputs.insert(key.to_string(), value);
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,6 +239,31 @@ mod tests {
         .unwrap();
         assert_eq!(sampler_nodes_for_model(&prompt, "1"), ["7"]);
         assert_eq!(sampler_nodes_for_model(&prompt, "9"), ["8"]);
+    }
+
+    #[test]
+    fn applying_the_turbo_profile_sets_ten_steps_on_fed_samplers_only() {
+        // A Turbo graph with a 10-step main pass (once applied) and a short
+        // er_sde second pass downstream of the same loader.
+        let prompt: Prompt = serde_json::from_value(json!({
+            "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "anima-base-v1.0.safetensors"}},
+            "7": {"class_type": "KSampler", "inputs": {"model": ["1", 0], "steps": 30, "cfg": 4.0, "sampler_name": "dpmpp_2m", "scheduler": "karras"}},
+            "8": {"class_type": "KSamplerAdvanced", "inputs": {"model": ["7", 0], "steps": 5, "cfg": 4.0, "sampler_name": "er_sde", "scheduler": "karras"}},
+            "9": {"class_type": "KSampler", "inputs": {"model": ["10", 0], "steps": 30, "cfg": 4.0, "sampler_name": "dpmpp_2m", "scheduler": "karras"}},
+            "10": {"class_type": "UNETLoader", "inputs": {"unet_name": "other.safetensors"}}
+        }))
+        .unwrap();
+        let out = apply_sampling_profile(&prompt, "1", ANIMA_TURBO);
+        for id in ["7", "8"] {
+            assert_eq!(out[id].inputs["steps"], json!(10), "{id} steps");
+            assert_eq!(out[id].inputs["cfg"], json!(1.0), "{id} cfg");
+            assert_eq!(out[id].inputs["sampler_name"], json!("euler"), "{id} sampler");
+            assert_eq!(out[id].inputs["scheduler"], json!("simple"), "{id} scheduler");
+        }
+        // The sampler fed by the other loader keeps its own values.
+        assert_eq!(out["9"].inputs, prompt["9"].inputs);
+        // Applying a profile never changes the file the loader names.
+        assert_eq!(out["1"].inputs["unet_name"], prompt["1"].inputs["unet_name"]);
     }
 
     #[test]

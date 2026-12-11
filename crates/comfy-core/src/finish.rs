@@ -72,10 +72,44 @@ pub fn pick_upscaler(files: &[String], anime: bool) -> Option<String> {
     pick.or_else(|| files.iter().find(|f| x4(f))).or(files.first()).cloned()
 }
 
+/// Whether the saved picture already comes through a learned upscale model (an
+/// `ImageUpscaleWithModel` or SeedVR2 node anywhere upstream of the saved
+/// picture, even through resize nodes in between). A disconnected upscale
+/// branch that never reaches the save does not count.
+pub fn output_chain_has_upscale(prompt: &Prompt) -> bool {
+    let Some((_, picture)) = saved_picture(prompt) else {
+        return false;
+    };
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut pending: Vec<Value> = vec![picture];
+    while let Some(value) = pending.pop() {
+        let Some((src, _)) = crate::workflows::as_link(&value, prompt) else {
+            continue;
+        };
+        if !seen.insert(src.clone()) {
+            continue;
+        }
+        let Some(node) = prompt.get(&src) else {
+            continue;
+        };
+        let class = node.class_type.to_ascii_lowercase();
+        if class == "imageupscalewithmodel" || class.contains("seedvr2") {
+            return true;
+        }
+        pending.extend(node.inputs.values().cloned());
+    }
+    false
+}
+
 /// Which finishes a workflow can take: none without a saved picture or an upscaler on the
-/// server, and Refine only when the picture comes from a plain sampler it can reuse.
+/// server, none when the picture already ends with a learned upscale of its own, and
+/// Refine only when the picture comes from a plain sampler it can reuse.
 pub fn finishes_for(prompt: &Prompt, has_upscaler: bool) -> Vec<Finish> {
-    if !has_upscaler || saved_picture(prompt).is_none() || is_finished(prompt) {
+    if !has_upscaler
+        || saved_picture(prompt).is_none()
+        || is_finished(prompt)
+        || output_chain_has_upscale(prompt)
+    {
         return Vec::new();
     }
     let mut out = vec![Finish::Off, Finish::Upscale];
@@ -111,6 +145,9 @@ pub fn finish_of(prompt: &Prompt) -> Finish {
 pub fn with_finish(prompt: &Prompt, finish: Finish, upscaler: &str) -> Option<Prompt> {
     if finish == Finish::Off {
         return Some(prompt.clone());
+    }
+    if output_chain_has_upscale(prompt) {
+        return None;
     }
     let (save_id, picture) = saved_picture(prompt)?;
     let mut out = prompt.clone();
@@ -284,6 +321,43 @@ mod tests {
         }))
         .unwrap();
         assert!(finishes_for(&video, true).is_empty());
+    }
+
+    /// A split Krea-style graph: the saved picture already goes through a learned
+    /// upscale and then a 0.375 resize, so an extra Finish would upscale twice.
+    fn krea_with_upscale_then_resize() -> Prompt {
+        serde_json::from_value(json!({
+            "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "krea2_turbo_fp8_scaled.safetensors"}},
+            "2": {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["1", 0], "lora_name": "detail.safetensors", "strength_model": 0.55}},
+            "3": {"class_type": "KSampler", "inputs": {"model": ["2", 0], "steps": 9, "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple"}},
+            "4": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["1", 2]}},
+            "5": {"class_type": "UpscaleModelLoader", "inputs": {"model_name": "RealESRGAN_x4plus_anime_6B.pth"}},
+            "6": {"class_type": "ImageUpscaleWithModel", "inputs": {"upscale_model": ["5", 0], "image": ["4", 0]}},
+            "7": {"class_type": "ImageScaleBy", "inputs": {"image": ["6", 0], "upscale_method": "lanczos", "scale_by": 0.375}},
+            "8": {"class_type": "SaveImage", "inputs": {"images": ["7", 0], "filename_prefix": "x"}}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_saved_upscale_through_a_resize_blocks_a_second_finish() {
+        let p = krea_with_upscale_then_resize();
+        assert!(output_chain_has_upscale(&p));
+        assert!(finishes_for(&p, true).is_empty());
+        assert!(with_finish(&p, Finish::Upscale, "x.pth").is_none());
+        assert!(with_finish(&p, Finish::Refine, "x.pth").is_none());
+        assert_eq!(with_finish(&p, Finish::Off, "x.pth").unwrap(), p);
+    }
+
+    #[test]
+    fn a_disconnected_upscale_branch_does_not_block_a_finish() {
+        let mut p = krea_with_upscale_then_resize();
+        // Rewire the save straight from the decode; the upscale and resize branch
+        // now feeds nothing the save shows.
+        p.get_mut("8").unwrap().inputs.insert("images".into(), json!(["4", 0]));
+        assert!(!output_chain_has_upscale(&p));
+        assert_eq!(finishes_for(&p, true), [Finish::Off, Finish::Upscale]);
+        assert!(with_finish(&p, Finish::Upscale, "x.pth").is_some());
     }
 
     #[test]

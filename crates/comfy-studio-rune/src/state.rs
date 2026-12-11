@@ -215,7 +215,6 @@ pub enum NoticeAction {
     OpenServer,
     ViewLogs,
     OpenGallery,
-    UndoSize,
     UseWorkflowPrompt,
 }
 
@@ -422,6 +421,14 @@ pub enum WorkerMessage {
         error: String,
     },
     SavedMessage(String),
+    /// An update save landed on the server: its message plus the graph now saved,
+    /// so the workflow's saved copy (and editor original) can follow it.
+    WorkflowSaved {
+        workflow_id: String,
+        message: String,
+        baseline: SavedBaseline,
+        patched_original: Value,
+    },
     ErrorMessage(String),
     ResultDeleted {
         result_id: String,
@@ -456,14 +463,60 @@ pub enum TagField {
     Avoid,
 }
 
-/// One sampler input a distilled-model switch replaced: the value before the
-/// switch and the profile value it set.
+/// The pristine saved copy of one workflow's graph, kept apart from the mutable draft
+/// in `StudioApp::workflows`. Keyed by server and file (or workflow id for local ones)
+/// in `StudioApp::saved_baselines`. Ordinary Generate runs the draft; Run as saved
+/// and Reset to saved run from this copy alone.
 #[derive(Clone, Debug, PartialEq)]
-pub struct SamplerValueRestore {
-    pub node_id: String,
-    pub key: String,
-    pub original: Value,
-    pub applied: Value,
+pub struct SavedBaseline {
+    pub prompt: Prompt,
+    pub original: Option<Value>,
+    pub bypassed: Vec<String>,
+    pub pinned: Vec<String>,
+    pub issues: Vec<String>,
+    pub synced_hash: Option<String>,
+    pub server_revision: Option<String>,
+}
+
+impl SavedBaseline {
+    pub fn of(wf: &Workflow) -> Self {
+        Self {
+            prompt: wf.prompt.clone(),
+            original: wf.original.clone(),
+            bypassed: wf.bypassed.clone(),
+            pinned: wf.pinned.clone(),
+            issues: wf.issues.clone(),
+            synced_hash: wf.synced_hash.clone(),
+            server_revision: wf.server_revision.clone(),
+        }
+    }
+}
+
+/// What the next ordinary Generate would actually submit, versus the saved copy.
+/// Computed on demand and memoised on the draft and graph revisions, so idle
+/// frames never rescan or clone the graph. `changed_fields` compares the
+/// effective draft against the saved baseline (seed excluded: the visible
+/// seed control owns it). LoRA strengths ride in `DraftField::Loras`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EffectiveRunSummary {
+    /// Quality the next run uses: Full when the draft is untouched and no
+    /// explicit quality choice was made this session.
+    pub quality: comfy_core::models::Quality,
+    /// Finish the next run uses, under the same rule.
+    pub finish: comfy_core::finish::Finish,
+    /// Whether any finish could be offered for this workflow right now.
+    pub finish_available: bool,
+    /// Fields whose effective value differs from the saved copy.
+    pub changed_fields: Vec<comfy_core::capabilities::DraftField>,
+    /// True when the draft still equals the saved copy (seeds aside).
+    pub pristine: bool,
+    /// True when Run as saved can replay the saved graph exactly.
+    pub saved_available: bool,
+    /// Why not, in one sentence, when `saved_available` is false.
+    pub saved_unavailable_reason: Option<String>,
+    /// Why the next run cannot start as drafted (for example an unsupported
+    /// bypass), when that is known without submitting.
+    pub blocked_reason: Option<String>,
 }
 
 /// The panel settings the viewer swaps when it follows a take.
@@ -636,14 +689,18 @@ pub struct StudioApp {
     /// Panel is on Details (true) or Make (false).
     pub panel_details: bool,
     pub panel_controls_open: bool,
-    /// Avoid text kept aside while the active workflow has no negative prompt (4.4).
-    pub aside_negative: Option<String>,
-    /// Previous size a model switch refitted, for the Undo toast action (brief 5).
-    pub undo_size: Option<(String, u64, u64)>,
-    /// Sampler values a distilled-model switch replaced, per workflow and
-    /// loader, so switching back to a full model restores them. A value the
-    /// person edited by hand no longer equals `applied` and is left alone.
-    pub sampler_restores: HashMap<String, Vec<SamplerValueRestore>>,
+    /// Pristine saved graphs, keyed by `baseline_key` (server and file, or
+    /// workflow id). Drafts in `workflows` never write here; only a successful
+    /// load, sync or save replaces a baseline.
+    pub saved_baselines: HashMap<String, SavedBaseline>,
+    /// Memoised `effective_run_summary`, keyed by revisions and choices.
+    pub effective_summary_cache: std::cell::RefCell<Option<(String, EffectiveRunSummary)>>,
+    /// The quality chip was chosen this session. A quality restored from
+    /// settings alone does not count, so an untouched draft runs Full.
+    pub quality_explicit: bool,
+    /// Workflows whose finish chip was chosen this session (cycled, or
+    /// restored from a take on purpose). Loaded finishes alone do not count.
+    pub finish_explicit: HashSet<String>,
     /// A workflow's own prompt a kept-prompt switch set aside, for its toast (4.4).
     pub workflow_prompt_restore: Option<(String, String, String)>,
     /// Each workflow's own prompt and Avoid as loaded (the server copy for server
@@ -1064,7 +1121,7 @@ impl StudioApp {
             .min(server_profiles.len().saturating_sub(1));
         let batch_runs = settings.image_count.max(1);
 
-        Self {
+        let mut app = Self {
             page: Page::Studio,
             sources: Default::default(),
             workspace_mode: WorkspaceMode::App,
@@ -1206,9 +1263,10 @@ impl StudioApp {
             panel_viewer: settings.panel_viewer,
             panel_details: false,
             panel_controls_open: settings.panel_controls_open,
-            aside_negative: None,
-            undo_size: None,
-            sampler_restores: HashMap::new(),
+            saved_baselines: HashMap::new(),
+            effective_summary_cache: Default::default(),
+            quality_explicit: false,
+            finish_explicit: HashSet::new(),
             workflow_prompt_restore: None,
             prompt_templates: HashMap::new(),
             quick_pins: settings.quick_pins.clone(),
@@ -1345,7 +1403,35 @@ impl StudioApp {
             connection_gen: 1,
             settings_path_override: None,
             persist_settings: true,
+        };
+        // Every loaded workflow starts with its saved copy beside its draft.
+        let loaded: Vec<Workflow> = app.workflows.clone();
+        for wf in &loaded {
+            app.capture_baseline(wf);
         }
+        app
+    }
+
+    /// The key a workflow's saved copy lives under: its server and file when it
+    /// has ones, else its id. Scoping by server keeps one profile's saved
+    /// graphs from answering for another's.
+    pub fn baseline_key(wf: &Workflow) -> String {
+        match (&wf.server, &wf.server_file) {
+            (Some(server), Some(file)) => format!("{server}|{file}"),
+            _ => wf.id.clone(),
+        }
+    }
+
+    /// Store `wf` as the pristine saved copy for its key. Only successful
+    /// loads, syncs and saves call this; drafts never do.
+    pub fn capture_baseline(&mut self, wf: &Workflow) {
+        let key = Self::baseline_key(wf);
+        self.saved_baselines.insert(key, SavedBaseline::of(wf));
+    }
+
+    /// The saved copy for `wf`, when one was captured.
+    pub fn baseline_for(&self, wf: &Workflow) -> Option<&SavedBaseline> {
+        self.saved_baselines.get(&Self::baseline_key(wf))
     }
 
     pub fn setup_runtime(&mut self, waker: Waker) {
@@ -1770,25 +1856,17 @@ impl StudioApp {
         comfy_core::prompt_head::KnownHeads::new(heads.iter().map(String::as_str))
     }
 
-    pub fn select_workflow(&mut self, workflow_id: &str) {
-        if self.active_workflow_id != workflow_id {
-            self.change_source_intent();
-        }
-        self.remember_template(workflow_id);
-        let Some(wf) = self.workflows.iter().find(|w| w.id == workflow_id) else {
-            return;
-        };
-        if !self.open_tabs.iter().any(|id| id == workflow_id) {
-            self.open_tabs.push(workflow_id.to_string());
-        }
-        self.active_workflow_id = workflow_id.to_string();
+    /// Put one workflow's stored prompt and Avoid into the fields. Callers that
+    /// replace the active workflow object itself (a server refresh) use this
+    /// directly; ordinary selection goes through `select_workflow`.
+    pub(crate) fn load_workflow_fields(&mut self, wf: &Workflow) {
         self.prompt_edit.replace_text(&prompt_text(&wf.prompt));
         let neg = negative_prompt_text(&wf.prompt)
             .map(|(_, _, t)| t)
             .unwrap_or_default();
         self.negative_edit.replace_text(&neg);
         self.negative_baselines
-            .entry(workflow_id.to_string())
+            .entry(wf.id.clone())
             .or_insert(neg);
         self.save_name_edit
             .replace_text(&format!("{} recipe", wf.name));
@@ -1796,6 +1874,33 @@ impl StudioApp {
         if self.source.is_some() {
             self.prepare_source(false);
         }
+    }
+
+    /// Reload the fields from the active workflow's graph as it now stands.
+    /// For a refresh that swapped the workflow object under the same id.
+    pub(crate) fn reload_active_workflow_fields(&mut self) {
+        if let Some(wf) = self.active_workflow().cloned() {
+            self.load_workflow_fields(&wf);
+        }
+    }
+
+    pub fn select_workflow(&mut self, workflow_id: &str) {
+        if self.active_workflow_id == workflow_id {
+            // Selecting the open workflow again keeps what was typed: commit the
+            // field texts into its graph and leave the fields (and caret) alone.
+            self.sync_prompt_edits_to_workflow();
+            return;
+        }
+        self.change_source_intent();
+        self.remember_template(workflow_id);
+        let Some(wf) = self.workflows.iter().find(|w| w.id == workflow_id).cloned() else {
+            return;
+        };
+        if !self.open_tabs.iter().any(|id| id == workflow_id) {
+            self.open_tabs.push(workflow_id.to_string());
+        }
+        self.active_workflow_id = workflow_id.to_string();
+        self.load_workflow_fields(&wf);
     }
 
     pub fn close_tab(&mut self, workflow_id: &str) {
@@ -1817,6 +1922,7 @@ impl StudioApp {
         wf.id = Uuid::new_v4().to_string();
         wf.name = format!("Untitled {}", self.workflows.len() + 1);
         let id = wf.id.clone();
+        self.capture_baseline(&wf);
         self.workflows.push(wf);
         self.open_tabs.push(id.clone());
         self.select_workflow(&id);
@@ -1900,6 +2006,305 @@ impl StudioApp {
         self.workspace_mode = WorkspaceMode::App;
     }
 
+    /// Choose how hard runs work. This is an explicit choice this session, unlike a
+    /// quality restored from settings at launch.
+    pub fn set_quality(&mut self, quality: comfy_core::models::Quality) {
+        self.quality = quality;
+        self.quality_explicit = true;
+        self.draft_revision = self.draft_revision.wrapping_add(1);
+        self.preferences_dirty = true;
+    }
+
+    /// The prompt with numeric seed values masked, so an untouched draft compares
+    /// equal to its saved copy even after the seed controls moved or a locked-seed
+    /// run counted the draft seeds up.
+    fn masked_seeds(prompt: &Prompt) -> Prompt {
+        let mut out = prompt.clone();
+        for node in out.values_mut() {
+            for key in ["seed", "noise_seed"] {
+                if let Some(v) = node.inputs.get_mut(key)
+                    && v.is_number()
+                {
+                    *v = json!(0);
+                }
+            }
+        }
+        out
+    }
+
+    /// The workflow's prompt with the token-free field texts applied, when it is the
+    /// active workflow. Other workflows already hold their texts in the graph.
+    fn effective_prompt_of(&self, wf: &Workflow) -> Prompt {
+        let mut prompt = wf.prompt.clone();
+        if wf.id == self.active_workflow_id {
+            if let Some((nid, key, _)) = primary_prompt_target(&prompt)
+                && let Some(n) = prompt.get_mut(&nid)
+            {
+                n.inputs.insert(key, self.prompt_edit.text.clone().into());
+            }
+            if let Some((nid, key, _)) = negative_prompt_text(&prompt)
+                && let Some(n) = prompt.get_mut(&nid)
+            {
+                n.inputs.insert(key, self.negative_edit.text.clone().into());
+            }
+        }
+        prompt
+    }
+
+    /// Whether a workflow's draft still equals its saved copy, seeds aside:
+    /// prompt (field texts included for the active one) and disabled nodes.
+    pub fn draft_is_pristine_for(&self, wf: &Workflow) -> bool {
+        let Some(base) = self.baseline_for(wf) else {
+            return false;
+        };
+        let mut bypassed = wf.bypassed.clone();
+        let mut saved_bypassed = base.bypassed.clone();
+        bypassed.sort();
+        saved_bypassed.sort();
+        bypassed == saved_bypassed
+            && Self::masked_seeds(&self.effective_prompt_of(wf)) == Self::masked_seeds(&base.prompt)
+    }
+
+    /// Quality the next run of the active workflow uses. An untouched draft runs
+    /// Full unless a quality was chosen explicitly this session, so a sticky
+    /// Draft restored from settings never rewrites a saved graph on its own.
+    fn next_run_quality(&self, wf: &Workflow) -> comfy_core::models::Quality {
+        if wf.id == self.active_workflow_id
+            && !self.quality_explicit
+            && self.draft_is_pristine_for(wf)
+        {
+            comfy_core::models::Quality::Final
+        } else {
+            self.quality
+        }
+    }
+
+    /// Finish the next run of a workflow uses, under the same untouched rule as
+    /// `next_run_quality`: no extra finish on an untouched draft unless one was
+    /// chosen explicitly this session.
+    fn next_run_finish(&self, wf: &Workflow) -> comfy_core::finish::Finish {
+        if wf.id == self.active_workflow_id
+            && !self.finish_explicit.contains(&wf.id)
+            && self.draft_is_pristine_for(wf)
+        {
+            comfy_core::finish::Finish::Off
+        } else {
+            self.finish_for(wf)
+        }
+    }
+
+    /// Why the saved copy cannot be replayed exactly, when it cannot. Conversion
+    /// trouble (issues, nodes the editor conversion dropped or could not map)
+    /// blocks the run instead of queueing a partial graph.
+    pub fn saved_exact_blocker(&self, wf: &Workflow) -> Option<String> {
+        let Some(base) = self.baseline_for(wf) else {
+            return Some(
+                "There is no saved copy of this workflow yet. Run as saved and Reset to saved need one."
+                    .into(),
+            );
+        };
+        if base.prompt.is_empty() {
+            return Some("The saved copy of this workflow is empty.".into());
+        }
+        if let Some(issue) = base.issues.first() {
+            return Some(format!(
+                "The saved graph cannot be replayed exactly. {issue} Export API format instead."
+            ));
+        }
+        if let Some(original) = &base.original {
+            let patched = patch_editor_graph(original, &base.prompt, &self.definitions);
+            if !patched.verified {
+                return Some(
+                    "The saved editor graph cannot be converted exactly, so it will not be replayed as saved. Export API format instead."
+                        .into(),
+                );
+            }
+        }
+        if !base.bypassed.is_empty()
+            && let Err(err) = bypass_nodes(&base.prompt, &base.bypassed, &self.definitions)
+        {
+            return Some(err);
+        }
+        None
+    }
+
+    /// Restore the active workflow's draft from its latest saved copy: prompt,
+    /// disabled nodes, pins and field texts. Returns false when no copy exists.
+    pub fn reset_to_saved(&mut self) -> bool {
+        let Some(wf) = self.active_workflow().cloned() else {
+            return false;
+        };
+        let Some(base) = self.baseline_for(&wf).cloned() else {
+            self.status_banner = Some(
+                "There is no saved copy of this workflow yet.".into(),
+            );
+            return false;
+        };
+        let id = wf.id.clone();
+        if let Some(slot) = self.workflows.iter_mut().find(|w| w.id == id) {
+            slot.prompt = base.prompt.clone();
+            slot.original = base.original.clone();
+            slot.bypassed = base.bypassed.clone();
+            slot.pinned = base.pinned.clone();
+            slot.issues = base.issues.clone();
+            slot.synced_hash = base.synced_hash.clone();
+            slot.server_revision = base.server_revision.clone();
+        }
+        self.graph_revision = self.graph_revision.wrapping_add(1);
+        self.draft_revision = self.draft_revision.wrapping_add(1);
+        self.route_cache.get_mut().remove(&id);
+        self.prompt_edit
+            .replace_text(&prompt_text(&base.prompt));
+        let neg = negative_prompt_text(&base.prompt)
+            .map(|(_, _, t)| t)
+            .unwrap_or_default();
+        self.negative_edit.replace_text(&neg);
+        self.negative_baselines.insert(id, neg);
+        true
+    }
+
+    /// Run the active workflow exactly as saved: the saved graph with its seeds,
+    /// output nodes, LoRAs, sampling, sizes and branches unchanged, one run at a
+    /// fixed seed. The draft and every preference stay as they are. Fails without
+    /// queueing anything when the saved graph cannot be replayed exactly.
+    pub fn run_as_saved(&mut self, now: f64) -> Result<(), String> {
+        let Some(wf) = self.active_workflow().cloned() else {
+            return Err("No workflow is open.".into());
+        };
+        if let Some(reason) = self.saved_exact_blocker(&wf) {
+            self.status_banner = Some(reason.clone());
+            return Err(reason);
+        }
+        if !self.demo_mode && self.connection != ConnectionState::Connected {
+            let reason = "The server is offline, so the saved graph cannot run yet.".to_string();
+            self.status_banner = Some(reason.clone());
+            return Err(reason);
+        }
+        let base = self.baseline_for(&wf).cloned().expect("blocker checked");
+        let missing = comfy_core::capabilities::missing_nodes(&base.prompt, &self.definitions);
+        if let Some(node) = missing.first() {
+            let reason =
+                format!("The saved graph needs the {node} node on the server. Nothing was queued.");
+            self.status_banner = Some(reason.clone());
+            return Err(reason);
+        }
+        let mut exact = wf;
+        exact.prompt = base.prompt;
+        exact.bypassed = base.bypassed;
+        self.submit_job(
+            exact,
+            ActionKind::Create,
+            None,
+            SeedMode::Fixed,
+            1,
+            now,
+            comfy_core::models::Quality::Final,
+            comfy_core::finish::Finish::Off,
+            None,
+            true,
+        );
+        Ok(())
+    }
+
+    /// What the next ordinary Generate would submit, against the saved copy.
+    /// Memoised on the revisions and choices, so calling it every frame only
+    /// clones the answer until something changes.
+    pub fn effective_run_summary(&self) -> EffectiveRunSummary {
+        let active_id = self.active_workflow_id.clone();
+        let chosen_finish = self
+            .finishes
+            .get(&active_id)
+            .copied()
+            .unwrap_or_default();
+        let finish_was_explicit = self.finish_explicit.contains(&active_id);
+        let key = format!(
+            "{}|{}|{}|{:?}|{}|{:?}|{}|{}|{}",
+            self.graph_revision,
+            self.draft_revision,
+            active_id,
+            self.quality,
+            self.quality_explicit,
+            chosen_finish,
+            finish_was_explicit,
+            self.seed_mode as u8,
+            self.action.label(),
+        );
+        if let Some((k, summary)) = self.effective_summary_cache.borrow().as_ref()
+            && *k == key
+        {
+            return summary.clone();
+        }
+        let summary = self.compute_effective_run_summary();
+        *self.effective_summary_cache.borrow_mut() = Some((key, summary.clone()));
+        summary
+    }
+
+    fn compute_effective_run_summary(&self) -> EffectiveRunSummary {
+        let Some(wf) = self.active_workflow().cloned() else {
+            return EffectiveRunSummary {
+                quality: comfy_core::models::Quality::Final,
+                finish: comfy_core::finish::Finish::Off,
+                finish_available: false,
+                changed_fields: Vec::new(),
+                pristine: false,
+                saved_available: false,
+                saved_unavailable_reason: Some("No workflow is open.".into()),
+                blocked_reason: None,
+            };
+        };
+        let pristine = self.draft_is_pristine_for(&wf);
+        let quality = self.next_run_quality(&wf);
+        let finish = self.next_run_finish(&wf);
+        let finish_available = !self.finish_options(&wf).is_empty();
+        let saved_reason = self.saved_exact_blocker(&wf);
+        let effective = self.effective_prompt_of(&wf);
+        let blocked_reason = if wf.bypassed.is_empty() {
+            None
+        } else {
+            bypass_nodes(&effective, &wf.bypassed, &self.definitions)
+                .err()
+                .or_else(|| {
+                    self.draft_prompt().and_then(|draft| {
+                        bypass_nodes(&draft.prompt, &draft.bypassed, &self.definitions).err()
+                    })
+                })
+        };
+        let mut changed_fields = Vec::new();
+        if let (Some(base), Some(draft_wf)) = (self.baseline_for(&wf), self.draft_prompt()) {
+            let saved_shape = if base.bypassed.is_empty() {
+                base.prompt.clone()
+            } else {
+                bypass_nodes(&base.prompt, &base.bypassed, &self.definitions)
+                    .unwrap_or_else(|_| base.prompt.clone())
+            };
+            let draft_shape = if draft_wf.bypassed.is_empty() {
+                draft_wf.prompt.clone()
+            } else {
+                bypass_nodes(&draft_wf.prompt, &draft_wf.bypassed, &self.definitions)
+                    .unwrap_or_else(|_| draft_wf.prompt.clone())
+            };
+            changed_fields = comfy_core::capabilities::draft_diff(&saved_shape, &draft_shape);
+            changed_fields.retain(|f| *f != DraftField::Seed);
+            if quality == comfy_core::models::Quality::Draft
+                && !changed_fields.contains(&DraftField::Quality)
+            {
+                changed_fields.push(DraftField::Quality);
+            }
+            changed_fields.sort();
+            changed_fields.dedup();
+        }
+        EffectiveRunSummary {
+            quality,
+            finish,
+            finish_available,
+            changed_fields,
+            pristine,
+            saved_available: saved_reason.is_none(),
+            saved_unavailable_reason: saved_reason,
+            blocked_reason,
+        }
+    }
+
     /// The draft prompt as the next run would submit it: edits applied, source bound,
     /// finish and quality chosen. Read-only, for the run-row diff (brief 4.2).
     pub fn draft_prompt(&self) -> Option<comfy_core::types::Workflow> {
@@ -1917,7 +2322,7 @@ impl StudioApp {
             }
         }
         let wf = self.build_run(wf)?;
-        let finish = self.finish_for(&wf);
+        let finish = self.next_run_finish(&wf);
         let wf = if self.action == ActionKind::Create
             && finish != comfy_core::finish::Finish::Off
             && let Some(model) = self.finish_upscaler(&wf)
@@ -1934,7 +2339,7 @@ impl StudioApp {
         let prompt = comfy_core::models::apply_quality(
             &run_prompt(&wf.prompt, self.seed_mode, 0),
             family,
-            self.quality,
+            self.next_run_quality(&wf),
         );
         Some(Workflow { prompt, ..wf })
     }
@@ -1944,14 +2349,18 @@ impl StudioApp {
     pub fn draft_diff_vs(&self, job: &QueuedJob) -> Vec<DraftField> {
         let draft_finish = self
             .active_workflow()
-            .map(|w| self.finish_for(w))
+            .map(|w| self.next_run_finish(w))
+            .unwrap_or_default();
+        let draft_quality = self
+            .active_workflow()
+            .map(|w| self.next_run_quality(w))
             .unwrap_or_default();
         let key = format!(
             "{}|{}|{}|{}|{}|{}|{}|{:?}|{}|{:?}",
             job.prompt_id,
             self.draft_revision,
             self.active_workflow_id,
-            self.quality.label(),
+            draft_quality.label(),
             self.seed_mode as u8,
             self.action.label(),
             self.batch_runs,
@@ -1979,7 +2388,7 @@ impl StudioApp {
         {
             fields.push(DraftField::Workflow);
         }
-        if job.quality != self.quality && !fields.contains(&DraftField::Quality) {
+        if job.quality != draft_quality && !fields.contains(&DraftField::Quality) {
             fields.push(DraftField::Quality);
         }
         if job.batch_runs != self.batch_runs.max(1) && !fields.contains(&DraftField::Images) {
@@ -2228,6 +2637,14 @@ impl StudioApp {
             return;
         };
         let Some(wf) = self.build_run(wf) else { return };
+        // An unsupported bypass stops the run here with its reason, instead of
+        // queueing part of a batch and failing inside submission.
+        if !wf.bypassed.is_empty()
+            && let Err(err) = bypass_nodes(&wf.prompt, &wf.bypassed, &self.definitions)
+        {
+            self.status_banner = Some(err);
+            return;
+        }
         let count = self.batch_runs.max(1);
         self.submit_run(
             wf,
@@ -2334,6 +2751,7 @@ impl StudioApp {
             copy.server_file = None;
             copy.source = WorkflowSource::Result;
             let id = copy.id.clone();
+            self.capture_baseline(&copy);
             self.workflows.push(copy);
             self.sync_prompt_edits_to_workflow();
             self.select_workflow(&id);
@@ -2370,6 +2788,7 @@ impl StudioApp {
             comfy_core::models::Quality::Final,
             comfy_core::finish::Finish::Off,
             project,
+            false,
         );
     }
 
@@ -2390,10 +2809,12 @@ impl StudioApp {
     }
 
     /// The next finish for the active workflow: off, 4×, then 2× refined where it fits.
+    /// Cycling is an explicit choice this session, so it counts even on an
+    /// untouched draft whose loaded finish alone would not.
     pub fn cycle_finish(&mut self) {
         let Some(wf) = self.active_workflow() else { return };
         let options = self.finish_options(wf);
-        let now = self.finish_for(wf);
+        let now = self.next_run_finish(wf);
         let id = wf.id.clone();
         let next = options
             .iter()
@@ -2403,8 +2824,10 @@ impl StudioApp {
         if next == comfy_core::finish::Finish::Off {
             self.finishes.remove(&id);
         } else {
-            self.finishes.insert(id, next);
+            self.finishes.insert(id.clone(), next);
         }
+        self.finish_explicit.insert(id);
+        self.draft_revision = self.draft_revision.wrapping_add(1);
         self.preferences_dirty = true;
     }
 
@@ -2425,7 +2848,7 @@ impl StudioApp {
     ) {
         // A Create run with an upscale chosen ends with it, so one job makes the finished
         // picture. Only the run changes; the workflow stays as it is.
-        let finish = self.finish_for(&wf);
+        let finish = self.next_run_finish(&wf);
         if action == ActionKind::Create
             && finish != comfy_core::finish::Finish::Off
             && let Some(model) = self.finish_upscaler(&wf)
@@ -2433,8 +2856,8 @@ impl StudioApp {
         {
             wf.prompt = prompt;
         }
-        let quality = self.quality;
-        self.submit_job(wf, action, parent, seed_mode, count, now, quality, finish, None)
+        let quality = self.next_run_quality(&wf);
+        self.submit_job(wf, action, parent, seed_mode, count, now, quality, finish, None, false)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2449,6 +2872,7 @@ impl StudioApp {
         quality: comfy_core::models::Quality,
         finish: comfy_core::finish::Finish,
         project: Option<String>,
+        exact: bool,
     ) {
         let family = self.capabilities(&wf).family;
         let project = project.unwrap_or_else(|| self.active_project.clone());
@@ -2486,7 +2910,13 @@ impl StudioApp {
                     return;
                 }
             };
-            let final_prompt = apply_output_mode_owned(unbypassed, self.output_mode, &wf.name);
+            // An exact saved run keeps its output nodes as saved; the visible output
+            // control only rewrites ordinary runs.
+            let final_prompt = if exact {
+                unbypassed
+            } else {
+                apply_output_mode_owned(unbypassed, self.output_mode, &wf.name)
+            };
             let prompt_id = Uuid::new_v4().to_string();
             let summary = prompt_text(&final_prompt);
 
@@ -3263,12 +3693,6 @@ impl StudioApp {
                 self.page = Page::Gallery;
             }
             NoticeAction::OpenWorkflows => self.page = Page::Workflows,
-            NoticeAction::UndoSize => {
-                if let Some((node, w, h)) = self.undo_size.take() {
-                    self.update_control_value(&node, "width", json!(w));
-                    self.update_control_value(&node, "height", json!(h));
-                }
-            }
             NoticeAction::UseWorkflowPrompt => {
                 if let Some((id, _, _)) = self.workflow_prompt_restore.take()
                     && self.active_workflow_id == id
@@ -3659,6 +4083,9 @@ impl StudioApp {
             // The server copy is the workflow's template, even when local edits stay.
             let id = existing.get(path).map_or(fresh.id.clone(), |old| old.id.clone());
             self.prompt_templates.insert(id, PromptTemplate::of(&fresh.prompt));
+            // And it is the latest saved copy Reset and Run as saved use, even
+            // when the draft on top of it is preserved below.
+            self.capture_baseline(&fresh);
             if let Some(old) = existing.remove(path) {
                 if has_local_edits(&old)
                     || (old.server_revision == fresh.server_revision
@@ -3694,8 +4121,9 @@ impl StudioApp {
         self.graph_revision += 1;
 
         if active_updated {
-            let id = self.active_workflow_id.clone();
-            self.select_workflow(&id);
+            // The workflow object was replaced under the same id: reload its
+            // fields from the fresh graph instead of selecting it again.
+            self.reload_active_workflow_fields();
         } else if self.active_workflow().is_none() {
             let id = self
                 .choices(self.action, self.source.as_deref())
@@ -3829,10 +4257,21 @@ impl StudioApp {
             self.route_cache.get_mut().remove(&id);
             // No source while switching, so the switch uploads nothing.
             self.source = None;
-            self.select_workflow(&id);
+            if self.active_workflow_id == id {
+                // Same workflow: reload the restored draft instead of selecting
+                // it again, which would sync the take's texts over it.
+                self.reload_active_workflow_fields();
+            } else {
+                self.select_workflow(&id);
+            }
             match before.finish {
-                Some(f) => self.finishes.insert(id, f),
-                None => self.finishes.remove(&id),
+                Some(f) => {
+                    self.finish_explicit.insert(id.clone());
+                    self.finishes.insert(id, f);
+                }
+                None => {
+                    self.finishes.remove(&id);
+                }
             };
         }
         if self.source != before.source || self.action != before.action {
@@ -3939,14 +4378,16 @@ impl StudioApp {
             None => {
                 let key = format!("take-{}", res.prompt_id);
                 if !self.workflows.iter().any(|w| w.id == key) {
-                    self.workflows.push(Workflow {
+                    let take_wf = Workflow {
                         id: key.clone(),
                         source: WorkflowSource::Result,
                         name: res.workflow.clone(),
                         prompt: res.prompt.clone(),
                         pinned: vec![],
                         ..starter_workflow()
-                    });
+                    };
+                    self.capture_baseline(&take_wf);
+                    self.workflows.push(take_wf);
                 }
                 key
             }
@@ -3966,11 +4407,18 @@ impl StudioApp {
         } else {
             comfy_core::models::Quality::Final
         };
+        // History reuse is explicit: the take's quality and finish count as chosen.
+        self.quality_explicit = true;
         // An upscaled take brings its upscale back too.
         match comfy_core::finish::finish_of(&res.prompt) {
-            comfy_core::finish::Finish::Off => self.finishes.remove(&id),
-            f => self.finishes.insert(id.clone(), f),
-        };
+            comfy_core::finish::Finish::Off => {
+                self.finishes.remove(&id);
+            }
+            f => {
+                self.finishes.insert(id.clone(), f);
+            }
+        }
+        self.finish_explicit.insert(id.clone());
         // The text fields mirror the workflow; refresh them from the restored values.
         let pos = prompt_text(&res.prompt);
         let neg = negative_prompt_text(&res.prompt)
@@ -3994,14 +4442,15 @@ impl StudioApp {
         }
     }
 
-    /// Switch the prompt bar to another workflow or model and keep what you typed.
-    /// Every Create switch goes through here when the draft is not empty (brief 4.4);
-    /// `pick_workflow_inner` does the capture, restore, aside and toast together.
+    /// Switch the prompt bar to another workflow or model through the one Create
+    /// policy in `pick_workflow_inner`: an edited subject is kept, an untouched
+    /// prompt loads the destination as it stands. Picking the open workflow again
+    /// keeps its edits.
     pub fn switch_workflow_keeping_prompt(&mut self, workflow_id: &str) {
         if workflow_id == self.active_workflow_id {
             return;
         }
-        self.pick_workflow_inner(workflow_id, true);
+        self.pick_workflow_inner(workflow_id);
     }
 
     /// The order workflows take in the quick switcher and its overflow list: yours first,
@@ -4254,6 +4703,7 @@ impl StudioApp {
         ) {
             Ok(wf) => {
                 let id = wf.id.clone();
+                self.capture_baseline(&wf);
                 self.workflows.push(wf);
                 if !self.open_tabs.iter().any(|t| t == &id) {
                     self.open_tabs.push(id.clone());
@@ -4281,6 +4731,7 @@ impl StudioApp {
         copy.source = WorkflowSource::Preset;
         copy.server_file = None;
         let id = copy.id.clone();
+        self.capture_baseline(&copy);
         self.workflows.push(copy);
         if !self.open_tabs.iter().any(|t| t == &id) {
             self.open_tabs.push(id.clone());
@@ -4386,6 +4837,7 @@ impl StudioApp {
             job.quality,
             job.finish,
             Some(job.project.clone()),
+            false,
         );
     }
 
@@ -4996,6 +5448,7 @@ impl StudioApp {
             copy.name = name.clone();
             copy.source = WorkflowSource::Preset;
             let id = copy.id.clone();
+            self.capture_baseline(&copy);
             self.workflows.push(copy);
             self.open_tabs.push(id.clone());
             self.select_workflow(&id);
@@ -5099,6 +5552,18 @@ impl StudioApp {
         };
         self.save_dialog_open = false;
         let epoch = self.connection_gen;
+        // Only an in-place update changes what this workflow's saved copy is.
+        // Recipes and new files arrive as their own workflows on the next sync.
+        let saved_update = if self.save_mode == SaveMode::UpdateWorkflow {
+            let mut baseline = SavedBaseline::of(&wf);
+            baseline.original = patched_graph.clone();
+            baseline.synced_hash = hash_workflow_state(&wf).ok();
+            baseline.server_revision =
+                patched_graph.as_ref().and_then(|g| comfy_core::saved_state::saved_state_signature(g).ok());
+            Some((wf.id.clone(), baseline, patched_graph.clone().unwrap_or_default()))
+        } else {
+            None
+        };
         rt.spawn(async move {
             // Back up the existing editor file before replacing it.
             if let Some(backup_path) = backup {
@@ -5139,12 +5604,19 @@ impl StudioApp {
                 .await
             {
                 Ok(_) => {
-                    let _ = tx.send(WorkerMessage::Scoped(
-                        epoch,
-                        Box::new(WorkerMessage::SavedMessage(format!(
-                            "Saved \"{name}\" to {path}"
-                        ))),
-                    ));
+                    let message = format!("Saved \"{name}\" to {path}");
+                    let msg = match saved_update {
+                        Some((workflow_id, baseline, patched_original)) => {
+                            WorkerMessage::WorkflowSaved {
+                                workflow_id,
+                                message,
+                                baseline,
+                                patched_original,
+                            }
+                        }
+                        None => WorkerMessage::SavedMessage(message),
+                    };
+                    let _ = tx.send(WorkerMessage::Scoped(epoch, Box::new(msg)));
                 }
                 Err(err) => {
                     let _ = tx.send(WorkerMessage::Scoped(
@@ -6072,6 +6544,22 @@ impl StudioApp {
                 }
                 WorkerMessage::SavedMessage(msg) => {
                     self.push_toast(NoticeTone::Success, msg, None);
+                }
+                WorkerMessage::WorkflowSaved {
+                    workflow_id,
+                    message,
+                    baseline,
+                    patched_original,
+                } => {
+                    self.push_toast(NoticeTone::Success, message, None);
+                    if let Some(slot) = self.workflows.iter_mut().find(|w| w.id == workflow_id) {
+                        slot.original = Some(patched_original);
+                        slot.synced_hash = baseline.synced_hash.clone();
+                        slot.server_revision = baseline.server_revision.clone();
+                        let key = Self::baseline_key(slot);
+                        self.saved_baselines.insert(key, baseline);
+                        self.draft_revision = self.draft_revision.wrapping_add(1);
+                    }
                 }
                 WorkerMessage::ErrorMessage(err) => {
                     self.push_toast(
@@ -7276,11 +7764,13 @@ mod tests {
         // And Krea 2 still has its head on the next visit.
         app.pick_workflow("starter-krea2-create");
         assert_eq!(app.prompt_edit.text, "manga_sketch, full color illustration, vibrant colors, a lighthouse");
-        // With nothing typed at all, the workflow's own prompt as loaded comes in.
+        // Clearing the subject is an edit too: the loaded subject does not come
+        // back on its own. (An untouched prompt is the one that loads as saved;
+        // see `an_untouched_prompt_loads_the_destination_as_saved`.)
         app.prompt_edit.replace_text("");
         app.negative_edit.replace_text("");
         app.pick_workflow("starter-anima");
-        assert_eq!(app.prompt_edit.text, ANIMA_OWN);
+        assert_eq!(app.prompt_edit.text, "masterpiece, best quality, safe");
     }
 
     #[test]
@@ -7310,6 +7800,8 @@ mod tests {
         own_prompt(&mut app, "starter-krea2-create", "manga_sketch, full color illustration, vibrant colors, a castle");
         own_prompt(&mut app, "starter-sdxl", "a lighthouse");
         own_prompt(&mut app, "starter-anima", "masterpiece, best quality, safe, makima, red hair, office");
+        // Edit the subject, so there is something of the person's to carry.
+        app.prompt_edit.replace_text("masterpiece, best quality, safe, makima, red hair, rooftop");
         app.prompt_edit.focus = app.prompt_edit.text.len();
         app.prompt_edit.anchor = app.prompt_edit.focus;
 
@@ -7317,18 +7809,18 @@ mod tests {
         assert_eq!(app.active_workflow_id, "starter-krea2-create");
         assert_eq!(
             app.prompt_edit.text,
-            "manga_sketch, full color illustration, vibrant colors, makima, red hair, office"
+            "manga_sketch, full color illustration, vibrant colors, makima, red hair, rooftop"
         );
         assert_eq!(prompt_text(&app.active_workflow().unwrap().prompt), app.prompt_edit.text);
         assert_eq!(app.prompt_edit.focus, app.prompt_edit.text.len(), "the caret stays at the end");
 
         // A workflow with no head of its own runs the bare subject.
         app.switch_workflow_keeping_prompt("starter-sdxl");
-        assert_eq!(app.prompt_edit.text, "makima, red hair, office");
+        assert_eq!(app.prompt_edit.text, "makima, red hair, rooftop");
 
         // Back to the first workflow: its own head comes back with the subject.
         app.switch_workflow_keeping_prompt("starter-anima");
-        assert_eq!(app.prompt_edit.text, "masterpiece, best quality, safe, makima, red hair, office");
+        assert_eq!(app.prompt_edit.text, "masterpiece, best quality, safe, makima, red hair, rooftop");
     }
 
     #[test]
@@ -7515,9 +8007,367 @@ mod tests {
         bunnyslop(&mut app);
         app.toggle_lora("8");
         app.pick_workflow("starter-krea2-create");
-        assert_eq!(app.prompt_edit.text, "manga_sketch, full color illustration, vibrant colors, makima, red hair");
+        assert_eq!(app.prompt_edit.text, KREA_OWN, "an untouched subject loads the destination as saved");
         app.pick_workflow("starter-anima");
         assert_eq!(app.prompt_edit.text, "masterpiece, best quality, safe, makima, red hair");
+    }
+
+    /// Gives a workflow its own prompt and Avoid as loaded, template included.
+    fn own_texts(app: &mut StudioApp, id: &str, positive: &str, negative: &str) {
+        app.select_workflow(id);
+        app.prompt_edit.replace_text(positive);
+        app.negative_edit.replace_text(negative);
+        app.sync_prompt_edits_to_workflow();
+        let wf = app.workflows.iter().find(|w| w.id == id).unwrap().clone();
+        app.prompt_templates.insert(id.into(), PromptTemplate::of(&wf.prompt));
+        // As on the server, the loaded texts are also the saved copy.
+        app.capture_baseline(&wf);
+    }
+
+    #[test]
+    fn an_edited_subject_carries_once_and_avoid_stays_with_its_workflow() {
+        let mut app = StudioApp::init();
+        own_texts(
+            &mut app,
+            "starter-anima",
+            "masterpiece, best quality, safe, makima, red hair",
+            "neg anima",
+        );
+        own_texts(
+            &mut app,
+            "starter-krea2-create",
+            "manga_sketch, full color illustration, vibrant colors, a castle",
+            "neg krea",
+        );
+        // Back on Anima, edit only the subject and its Avoid.
+        app.select_workflow("starter-anima");
+        app.prompt_edit
+            .replace_text("masterpiece, best quality, safe, makima in the rain");
+        app.negative_edit.replace_text("neg anima edited");
+
+        app.pick_workflow("starter-krea2-create");
+        assert_eq!(
+            app.prompt_edit.text,
+            "manga_sketch, full color illustration, vibrant colors, makima in the rain"
+        );
+        assert_eq!(
+            app.prompt_edit.text.matches("manga_sketch").count(),
+            1,
+            "target tags appear exactly once"
+        );
+        assert_eq!(app.negative_edit.text, "neg krea", "Avoid never transfers");
+
+        // Switching back keeps the edited subject and Anima's own Avoid draft.
+        app.pick_workflow("starter-anima");
+        assert_eq!(
+            app.prompt_edit.text,
+            "masterpiece, best quality, safe, makima in the rain"
+        );
+        assert_eq!(app.negative_edit.text, "neg anima edited");
+
+        // Reset restores the saved texts and clears the changed fields.
+        assert!(app.reset_to_saved());
+        assert_eq!(
+            app.prompt_edit.text,
+            "masterpiece, best quality, safe, makima, red hair"
+        );
+        assert_eq!(app.negative_edit.text, "neg anima");
+        let summary = app.effective_run_summary();
+        assert!(summary.pristine, "{summary:?}");
+        assert!(summary.changed_fields.is_empty(), "{summary:?}");
+
+        // Selecting the open workflow again keeps unsynced edits.
+        app.prompt_edit.replace_text("typed but not synced");
+        app.select_workflow("starter-anima");
+        assert_eq!(app.prompt_edit.text, "typed but not synced");
+        assert_eq!(
+            prompt_text(&app.active_workflow().unwrap().prompt),
+            "typed but not synced"
+        );
+    }
+
+    #[test]
+    fn an_untouched_prompt_loads_the_destination_as_saved() {
+        let mut app = StudioApp::init();
+        own_texts(
+            &mut app,
+            "starter-anima",
+            "masterpiece, best quality, safe, makima, red hair",
+            "neg anima",
+        );
+        own_texts(
+            &mut app,
+            "starter-krea2-create",
+            "manga_sketch, full color illustration, vibrant colors, a castle",
+            "neg krea",
+        );
+        app.select_workflow("starter-anima");
+        // Fields still hold Anima's saved texts: nothing was edited here.
+        app.pick_workflow("starter-krea2-create");
+        assert_eq!(
+            app.prompt_edit.text,
+            "manga_sketch, full color illustration, vibrant colors, a castle"
+        );
+        assert_eq!(app.negative_edit.text, "neg krea");
+    }
+
+    #[test]
+    fn run_as_saved_replays_the_saved_graph_and_keeps_the_draft() {
+        let mut app = StudioApp::init();
+        app.queue.clear();
+        app.run_phase = ActiveRunPhase::Idle;
+        app.select_workflow("starter-anima");
+        let saved = app
+            .baseline_for(app.active_workflow().unwrap())
+            .expect("saved copy")
+            .prompt
+            .clone();
+        // Draft edits plus sticky-looking preferences that must not leak in.
+        app.update_control_value("5", "steps", json!(99));
+        app.toggle_lora("8");
+        app.prompt_edit.replace_text("draft only subject");
+        app.quality = comfy_core::models::Quality::Draft;
+        app.finishes
+            .insert("starter-anima".into(), comfy_core::finish::Finish::Upscale);
+        app.output_mode = OutputMode::Preview;
+        let draft_prompt_before = app.active_workflow().unwrap().prompt.clone();
+        let fields_before = app.prompt_edit.text.clone();
+
+        app.run_as_saved(0.0).expect("saved graph runs");
+        let job = app.queue.last().expect("one run queued");
+        assert_eq!(job.prompt, saved, "the exact saved graph, nothing rewritten");
+        assert_eq!(job.quality, comfy_core::models::Quality::Final);
+        assert_eq!(job.finish, comfy_core::finish::Finish::Off);
+        assert_eq!(
+            app.active_workflow().unwrap().prompt,
+            draft_prompt_before,
+            "the draft is untouched, field texts included"
+        );
+        assert!(app.active_workflow().unwrap().bypassed.contains(&"8".to_string()));
+        assert_eq!(app.prompt_edit.text, fields_before);
+        assert_eq!(app.quality, comfy_core::models::Quality::Draft);
+        assert_eq!(app.output_mode, OutputMode::Preview);
+        assert_eq!(
+            app.finishes.get("starter-anima"),
+            Some(&comfy_core::finish::Finish::Upscale)
+        );
+    }
+
+    #[test]
+    fn run_as_saved_refuses_ambiguous_or_missing_saved_graphs() {
+        let mut app = StudioApp::init();
+        app.queue.clear();
+        app.run_phase = ActiveRunPhase::Idle;
+        // Conversion issues on the saved copy block exact replay.
+        let mut wf = app
+            .workflows
+            .iter()
+            .find(|w| w.id == "starter-anima")
+            .unwrap()
+            .clone();
+        wf.id = "srv-ambiguous".into();
+        wf.name = "Ambiguous".into();
+        wf.source = WorkflowSource::Server;
+        wf.server = Some("http://127.0.0.1:8188".into());
+        wf.server_file = Some("workflows/Ambiguous.json".into());
+        wf.issues = vec!["LoraLoader #8: bypassed nodes need API-format export.".into()];
+        app.workflows.push(wf.clone());
+        app.capture_baseline(&wf);
+        app.select_workflow("srv-ambiguous");
+        let summary = app.effective_run_summary();
+        assert!(!summary.saved_available);
+        let err = app.run_as_saved(0.0).expect_err("ambiguous saved graph");
+        assert!(err.contains("cannot be replayed exactly"), "{err}");
+        assert!(app.queue.is_empty(), "nothing partial is queued");
+
+        // An editor graph that does not round-trip is ambiguous too.
+        let mut wf = wf.clone();
+        wf.id = "srv-unverifiable".into();
+        wf.server_file = Some("workflows/Unverifiable.json".into());
+        wf.issues = Vec::new();
+        wf.original = Some(json!({ "nodes": "not an array" }));
+        app.workflows.push(wf.clone());
+        app.capture_baseline(&wf);
+        app.select_workflow("srv-unverifiable");
+        let err = app.run_as_saved(0.0).expect_err("unverifiable editor graph");
+        assert!(err.contains("editor graph"), "{err}");
+        assert!(app.queue.is_empty());
+
+        // And a workflow with no saved copy at all says so.
+        let mut wf = wf.clone();
+        wf.id = "srv-nobaseline".into();
+        wf.server_file = Some("workflows/NoBaseline.json".into());
+        wf.original = None;
+        app.workflows.push(wf);
+        app.select_workflow("srv-nobaseline");
+        let err = app.run_as_saved(0.0).expect_err("no saved copy");
+        assert!(err.contains("no saved copy"), "{err}");
+        assert!(app.queue.is_empty(), "{:?}", app.queue.len());
+    }
+
+    #[test]
+    fn an_untouched_draft_runs_full_without_a_finish_despite_sticky_settings() {
+        let mut app = StudioApp::init();
+        app.queue.clear();
+        app.run_phase = ActiveRunPhase::Idle;
+        app.select_workflow("starter-anima");
+        let saved = app
+            .baseline_for(app.active_workflow().unwrap())
+            .expect("saved copy")
+            .prompt
+            .clone();
+        // Settings as a previous build could have left them: loaded, not chosen.
+        app.quality = comfy_core::models::Quality::Draft;
+        app.finishes
+            .insert("starter-anima".into(), comfy_core::finish::Finish::Upscale);
+        let summary = app.effective_run_summary();
+        assert!(summary.pristine, "{summary:?}");
+        assert_eq!(summary.quality, comfy_core::models::Quality::Final);
+        assert_eq!(summary.finish, comfy_core::finish::Finish::Off);
+        assert!(summary.changed_fields.is_empty(), "{summary:?}");
+
+        app.generate(0.0);
+        let job = app.queue.last().expect("run queued");
+        assert_eq!(job.quality, comfy_core::models::Quality::Final);
+        assert_eq!(job.finish, comfy_core::finish::Finish::Off);
+        assert_eq!(comfy_core::finish::finish_of(&job.prompt), comfy_core::finish::Finish::Off);
+        assert_eq!(steps_of(&job.prompt), steps_of(&saved), "saved steps survive");
+
+        // Choosing Fast on purpose this session does apply, even untouched.
+        app.set_quality(comfy_core::models::Quality::Draft);
+        let summary = app.effective_run_summary();
+        assert_eq!(summary.quality, comfy_core::models::Quality::Draft);
+        assert!(summary.changed_fields.contains(&DraftField::Quality), "{summary:?}");
+        app.queue.clear();
+        app.run_phase = ActiveRunPhase::Idle;
+        app.generate(0.0);
+        let job = app.queue.last().expect("run queued");
+        assert_ne!(steps_of(&job.prompt), steps_of(&saved), "explicit Draft lowers steps");
+
+        // And cycling the finish chip on purpose applies the finish.
+        app.cycle_finish();
+        let summary = app.effective_run_summary();
+        assert_eq!(summary.finish, comfy_core::finish::Finish::Upscale, "{summary:?}");
+    }
+
+    #[test]
+    fn an_unsupported_bypass_blocks_generate_with_its_reason() {
+        let mut app = StudioApp::init();
+        app.queue.clear();
+        app.run_phase = ActiveRunPhase::Idle;
+        app.select_workflow("starter-sdxl");
+        // The EmptyLatent has no linked input to pass a bypass through.
+        app.toggle_node_bypass("4");
+        let summary = app.effective_run_summary();
+        let blocked = summary.blocked_reason.clone().expect("blocked reason");
+        assert!(blocked.contains("Cannot bypass"), "{blocked}");
+        let wf = app.active_workflow().unwrap().clone();
+        assert!(app.workflow_blocker(&wf).is_some(), "the blocker names the bypass");
+        app.generate(0.0);
+        assert!(app.queue.is_empty(), "nothing is queued");
+        assert!(
+            app.status_banner.as_deref().is_some_and(|m| m.contains("Cannot bypass")),
+            "{:?}",
+            app.status_banner
+        );
+        // Turning it back on clears the block.
+        app.toggle_node_bypass("4");
+        assert!(app.effective_run_summary().blocked_reason.is_none());
+    }
+
+    #[test]
+    fn reset_uses_the_latest_saved_copy_after_a_refresh_keeps_the_draft() {
+        let mut app = StudioApp::init();
+        app.demo_mode = false;
+        let server = "http://127.0.0.1:8188";
+        app.profile.url = server.into();
+        let mut wf = starter_workflow();
+        wf.id = "srv-reset".into();
+        wf.name = "Resettable".into();
+        wf.source = WorkflowSource::Server;
+        wf.pinned.clear();
+        wf.server = Some(server.into());
+        wf.server_file = Some("workflows/Resettable.json".into());
+        wf.synced_hash = hash_workflow_state(&wf).ok();
+        app.reconcile_server_workflows(
+            ServerWorkflowSync {
+                workflows: vec![wf.clone()],
+                complete_dirs: HashSet::from([WORKFLOW_DIR]),
+                ..Default::default()
+            },
+            true,
+        );
+        app.select_workflow("srv-reset");
+        app.prompt_edit.replace_text("my unsaved draft");
+        app.sync_prompt_edits_to_workflow();
+
+        let mut fresh = wf.clone();
+        fresh.id = "fresh-uuid".into();
+        fresh.server_revision = Some("rev-2".into());
+        fresh.prompt = with_input(&fresh.prompt, "2", "text", json!("newer server words"));
+        fresh.synced_hash = hash_workflow_state(&fresh).ok();
+        app.reconcile_server_workflows(
+            ServerWorkflowSync {
+                workflows: vec![fresh],
+                complete_dirs: HashSet::from([WORKFLOW_DIR]),
+                ..Default::default()
+            },
+            false,
+        );
+        assert_eq!(
+            app.prompt_edit.text, "my unsaved draft",
+            "the refresh preserves unsaved work"
+        );
+        assert!(app.reset_to_saved());
+        assert_eq!(
+            app.prompt_edit.text, "newer server words",
+            "reset uses the latest successful saved copy"
+        );
+        assert!(app.effective_run_summary().pristine);
+    }
+
+    #[test]
+    fn a_saved_upscale_graph_offers_no_finish_in_the_summary() {
+        let mut app = StudioApp::init();
+        app.select_workflow("starter-anima");
+        let mut wf = app.active_workflow().unwrap().clone();
+        wf.id = "srv-krea-split".into();
+        wf.name = "Krea Split".into();
+        wf.source = WorkflowSource::Server;
+        wf.server = Some(app.profile.url.clone());
+        wf.server_file = Some("workflows/Krea Split.json".into());
+        wf.prompt = serde_json::from_value(json!({
+            "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "krea2_turbo_fp8_scaled.safetensors"}},
+            "2": {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["1", 0], "lora_name": "detail.safetensors", "strength_model": 0.55}},
+            "3": {"class_type": "KSampler", "inputs": {"model": ["2", 0], "positive": ["4", 0], "negative": ["5", 0], "latent_image": ["6", 0], "seed": 7, "steps": 9, "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple", "denoise": 1.0}},
+            "4": {"class_type": "CLIPTextEncode", "inputs": {"text": "a castle", "clip": ["1", 1]}},
+            "5": {"class_type": "CLIPTextEncode", "inputs": {"text": "blurry", "clip": ["1", 1]}},
+            "6": {"class_type": "EmptyLatentImage", "inputs": {"width": 832, "height": 1216, "batch_size": 1}},
+            "7": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["1", 2]}},
+            "8": {"class_type": "UpscaleModelLoader", "inputs": {"model_name": "RealESRGAN_x4plus_anime_6B.pth"}},
+            "9": {"class_type": "ImageUpscaleWithModel", "inputs": {"upscale_model": ["8", 0], "image": ["7", 0]}},
+            "10": {"class_type": "ImageScaleBy", "inputs": {"image": ["9", 0], "upscale_method": "lanczos", "scale_by": 0.375}},
+            "11": {"class_type": "SaveImage", "inputs": {"images": ["10", 0], "filename_prefix": "x"}}
+        }))
+        .unwrap();
+        wf.bypassed.clear();
+        app.workflows.push(wf.clone());
+        app.capture_baseline(&wf);
+        app.select_workflow("srv-krea-split");
+        // Even a sticky finish choice cannot add a second upscale.
+        app.finishes
+            .insert("srv-krea-split".into(), comfy_core::finish::Finish::Upscale);
+        let summary = app.effective_run_summary();
+        assert!(!summary.finish_available, "{summary:?}");
+        assert_eq!(summary.finish, comfy_core::finish::Finish::Off);
+        assert!(summary.pristine, "{summary:?}");
+        // A LoRA strength edit shows as a changed LoRA field.
+        app.update_control_value("2", "strength_model", json!(0.8));
+        let summary = app.effective_run_summary();
+        assert!(summary.changed_fields.contains(&DraftField::Loras), "{summary:?}");
+        assert!(app.reset_to_saved());
+        let wf = app.active_workflow().unwrap();
+        assert_eq!(wf.prompt["2"].inputs["strength_model"], json!(0.55));
     }
 
     #[test]
@@ -7818,7 +8668,7 @@ mod tests {
     }
 
     #[test]
-    fn a_model_from_another_size_class_brings_its_own_size() {
+    fn choosing_a_model_from_another_size_class_leaves_the_size_alone() {
         let mut app = StudioApp::init();
         app.select_workflow("starter-sdxl");
         let (node, key) = app
@@ -7829,20 +8679,24 @@ mod tests {
             .find(|(_, n)| n.inputs.contains_key("ckpt_name"))
             .map(|(id, _)| (id.clone(), "ckpt_name"))
             .unwrap();
-        let area = |app: &StudioApp| {
+        let size = |app: &StudioApp| {
             let p = &app.active_workflow().unwrap().prompt;
             let n = p.values().find(|n| n.inputs.contains_key("width")).unwrap();
-            n.inputs["width"].as_u64().unwrap() * n.inputs["height"].as_u64().unwrap()
+            (
+                n.inputs["width"].as_u64().unwrap(),
+                n.inputs["height"].as_u64().unwrap(),
+            )
         };
-        let before = area(&app);
+        let before = size(&app);
+        // Model only: SD 1.5 at the SDXL size stays put until the person resizes.
         app.choose_model(&node, key, "v1-5-pruned-emaonly.safetensors");
-        assert!(area(&app) < before / 2, "SD 1.5 works at about 512 square");
+        assert_eq!(size(&app), before);
         app.choose_model(&node, key, "animagine-xl-4.0.safetensors");
-        assert!((900_000..1_200_000).contains(&area(&app)), "back to about 1 MP");
+        assert_eq!(size(&app), before);
     }
 
     #[test]
-    fn turbo_model_swap_sets_sampling_restores_it_and_respects_hand_edits() {
+    fn turbo_model_swap_is_model_only_and_applying_the_profile_is_explicit() {
         let mut app = StudioApp::init();
         app.switch_workflow_keeping_prompt("starter-anima-dit");
         let (node, key) = app
@@ -7861,36 +8715,74 @@ mod tests {
             .find(|(_, n)| n.class_type.to_ascii_lowercase().contains("sampler"))
             .map(|(id, _)| id.clone())
             .unwrap();
+        // A short er_sde second pass behind the main sampler.
+        if let Some(wf) = app.active_workflow_mut() {
+            wf.prompt.insert(
+                "42".into(),
+                comfy_core::types::PromptNode {
+                    class_type: "KSamplerAdvanced".into(),
+                    inputs: [
+                        ("model".into(), json!([sampler.clone(), 0])),
+                        ("steps".into(), json!(5)),
+                        ("cfg".into(), json!(4.0)),
+                        ("sampler_name".into(), json!("er_sde")),
+                        ("scheduler".into(), json!("karras")),
+                    ]
+                    .into_iter()
+                    .collect(),
+                    _meta: None,
+                },
+            );
+        }
+        app.route_cache.get_mut().remove(&app.active_workflow_id.clone());
         let input = |app: &StudioApp, key: &str| {
             app.active_workflow().unwrap().prompt[&sampler].inputs[key].clone()
         };
-        // Start from values the Turbo profile does not use, so a restore is visible.
+        let second = |app: &StudioApp, key: &str| {
+            app.active_workflow().unwrap().prompt["42"].inputs[key].clone()
+        };
+        // Start from values the Turbo profile does not use.
         app.update_control_value(&sampler, "sampler_name", json!("dpmpp_2m"));
         app.update_control_value(&sampler, "scheduler", json!("karras"));
         assert_eq!(input(&app, "steps"), json!(30));
 
+        // Picking the Turbo file alone changes only the file.
         app.choose_model(&node, key, "One obsession_animaV5turbo.safetensors");
+        assert_eq!(input(&app, "steps"), json!(30), "no silent sampler rewrite");
+        assert_eq!(input(&app, "cfg"), json!(4.0));
+        assert_eq!(input(&app, "sampler_name"), json!("dpmpp_2m"));
+        assert_eq!(second(&app, "steps"), json!(5), "the er_sde pass is untouched");
+        assert_eq!(second(&app, "sampler_name"), json!("er_sde"));
+
+        // The recommendation reports the Turbo profile without applying it.
+        let profile = app
+            .model_sampling_recommendation("One obsession_animaV5turbo.safetensors")
+            .expect("Turbo profile");
+        assert_eq!(profile.steps, 10);
+        assert_eq!(profile.sampler_name, "euler");
+
+        // Applying it on purpose writes the profile passes fed by the loader.
+        assert!(app.apply_sampling_recommendation(&node, "One obsession_animaV5turbo.safetensors"));
         assert_eq!(input(&app, "steps"), json!(10), "Turbo steps");
         assert_eq!(input(&app, "cfg"), json!(1.0), "Turbo CFG");
         assert_eq!(input(&app, "sampler_name"), json!("euler"), "Turbo sampler");
         assert_eq!(input(&app, "scheduler"), json!("simple"), "Turbo scheduler");
+        assert_eq!(second(&app, "steps"), json!(10), "fed passes take the profile");
 
+        // Switching models again rewrites nothing, and a hand edit stands until
+        // the recommendation is applied again on purpose.
         app.choose_model(&node, key, "anima-base-v1.0.safetensors");
-        assert_eq!(input(&app, "steps"), json!(30), "steps restored");
-        assert_eq!(input(&app, "cfg"), json!(4.0), "CFG restored");
-        assert_eq!(input(&app, "sampler_name"), json!("dpmpp_2m"), "sampler restored");
-        assert_eq!(input(&app, "scheduler"), json!("karras"), "scheduler restored");
-
-        // A hand edit after the Turbo switch wins over the restore.
-        app.choose_model(&node, key, "Anima-Turbo-v1.1.safetensors");
+        assert_eq!(input(&app, "steps"), json!(10), "no silent restore");
         app.update_control_value(&sampler, "steps", json!(20));
-        app.choose_model(&node, key, "anima-base-v1.0.safetensors");
+        app.choose_model(&node, key, "Anima-Turbo-v1.1.safetensors");
         assert_eq!(input(&app, "steps"), json!(20), "hand edit kept");
-        assert_eq!(input(&app, "cfg"), json!(4.0), "untouched CFG still restored");
+        assert!(app.apply_sampling_recommendation(&node, "Anima-Turbo-v1.1.safetensors"));
+        assert_eq!(input(&app, "steps"), json!(10), "explicit apply wins");
+        assert!(!app.apply_sampling_recommendation(&node, "anima-base-v1.0.safetensors"));
     }
 
     #[test]
-    fn krea2_turbo_model_swap_sets_sampling_and_restores_it() {
+    fn krea2_turbo_model_swap_is_model_only_until_the_profile_is_applied() {
         let mut app = StudioApp::init();
         app.switch_workflow_keeping_prompt("starter-krea2-create");
         let (node, key) = app
@@ -7912,23 +8804,23 @@ mod tests {
         let input = |app: &StudioApp, key: &str| {
             app.active_workflow().unwrap().prompt[&sampler].inputs[key].clone()
         };
-        // Start from values the Turbo profile does not use, so a restore is visible.
         app.update_control_value(&sampler, "steps", json!(28));
         app.update_control_value(&sampler, "cfg", json!(3.0));
         app.update_control_value(&sampler, "sampler_name", json!("dpmpp_2m"));
         app.update_control_value(&sampler, "scheduler", json!("karras"));
 
         app.choose_model(&node, key, "krea2_turbo_fp8_scaled.safetensors");
+        assert_eq!(input(&app, "steps"), json!(28), "model only");
+        assert_eq!(input(&app, "cfg"), json!(3.0));
+
+        assert!(app.apply_sampling_recommendation(&node, "krea2_turbo_fp8_scaled.safetensors"));
         assert_eq!(input(&app, "steps"), json!(8), "Krea 2 Turbo steps");
         assert_eq!(input(&app, "cfg"), json!(1.0), "Krea 2 Turbo CFG");
         assert_eq!(input(&app, "sampler_name"), json!("euler"), "Krea 2 Turbo sampler");
         assert_eq!(input(&app, "scheduler"), json!("simple"), "Krea 2 Turbo scheduler");
 
         app.choose_model(&node, key, "sick_ollie_krea2_mxfp8.safetensors");
-        assert_eq!(input(&app, "steps"), json!(28), "steps restored");
-        assert_eq!(input(&app, "cfg"), json!(3.0), "CFG restored");
-        assert_eq!(input(&app, "sampler_name"), json!("dpmpp_2m"), "sampler restored");
-        assert_eq!(input(&app, "scheduler"), json!("karras"), "scheduler restored");
+        assert_eq!(input(&app, "steps"), json!(8), "no silent restore");
     }
 
     #[test]
@@ -8627,12 +9519,22 @@ mod tests {
         app.negative_edit.replace_text("no hands");
         app.switch_workflow_keeping_prompt("starter-anima");
         assert_eq!(app.prompt_edit.text, "", "an empty prompt is not replaced");
+        assert_eq!(
+            app.negative_edit.text, "lowres, bad anatomy, text, cropped",
+            "Avoid never transfers across workflows"
+        );
+        // Back on SDXL its own Avoid draft is still there.
+        app.switch_workflow_keeping_prompt("starter-sdxl");
         assert_eq!(app.negative_edit.text, "no hands");
 
         app.negative_edit.replace_text("");
         app.switch_workflow_keeping_prompt("starter-anima-dit");
         assert_eq!(app.prompt_edit.text, "");
-        assert_eq!(app.negative_edit.text, "");
+        assert_eq!(
+            app.negative_edit.text,
+            "worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts, sepia",
+            "the destination's own Avoid loads"
+        );
 
         // The caret survives a kept-prompt switch.
         app.prompt_edit.replace_text("0123456789ABCDEF");
@@ -8878,7 +9780,7 @@ mod tests {
         // Quality only: the step count moves with it, nothing else.
         let mut app = StudioApp::init();
         let job = snapshot_job(&app);
-        app.quality = Quality::Draft;
+        app.set_quality(Quality::Draft);
         assert_eq!(
             app.draft_diff_vs(&job),
             vec![DraftField::Quality],
@@ -8899,7 +9801,7 @@ mod tests {
         let job = snapshot_job(&app);
         let (node, key) = control_target(&app, "cfg");
         app.update_control_value(&node, &key, json!(7.5));
-        app.quality = Quality::Draft;
+        app.set_quality(Quality::Draft);
         let diff = app.draft_diff_vs(&job);
         assert!(diff.contains(&DraftField::Quality), "{diff:?}");
         assert!(
