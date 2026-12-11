@@ -187,6 +187,8 @@ rounds at a median p95 of 23.083 us over the 9 measured rounds (range
 20.291 us to 29.458 us). Future panel-open checks compare against that
 reference on the same terms.
 
+Re-baseline (2026-12-10 ET): the Create page's take bar and strip raised B1 floating to a 5-run Release median of 41.250 us (45.375 us ceiling), about 97x under the 4 ms budget.
+
 ### B2 to B5 measurement notes
 
 B2 now delivers each fresh distinct 1024x1024 frame through `rt.update`, the

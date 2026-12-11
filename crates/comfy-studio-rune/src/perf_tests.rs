@@ -323,12 +323,12 @@ fn library_661_idle_frame() {
         }
     }
 
-    // Rune d2238cf paint pass; accepted 2026-12-10.
-    // The old floating idle baseline was 15.750 us p95 (17.325 us ceiling).
-    // The new baseline is the median p95 from five paired Release runs on
-    // arm64 macOS (.rune-sync-progress.md): 22.208 us (24.428 us ceiling).
-    // Keep the existing 10% margin.
-    let baseline_p95 = std::time::Duration::from_nanos(22_208);
+    // Create page rework (take bar and 40-take strip under Single); accepted 2026-12-10.
+    // The prior floating idle baseline was 22.208 us p95 (Rune d2238cf paint pass).
+    // The new baseline is the median p95 from five Release runs on arm64 macOS
+    // (40.625, 41.083, 41.250, 41.541, 42.625 us): 41.250 us (45.375 us ceiling,
+    // about 97x under the 4 ms budget). Keep the existing 10% margin.
+    let baseline_p95 = std::time::Duration::from_nanos(41_250);
     let mut floating_rt = b1_runtime(false);
     let floating_p95 = measure_b1(&mut floating_rt, "B1 floating", false);
     let floating_gate = baseline_p95 * 11 / 10;
