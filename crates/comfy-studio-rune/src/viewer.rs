@@ -760,7 +760,12 @@ fn build_stage_picture_with(
                 .clip_rounded(StudioTheme::R_MD)
                 .fill(t.p.well);
             if let Some(look) = look {
-                well = well.child(crate::dither::well(t, look, !s.reduced_motion.get()));
+                let animate = if host == Host::Viewer {
+                    s.animations_active() && s.compare_view.is_none() && !s.modal_open()
+                } else {
+                    s.background_animations_active()
+                };
+                well = well.child(crate::dither::well(t, look, animate));
             }
             well.child(body)
         }

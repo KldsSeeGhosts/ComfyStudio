@@ -524,6 +524,8 @@ pub struct StudioApp {
     pub rail_open: bool,
     pub clock: f64,
     pub reduced_motion: std::cell::Cell<bool>,
+    pub window_focused: bool,
+    pub window_visible: bool,
     pub demo_frame: usize,
     pub project_open: bool,
     pub project_rename: Option<String>,
@@ -547,8 +549,8 @@ pub struct StudioApp {
     pub workflow_covers: std::collections::BTreeMap<String, String>,
     /// How each workflow's Create runs end (see `AppSettings::finishes`).
     pub finishes: std::collections::BTreeMap<String, comfy_core::finish::Finish>,
-    /// The drawn cover pictures, decoded once at start.
-    pub preset_art: HashMap<&'static str, Image>,
+    /// The drawn cover pictures, decoded lazily when Workflows renders a card.
+    pub preset_art: std::cell::RefCell<HashMap<&'static str, Image>>,
     /// Whether Workflows lists the built-in workflows that need setup.
     pub workflows_setup_open: bool,
     pub inspector: PaneState,
@@ -660,6 +662,9 @@ pub struct StudioApp {
     pub result_images: HashMap<String, Image>,
     pub image_recency: std::collections::VecDeque<String>,
     pub visible_images: HashSet<String>,
+    /// Per-take visibility holders (e.g. stage tile, workflow card) so sharing a take
+    /// across cards keeps it pinned in `visible_images` until every holder leaves view.
+    pub visible_image_holders: HashMap<String, HashSet<String>>,
     /// Images whose download failed for a reason other than "not found": how many
     /// tries so far and when the next one may start. A visible tile retries on its own.
     pub asset_retry: HashMap<String, (u8, f64)>,
@@ -1126,6 +1131,8 @@ impl StudioApp {
             rail_open: false,
             clock: 0.,
             reduced_motion: Default::default(),
+            window_focused: true,
+            window_visible: true,
             workflow_actions: settings.workflow_actions.clone(),
             run_on_press: settings.run_on_press,
             vary_count: settings.vary_count,
@@ -1168,7 +1175,7 @@ impl StudioApp {
             quality: settings.quality,
             workflow_covers: settings.workflow_covers.clone(),
             finishes: settings.finishes.clone(),
-            preset_art: HashMap::new(),
+            preset_art: std::cell::RefCell::new(HashMap::new()),
             workflows_setup_open: false,
 
             run_phase: ActiveRunPhase::Idle,
@@ -1213,6 +1220,7 @@ impl StudioApp {
             result_images: HashMap::new(),
             image_recency: Default::default(),
             visible_images: Default::default(),
+            visible_image_holders: Default::default(),
             asset_retry: HashMap::new(),
             asset_permits: Arc::new(tokio::sync::Semaphore::new(4)),
             live_preview_image: None,
@@ -1342,9 +1350,6 @@ impl StudioApp {
 
     pub fn setup_runtime(&mut self, waker: Waker) {
         let cache = ImageCache::new(waker.clone());
-        for (name, bytes) in crate::preset_art::ART {
-            self.preset_art.insert(name, cache.load(*bytes));
-        }
         self.image_cache = Some(Arc::new(cache));
 
         let (tx, rx) = mpsc::channel();
@@ -1508,6 +1513,7 @@ impl StudioApp {
         self.result_images.clear();
         self.image_recency.clear();
         self.visible_images.clear();
+        self.visible_image_holders.clear();
         self.load_demo_art();
         if self.favorites.is_empty() {
             self.favorites.insert(DEMO_FAVORITE_ID.to_string());
@@ -1565,6 +1571,7 @@ impl StudioApp {
         self.result_images.clear();
         self.image_recency.clear();
         self.visible_images.clear();
+        self.visible_image_holders.clear();
         self.asset_fetch_limit = 24;
         self.fetching_assets.clear();
         self.asset_retry.clear();
@@ -2683,7 +2690,7 @@ impl StudioApp {
     }
 
     fn update_demo_preview(&mut self, step: u32, max_steps: u32) {
-        if !self.live_preview {
+        if !self.live_preview || !self.window_visible {
             return;
         }
         let Some(cache) = &self.image_cache else {
@@ -2765,6 +2772,9 @@ impl StudioApp {
         let tx_ws = tx.clone();
         let waker_ws = waker.clone();
         if let Ok(handle) = spawn_socket_listener(rt.handle(), &server, &client_id, move |ev| {
+            if matches!(ev, SocketEvent::StatusChanged) {
+                return;
+            }
             let _ = tx_ws.send(WorkerMessage::Scoped(
                 epoch,
                 Box::new(WorkerMessage::Socket(ev)),
@@ -2811,29 +2821,31 @@ impl StudioApp {
                     return;
                 }
             };
-            let (defs, node_list_problem) =
-                match client.request_json(&server, "/object_info", "GET", None).await {
-                    Ok(v) => {
-                        let (defs, skipped) = comfy_core::types::parse_node_definitions(v);
-                        let problem = if defs.is_empty() {
-                            Some("ComfyUI sent an empty node list".to_string())
-                        } else {
-                            (skipped > 0).then(|| {
-                                format!("{skipped} custom nodes couldn't be read and are left out")
-                            })
-                        };
-                        (defs, problem)
-                    }
-                    Err(e) => (NodeDefinitions::new(), Some(format!("Couldn't read the node list: {e}"))),
-                };
-            let history = client
-                .request_json(&server, "/history?max_items=200", "GET", None)
-                .await
-                .unwrap_or_else(|_| json!({}));
+            let (object_info_res, history_res, helper_res) = tokio::join!(
+                client.request_json(&server, "/object_info", "GET", None),
+                client.request_json(&server, "/history?max_items=200", "GET", None),
+                client.request_json(&server, "/comfy-studio/status", "GET", None),
+            );
+            let (defs, node_list_problem) = match object_info_res {
+                Ok(v) => {
+                    let (defs, skipped) = comfy_core::types::parse_node_definitions(v);
+                    let problem = if defs.is_empty() {
+                        Some("ComfyUI sent an empty node list".to_string())
+                    } else {
+                        (skipped > 0).then(|| {
+                            format!("{skipped} custom nodes couldn't be read and are left out")
+                        })
+                    };
+                    (defs, problem)
+                }
+                Err(e) => (
+                    NodeDefinitions::new(),
+                    Some(format!("Couldn't read the node list: {e}")),
+                ),
+            };
+            let history = history_res.unwrap_or_else(|_| json!({}));
             let results = results_from_history(&history, &server);
-            let helper_installed = client
-                .request_json(&server, "/comfy-studio/status", "GET", None)
-                .await
+            let helper_installed = helper_res
                 .ok()
                 .and_then(|v| v.get("delete").and_then(Value::as_bool))
                 .unwrap_or(false);
@@ -2850,74 +2862,120 @@ impl StudioApp {
             ));
             waker();
 
-            // Load Danbooru tags if Autocomplete-Plus is installed
-            if let Ok(Some(csv)) = client.fetch_text(&server, TAG_CSV_ROUTE).await {
-                let parsed = parse_tag_csv(&csv);
-                if !parsed.is_empty() {
-                    let _ = tx.send(WorkerMessage::Scoped(
-                        epoch,
-                        Box::new(WorkerMessage::TagsLoaded(parsed)),
-                    ));
-                    waker();
+            // Hydrate tags, server workflows, and model folders concurrently so
+            // slow endpoints do not stall the others.
+            let tags_fut = async {
+                if let Ok(Some(csv)) = client.fetch_text(&server, TAG_CSV_ROUTE).await {
+                    let parsed = parse_tag_csv(&csv);
+                    if !parsed.is_empty() {
+                        let _ = tx.send(WorkerMessage::Scoped(
+                            epoch,
+                            Box::new(WorkerMessage::TagsLoaded(parsed)),
+                        ));
+                        waker();
+                    }
                 }
-            }
+            };
 
-            // Load server workflows & recipes using the live node definitions so editor
-            // graphs map their widget values instead of landing with empty inputs.
-            let sync = fetch_server_workflows(&client, &server, &defs).await;
-            let _ = tx.send(WorkerMessage::Scoped(
-                epoch,
-                Box::new(WorkerMessage::WorkflowsLoaded {
-                    sync,
-                    announce: false,
-                }),
-            ));
-            waker();
-
-            if let Ok(Value::Array(folders_val)) =
-                client.request_json(&server, "/models", "GET", None).await
-            {
-                let folders: Vec<String> = folders_val
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(ToOwned::to_owned)
-                    .collect();
-                // Read every folder, then open the first one that holds something,
-                // so the page never opens on an empty folder when models exist.
-                let mut library = BTreeMap::new();
-                for folder in &folders {
-                    let files: Vec<String> = client
-                        .request_json(&server, &format!("/models/{folder}"), "GET", None)
-                        .await
-                        .ok()
-                        .and_then(|v| v.as_array().cloned())
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(Value::as_str)
-                                .map(ToOwned::to_owned)
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    library.insert(folder.clone(), files);
-                }
-                let first = crate::manager_views::first_model_folder(&folders, &library)
-                    .unwrap_or_else(|| "checkpoints".into());
-                let files = library.get(&first).cloned().unwrap_or_default();
+            let workflows_fut = async {
+                // Load server workflows & recipes using the live node definitions so editor
+                // graphs map their widget values instead of landing with empty inputs.
+                let sync = fetch_server_workflows(&client, &server, &defs).await;
                 let _ = tx.send(WorkerMessage::Scoped(
                     epoch,
-                    Box::new(WorkerMessage::ModelLibraryLoaded(library)),
-                ));
-                let _ = tx.send(WorkerMessage::Scoped(
-                    epoch,
-                    Box::new(WorkerMessage::ModelsLoaded {
-                        folders,
-                        folder: first,
-                        files,
+                    Box::new(WorkerMessage::WorkflowsLoaded {
+                        sync,
+                        announce: false,
                     }),
                 ));
                 waker();
-            }
+            };
+
+            let models_fut = async {
+                if let Ok(Value::Array(folders_val)) =
+                    client.request_json(&server, "/models", "GET", None).await
+                {
+                    let folders: Vec<String> = folders_val
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(ToOwned::to_owned)
+                        .collect();
+                    // Read every folder with bounded concurrency, then open the first
+                    // non-empty folder so the page never opens empty when models exist.
+                    let sem = Arc::new(tokio::sync::Semaphore::new(6));
+                    let mut set = tokio::task::JoinSet::new();
+                    for folder in &folders {
+                        let sem = Arc::clone(&sem);
+                        let client = Arc::clone(&client);
+                        let server = server.clone();
+                        let folder = folder.clone();
+                        set.spawn(async move {
+                            let _permit = sem.acquire_owned().await;
+                            let files: Vec<String> = client
+                                .request_json(&server, &format!("/models/{folder}"), "GET", None)
+                                .await
+                                .ok()
+                                .and_then(|v| v.as_array().cloned())
+                                .map(|arr| {
+                                    arr.iter()
+                                        .filter_map(Value::as_str)
+                                        .map(ToOwned::to_owned)
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            (folder, files)
+                        });
+                    }
+                    let mut library = BTreeMap::new();
+                    while let Some(res) = set.join_next().await {
+                        if let Ok((folder, files)) = res {
+                            library.insert(folder, files);
+                        }
+                    }
+                    let first = crate::manager_views::first_model_folder(&folders, &library)
+                        .unwrap_or_else(|| "checkpoints".into());
+                    let files = library.get(&first).cloned().unwrap_or_default();
+                    let _ = tx.send(WorkerMessage::Scoped(
+                        epoch,
+                        Box::new(WorkerMessage::ModelLibraryLoaded(library)),
+                    ));
+                    let _ = tx.send(WorkerMessage::Scoped(
+                        epoch,
+                        Box::new(WorkerMessage::ModelsLoaded {
+                            folders,
+                            folder: first,
+                            files,
+                        }),
+                    ));
+                    waker();
+                }
+            };
+
+            tokio::join!(tags_fut, workflows_fut, models_fut);
         });
+    }
+
+    /// Returns a bundled preset cover image, decoding it on first use so app
+    /// startup skips 12 eager JPEG decodes when Workflows is not open.
+    pub fn preset_art_image(&self, name: &'static str) -> Option<Image> {
+        if let Some(img) = self.preset_art.borrow().get(name) {
+            return Some(img.clone());
+        }
+        let cache = self.image_cache.as_ref()?;
+        let (_, bytes) = crate::preset_art::ART.iter().find(|(n, _)| *n == name)?;
+        let img = cache.load(*bytes);
+        self.preset_art.borrow_mut().insert(name, img.clone());
+        Some(img)
+    }
+
+    /// Preloads and waits for all bundled preset cover art (used by headless
+    /// `--scene` captures that render the Workflows page on their only frame).
+    pub fn preload_preset_art(&self) {
+        for (name, _) in crate::preset_art::ART {
+            if let Some(img) = self.preset_art_image(name) {
+                let _ = img.wait();
+            }
+        }
     }
 
     /// Put a number field into edit mode with its current value selected.
@@ -4543,6 +4601,15 @@ impl StudioApp {
     /// a tile scrolls in, so a tile that was already showing when its picture was
     /// dropped (reconnect, a refreshed history, a failed download) asks again here.
     fn refill_visible_assets(&mut self, now: f64, tx: &mut rune::Tx) -> bool {
+        if self.demo_mode
+            || self.visible_images.is_empty()
+            || self.tokio_rt.is_none()
+            || self.client.is_none()
+            || self.tx.is_none()
+            || self.waker.is_none()
+        {
+            return false;
+        }
         let (wanted, next_retry) = self.visible_assets_wanted(now);
         if let Some(at) = next_retry {
             tx.wake_after(Duration::from_secs_f64((at - now).max(0.05)));
@@ -4551,8 +4618,7 @@ impl StudioApp {
             return false;
         }
         let n = wanted.len();
-        self.fetch_assets_for(&wanted, n);
-        true
+        self.fetch_assets_for(&wanted, n) > 0
     }
 
     /// The visible takes whose picture is neither here nor on its way, and the
@@ -4612,6 +4678,139 @@ impl StudioApp {
         });
         self.results[i] = Arc::new(res);
         self.invalidate_takes();
+    }
+
+    pub fn modal_open(&self) -> bool {
+        self.service_confirm_action.is_some()
+            || self.delete_confirm_id.is_some()
+            || self.rename_tab_id.is_some()
+            || self.shortcut_sheet_open
+            || self.save_dialog_open
+            || self.settings_open
+            || self.palette_open
+    }
+
+    /// True when ambient GPU animations (dither clocks, breathing loops) should run.
+    pub fn animations_active(&self) -> bool {
+        !self.reduced_motion.get() && self.window_focused && self.window_visible
+    }
+
+    /// True when main-pane animations are uncovered and should run.
+    pub fn background_animations_active(&self) -> bool {
+        self.animations_active()
+            && !self.viewer_fullscreen
+            && self.compare_view.is_none()
+            && !self.modal_open()
+    }
+
+    /// True when the Create panel's live-run indicator is visible and should animate.
+    pub fn panel_animations_active(&self) -> bool {
+        self.animations_active()
+            && self.compare_view.is_none()
+            && !self.modal_open()
+            && (!self.viewer_fullscreen || self.panel_viewer)
+    }
+
+    /// Releases off-screen decoded media when the window rests or reports memory pressure.
+    pub fn trim_offscreen_media(&mut self, aggressive: bool) -> usize {
+        const REST_LIMIT: usize = 16;
+        const REST_BYTES: u64 = 64 * 1024 * 1024;
+        let footprint = |img: &Image| {
+            img.size()
+                .map_or(0, |[w, h]| u64::from(w) * u64::from(h) * 16 / 3)
+        };
+        let mut neighbours = Vec::new();
+        if let Some(sel) = self.selected_result_id.clone() {
+            let indices = self.shown_indices();
+            if let Some(pos) = crate::viewer::visible_position(self, &indices, &sel) {
+                for step in [-1isize, 1] {
+                    let at = pos as isize + step;
+                    if at >= 0 && (at as usize) < indices.len() {
+                        neighbours.push(self.results[indices[at as usize]].id.clone());
+                    }
+                }
+            }
+        }
+        let shown_id = crate::viewer::shown(self).res.map(|r| r.id.clone());
+        let tray = self.tray().to_vec();
+        let keep_visible = !aggressive || self.window_visible;
+        let mut dropped = 0usize;
+        let mut bytes: u64 = self.result_images.values().map(footprint).sum();
+        while aggressive || self.result_images.len() > REST_LIMIT || bytes > REST_BYTES {
+            let Some(i) = self.image_recency.iter().position(|id| {
+                !(self.selected_result_id.as_ref() == Some(id)
+                    || shown_id.as_ref() == Some(id)
+                    || neighbours.contains(id)
+                    || self.source.as_ref() == Some(id)
+                    || tray.contains(id)
+                    || (keep_visible && self.visible_images.contains(id)))
+            }) else {
+                break;
+            };
+            let Some(id) = self.image_recency.remove(i) else {
+                break;
+            };
+            if let Some(image) = self.result_images.remove(&id) {
+                bytes -= footprint(&image).min(bytes);
+                dropped += 1;
+            }
+        }
+        let drop_players: Vec<String> = self
+            .players
+            .keys()
+            .filter(|id| {
+                self.selected_result_id.as_ref() != Some(*id)
+                    && shown_id.as_ref() != Some(*id)
+                    && !tray.contains(*id)
+                    && (!keep_visible || !self.visible_images.contains(*id))
+            })
+            .cloned()
+            .collect();
+        for id in drop_players {
+            self.players.remove(&id);
+            self.player_order.retain(|x| x != &id);
+            dropped += 1;
+        }
+        dropped
+    }
+
+    pub fn set_image_visible(&mut self, id: &str, holder: &str, on: bool) {
+        if on {
+            self.visible_image_holders
+                .entry(id.to_string())
+                .or_default()
+                .insert(holder.to_string());
+            self.visible_images.insert(id.to_string());
+        } else {
+            let empty = match self.visible_image_holders.get_mut(id) {
+                Some(holders) => {
+                    holders.remove(holder);
+                    holders.is_empty()
+                }
+                None => true,
+            };
+            if empty {
+                self.visible_image_holders.remove(id);
+                self.visible_images.remove(id);
+            }
+        }
+    }
+
+    /// Pin `id` for a single-slot holder (such as a side-by-side column), releasing any
+    /// previous take held by `holder` since Rune does not emit `on_visible(false)` on unmount.
+    pub fn set_slot_image_visible(&mut self, id: &str, holder: &str, on: bool) {
+        if on {
+            let stale: Vec<String> = self
+                .visible_image_holders
+                .iter()
+                .filter(|(k, holders)| k.as_str() != id && holders.contains(holder))
+                .map(|(k, _)| k.clone())
+                .collect();
+            for old in stale {
+                self.set_image_visible(&old, holder, false);
+            }
+        }
+        self.set_image_visible(id, holder, on);
     }
 
     pub fn cache_image(&mut self, id: String, image: Image) {
@@ -4958,15 +5157,16 @@ impl StudioApp {
         });
     }
 
-    fn fetch_assets_for(&mut self, results: &[Arc<GenerationResult>], limit: usize) {
+    fn fetch_assets_for(&mut self, results: &[Arc<GenerationResult>], limit: usize) -> usize {
         let (Some(rt), Some(client), Some(sender), Some(waker)) = (
             self.tokio_rt.clone(),
             self.client.clone(),
             self.tx.clone(),
             self.waker.clone(),
         ) else {
-            return;
+            return 0;
         };
+        let mut started = 0usize;
         let server = self.profile.url.clone();
         let epoch = self.connection_gen;
         for res in results.iter().take(limit) {
@@ -4977,6 +5177,7 @@ impl StudioApp {
             {
                 continue;
             }
+            started += 1;
             let clip = if res.media == MediaKind::Video {
                 crate::media::path(&res.id, &res.asset.filename)
             } else {
@@ -5054,42 +5255,53 @@ impl StudioApp {
                         }
                     }
                     if let Some(done) = decoded {
-                        done
+                        done.map(|(image, full)| (image, full, crate::media::DiskCopy::None, None))
                     } else {
-                        let bytes = c.fetch_asset(&s, &asset, &tid).await?;
-                        let store_key = key.clone();
-                        tokio::task::spawn_blocking(move || {
-                        // One decode serves the screen and the bounded display
-                        // copy that goes to disk; bytes the image decoder cannot
-                        // read still show through the cache loader, unstored.
-                        match crate::media::load_display(&cache, bytes.clone()) {
-                            Ok((image, full, png)) => {
-                                if !png.is_empty() {
-                                    let _ = crate::media::store_still_disk(&store_key, &png);
-                                }
-                                Ok((image, full))
-                            }
-                            Err(_) => crate::media::load_still(&cache, bytes),
-                        }
+                        // Register the pending write before fetching and publishing
+                        // AssetReady so a delete/evict cancels the deferred PNG write.
+                        let persist_key = key.clone();
+                        let pending = tokio::task::spawn_blocking(move || {
+                            crate::media::begin_still_persist(&persist_key)
                         })
                         .await
-                        .map_err(|e| e.to_string())?
+                        .map_err(|e| e.to_string())?;
+                        let bytes = c.fetch_asset(&s, &asset, &tid).await?;
+                        let (image, full, disk_copy) = tokio::task::spawn_blocking(move || {
+                            crate::media::load_for_screen(&cache, bytes)
+                        })
+                        .await
+                        .map_err(|e| e.to_string())??;
+                        Ok((image, full, disk_copy, pending))
                     }
                 }
                 .await;
-                let msg = match result {
-                    Ok((image, full)) => WorkerMessage::AssetReady {
-                        result_id: rid,
-                        image,
-                        full,
-                        _permit: Some(permit),
-                    },
-                    Err(e) => WorkerMessage::AssetFailed(rid, e),
+                let (msg, disk_persist) = match result {
+                    Ok((image, full, disk_copy, pending)) => (
+                        WorkerMessage::AssetReady {
+                            result_id: rid,
+                            image,
+                            full,
+                            _permit: Some(permit),
+                        },
+                        pending.map(|p| (p, disk_copy)),
+                    ),
+                    Err(e) => (WorkerMessage::AssetFailed(rid, e), None),
                 };
                 let _ = snd.send(WorkerMessage::Scoped(epoch, Box::new(msg)));
                 wk();
+                // Re-encode and persist the metadata-free display copy after the UI
+                // already has the decoded image.
+                if let Some((pending, disk_copy)) = disk_persist
+                    && !matches!(disk_copy, crate::media::DiskCopy::None)
+                {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        crate::media::persist_disk_copy(pending, disk_copy);
+                    })
+                    .await;
+                }
             });
         }
+        started
     }
 
     fn fetch_prompt_history(&self, prompt_id: Option<String>) {
@@ -5259,8 +5471,11 @@ impl StudioApp {
     }
 
     /// Route one execution event to the job it belongs to. Events for prompts that
-    /// are not ours change nothing.
-    fn route_job_event(&mut self, ev: SocketEvent, now: f64) {
+    /// are not ours change nothing and return false.
+    fn route_job_event(&mut self, ev: SocketEvent, now: f64) -> bool {
+        if self.queue.is_empty() && self.settled.is_empty() {
+            return false;
+        }
         let mut book = JobBook {
             jobs: self
                 .queue
@@ -5288,7 +5503,7 @@ impl StudioApp {
             job_prompt.as_ref().and_then(|p| node_label(p, defs, node))
         });
         if routed == Routed::Ignore {
-            return;
+            return false;
         }
         for job in self.queue.iter_mut().chain(self.settled.iter_mut()) {
             if let Some(b) = book.get(&job.prompt_id) {
@@ -5340,6 +5555,7 @@ impl StudioApp {
                 self.sync_run_phase(now);
             }
         }
+        true
     }
 
     /// A job the server no longer has and whose history never arrived.
@@ -5444,7 +5660,9 @@ impl StudioApp {
         }
         self.poll_updates(now, tx);
 
-        // Drain background worker messages
+        // Drain background worker messages. Coalesce preview frames so only the newest
+        // frame in a burst is hashed and decoded, and skip commits on ignored socket events.
+        let mut latest_preview: Option<Vec<u8>> = None;
         while let Some(msg) = self.rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             let msg = match msg {
                 WorkerMessage::Scoped(epoch, inner) => {
@@ -5458,7 +5676,7 @@ impl StudioApp {
             if matches!(msg, WorkerMessage::Socket(SocketEvent::StatusChanged)) {
                 continue;
             }
-            changed = true;
+            let mut msg_changed = true;
             match msg {
                 WorkerMessage::Update(event) => self.apply_update_event(event, tx),
                 WorkerMessage::DemoPixels(id, frame, image) => {
@@ -5603,6 +5821,7 @@ impl StudioApp {
                         self.reconnect_at = None;
                         self.status_banner = Some(err.clone());
                         self.push_toast(NoticeTone::Error, err, None);
+                        changed = true;
                         continue;
                     }
                     self.connection = ConnectionState::Disconnected;
@@ -5627,7 +5846,7 @@ impl StudioApp {
                     self.tag_suggestions.get_mut().take();
                 }
                 WorkerMessage::WorkflowsLoaded { sync, announce } => {
-                    self.workflow_sync_active = false;
+                    let was_syncing = std::mem::replace(&mut self.workflow_sync_active, false);
                     let can_choose_initial_workflow = self
                         .workflow_sync_baseline
                         .take()
@@ -5635,6 +5854,7 @@ impl StudioApp {
                             id == self.active_workflow_id && revision == self.graph_revision
                         });
                     if self.demo_mode || self.connection != ConnectionState::Connected {
+                        changed |= was_syncing;
                         continue;
                     }
                     let count = sync.workflows.len();
@@ -5755,6 +5975,8 @@ impl StudioApp {
                 }
                 WorkerMessage::Socket(ev) => match ev {
                     SocketEvent::Connection { state, message } => {
+                        let prev_conn = self.connection;
+                        let prev_banner = self.status_banner.clone();
                         if !(self.connection == ConnectionState::Disconnected
                             && state == ConnectionState::Connecting)
                         {
@@ -5774,15 +5996,12 @@ impl StudioApp {
                         if let Some(m) = message {
                             self.status_banner = Some(m);
                         }
+                        msg_changed =
+                            self.connection != prev_conn || self.status_banner != prev_banner;
                     }
                     SocketEvent::Preview { bytes, .. } => {
-                        // Previews carry no prompt id; show them only while a job of
-                        // ours is the one running.
-                        if self.live_preview && self.queue.iter().any(|j| j.running()) {
-                            if let Some(cache) = &self.image_cache {
-                                self.live_preview_image = Some(cache.load(bytes));
-                            }
-                        }
+                        latest_preview = Some(bytes);
+                        msg_changed = false;
                     }
                     ev @ (SocketEvent::ExecutionStart { .. }
                     | SocketEvent::Executing { .. }
@@ -5790,9 +6009,20 @@ impl StudioApp {
                     | SocketEvent::ExecutionSuccess { .. }
                     | SocketEvent::ExecutionError { .. }
                     | SocketEvent::ExecutionInterrupted { .. }) => {
-                        self.route_job_event(ev, now);
+                        let terminal = matches!(
+                            ev,
+                            SocketEvent::ExecutionSuccess { .. }
+                                | SocketEvent::ExecutionError { .. }
+                                | SocketEvent::ExecutionInterrupted { .. }
+                        );
+                        msg_changed = self.route_job_event(ev, now);
+                        if msg_changed && terminal {
+                            latest_preview = None;
+                        }
                     }
-                    SocketEvent::StatusChanged => {}
+                    SocketEvent::StatusChanged => {
+                        msg_changed = false;
+                    }
                 },
                 WorkerMessage::ServiceStatus { request, result }
                     if request == self.service_request =>
@@ -5837,7 +6067,9 @@ impl StudioApp {
                 {
                     self.service_failed(error);
                 }
-                WorkerMessage::ServiceStatus { .. } | WorkerMessage::LauncherFailed { .. } => {}
+                WorkerMessage::ServiceStatus { .. } | WorkerMessage::LauncherFailed { .. } => {
+                    msg_changed = false;
+                }
                 WorkerMessage::SavedMessage(msg) => {
                     self.push_toast(NoticeTone::Success, msg, None);
                 }
@@ -5876,6 +6108,18 @@ impl StudioApp {
                     }
                 }
             }
+            changed |= msg_changed;
+        }
+        // Previews carry no prompt id; decode only the newest frame in the batch,
+        // and only while a job of ours is running in a visible window.
+        if let Some(bytes) = latest_preview
+            && self.live_preview
+            && self.window_visible
+            && self.queue.iter().any(|j| j.running())
+            && let Some(cache) = &self.image_cache
+        {
+            self.live_preview_image = Some(cache.load(bytes));
+            changed = true;
         }
 
         changed |= self.refill_visible_assets(now, tx);

@@ -166,18 +166,22 @@ fn meta_line(r: &GenerationResult) -> String {
     parts.join(" · ")
 }
 
-/// Load a take's picture while its element is on screen, as feed tiles do.
-fn loads_when_visible(e: El, id: &str) -> El {
+/// Load a take's picture while its element is on screen, pinning it per holder so a take
+/// shared between the stage and strip stays resident until every visible copy leaves view.
+fn loads_when_visible(e: El, id: &str, holder: impl Into<String>, single_slot: bool) -> El {
     let id = id.to_string();
+    let holder = holder.into();
     e.on_visible(move |s: &mut StudioApp, on, _| {
+        if single_slot {
+            s.set_slot_image_visible(&id, &holder, on);
+        } else {
+            s.set_image_visible(&id, &holder, on);
+        }
         if on {
-            s.visible_images.insert(id.clone());
             if s.asset_retry.get(&id).is_some_and(|r| r.0 >= 5) {
                 s.asset_retry.remove(&id);
             }
             s.ensure_result_asset_loaded(&id);
-        } else {
-            s.visible_images.remove(&id);
         }
     })
 }
@@ -470,7 +474,7 @@ pub fn strip(s: &StudioApp, t: &StudioTheme, width: f32) -> El {
     let shown_id = focus_take(s).map(|r| r.id.clone());
     let jobs = project_jobs(s);
     let live = live_id(s);
-    let reduced = s.reduced_motion.get();
+    let live_anim = s.background_animations_active();
 
     let mut thumbs = row().key("filmstrip").gap(6.0).center_y().pr(4.0);
     for job in &jobs {
@@ -502,7 +506,7 @@ pub fn strip(s: &StudioApp, t: &StudioTheme, width: f32) -> El {
                         crate::dither::tile(
                             t,
                             crate::dither::Look::Developing(live_frac(s)),
-                            !reduced,
+                            live_anim,
                         ),
                     ),
                 })
@@ -578,7 +582,7 @@ pub fn strip(s: &StudioApp, t: &StudioTheme, width: f32) -> El {
                     .child(icon(&icons::STAR, 10.0).color(t.p.media_favorite)),
             );
         }
-        thumbs = thumbs.child(loads_when_visible(th, &r.id));
+        thumbs = thumbs.child(loads_when_visible(th, &r.id, "create-strip", false));
     }
 
     let (title, count) = match set.scope {
@@ -741,7 +745,7 @@ pub fn side_cells(s: &StudioApp) -> Vec<SideCell<'_>> {
 /// prompt, so the next run fills its column.
 pub fn side_by_side(s: &StudioApp, t: &StudioTheme) -> El {
     let cells = side_cells(s);
-    let reduced = s.reduced_motion.get();
+    let live_anim = s.background_animations_active();
     let active = s.active_workflow().map(|w| w.name.clone());
     let selected = focus_take(s).map(|r| r.id.clone());
     let content_w =
@@ -810,13 +814,19 @@ pub fn side_by_side(s: &StudioApp, t: &StudioTheme) -> El {
                         .pixels_fit(img.pixels(), SurfaceFit::Fill),
                     // Working from a take: that take, dimmed, until the first preview.
                     (None, Some(p)) => el().absolute(0.0, 0.0).w_full().h_full().child(
-                        crate::compare::media(s, p, t, SurfaceFit::Fill)
-                            .w_full()
-                            .h_full()
-                            .opacity(0.35),
+                        loads_when_visible(
+                            crate::compare::media(s, p, t, SurfaceFit::Fill)
+                                .key(format!("sbs-parent-{i}-{}", p.id))
+                                .w_full()
+                                .h_full()
+                                .opacity(0.35),
+                            &p.id,
+                            format!("create-sbs-parent-{i}"),
+                            true,
+                        ),
                     ),
                     (None, None) => el().absolute(0.0, 0.0).w_full().h_full().child(
-                        crate::dither::well(t, crate::dither::Look::Developing(frac), !reduced),
+                        crate::dither::well(t, crate::dither::Look::Developing(frac), live_anim),
                     ),
                 };
                 el().key("sbs-live")
@@ -866,12 +876,16 @@ pub fn side_by_side(s: &StudioApp, t: &StudioTheme) -> El {
                     .fill(t.p.well)
                     .cursor(Cursor::Pointer)
                     .transition(crate::stage::art_reveal())
-                    .child(
+                    .child(loads_when_visible(
                         crate::compare::media(s, r, t, SurfaceFit::Fill)
+                            .key(format!("sbs-media-{i}-{}", r.id))
                             .absolute(0.0, 0.0)
                             .w_full()
                             .h_full(),
-                    )
+                        &r.id,
+                        format!("create-sbs-{i}"),
+                        true,
+                    ))
                     .on_press(move |s: &mut StudioApp| s.select_result(&id))
                     .on_double_press(move |s: &mut StudioApp, tx: &mut Tx| {
                         s.select_result(&twice);
@@ -893,7 +907,7 @@ pub fn side_by_side(s: &StudioApp, t: &StudioTheme) -> El {
                             .child(icon(&icons::STAR, 14.0).color(t.p.media_favorite)),
                     );
                 }
-                loads_when_visible(m, &r.id)
+                m
             }
             (Some((_, false)), None) => el()
                 .w_full()

@@ -389,8 +389,8 @@ fn result_tile(
     {
         let visible_id = id.clone();
         frame = frame.on_visible(move |s: &mut StudioApp, on, _| {
+            s.set_image_visible(&visible_id, "stage", on);
             if on {
-                s.visible_images.insert(visible_id.clone());
                 // Scrolling back to a tile that gave up gives it a fresh set of tries.
                 if s.asset_retry.get(&visible_id).is_some_and(|r| r.0 >= 5) {
                     s.asset_retry.remove(&visible_id);
@@ -399,11 +399,8 @@ fn result_tile(
                 if video && s.players.len() < 4 && s.clip_paths.contains_key(&visible_id) {
                     s.activate_player(&visible_id, false);
                 }
-            } else {
-                s.visible_images.remove(&visible_id);
-                if video {
-                    s.release_hidden_player(&visible_id);
-                }
+            } else if video {
+                s.release_hidden_player(&visible_id);
             }
         });
     }

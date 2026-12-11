@@ -2703,3 +2703,476 @@ fn docked_pickers_keyboard_switching() {
         "picking returns focus to the model row"
     );
 }
+
+#[test]
+fn pause_animations_when_unfocused_hidden_or_covered() {
+    let settle = |rt: &mut Runtime<StudioApp>| {
+        for _ in 0..40 {
+            rt.frame(0.05);
+        }
+    };
+
+    // Empty Studio: dither::field drifts while focused and pauses when unfocused or covered.
+    let mut s = StudioApp::init();
+    s.persist_settings = false;
+    s.results.clear();
+    s.invalidate_takes();
+    let mut rt = Runtime::new(s, crate::view, (1440., 900.), Env::new(true, 1.));
+    rt.poll = Some(crate::poll);
+    settle(&mut rt);
+    assert!(rt.animating(), "focused empty studio animates dither field");
+    rt.update(|s, tx| crate::on_focus(s, false, tx));
+    settle(&mut rt);
+    assert!(!rt.animating(), "unfocused empty studio must rest");
+    rt.update(|s, tx| crate::on_focus(s, true, tx));
+    rt.frame(0.016);
+    assert!(rt.animating(), "refocusing resumes dither field");
+    rt.update(|s, _| s.settings_open = true);
+    settle(&mut rt);
+    assert!(!rt.animating(), "modal dialog pauses background dither field");
+
+    // Live run in Feed: pauses when unfocused, hidden, or covered by fullscreen viewer on a still.
+    let mut s = library_661();
+    s.single_view = false;
+    s.queue.push(crate::state::QueuedJob {
+        prompt_id: "live-krea2".into(),
+        workflow_name: "Krea2".into(),
+        state: comfy_core::jobs::JobState::Running {
+            step: 4,
+            max: 24,
+            node: Some("5".into()),
+        },
+        ..Default::default()
+    });
+    s.run_phase = crate::state::ActiveRunPhase::Running {
+        prompt_id: "live-krea2".into(),
+        step: 4,
+        max_steps: 24,
+        node_id: Some("5".into()),
+        started_at: 0.0,
+    };
+    let mut rt = Runtime::new(s, crate::view, (1440., 900.), Env::new(true, 1.));
+    rt.poll = Some(crate::poll);
+    settle(&mut rt);
+    assert!(rt.animating(), "focused live run keeps ambient animations active");
+    rt.update(|s, tx| crate::on_focus(s, false, tx));
+    settle(&mut rt);
+    assert!(!rt.animating(), "unfocused live run pauses ambient GPU animations");
+    rt.update(|s, tx| crate::on_focus(s, true, tx));
+    rt.frame(0.016);
+    assert!(rt.animating(), "refocusing resumes live run animations");
+    rt.update(|s, tx| crate::on_visibility(s, false, tx));
+    settle(&mut rt);
+    assert!(!rt.animating(), "hidden window pauses ambient GPU animations");
+    rt.update(|s, tx| {
+        crate::on_visibility(s, true, tx);
+        s.follow_latest = false;
+        s.selected_result_id = Some("take-001".into());
+        cache_1x1(s, &["take-001".into()]);
+        s.viewer_fullscreen = true;
+        s.panel_viewer = false;
+    });
+    settle(&mut rt);
+    assert!(
+        !rt.animating(),
+        "fullscreen viewer on a finished still pauses covered feed animations"
+    );
+}
+
+#[test]
+fn rest_and_memory_warning_trim_offscreen_images() {
+    let mut s = library_661();
+    let cache = Arc::new(rune::ImageCache::new(Arc::new(|| {})));
+    s.image_cache = Some(cache.clone());
+    let img = cache.rgba(512, 512, vec![7u8; 512 * 512 * 4]);
+    let _ = img.wait();
+    for i in 0..48 {
+        s.cache_image(format!("take-{i:03}"), img.clone());
+    }
+    s.selected_result_id = Some("take-000".into());
+    s.visible_images.insert("take-005".into());
+    assert_eq!(s.result_images.len(), 48);
+
+    // Rest trim sheds off-screen cache entries down to the resting cap while preserving pinned/visible.
+    let dropped = s.trim_offscreen_media(false);
+    assert!(dropped > 0);
+    assert!(s.result_images.len() <= 16);
+    assert!(s.result_images.contains_key("take-000"));
+    assert!(s.result_images.contains_key("take-001"));
+    assert!(s.result_images.contains_key("take-005"));
+
+    // Memory warning drops remaining non-pinned off-screen entries, keeping visible while shown.
+    s.trim_offscreen_media(true);
+    assert!(s.result_images.contains_key("take-000"));
+    assert!(s.result_images.contains_key("take-001"));
+    assert!(s.result_images.contains_key("take-005"));
+    assert!(s.result_images.len() <= 4);
+
+    // When hidden under memory pressure, even previously visible tiles can be dropped.
+    s.window_visible = false;
+    s.trim_offscreen_media(true);
+    assert!(s.result_images.contains_key("take-000"));
+    assert!(!s.result_images.contains_key("take-005"));
+}
+
+#[test]
+fn preview_burst_coalesces_and_ignored_socket_events_skip_commits() {
+    use crate::state::WorkerMessage;
+    use comfy_core::types::SocketEvent;
+
+    let mut s = library_661();
+    let cache = Arc::new(rune::ImageCache::new(Arc::new(|| {})));
+    s.image_cache = Some(cache.clone());
+    let (tx, rx) = std::sync::mpsc::channel();
+    s.tx = Some(tx.clone());
+    s.rx = Some(rx);
+    s.queue.push(crate::state::QueuedJob {
+        prompt_id: "live-01".into(),
+        workflow_name: "Krea2".into(),
+        state: comfy_core::jobs::JobState::Running {
+            step: 1,
+            max: 24,
+            node: Some("5".into()),
+        },
+        ..Default::default()
+    });
+    s.run_phase = crate::state::ActiveRunPhase::Running {
+        prompt_id: "live-01".into(),
+        step: 1,
+        max_steps: 24,
+        node_id: Some("5".into()),
+        started_at: 0.0,
+    };
+
+    let make_jpg = |tag: u8| {
+        let mut img = image::RgbaImage::new(64, 64);
+        for px in img.pixels_mut() {
+            *px = image::Rgba([tag, 40, 80, 255]);
+        }
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .to_rgb8()
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Jpeg)
+            .unwrap();
+        out
+    };
+    let frames: Vec<Vec<u8>> = (0u8..10).map(make_jpg).collect();
+    let expected_last = cache.load(frames[9].clone()).id();
+
+    let mut rt = Runtime::new(s, crate::view, (1440., 900.), Env::new(true, 1.));
+    rt.poll = Some(crate::poll);
+    for _ in 0..40 {
+        rt.frame(0.05);
+    }
+
+    // 10 queued preview frames coalesce to the last frame in a single commit.
+    let before_burst = rune::commit_generation();
+    for jpg in &frames {
+        let _ = tx.send(WorkerMessage::Socket(SocketEvent::Preview {
+            mime: "image/jpeg".into(),
+            bytes: jpg.clone(),
+        }));
+    }
+    rt.frame(0.016);
+    assert_eq!(rune::commit_generation() - before_burst, 1);
+    assert_eq!(
+        rt.state.live_preview_image.as_ref().map(|i| i.id()),
+        Some(expected_last),
+        "burst keeps only the newest preview frame"
+    );
+
+    // 20 foreign Progress events must trigger zero commits.
+    let before_foreign = rune::commit_generation();
+    for step in 1..=20 {
+        let _ = tx.send(WorkerMessage::Socket(SocketEvent::Progress {
+            value: step,
+            max: 20,
+            prompt_id: Some("other-client-prompt".into()),
+            node_id: Some("5".into()),
+        }));
+        rt.frame(0.016);
+    }
+    assert_eq!(rune::commit_generation() - before_foreign, 0);
+
+    // Previews while live_preview is off or the window is hidden trigger zero commits.
+    rt.update(|s, _| s.live_preview = false);
+    rt.frame(0.016);
+    let before_off = rune::commit_generation();
+    for jpg in &frames {
+        let _ = tx.send(WorkerMessage::Socket(SocketEvent::Preview {
+            mime: "image/jpeg".into(),
+            bytes: jpg.clone(),
+        }));
+        rt.frame(0.016);
+    }
+    assert_eq!(rune::commit_generation() - before_off, 0);
+
+    rt.update(|s, tx| {
+        s.live_preview = true;
+        crate::on_visibility(s, false, tx);
+    });
+    rt.frame(0.016);
+    let before_hidden = rune::commit_generation();
+    for jpg in &frames {
+        let _ = tx.send(WorkerMessage::Socket(SocketEvent::Preview {
+            mime: "image/jpeg".into(),
+            bytes: jpg.clone(),
+        }));
+        rt.frame(0.016);
+    }
+    assert_eq!(rune::commit_generation() - before_hidden, 0);
+
+    // A preview arriving before ExecutionSuccess in the same batch must not resurrect after finish.
+    rt.update(|s, tx| crate::on_visibility(s, true, tx));
+    rt.frame(0.016);
+    let _ = tx.send(WorkerMessage::Socket(SocketEvent::Preview {
+        mime: "image/jpeg".into(),
+        bytes: frames[5].clone(),
+    }));
+    let _ = tx.send(WorkerMessage::Socket(SocketEvent::ExecutionSuccess {
+        prompt_id: Some("live-01".into()),
+    }));
+    rt.frame(0.016);
+    assert!(
+        rt.state.live_preview_image.is_none(),
+        "stale preview before completion must be discarded"
+    );
+}
+
+#[test]
+fn preset_art_loads_lazily_on_workflows_page() {
+    let mut s = StudioApp::init();
+    s.persist_settings = false;
+    s.demo_mode = false;
+    s.setup_runtime(std::sync::Arc::new(|| {}));
+    assert!(
+        s.preset_art.borrow().is_empty(),
+        "startup must not eagerly decode all bundled preset cover JPEGs"
+    );
+    let mut rt = Runtime::new(s, crate::view, (1440., 900.), Env::new(true, 1.));
+    rt.frame(0.);
+    assert!(
+        rt.state.preset_art.borrow().is_empty(),
+        "Studio create page does not decode workflow preset art"
+    );
+    rt.update(|s, _| s.page = crate::state::Page::Workflows);
+    rt.frame(0.016);
+    assert!(
+        !rt.state.preset_art.borrow().is_empty(),
+        "opening Workflows lazily decodes visible preset art"
+    );
+}
+
+#[test]
+fn connect_failed_401_and_disconnected_workflow_sync_commit_ui() {
+    use crate::state::{ServerWorkflowSync, WorkerMessage};
+    use comfy_core::types::ConnectionState;
+
+    let mut s = StudioApp::init();
+    s.persist_settings = false;
+    s.demo_mode = false;
+    s.connection = ConnectionState::Connecting;
+    let (tx, rx) = std::sync::mpsc::channel();
+    s.tx = Some(tx.clone());
+    s.rx = Some(rx);
+
+    let mut rt = Runtime::new(s, crate::view, (1440., 900.), Env::new(true, 1.));
+    rt.poll = Some(crate::poll);
+    for _ in 0..10 {
+        rt.frame(0.05);
+    }
+
+    let before_denied = rune::commit_generation();
+    let _ = tx.send(WorkerMessage::ConnectFailed("HTTP 401 Unauthorized".into()));
+    rt.frame(0.016);
+    assert_eq!(rt.state.connection, ConnectionState::Denied);
+    assert!(
+        rune::commit_generation() > before_denied,
+        "401 auth denial must mark the poll as changed so the UI leaves Connecting"
+    );
+    assert!(
+        !rt.state.toasts.is_empty(),
+        "401 auth denial must surface its error toast"
+    );
+
+    // Sibling branch: clearing workflow_sync_active while not connected must also commit.
+    rt.update(|s, _| s.workflow_sync_active = true);
+    rt.frame(0.016);
+    let before_sync = rune::commit_generation();
+    let _ = tx.send(WorkerMessage::WorkflowsLoaded {
+        sync: ServerWorkflowSync::default(),
+        announce: false,
+    });
+    rt.frame(0.016);
+    assert!(!rt.state.workflow_sync_active);
+    assert!(
+        rune::commit_generation() > before_sync,
+        "finishing workflow sync while disconnected must commit the cleared sync indicator"
+    );
+}
+
+#[test]
+fn visible_workflow_take_cover_is_pinned_across_rest_trim() {
+    let mut s = library_661();
+    let cache = Arc::new(rune::ImageCache::new(Arc::new(|| {})));
+    s.image_cache = Some(cache.clone());
+    let img = cache.rgba(256, 256, vec![9u8; 256 * 256 * 4]);
+    let _ = img.wait();
+
+    // Pick a starter workflow shown at the top of the Workflows page and assign a real
+    // (non-demo) take as its cover.
+    let starter = s
+        .workflows
+        .iter()
+        .find(|w| w.source == comfy_core::types::WorkflowSource::Starter)
+        .expect("starter workflow")
+        .id
+        .clone();
+    let cover_id = "take-005".to_string();
+    s.workflow_covers.insert(starter, cover_id.clone());
+
+    // Cache enough takes so rest trimming evicts unpinned images, with the cover oldest.
+    s.cache_image(cover_id.clone(), img.clone());
+    for i in 10..42 {
+        s.cache_image(format!("take-{i:03}"), img.clone());
+    }
+    s.selected_result_id = Some("take-010".into());
+    s.page = crate::state::Page::Workflows;
+
+    let mut rt = Runtime::new(s, crate::view, (1280., 640.), Env::new(true, 1.));
+    rt.frame(0.0);
+    rt.frame(0.016);
+
+    assert!(
+        rt.state.visible_images.contains(&cover_id),
+        "visible take-backed workflow cover must be tracked in visible_images"
+    );
+    let dropped = rt.state.trim_offscreen_media(false);
+    assert!(dropped > 0);
+    assert!(
+        rt.state.result_images.contains_key(&cover_id),
+        "rest trimming must not evict a visible workflow cover"
+    );
+
+    // Scrolling the workflow card out of the viewport unpins its cover.
+    let (x, y) = rt.find("workflows-scroll").expect("workflows scroll viewport");
+    rt.pointer_move(x, y);
+    for _ in 0..8 {
+        rt.wheel(x, y, -600.0);
+        for _ in 0..10 {
+            rt.frame(0.05);
+        }
+        if !rt.state.visible_images.contains(&cover_id) {
+            break;
+        }
+    }
+    assert!(
+        !rt.state.visible_images.contains(&cover_id),
+        "scrolling a workflow cover off-screen must remove it from visible_images"
+    );
+}
+
+#[test]
+fn shared_workflow_cover_stays_pinned_while_second_card_visible() {
+    let mut s = library_661();
+    let cover_id = "take-005".to_string();
+    let mut starters: Vec<String> = s
+        .workflows
+        .iter()
+        .filter(|w| w.source == comfy_core::types::WorkflowSource::Starter && s.workflow_blocker(w).is_none())
+        .map(|w| w.id.clone())
+        .collect();
+    assert!(starters.len() >= 2, "need at least two visible starter workflows");
+    let first = starters.remove(0);
+    let last = starters.pop().unwrap();
+    s.workflow_covers.insert(first.clone(), cover_id.clone());
+    s.workflow_covers.insert(last.clone(), cover_id.clone());
+    s.page = crate::state::Page::Workflows;
+
+    let mut rt = Runtime::new(s, crate::view, (1280., 640.), Env::new(true, 1.));
+    rt.frame(0.0);
+    rt.frame(0.016);
+    assert!(rt.state.visible_images.contains(&cover_id));
+
+    // Simulate both cards visible at once, then the first leaving view while the second stays.
+    let first_holder = format!("preset-cover-{first}");
+    let last_holder = format!("preset-cover-{last}");
+    rt.state.set_image_visible(&cover_id, &first_holder, true);
+    rt.state.set_image_visible(&cover_id, &last_holder, true);
+    rt.state.set_image_visible(&cover_id, &first_holder, false);
+    assert!(
+        rt.state.visible_images.contains(&cover_id),
+        "shared cover must remain pinned while another workflow card still displays it"
+    );
+
+    // Once the last visible card leaves view, the cover is unpinned.
+    rt.state.set_image_visible(&cover_id, &last_holder, false);
+    assert!(
+        !rt.state.visible_images.contains(&cover_id),
+        "shared cover must unpin once no card displays it"
+    );
+}
+
+#[test]
+fn create_stage_pins_visible_takes_per_holder_across_rest_trim() {
+    let mut s = library_661();
+    let cache = Arc::new(rune::ImageCache::new(Arc::new(|| {})));
+    s.image_cache = Some(cache.clone());
+    let img = cache.rgba(256, 256, vec![11u8; 256 * 256 * 4]);
+    let _ = img.wait();
+
+    // Put a second workflow's take in the side-by-side stage that is not selected or a neighbour.
+    let sbs_id = "take-005".to_string();
+    Arc::make_mut(&mut s.results[5]).workflow = "Anima".into();
+    s.invalidate_takes();
+    // Make sbs_id the oldest cached image so rest trimming would evict it if unpinned.
+    s.cache_image(sbs_id.clone(), img.clone());
+    for i in 10..42 {
+        s.cache_image(format!("take-{i:03}"), img.clone());
+    }
+    s.selected_result_id = Some("take-000".into());
+    s.single_view = false;
+
+    let mut rt = Runtime::new(s, crate::view, (1440., 900.), Env::new(true, 1.));
+    rt.frame(0.0);
+    rt.frame(0.016);
+    assert!(
+        rt.state.visible_images.contains(&sbs_id),
+        "take shown on side-by-side stage and strip must be pinned"
+    );
+    assert!(
+        rt.state
+            .visible_image_holders
+            .get(&sbs_id)
+            .is_some_and(|h| h.len() >= 2),
+        "shared stage + strip take must track separate visibility holders"
+    );
+
+    // Leaving view in the strip must not unpin the take while the side-by-side column displays it.
+    rt.state.set_image_visible(&sbs_id, "create-strip", false);
+    assert!(
+        rt.state.visible_images.contains(&sbs_id),
+        "strip thumbnail leaving view must not unpin a take still visible on the side-by-side stage"
+    );
+    let dropped = rt.state.trim_offscreen_media(false);
+    assert!(dropped > 0);
+    assert!(
+        rt.state.result_images.contains_key(&sbs_id),
+        "rest trimming must not evict a visible side-by-side stage take"
+    );
+
+    // Replacing that column's take releases the previous take from the slot holder.
+    let sbs_holder = rt
+        .state
+        .visible_image_holders
+        .get(&sbs_id)
+        .and_then(|h| h.iter().next().cloned())
+        .expect("side-by-side holder");
+    rt.state
+        .set_slot_image_visible("take-006", &sbs_holder, true);
+    assert!(
+        !rt.state.visible_images.contains(&sbs_id),
+        "replacing a side-by-side column take must unpin the old take"
+    );
+    assert!(rt.state.visible_images.contains("take-006"));
+}
