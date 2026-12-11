@@ -61,7 +61,7 @@ pub const ENTRIES: &[Entry] = &[
             WorkspaceMode::Graph => s.leave_graph_mode(),
         }
     })),
-    entry("single-view", Some("View"), "One picture or the feed", Some("mod+shift+g"), |s, _| {
+    entry("single-view", Some("View"), "One picture or side by side", Some("mod+shift+g"), |s, _| {
         s.page = Page::Studio;
         s.single_view = !s.single_view;
     }),

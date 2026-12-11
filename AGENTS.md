@@ -24,12 +24,13 @@ Run from the repo root.
   `studio-rail`, `studio-rail-light`, `node-graph`, `gallery`, `manager`, `server`,
   `studio-panel`, `studio-panel-light`, `studio-panel-details`, `studio-viewer-panel`,
   `studio-viewer-loading`, `studio-offline`, `studio-stage-failed`, `studio-model-picker`,
-  `studio-feed-panel`, `studio-inspect`, `studio-compact`, `settings-updates`,
+  `studio-feed-panel`, `studio-inspect`, `studio-compact`, `studio-create-compare`,
+  `studio-create-compare-light`, `studio-create-one`, `studio-create-compact`, `settings-updates`,
   `studio-update-ready`,
   `studio-switcher`, `studio-switcher-light`, `studio-switcher-more`, `studio-switcher-panel`,
   `studio-lora`, `studio-lora-light`, `studio-lora-off`,
   `studio-minimum`, `studio-minimum-light`, `studio-viewer-minimum` (the last three plus
-  `studio-compact` are captured at `--size 920x640`).
+  `studio-compact` and `studio-create-compact` are captured at `--size 920x640`).
 - Windows installer: build the release exe, copy it to
   `dist-installers\Comfy-Studio-Windows-x64.exe`, then run
   `makensis packaging\windows\installer.nsi` for
@@ -70,8 +71,9 @@ Run from the repo root.
   - `settings.rs`, `theme.rs` (neutral studio palette and Inter type), `ui.rs` (the one
     component kit), `shortcuts.rs` (the one chord table).
   - `shell_ui.rs` (title strip, project switcher, icon rail, workflow switcher, activity
-    chip), `stage.rs` (the feed and its tiles), `studio_view.rs` (feed plus floating
-    composer), `composer.rs` (adaptive prompt bar, settings popover), `controls.rs` (Tune
+    chip), `stage.rs` (take tiles and the justified rows the Gallery uses),
+    `studio_view.rs` (the Create page), `create_view.rs` (Create's side by side stage,
+    take bar and strip of this prompt's takes), `composer.rs` (adaptive prompt bar, settings popover), `controls.rs` (Tune
     drawer) and `dialogs.rs` (palette, save, settings, confirmations).
   - `viewer.rs` (detail view), `library_views.rs`, `manager_views.rs`, `graph_view.rs`,
     `brand.rs`, `icons.rs` and `dither.rs` (the Bayer dot shader behind empty, loading and

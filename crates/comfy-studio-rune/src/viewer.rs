@@ -330,7 +330,7 @@ pub fn shown_aspect(sh: &Shown<'_>) -> Option<f32> {
         })
 }
 
-fn run_aspect(s: &StudioApp) -> f32 {
+pub(crate) fn run_aspect(s: &StudioApp) -> f32 {
     if let Some(wf) = s.active_workflow() {
         let controls = s.controls(wf);
         let num = |key: &str| {
@@ -812,16 +812,16 @@ pub fn toggle_inspect(s: &mut StudioApp, tx: &mut Tx) {
     tx.animated();
 }
 
-/// Create's single view: one picture fills the page above the prompt bar and follows each
-/// new one, as the full screen viewer does. The last picture stays up until the next has
+/// Create's one picture view: one picture fills the stage above the take bar and follows
+/// each new one, as the full screen viewer does. The last picture stays up until the next has
 /// loaded; with step previews on, a running picture develops in place.
 pub fn build_single_stage(s: &StudioApp, t: &StudioTheme) -> El {
     let sh = shown(s);
     let aspect = shown_aspect(&sh).unwrap_or(1.0);
     let total = sh.visible.len();
     // Compact geometry (brief 3.2): side padding follows the content width C.
-    // The 196 px composer clearance exists only while the floating prompt bar
-    // is actually shown; the docked panel and inspection reclaim it.
+    // The take bar, the strip and the prompt bar sit below the stage in the page's
+    // own column, so the stage needs no clearance for them.
     let panel_docked = !s.viewer_fullscreen && crate::panel::panel_open(s, Host::Single);
     // Content width C is the studio root rect itself (inside the rail or Mac
     // sidebar), the same read the panel width uses, so the two never disagree.
@@ -829,10 +829,8 @@ pub fn build_single_stage(s: &StudioApp, t: &StudioTheme) -> El {
         memo::window_layout_with("studio-app-mode", |[_, _, w, _]| w).unwrap_or(1440.0);
     let (pad_top, pad_bottom) = if s.inspect {
         (16.0, 16.0)
-    } else if panel_docked {
-        (56.0, 24.0)
     } else {
-        (64.0, 196.0)
+        (56.0, 0.0)
     };
     let side_pad = if !s.inspect && content_w >= 760.0 {
         56.0

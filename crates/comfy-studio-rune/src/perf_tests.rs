@@ -82,8 +82,10 @@ fn thousand_take_feed_limits_tiles_and_split_tracks_pointer() {
     let mut rt = Runtime::new(s, crate::view, (1440., 900.), Env::new(true, 1.));
     rt.poll = Some(crate::poll);
     rt.frame(0.);
-    assert!(rt.find("filmstrip-job-95").is_some());
-    assert!(rt.find("filmstrip-job-96").is_none());
+    // Create mounts a short strip, not the library; the Gallery holds the rest.
+    let last = crate::create_view::STRIP_LIMIT - 1;
+    assert!(rt.find(&format!("filmstrip-job-{last}")).is_some());
+    assert!(rt.find(&format!("filmstrip-job-{}", last + 1)).is_none());
     compare::open(&mut rt.state);
     rt.frame(0.016);
     let (x, y) = rt.find("compare-wipe").unwrap();
