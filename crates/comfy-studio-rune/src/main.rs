@@ -861,7 +861,11 @@ fn scene_switcher(s: &mut StudioApp) {
 /// LoRA strength) and the change details open.
 fn scene_create_changes(s: &mut StudioApp) {
     scene_switcher(s);
+    // The fixture's workflows come from no server, so record the loaded copy as saved
+    // the way a real load does, then edit the draft.
     if let Some(wf) = s.active_workflow().cloned() {
+        s.capture_baseline(&wf);
+        s.graph_revision = s.graph_revision.wrapping_add(1);
         let controls = s.controls(&wf);
         if let Some(c) = controls.iter().find(|c| c.key == "steps") {
             let steps = c.value.as_u64().unwrap_or(20) + 6;
@@ -1730,6 +1734,53 @@ mod tests {
         assert_eq!(rt.state.open_chip, None, "a pick closes the chooser");
         assert_eq!(rt.state.active_workflow_id, before);
         assert!(rt.state.prompt_edit.text.ends_with("makima, red hair"));
+    }
+
+    #[test]
+    fn the_change_indicator_resets_and_runs_the_saved_copy_once() {
+        let mut rt = test_runtime();
+        let mut now = 0.01;
+        rt.update(|s, _| {
+            scene_create_changes(s);
+            s.open_chip = None;
+            s.queue.clear();
+            s.run_phase = ActiveRunPhase::Idle;
+            s.page = Page::Studio;
+            s.workspace_mode = WorkspaceMode::App;
+        });
+        let click = |rt: &mut Runtime<StudioApp>, key: &str, now: &mut f64| {
+            rt.frame(*now);
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("Missing {key}"));
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            *now += 0.1;
+            rt.frame(*now);
+        };
+        let summary = rt.state.effective_run_summary();
+        assert!(!summary.pristine && !summary.changed_fields.is_empty(), "{summary:?}");
+
+        // The indicator opens the details; Run as saved is off while Generate forever runs.
+        click(&mut rt, "chip-changes", &mut now);
+        assert_eq!(rt.state.open_chip.as_deref(), Some("changes"));
+        assert!(rt.find("changes-fields").is_some());
+        rt.update(|s, _| s.auto_queue = true);
+        assert!(crate::run_summary_ui::run_as_saved_blocker(&rt.state, &rt.state.effective_run_summary()).is_some());
+        rt.update(|s, _| s.auto_queue = false);
+
+        // Run as saved queues one run and leaves the draft as it was.
+        let draft = rt.state.prompt_edit.text.clone();
+        let queued = rt.state.queue.len();
+        click(&mut rt, "run-as-saved", &mut now);
+        assert_eq!(rt.state.queue.len(), queued + 1, "one run of the saved copy");
+        assert_eq!(rt.state.prompt_edit.text, draft);
+        assert!(!rt.state.effective_run_summary().pristine, "the draft keeps its edits");
+
+        // Reset to saved puts the draft back.
+        rt.update(|s, _| s.open_chip = Some("changes".into()));
+        click(&mut rt, "reset-to-saved", &mut now);
+        assert!(rt.state.effective_run_summary().pristine);
+        assert_eq!(rt.state.open_chip, None);
     }
 
     #[test]

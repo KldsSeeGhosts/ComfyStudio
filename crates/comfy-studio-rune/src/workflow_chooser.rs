@@ -15,8 +15,10 @@ use rune_kit::TextInput;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// Width of the chooser's body. With the card padding it is the docked panel's 340.
+/// Width of the chooser's body by the docked panel: with the card padding, its 340.
 pub const BODY_W: f32 = 312.0;
+/// Width of the chooser's body from the prompt bar, where long names have more room.
+pub const BODY_W_WIDE: f32 = 392.0;
 /// Side of a workflow's picture in the list.
 const THUMB: f32 = 36.0;
 
@@ -232,7 +234,7 @@ pub fn body(s: &StudioApp, t: &StudioTheme) -> El {
             .h(48.0)
             .pl(6.0)
             .pr(4.0)
-            .gap(10.0)
+            .gap(8.0)
             .center_y()
             .radius(10.0)
             .cursor(Cursor::Pointer)
@@ -263,7 +265,7 @@ pub fn body(s: &StudioApp, t: &StudioTheme) -> El {
                     .role("button")
                     .label(label.to_string())
                     .focusable(false)
-                    .size(22.0, 26.0)
+                    .size(18.0, 26.0)
                     .center()
                     .radius(7.0)
                     .child(icon(glyph, 11.0).color(if enabled { t.p.muted } else { t.p.line_strong }));
@@ -337,7 +339,7 @@ pub fn body(s: &StudioApp, t: &StudioTheme) -> El {
 
     col()
         .key("workflow-chooser")
-        .w(BODY_W)
+        .w(if s.chip_anchor.as_deref() == Some("panel-workflow") { BODY_W } else { BODY_W_WIDE })
         .gap(8.0)
         .child(search)
         .child(

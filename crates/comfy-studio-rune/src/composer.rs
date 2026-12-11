@@ -56,7 +56,7 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
     let deck = col()
         .key("prompt-composer")
         .w_full()
-        .max_w(780.0)
+        .max_w(880.0)
         .min_w(0.0)
         .pl(12.0)
         .pr(10.0)
@@ -363,8 +363,13 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
         .iter()
         .find(|c| matches!(c.key.as_str(), "seed" | "noise_seed"));
 
-    // At narrow widths the model name truncates first, then the aspect label hides.
-    let narrow = s.composer_width > 0.0 && s.composer_width < 620.0;
+    // At narrow widths the names truncate harder and the LoRA and aspect labels hide,
+    // so the ratio and LoRA strength stay in view at the 920 px minimum window.
+    // The bar's laid out width from the last frame, else the width its layout reported.
+    let bar_w = rune::memo::window_layout_with("prompt-composer", |[_, _, w, _]| w)
+        .filter(|w| *w > 0.0)
+        .unwrap_or(s.composer_width);
+    let narrow = bar_w > 0.0 && bar_w < 760.0;
     let mut leading = row().min_w(0.0).gap(4.0).center_y();
     // The workflow, by name, opens the one searchable chooser. The model file is its own
     // chip: picking one changes only the model.
@@ -384,7 +389,7 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
                 text(preset)
                     .font(Type::LABEL)
                     .color(fg)
-                    .max_w(if narrow { 130. } else { 220. })
+                    .max_w(if narrow { 130. } else { 200. })
                     .truncate(),
             )
             .child(icon(&icons::CHEVRON_DOWN, 11.).color(t.p.faint)),
@@ -417,7 +422,7 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
                 text(name)
                     .font(Type::LABEL)
                     .color(fg)
-                    .max_w(if narrow { 96. } else { 150. })
+                    .max_w(if narrow { 72. } else { 130. })
                     .truncate(),
             ),
         );
@@ -446,7 +451,8 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
                 toggle_chip(s, "size")
             })
             .child(el().size(rw * 0.8, rh * 0.8).radius(1.5).border(1.25, fg))
-            .child(if narrow {
+            // The ratio is worth its few pixels; it hides only on a very narrow bar.
+            .child(if bar_w > 0.0 && bar_w < 600.0 {
                 el()
             } else {
                 text(aspect_label(w, h, s.active_family())).font(Type::LABEL).color(fg)
@@ -573,8 +579,9 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
         leading = leading.child(chip);
     }
     // Fast or Full. Fast lowers the sampler steps for this run only, so a quick look
-    // and the keeper share one workflow. Both halves show, so it reads as a choice.
-    if let Some(sc) = steps_ctrl {
+    // and the keeper share one workflow. The choice lives in Advanced; the row shows it
+    // only while the next run is Fast, with both halves so it reads as a choice.
+    if let Some(sc) = steps_ctrl.filter(|_| summary.quality == comfy_core::models::Quality::Draft) {
         use comfy_core::models::Quality;
         let full_steps = sc.value.as_u64().unwrap_or(0);
         let fast_steps = wf
@@ -675,7 +682,8 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
     )
     .help("Advanced: sampling, seed, Avoid and every control".to_string())
     .child(settings_icon);
-    leading = leading.child(settings_btn);
+    // Advanced stays in view on the trailing side; the leading chips may scroll.
+    let advanced = settings_btn;
     // Feed host only: the panel toggle lives in the chip row (brief 3.1). In Single
     // it is the capsule button; in the Viewer it is the / button.
     if s.page == crate::state::Page::Studio && !s.single_view && !s.viewer_fullscreen {
@@ -704,7 +712,8 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
         .h(30.0)
         .gap(4.0)
         .center_y()
-        .child(leading.scroll_x().grow(1.).min_w(0.));
+        .child(leading.scroll_x().grow(1.).min_w(0.))
+        .child(advanced);
     if let Some(chip) = crate::run_summary_ui::changes_chip(s, t, &summary) {
         control_row = control_row.child(chip);
     }
@@ -1792,6 +1801,34 @@ pub(crate) fn mount_chip_popover(
                 }
             }
 
+            // Quality: what the next run uses, Fast or Full.
+            if steps_ctrl.is_some() {
+                let q = s.effective_run_summary().quality;
+                sections = sections.child(
+                    row()
+                        .key("settings-quality")
+                        .w_full()
+                        .center_y()
+                        .gap(8.0)
+                        .child(text("Quality").font(Type::SMALL).color(t.p.ink))
+                        .child(spacer())
+                        .child(
+                            ui::segmented(
+                                &["Fast", "Full"],
+                                if q == comfy_core::models::Quality::Draft { 0 } else { 1 },
+                                t,
+                                |s: &mut StudioApp, idx| {
+                                    s.set_quality(if idx == 0 {
+                                        comfy_core::models::Quality::Draft
+                                    } else {
+                                        comfy_core::models::Quality::Final
+                                    })
+                                },
+                            )
+                            .label("Quality"),
+                        ),
+                );
+            }
             // Images per run.
             if matches!(s.action, ActionKind::Create | ActionKind::Vary | ActionKind::Edit) {
                 let idx = match s.batch_runs {

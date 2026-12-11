@@ -51,12 +51,20 @@ pub fn changes_chip(s: &StudioApp, t: &StudioTheme, summary: &EffectiveRunSummar
     let open = s.open_chip.as_deref() == Some("changes");
     let blocked = summary.blocked_reason.is_some();
     let n = summary.changed_fields.len();
+    let unsaved = s.active_workflow().is_some_and(|w| s.baseline_for(w).is_none());
     let (label, help, fg, dot) = if blocked {
         (
             "Can't run".to_string(),
             summary.blocked_reason.clone().unwrap_or_default(),
             t.p.warn,
             Some(t.p.warn),
+        )
+    } else if unsaved {
+        (
+            "Unsaved".to_string(),
+            "There is no saved copy of this workflow to compare with".to_string(),
+            t.p.faint,
+            None,
         )
     } else if summary.pristine {
         (
@@ -105,9 +113,16 @@ pub fn changes_chip(s: &StudioApp, t: &StudioTheme, summary: &EffectiveRunSummar
 /// copy. Run as saved is one run of the saved graph; the draft stays as it is.
 pub fn changes_body(s: &StudioApp, t: &StudioTheme) -> El {
     let summary = s.effective_run_summary();
+    let unsaved = s.active_workflow().is_some_and(|w| s.baseline_for(w).is_none());
     let mut body = col().key("changes-popover").w(300.0).gap(10.0);
     body = body.child(
-        text(if summary.pristine { "Matches the saved workflow" } else { "Changed from saved" })
+        text(if unsaved {
+            "No saved copy yet"
+        } else if summary.pristine {
+            "Matches the saved workflow"
+        } else {
+            "Changed from saved"
+        })
             .font(Type::HEADING)
             .color(t.p.ink),
     );
@@ -120,7 +135,7 @@ pub fn changes_body(s: &StudioApp, t: &StudioTheme) -> El {
                 .wrap(),
         );
     }
-    if !summary.pristine {
+    if !summary.pristine && !unsaved {
         if summary.changed_fields.is_empty() {
             body = body.child(
                 text("Disabled nodes or hidden inputs differ from the saved copy.")

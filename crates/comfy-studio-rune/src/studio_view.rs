@@ -113,7 +113,7 @@ pub fn build_studio_app_mode(
                                 .color(t.p.ink)
                                 .transition(crate::stage::tile_entrance()),
                         )
-                        .child(el().w_full().max_w(780.0).pt(18.0).child(composer_card))
+                        .child(el().w_full().max_w(880.0).pt(18.0).child(composer_card))
                         .child(
                             rune::row()
                                 .pt(4.)
@@ -194,7 +194,7 @@ pub fn build_studio_app_mode(
             // The press target keeps presses on the bar's padding from reaching the page.
             .child(
                 el().w_full()
-                    .max_w(760.0)
+                    .max_w(880.0)
                     .on_press(|_: &mut StudioApp| {})
                     .child(composer_card),
             )
