@@ -7,19 +7,31 @@ import SwiftUI
 /// list is read after typing settles, never on every keystroke.
 struct DraftStatusChip: View {
     @Bindable var model: StudioModel
+    /// The user's text size; the chip caps its own type below it.
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var fields: [String] = []
     @State private var open = false
 
     var body: some View {
-        Group {
+        // A zero-size anchor keeps the task alive while the chip itself is hidden.
+        ZStack {
+            Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
             if !fields.isEmpty || model.hasStashedDraft {
                 Button { open = true } label: {
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(fields.isEmpty ? Palette.text3 : Palette.accentText)
-                            .frame(width: 6, height: 6)
-                        Text(fields.isEmpty ? "Earlier draft" : "Edited")
-                            .lineLimit(1)
+                    // An icon at accessibility sizes leaves the workflow name its room.
+                    Group {
+                        if typeSize.isAccessibilitySize {
+                            Image(systemName: fields.isEmpty ? "clock.arrow.circlepath" : "pencil")
+                        } else {
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(fields.isEmpty ? Palette.text3 : Palette.accentText)
+                                    .frame(width: 6, height: 6)
+                                Text(fields.isEmpty ? "Earlier draft" : "Edited")
+                                    .lineLimit(1)
+                                    .fixedSize()
+                            }
+                        }
                     }
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(fields.isEmpty ? Palette.text2 : Palette.accentText)
@@ -30,6 +42,7 @@ struct DraftStatusChip: View {
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
+                .dynamicTypeSize(...DynamicTypeSize.xLarge)
                 .accessibilityLabel(fields.isEmpty ? "Earlier draft available" : "Edited")
                 .accessibilityValue(fields.isEmpty ? "" : "Changed from saved: \(fields.map { $0.lowercased() }.joined(separator: ", "))")
                 .accessibilityHint("Shows what the next run uses, and how to reset or run as saved")
@@ -83,20 +96,6 @@ struct DraftDetailsSheet: View {
                 }
 
                 Section {
-                    if !computed {
-                        ProgressView().frame(maxWidth: .infinity)
-                    } else if let next {
-                        nextRows(next)
-                    } else {
-                        Label(nextError ?? "The next run could not be prepared.", systemImage: "exclamationmark.triangle")
-                            .font(.subheadline)
-                            .foregroundStyle(Palette.fault)
-                    }
-                } header: {
-                    SectionLabel(text: "Next Generate")
-                }
-
-                Section {
                     if model.hasStashedDraft {
                         Button {
                             model.restoreStashedDraft()
@@ -124,6 +123,20 @@ struct DraftDetailsSheet: View {
                     Text("Edits apply to the next run only. Nothing here writes to the server.")
                         .font(.footnote)
                         .foregroundStyle(Palette.text3)
+                }
+
+                Section {
+                    if !computed {
+                        ProgressView().frame(maxWidth: .infinity)
+                    } else if let next {
+                        nextRows(next)
+                    } else {
+                        Label(nextError ?? "The next run could not be prepared.", systemImage: "exclamationmark.triangle")
+                            .font(.subheadline)
+                            .foregroundStyle(Palette.fault)
+                    }
+                } header: {
+                    SectionLabel(text: "Next Generate")
                 }
             }
             .listStyle(.insetGrouped)
@@ -153,7 +166,7 @@ struct DraftDetailsSheet: View {
         }
         if let file = next.model { detailRow("Model", LoraCard.displayName(file)) }
         if let size = next.size { detailRow("Size", size) }
-        detailRow("LoRAs", next.loras.isEmpty ? "None on" : next.loras.map { LoraCard.displayName($0) }.joined(separator: "\n"), lines: 6)
+        detailRow("LoRAs", next.loras.isEmpty ? "None on" : next.loras.map { ChoiceNames.base($0).replacingOccurrences(of: ".safetensors", with: "") }.joined(separator: "\n"), lines: 6)
         ForEach(next.samplers, id: \.self) { sampler in
             detailRow("Sampling", sampler, lines: 3)
         }

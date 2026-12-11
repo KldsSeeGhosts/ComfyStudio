@@ -107,10 +107,9 @@ struct LoraCard: View {
 
     /// One number when every strength matches, else model and text encoder in that order.
     private var strengthSummary: String {
-        let values = strengths.compactMap { $0.value.numberValue }
+        let values = strengths.compactMap { $0.value.numberValue }.map { ControlNumber.format($0, step: 0.05) }
         guard let first = values.first else { return "On" }
-        if values.allSatisfy({ $0 == first }) { return ControlNumber.format(first, step: 0.05) }
-        return values.map { ControlNumber.format($0, step: 0.05) }.joined(separator: " / ")
+        return Set(values).count == 1 ? first : values.joined(separator: " / ")
     }
 
     /// The off value is the workflow's `bypassed` list, not a zero strength. A known

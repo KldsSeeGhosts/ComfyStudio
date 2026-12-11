@@ -4,7 +4,7 @@ import SwiftUI
 
 @main
 struct ComfyStudioApp: App {
-    @State private var model = StudioModel(settings: SettingsStore.load())
+    @State private var model = ComfyStudioApp.makeModel()
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
@@ -19,12 +19,25 @@ struct ComfyStudioApp: App {
             .studioRoot()
         }
         .onChange(of: scenePhase) { _, phase in
+            #if DEBUG
+            if CreateDemo.enabled { return }
+            #endif
             switch phase {
             case .background: model.didEnterBackground()
             case .active: Task { await model.didBecomeActive() }
             default: break
             }
         }
+    }
+}
+
+extension ComfyStudioApp {
+    @MainActor
+    static func makeModel() -> StudioModel {
+        #if DEBUG
+        if CreateDemo.enabled { return CreateDemo.makeModel() }
+        #endif
+        return StudioModel(settings: SettingsStore.load())
     }
 }
 

@@ -224,7 +224,6 @@ struct CreateSummaryRow: View {
                 .padding(.horizontal, 1)
             }
             .scrollIndicators(.hidden)
-            .scrollClipDisabled()
             .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         }
     }

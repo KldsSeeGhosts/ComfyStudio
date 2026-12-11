@@ -10,7 +10,8 @@ struct StageView: View {
     @Bindable var model: StudioModel
     var zoom: Namespace.ID
     var narrow: Bool
-    @Binding var showsHistory: Bool
+    /// The header's History button presents the recent takes here.
+    var showsHistory: Binding<Bool> = .constant(false)
     var onOpenNewest: () -> Void
     var onOpen: (String) -> Void
     var onOpenGallery: () -> Void = {}
@@ -57,18 +58,18 @@ struct StageView: View {
         // A new take or a new run takes the hero back.
         .onChange(of: model.results.first?.id) { _, _ in pickedId = nil }
         .onChange(of: model.isRunning) { _, running in if running { pickedId = nil } }
-        .sheet(isPresented: $showsHistory) {
+        .sheet(isPresented: showsHistory) {
             HistorySheet(
                 model: model, items: strip, zoom: zoom, selectedId: shownTake?.id,
                 onPick: { id in
                     pick(id)
-                    showsHistory = false
+                    showsHistory.wrappedValue = false
                 },
                 onCompare: { result in
-                    compareTarget(result).map { compare in { showsHistory = false; compare() } }
+                    compareTarget(result).map { compare in { showsHistory.wrappedValue = false; compare() } }
                 },
                 onOpenGallery: {
-                    showsHistory = false
+                    showsHistory.wrappedValue = false
                     onOpenGallery()
                 }
             )

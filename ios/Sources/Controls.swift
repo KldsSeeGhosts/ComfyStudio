@@ -115,11 +115,12 @@ struct ModelChoiceRow: View {
                     Text(title)
                         .font(.footnote)
                         .foregroundStyle(Palette.text3)
-                    Text(control.value.stringValue.map(ChoiceNames.base) ?? "Not set")
+                    Text(fileName)
                         .font(.body)
                         .foregroundStyle(Palette.text1)
                         .lineLimit(2)
                         .truncationMode(.middle)
+                        .multilineTextAlignment(.leading)
                 }
                 Spacer(minLength: 8)
                 if !control.choiceNames.isEmpty {
@@ -137,10 +138,14 @@ struct ModelChoiceRow: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(title)
-        .accessibilityValue(control.value.stringValue.map(ChoiceNames.base) ?? "Not set")
+        .accessibilityValue(fileName)
         .accessibilityHint(control.choiceNames.isEmpty
             ? "The server lists no other files for this loader"
             : "Choose another file this workflow's loader accepts. The workflow stays the same.")
+    }
+
+    private var fileName: String {
+        control.value.stringValue.map(LoraCard.displayName) ?? "Not set"
     }
 
     private var title: String {
@@ -258,7 +263,7 @@ struct AdvancedSections: View {
         }
     }
 
-    /// Sampling controls grouped by their node, in the order the controls come, so each
+    /// Sampling controls grouped by their node, in node id order, so each
     /// named pass (base, refiner, upscale) keeps its own sampler, Steps and Denoise.
     static func passes(_ controls: [Control]) -> [Pass] {
         var order: [String] = []
@@ -267,6 +272,7 @@ struct AdvancedSections: View {
             if grouped[control.nodeId] == nil { order.append(control.nodeId) }
             grouped[control.nodeId, default: []].append(control)
         }
+        order.sort { $0.localizedStandardCompare($1) == .orderedAscending }
         let titles = order.map { id in grouped[id]?.first?.nodeTitle ?? id }
         return order.enumerated().map { index, id in
             let title = titles[index]
