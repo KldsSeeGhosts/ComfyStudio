@@ -1024,6 +1024,79 @@ fn scene_gallery(s: &mut StudioApp) {
     s.page = Page::Gallery;
 }
 
+/// The Workflows page with a representative library: six workflows of the person's own
+/// (server, imported and a recipe, a long name, one waiting on a node, one with no take
+/// yet), two pinned, one active, beside the built-in ones.
+fn scene_workflows_library(s: &mut StudioApp) {
+    use comfy_core::types::{MediaKind, WorkflowSource};
+    s.appearance = AppearanceMode::Dark;
+    s.page = Page::Workflows;
+    let starter = |id: &str| s.workflows.iter().find(|w| w.id == id).cloned();
+    let mut own = Vec::new();
+    let anima = comfy_core::workflows::anime_lora_workflow();
+    let mut eros = anima.clone();
+    eros.id = "scene-wf-eros".into();
+    eros.name = "10Eros Max Beta 7 - Two Pass".into();
+    eros.server_file = Some("workflows/10Eros Max Beta 7 - Two Pass.json".into());
+    own.push(eros);
+    if let Some(mut w) = starter("starter-krea2-create").or_else(|| starter("starter-h3-create")) {
+        w.id = "scene-wf-krea".into();
+        w.name = "Krea 2 split passes with hires fix and a face detailer for long portrait sessions".into();
+        w.source = WorkflowSource::Imported;
+        own.push(w);
+    }
+    let mut recipe = anima.clone();
+    recipe.id = "scene-wf-recipe".into();
+    recipe.name = "Soft window light portrait".into();
+    recipe.source = WorkflowSource::Preset;
+    own.push(recipe);
+    if let Some(mut w) = starter("starter-upscale") {
+        w.id = "scene-wf-upscale".into();
+        w.name = "Upscale 4x anime".into();
+        w.source = WorkflowSource::Server;
+        own.push(w);
+    }
+    let mut inks = anima.clone();
+    inks.id = "scene-wf-inks".into();
+    inks.name = "Comic panel inks".into();
+    inks.source = WorkflowSource::Imported;
+    if let Some(node) = inks.prompt.get_mut("6") {
+        node.class_type = "ComicInkDecode".into();
+    }
+    own.push(inks);
+    s.workflows.retain(|w| !own.iter().any(|o| o.id == w.id));
+    s.workflows.extend(own);
+    s.quick_pins = vec!["scene-wf-eros".into(), "starter-anima".into()];
+    s.select_workflow("scene-wf-eros");
+    // Latest takes of the person's own workflows. They are not demo stand-ins, so they
+    // cover their workflow; Upscale 4x anime and Comic panel inks have none yet.
+    let template = s
+        .results
+        .iter()
+        .filter(|r| r.media == MediaKind::Image && !r.animated)
+        .map(|r| r.as_ref().clone())
+        .collect::<Vec<_>>();
+    for (i, name) in [
+        "10Eros Max Beta 7 - Two Pass",
+        "Anima Portrait + LoRA",
+        "Krea 2 split passes with hires fix and a face detailer for long portrait sessions",
+        "Soft window light portrait",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let Some(mut r) = template.get(i % template.len().max(1)).cloned() else {
+            break;
+        };
+        r.id = format!("scene|wf-{i}|7|/wf_{i}.png");
+        r.prompt_id = format!("scene-wf-{i}");
+        r.workflow = name.into();
+        r.created += 1_000 + i as u64;
+        s.results.push(std::sync::Arc::new(r));
+    }
+    s.invalidate_takes();
+}
+
 fn scene_manager(s: &mut StudioApp) {
     s.appearance = AppearanceMode::Dark;
     s.page = Page::Manager;
@@ -1423,6 +1496,20 @@ const SCENES: &[(&str, fn(&mut StudioApp))] = &[
     ("workflows", |s| {
         s.appearance = AppearanceMode::Dark;
         s.page = Page::Workflows
+    }),
+    ("workflows-library", scene_workflows_library),
+    ("workflows-library-light", |s| {
+        scene_workflows_library(s);
+        s.appearance = AppearanceMode::Light
+    }),
+    ("workflows-library-search", |s| {
+        scene_workflows_library(s);
+        s.workflow_search.replace_text("anima");
+    }),
+    ("workflows-starters", |s| {
+        s.appearance = AppearanceMode::Dark;
+        s.page = Page::Workflows;
+        s.workflows.retain(|w| w.source == comfy_core::types::WorkflowSource::Starter);
     }),
     ("manager", scene_manager),
     ("server", scene_server),
