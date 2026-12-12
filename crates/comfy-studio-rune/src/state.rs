@@ -359,6 +359,57 @@ fn format_error_message(raw: &str) -> String {
     truncate_chars(trimmed, 240)
 }
 
+#[derive(Default)]
+struct QueueWatch {
+    next_check: Option<f64>,
+    snapshot_pending: bool,
+    // A submission can still be in flight when a queue snapshot is taken.
+    confirmed: HashSet<String>,
+    missing: HashSet<String>,
+    fetching: HashSet<String>,
+}
+
+fn history_terminal(id: &str, entry: &Value) -> Option<SocketEvent> {
+    let status = &entry["status"];
+    let prompt_id = Some(id.to_owned());
+    if let Some(messages) = status["messages"].as_array() {
+        for message in messages.iter().rev() {
+            match message[0].as_str() {
+                Some("execution_interrupted") => {
+                    return Some(SocketEvent::ExecutionInterrupted { prompt_id });
+                }
+                Some("execution_error") => {
+                    let data = &message[1];
+                    return Some(SocketEvent::ExecutionError {
+                        prompt_id,
+                        node_id: data["node_id"].as_str().map(str::to_owned),
+                        node_type: data["node_type"].as_str().map(str::to_owned),
+                        exception_type: data["exception_type"].as_str().map(str::to_owned),
+                        message: data["exception_message"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_owned(),
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+    if status["status_str"] == "error" {
+        return Some(SocketEvent::ExecutionError {
+            prompt_id,
+            node_id: None,
+            node_type: None,
+            exception_type: None,
+            message: "ComfyUI reported a failed run.".into(),
+        });
+    }
+    if status["completed"] == false || !entry["outputs"].is_object() {
+        return None;
+    }
+    Some(SocketEvent::ExecutionSuccess { prompt_id })
+}
+
 pub enum WorkerMessage {
     Update(crate::updates::UpdateEvent),
     /// An image dropped, pasted or picked, uploaded and ready to add as a take.
@@ -395,10 +446,18 @@ pub enum WorkerMessage {
     /// Every folder's files, for the Models page.
     ModelLibraryLoaded(BTreeMap<String, Vec<String>>),
     Socket(SocketEvent),
-    HistoryResults(Vec<GenerationResult>),
+    PromptAccepted {
+        requested: String,
+        assigned: String,
+    },
+    HistoryResults(String, SocketEvent, Vec<GenerationResult>),
     /// `/history/<id>` stayed empty after every retry.
-    HistoryMissing(String),
-    QueueSnapshot(ServerQueue),
+    HistoryMissing {
+        id: String,
+        confirmed: bool,
+    },
+    HistoryFailed(String, String),
+    QueueSnapshot(Vec<String>, Result<ServerQueue, String>),
     PromptSubmitFailed {
         prompt_id: String,
         message: String,
@@ -707,6 +766,7 @@ pub struct StudioApp {
 
     pub run_phase: ActiveRunPhase,
     pub queue: Vec<QueuedJob>,
+    queue_watch: QueueWatch,
     /// Failed and stopped jobs, newest first, shown as tiles until dismissed.
     pub settled: Vec<QueuedJob>,
     /// Images being read or uploaded right now.
@@ -1320,6 +1380,7 @@ impl StudioApp {
 
             run_phase: ActiveRunPhase::Idle,
             queue: Vec::new(),
+            queue_watch: QueueWatch::default(),
             settled: Vec::new(),
             imports_pending: 0,
             drop_hover: false,
@@ -1946,6 +2007,7 @@ impl StudioApp {
             old.abort();
         }
         self.connection_gen = self.connection_gen.wrapping_add(1).max(1);
+        self.queue_watch = QueueWatch::default();
         self.sources = Default::default();
         self.demo_mode = true;
         self.last_demo_mode = true;
@@ -2002,6 +2064,8 @@ impl StudioApp {
     /// Drop server-scoped results, queue, workflows and metadata so switching servers
     /// cannot leak stale data or route mutations to the wrong host.
     fn clear_server_state(&mut self) {
+        self.client_id = Uuid::new_v4().to_string();
+        self.queue_watch = QueueWatch::default();
         self.comparison_covers = ComparisonCovers::default();
         self.reset_service_control();
         self.demo_pending.clear();
@@ -3530,22 +3594,35 @@ impl StudioApp {
                     finish,
                     source: parent.clone(),
                 });
-                let pid_err = prompt_id.clone();
                 let epoch = self.connection_gen;
                 let retry = self.retry_context(parent.as_deref(), &payload);
                 rt.spawn(async move {
-                    if let Err(err) = client
+                    let message = match client
                         .request_json(&server, "/prompt", "POST", Some(&payload))
                         .await
                     {
-                        let _ = tx.send(WorkerMessage::Scoped(
-                            epoch,
-                            Box::new(crate::source::submission_failure(
-                                err, pid_err, retry, payload,
-                            )),
-                        ));
-                        waker();
-                    }
+                        Ok(reply) => {
+                            let assigned = reply["prompt_id"]
+                                .as_str()
+                                .filter(|id| {
+                                    !id.is_empty()
+                                        && id
+                                            .bytes()
+                                            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                                })
+                                .unwrap_or(&prompt_id)
+                                .to_owned();
+                            WorkerMessage::PromptAccepted {
+                                requested: prompt_id,
+                                assigned,
+                            }
+                        }
+                        Err(err) => {
+                            crate::source::submission_failure(err, prompt_id, retry, payload)
+                        }
+                    };
+                    let _ = tx.send(WorkerMessage::Scoped(epoch, Box::new(message)));
+                    waker();
                 });
             }
         }
@@ -3705,6 +3782,11 @@ impl StudioApp {
         }
         self.change_source_intent();
         self.connection_gen = self.connection_gen.wrapping_add(1).max(1);
+        // Reconnecting to the same server keeps the queue but invalidates its requests.
+        self.queue_watch = QueueWatch {
+            confirmed: self.queue.iter().map(|job| job.prompt_id.clone()).collect(),
+            ..Default::default()
+        };
         self.sources = Default::default();
         let epoch = self.connection_gen;
         self.demo_mode = false;
@@ -6355,73 +6437,57 @@ impl StudioApp {
         started
     }
 
-    fn fetch_prompt_history(&self, prompt_id: Option<String>) {
+    fn fetch_prompt_history(&mut self, id: String) {
         let (Some(rt), Some(client), Some(sender), Some(waker)) = (
-            self.tokio_rt.clone(),
+            &self.tokio_rt,
             self.client.clone(),
             self.tx.clone(),
             self.waker.clone(),
         ) else {
             return;
         };
+        if !self.queue_watch.fetching.insert(id.clone()) {
+            return;
+        }
         let server = self.profile.url.clone();
         let epoch = self.connection_gen;
-        let route = match prompt_id.as_deref() {
-            Some(pid)
-                if !pid.is_empty()
-                    && pid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') =>
-            {
-                format!("/history/{pid}")
-            }
-            _ => "/history?max_items=10".to_string(),
-        };
-        let specific = prompt_id.filter(|_| route.starts_with("/history/"));
+        let confirmed = self.queue_watch.confirmed.contains(&id);
         rt.spawn(async move {
-            // ComfyUI can announce success a moment before it stores the history,
-            // so an empty answer for a known prompt is retried, not dropped.
-            let delays: &[u64] = if specific.is_some() {
-                &[0, 300, 700, 1500, 3000, 5000]
-            } else {
-                &[0]
+            // A terminal event and the queue can both precede the history write.
+            let route = format!("/history/{id}");
+            let mut reply = WorkerMessage::HistoryMissing {
+                id: id.clone(),
+                confirmed,
             };
-            for (attempt, delay) in delays.iter().enumerate() {
-                if *delay > 0 {
-                    tokio::time::sleep(Duration::from_millis(*delay)).await;
+            let delays = [0, 300, 700, 1500, 3000, 5000];
+            for (attempt, delay) in delays.into_iter().enumerate() {
+                if delay > 0 {
+                    tokio::time::sleep(Duration::from_millis(delay)).await;
                 }
                 match client.request_json(&server, &route, "GET", None).await {
-                    Ok(history) => {
-                        let results = results_from_history(&history, &server);
-                        if !results.is_empty() {
-                            let _ = sender.send(WorkerMessage::Scoped(
-                                epoch,
-                                Box::new(WorkerMessage::HistoryResults(results)),
-                            ));
-                            waker();
-                            return;
-                        }
-                        // A prompt with no image outputs still has a history entry.
-                        if history.as_object().is_some_and(|m| !m.is_empty()) {
-                            return;
+                    Ok(mut history) => {
+                        if let Some(event) = history_terminal(&id, &history[&id]) {
+                            if let Some(entries) = history.as_object_mut() {
+                                entries.retain(|key, _| key == &id);
+                            }
+                            let results = results_from_history(&history, &server);
+                            reply = WorkerMessage::HistoryResults(id, event, results);
+                            break;
                         }
                     }
+                    Err(err) if err.starts_with("Authentication denied") => {
+                        reply = WorkerMessage::ConnectFailed(err);
+                        break;
+                    }
                     Err(err) if attempt + 1 == delays.len() => {
-                        let _ = sender.send(WorkerMessage::Scoped(
-                            epoch,
-                            Box::new(WorkerMessage::ErrorMessage(err)),
-                        ));
-                        waker();
-                        return;
+                        reply = WorkerMessage::HistoryFailed(id, err);
+                        break;
                     }
                     Err(_) => {}
                 }
             }
-            if let Some(pid) = specific {
-                let _ = sender.send(WorkerMessage::Scoped(
-                    epoch,
-                    Box::new(WorkerMessage::HistoryMissing(pid)),
-                ));
-                waker();
-            }
+            let _ = sender.send(WorkerMessage::Scoped(epoch, Box::new(reply)));
+            waker();
         });
     }
 
@@ -6563,7 +6629,10 @@ impl StudioApp {
         }
         match routed {
             Routed::Ignore => {}
-            Routed::Changed { .. } => self.sync_run_phase(now),
+            Routed::Changed { prompt_id } => {
+                self.queue_watch.missing.remove(&prompt_id);
+                self.sync_run_phase(now);
+            }
             Routed::Finished { prompt_id } => {
                 let dur = match &self.run_phase {
                     ActiveRunPhase::Running {
@@ -6579,7 +6648,7 @@ impl StudioApp {
                 self.live_preview_image = None;
                 self.run_phase = ActiveRunPhase::Done { duration_secs: dur };
                 self.sync_run_phase(now);
-                self.fetch_prompt_history(Some(prompt_id));
+                self.fetch_prompt_history(prompt_id);
                 if self.auto_queue && self.queue.is_empty() && !self.demo_mode {
                     // The typing pause (brief 4.3) decides in poll when the next
                     // Auto run may start; a half-typed word must not go out.
@@ -6614,13 +6683,13 @@ impl StudioApp {
         if let Some(pos) = self.queue.iter().position(|j| j.prompt_id == prompt_id) {
             let mut job = self.queue.remove(pos);
             job.state = JobState::Failed(JobFailure {
-                title: "Lost when the server restarted".into(),
-                hint: "ComfyUI dropped this run while the app was reconnecting.".into(),
+                title: "Run missing from ComfyUI".into(),
+                hint: "ComfyUI no longer lists this run in its queue or history.".into(),
                 node: None,
                 raw: String::new(),
             });
             self.settle(job);
-            self.end_generate_forever("ComfyUI restarted.");
+            self.end_generate_forever("ComfyUI lost track of the run.");
             if self.queue.iter().all(|j| !j.running()) {
                 self.run_phase = ActiveRunPhase::Idle;
                 self.live_preview_image = None;
@@ -6628,30 +6697,71 @@ impl StudioApp {
         }
     }
 
-    /// After the socket comes back, ask the server what it is doing and settle any
-    /// job of ours it no longer knows.
-    fn reconcile_queue(&self) {
-        if self.queue.is_empty() || self.demo_mode {
+    // One snapshot for the whole batch. A healthy socket can still miss events.
+    fn watch_queue(&mut self, now: f64, ui: &mut rune::Tx) {
+        let watch = &mut self.queue_watch;
+        let active = |id: &String| self.queue.iter().any(|j| &j.prompt_id == id);
+        watch.confirmed.retain(active);
+        watch.missing.retain(active);
+        if self.demo_mode
+            || self.queue.is_empty()
+            || matches!(
+                self.connection,
+                ConnectionState::Disconnected | ConnectionState::Denied
+            )
+        {
+            watch.next_check = None;
+            return;
+        }
+        if watch.snapshot_pending
+            || self
+                .queue
+                .iter()
+                .all(|j| watch.fetching.contains(&j.prompt_id))
+        {
+            return;
+        }
+        let due = *watch.next_check.get_or_insert(now + 2.0);
+        if now < due {
+            ui.wake_after(Duration::from_secs_f64(due - now));
             return;
         }
         let (Some(rt), Some(client), Some(tx), Some(waker)) = (
-            self.tokio_rt.clone(),
+            &self.tokio_rt,
             self.client.clone(),
             self.tx.clone(),
             self.waker.clone(),
         ) else {
             return;
         };
+        watch.snapshot_pending = true;
+        let ids = self
+            .queue
+            .iter()
+            .filter(|j| !watch.fetching.contains(&j.prompt_id))
+            .map(|j| j.prompt_id.clone())
+            .collect();
         let server = self.profile.url.clone();
         let epoch = self.connection_gen;
         rt.spawn(async move {
-            if let Ok(value) = client.request_json(&server, "/queue", "GET", None).await {
-                let _ = tx.send(WorkerMessage::Scoped(
-                    epoch,
-                    Box::new(WorkerMessage::QueueSnapshot(ServerQueue::parse(&value))),
-                ));
-                waker();
-            }
+            let result = client
+                .request_json(&server, "/queue", "GET", None)
+                .await
+                .and_then(|value| {
+                    if value["queue_running"].is_array() && value["queue_pending"].is_array() {
+                        Ok(ServerQueue::parse(&value))
+                    } else {
+                        Err("Invalid ComfyUI queue response.".into())
+                    }
+                });
+            let message = match result {
+                Err(err) if err.starts_with("Authentication denied") => {
+                    WorkerMessage::ConnectFailed(err)
+                }
+                result => WorkerMessage::QueueSnapshot(ids, result),
+            };
+            let _ = tx.send(WorkerMessage::Scoped(epoch, Box::new(message)));
+            waker();
         });
     }
 
@@ -6945,19 +7055,40 @@ impl StudioApp {
                     self.model_library = library;
                     self.model_revision += 1;
                 }
-                WorkerMessage::HistoryResults(results) => {
-                    let done: HashSet<String> =
-                        results.iter().map(|r| r.prompt_id.clone()).collect();
-                    self.queue.retain(|j| !done.contains(&j.prompt_id));
-                    self.settled.retain(|j| !done.contains(&j.prompt_id));
+                WorkerMessage::PromptAccepted {
+                    requested,
+                    assigned,
+                } => {
+                    if let Some(job) = self.queue.iter_mut().find(|j| j.prompt_id == requested) {
+                        job.prompt_id = assigned.clone();
+                        self.queue_watch.confirmed.insert(assigned);
+                    }
+                }
+                WorkerMessage::HistoryResults(id, event, results) => {
+                    // Keep the lookup marked in flight while routing success so the
+                    // normal completion path cannot schedule a second request.
+                    if self.queue.iter().any(|j| j.prompt_id == id) {
+                        self.route_job_event(event, now);
+                    }
+                    self.queue_watch.fetching.remove(&id);
                     self.apply_history_results(results);
                 }
                 WorkerMessage::ImageImported(result, role) => {
                     self.image_imported(*result, role);
                 }
-                WorkerMessage::HistoryMissing(prompt_id) => {
-                    if self.queue.iter().any(|j| j.prompt_id == prompt_id) {
-                        self.job_lost(&prompt_id);
+                WorkerMessage::HistoryFailed(id, err) => {
+                    self.queue_watch.fetching.remove(&id);
+                    self.status_banner = Some(err);
+                }
+                WorkerMessage::HistoryMissing { id, confirmed } => {
+                    self.queue_watch.fetching.remove(&id);
+                    if self.queue.iter().any(|j| j.prompt_id == id) {
+                        // Recheck the queue after retries. A stale snapshot may
+                        // have missed a slow submission or a still-running job.
+                        if confirmed {
+                            self.queue_watch.missing.insert(id);
+                        }
+                        self.queue_watch.next_check = Some(now);
                     } else {
                         self.push_toast(
                             NoticeTone::Error,
@@ -6966,26 +7097,33 @@ impl StudioApp {
                         );
                     }
                 }
-                WorkerMessage::QueueSnapshot(server_queue) => {
-                    let mut book = JobBook {
-                        jobs: self
-                            .queue
-                            .iter()
-                            .map(|j| comfy_core::jobs::Job {
-                                prompt_id: j.prompt_id.clone(),
-                                state: j.state.clone(),
-                            })
-                            .collect(),
-                    };
-                    let gone = book.reconcile(&server_queue);
-                    for job in &mut self.queue {
-                        if let Some(b) = book.get(&job.prompt_id) {
-                            job.state = b.state.clone();
+                WorkerMessage::QueueSnapshot(ids, result) => {
+                    self.queue_watch.snapshot_pending = false;
+                    self.queue_watch.next_check = Some(now + 2.0);
+                    msg_changed = false;
+                    if let Ok(server) = result {
+                        for id in ids {
+                            let Some(job) = self.queue.iter().find(|j| j.prompt_id == id) else {
+                                continue;
+                            };
+                            let missing = self.queue_watch.missing.remove(&id);
+                            if server.running.contains(&id) {
+                                self.queue_watch.confirmed.insert(id.clone());
+                                if !job.running() {
+                                    msg_changed |= self.route_job_event(
+                                        SocketEvent::ExecutionStart { prompt_id: id },
+                                        now,
+                                    );
+                                }
+                            } else if server.pending.contains(&id) {
+                                self.queue_watch.confirmed.insert(id);
+                            } else if missing {
+                                self.job_lost(&id);
+                                msg_changed = true;
+                            } else {
+                                self.fetch_prompt_history(id);
+                            }
                         }
-                    }
-                    self.sync_run_phase(now);
-                    for pid in gone {
-                        self.fetch_prompt_history(Some(pid));
                     }
                 }
                 WorkerMessage::PromptSubmitFailed { prompt_id, message } => {
@@ -7029,6 +7167,20 @@ impl StudioApp {
                     }
                 }
                 WorkerMessage::Socket(ev) => match ev {
+                    SocketEvent::Session(id) => {
+                        // Some servers assign their own session despite the URL clientId.
+                        self.client_id = id;
+                        msg_changed = false;
+                    }
+                    SocketEvent::Executing {
+                        prompt_id: Some(id),
+                        node_id: None,
+                    } if self.queue.iter().any(|j| j.prompt_id == id) => {
+                        // A trailing null node also follows errors and interruptions.
+                        // Let history decide if the actual terminal event was missed.
+                        self.fetch_prompt_history(id);
+                        msg_changed = false;
+                    }
                     SocketEvent::Connection { state, message } => {
                         let prev_conn = self.connection;
                         let prev_banner = self.status_banner.clone();
@@ -7044,7 +7196,7 @@ impl StudioApp {
                                 self.reconnect_at = None;
                                 self.status_banner = None;
                                 if was != ConnectionState::Connected {
-                                    self.reconcile_queue();
+                                    self.queue_watch.next_check = Some(now);
                                 }
                             }
                         }
@@ -7199,6 +7351,7 @@ impl StudioApp {
             changed = true;
         }
 
+        self.watch_queue(now, tx);
         changed |= self.refill_visible_assets(now, tx);
 
         // Step simulated demo runs deterministically on Rune's virtual/real clock
@@ -7851,6 +8004,242 @@ mod tests {
             })
             .collect();
         app
+    }
+
+    #[test]
+    fn live_generate_recovers_without_socket_or_reconnect() {
+        generate_fixture(false);
+    }
+
+    #[test]
+    fn live_generate_handles_assigned_ids_and_success_before_history() {
+        generate_fixture(true);
+    }
+
+    fn generate_fixture(early_success: bool) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut app = StudioApp::init();
+        app.demo_mode = false;
+        app.last_demo_mode = false;
+        app.connection = ConnectionState::Connected;
+        app.profile.url = format!("http://{}", listener.local_addr().unwrap());
+        app.definitions.clear();
+        app.client = Some(Arc::new(ComfyClient::new().unwrap()));
+        app.tokio_rt = Some(Arc::new(tokio::runtime::Runtime::new().unwrap()));
+        let (tx, rx) = mpsc::channel();
+        app.tx = Some(tx);
+        app.rx = Some(rx);
+        app.waker = Some(Arc::new(|| {}));
+        let before = app.results.len();
+        let epoch = app.connection_gen;
+        let mut ui = rune::Tx::default();
+        let sender = app.tx.clone().unwrap();
+        if early_success {
+            sender
+                .send(WorkerMessage::Socket(SocketEvent::Session(
+                    "assigned".into(),
+                )))
+                .unwrap();
+            app.poll(0.0, &mut ui);
+            assert_eq!(app.client_id, "assigned");
+        }
+        app.generate(0.0);
+        assert_eq!(app.queue.len(), 1);
+        assert_eq!(app.queue[0].state, JobState::Queued);
+        let requested = app.queue[0].prompt_id.clone();
+        let id = if early_success {
+            "server-id".to_owned()
+        } else {
+            requested.clone()
+        };
+        let expected = id.clone();
+        let client_id = app.client_id.clone();
+        let server = std::thread::spawn(move || {
+            let mut payload = Value::Null;
+            let mut snapshots = 0;
+            let mut reads = 0;
+            for incoming in listener.incoming() {
+                let mut stream = incoming.unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut reader = BufReader::new(&stream);
+                let mut request = String::new();
+                reader.read_line(&mut request).unwrap();
+                let mut size = 0;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                        size = n.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; size];
+                reader.read_exact(&mut body).unwrap();
+                let response = match request.split_whitespace().nth(1).unwrap() {
+                    "/prompt" => {
+                        assert!(payload.is_null(), "duplicate submission");
+                        payload = serde_json::from_slice(&body).unwrap();
+                        assert_eq!(payload["prompt_id"], requested);
+                        assert_eq!(payload["client_id"], client_id);
+                        json!({"prompt_id": id})
+                    }
+                    "/queue" => {
+                        snapshots += 1;
+                        let running = if snapshots == 1 {
+                            &id
+                        } else {
+                            "another-client"
+                        };
+                        json!({"queue_running": [[1, running]], "queue_pending": []})
+                    }
+                    path if path == format!("/history/{id}") => {
+                        reads += 1;
+                        if reads == 1 {
+                            if early_success {
+                                json!({(id.clone()): {"status":{"completed":false},"outputs":{}}})
+                            } else {
+                                json!({})
+                            }
+                        } else {
+                            json!({(id.clone()): {
+                                "prompt": [1, id, payload["prompt"], payload["extra_data"]],
+                                "outputs": {"9": {"images": [
+                                    {"filename":"new.png","type":"output","subfolder":""}
+                                ]}},
+                                "status": {"status_str":"success","completed":true}
+                            }})
+                        }
+                    }
+                    "/system_stats" => json!({}),
+                    path => panic!("unexpected request {path}"),
+                }
+                .to_string();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+                    response.len()
+                )
+                .unwrap();
+                if reads == 2 {
+                    break;
+                }
+            }
+            assert_eq!(snapshots, if early_success { 0 } else { 2 });
+        });
+        let mut running = false;
+        for tick in 1..=300 {
+            let now = tick as f64 * 0.1;
+            app.poll(now, &mut ui);
+            if early_success && !running && app.queue[0].prompt_id == expected {
+                sender
+                    .send(WorkerMessage::Socket(SocketEvent::Progress {
+                        prompt_id: Some(expected.clone()),
+                        node_id: Some("3".into()),
+                        value: 4,
+                        max: 8,
+                    }))
+                    .unwrap();
+                app.poll(now, &mut ui);
+                assert_eq!(app.queue[0].state.progress(), Some(0.5));
+                for _ in 0..2 {
+                    sender
+                        .send(WorkerMessage::Socket(SocketEvent::ExecutionSuccess {
+                            prompt_id: Some(expected.clone()),
+                        }))
+                        .unwrap();
+                }
+            }
+            running |= app.queue.iter().any(QueuedJob::running);
+            if app.results.len() > before {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            running,
+            "never left Queued: {:?}",
+            app.queue.first().map(|j| &j.state)
+        );
+        assert!(app.queue.is_empty());
+        assert!(matches!(app.run_phase, ActiveRunPhase::Done { .. }));
+        assert_eq!(app.connection_gen, epoch);
+        assert_eq!(app.results.len(), before + 1);
+        let result = &app.results[0];
+        assert_eq!(result.prompt_id, expected);
+        assert_eq!(result.asset.filename, "new.png");
+        assert_eq!(app.selected_result_id.as_ref(), Some(&result.id));
+        assert!(app.feed_results().any(|r| r.id == result.id));
+        server.join().unwrap();
+        app.poll(100.0, &mut ui);
+        assert!(app.queue_watch.next_check.is_none());
+        assert!(!app.queue_watch.snapshot_pending);
+        assert!(app.queue_watch.fetching.is_empty());
+    }
+
+    #[test]
+    fn history_distinguishes_terminal_failures_interrupts_and_outputless_success() {
+        let entry = json!({"outputs":{}, "status":{
+            "completed":false, "status_str":"error",
+            "messages":[["execution_interrupted",{}]]
+        }});
+        assert!(matches!(
+            history_terminal("a", &entry),
+            Some(SocketEvent::ExecutionInterrupted { .. })
+        ));
+        let entry = json!({"status":{"messages":[
+            ["execution_error",{"exception_message":"out of memory"}]
+        ]}});
+        let mut app = live_app_with(&["a", "b"]);
+        app.auto_queue = true;
+        app.route_job_event(history_terminal("a", &entry).unwrap(), 1.0);
+        assert!(!app.auto_queue);
+        assert!(app.settled[0].failure().is_some());
+        assert_eq!(app.queue[0].prompt_id, "b");
+        let entry = json!({"outputs":{}, "status":{"completed":true}});
+        app.route_job_event(history_terminal("b", &entry).unwrap(), 2.0);
+        assert!(app.queue.is_empty());
+    }
+
+    #[test]
+    fn stale_queue_snapshot_cannot_reset_progress_or_finish_a_newer_job() {
+        let mut app = live_app_with(&["running", "newer"]);
+        app.connection = ConnectionState::Connected;
+        let (sender, receiver) = mpsc::channel();
+        app.rx = Some(receiver);
+        sender
+            .send(WorkerMessage::HistoryMissing {
+                id: "running".into(),
+                confirmed: true,
+            })
+            .unwrap();
+        sender
+            .send(WorkerMessage::Socket(SocketEvent::Progress {
+                prompt_id: Some("running".into()),
+                value: 3,
+                max: 4,
+                node_id: None,
+            }))
+            .unwrap();
+        sender
+            .send(WorkerMessage::QueueSnapshot(
+                vec!["running".into()],
+                Ok(ServerQueue {
+                    pending: vec!["running".into()],
+                    running: vec!["newer".into(), "foreign".into()],
+                }),
+            ))
+            .unwrap();
+        app.poll(1.0, &mut rune::Tx::default());
+        assert_eq!(app.queue.len(), 2);
+        assert_eq!(app.queue[0].state.progress(), Some(0.75));
+        assert_eq!(app.queue[1].state, JobState::Queued);
+        assert!(app.queue_watch.missing.is_empty());
     }
 
     #[test]
@@ -10407,7 +10796,13 @@ mod tests {
         ));
         let _ = tx.send(WorkerMessage::Scoped(
             old_gen,
-            Box::new(WorkerMessage::HistoryResults(demo_results())),
+            Box::new(WorkerMessage::HistoryResults(
+                "old".into(),
+                SocketEvent::ExecutionSuccess {
+                    prompt_id: Some("old".into()),
+                },
+                demo_results(),
+            )),
         ));
         let mut rune_tx = rune::Tx::default();
         app.poll(1.0, &mut rune_tx);

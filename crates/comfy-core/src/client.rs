@@ -962,7 +962,11 @@ fn parse_text_socket_event(raw: &str) -> Option<SocketEvent> {
                 .map(ToOwned::to_owned);
             Some(SocketEvent::ExecutionInterrupted { prompt_id })
         }
-        "status" | "executed" => Some(SocketEvent::StatusChanged),
+        "status" => match data.and_then(|d| d["sid"].as_str()) {
+            Some(sid) if !sid.is_empty() => Some(SocketEvent::Session(sid.to_owned())),
+            _ => Some(SocketEvent::StatusChanged),
+        },
+        "executed" => Some(SocketEvent::StatusChanged),
         _ => None,
     }
 }
@@ -1239,6 +1243,18 @@ impl GithubReleaseClient {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn socket_status_distinguishes_assigned_session_from_queue_broadcasts() {
+        assert!(matches!(
+            parse_text_socket_event(r#"{"type":"status","data":{"sid":"assigned"}}"#),
+            Some(SocketEvent::Session(id)) if id == "assigned"
+        ));
+        assert!(matches!(
+            parse_text_socket_event(r#"{"type":"status","data":{"status":{}}}"#),
+            Some(SocketEvent::StatusChanged)
+        ));
+    }
+
     #[tokio::test]
     async fn upload_subfolder_rejected_before_request() {
         let c = super::ComfyClient::new().unwrap();

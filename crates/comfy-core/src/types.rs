@@ -401,6 +401,7 @@ pub enum ServiceState {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SocketEvent {
+    Session(String),
     Connection {
         state: ConnectionState,
         message: Option<String>,
