@@ -394,13 +394,19 @@ pub fn tune_sections(
         s.section_sampling_open,
         |s: &mut StudioApp| s.section_sampling_open = !s.section_sampling_open,
     ));
+    // Docked, the panel's Seed cell names the mode and opens Advanced, where the mode
+    // and the value are edited; the list keeps each pass's seed value but not a second
+    // mode switch.
+    let panel_has_seed =
+        docked && cached.iter().any(|c| matches!(c.key.as_str(), "seed" | "noise_seed"));
     if s.section_sampling_open {
         let seed_idx = match s.seed_mode {
             SeedMode::Random => 0,
             SeedMode::Fixed => 1,
             SeedMode::Increment => 2,
         };
-        body = body.child(
+        if !panel_has_seed {
+            body = body.child(
             col()
                 .w_full()
                 .gap(4.0)
@@ -420,7 +426,8 @@ pub fn tune_sections(
                     )
                     .label("Seed behavior"),
                 ),
-        );
+            );
+        }
         // Docked, a graph with several sampling passes lists each pass under
         // its name, so two Steps rows always say which pass they set.
         let owned: Vec<Control> = cached.to_vec();

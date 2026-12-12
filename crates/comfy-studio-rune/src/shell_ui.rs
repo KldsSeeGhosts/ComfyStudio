@@ -268,7 +268,7 @@ pub fn build_topbar(
     // so the bar only carries it on the other pages and in the graph.
     let creating = s.page == Page::Studio && s.workspace_mode == WorkspaceMode::App;
     if creating {
-        trailing_content = trailing_content.child(build_view_switch(s, t));
+        trailing_content = trailing_content.child(build_view_switch(s, t, compact));
     }
     if creating {
         trailing_content = trailing_content.child(
@@ -338,8 +338,10 @@ pub fn build_topbar(
         .child(trailing)
 }
 
-/// Compare or Single, in Create: two icons in a small well, the chosen one raised.
-fn build_view_switch(s: &StudioApp, t: &StudioTheme) -> El {
+/// Compare or Single, in Create: the one switch between the two views, in both of them.
+/// Labelled while the title strip has room, two icons with tooltips when it is tight; the
+/// chosen one raised.
+fn build_view_switch(s: &StudioApp, t: &StudioTheme, compact: bool) -> El {
     let p = &t.p;
     let keys = crate::shortcuts::format_chord("mod+shift+g");
     let mut well = row()
@@ -352,20 +354,24 @@ fn build_view_switch(s: &StudioApp, t: &StudioTheme) -> El {
         .center_y()
         .radius(8.)
         .fill(if t.dark { p.well } else { p.press });
-    for (single, glyph, key, tip) in [
-        (false, &icons::COMPARE, "create-view-feed", "Compare, each workflow's newest take"),
-        (true, &icons::IMAGE, "create-view-single", "Single, one large picture following each new one"),
+    for (single, glyph, key, name, tip) in [
+        (false, &icons::COMPARE, "create-view-feed", "Compare", "Compare, each workflow's newest take"),
+        (true, &icons::IMAGE, "create-view-single", "Single", "Single, one large picture following each new one"),
     ] {
         let on = s.single_view == single;
         let shadow = if on { t.small_shadow() } else { Default::default() };
+        let mut segment = row().key(key).role("radio").label(tip).h(24.).gap(6.);
+        segment = if compact { segment.w(30.) } else { segment.px(10.) };
+        let mut face = row().child(icon(glyph, 14.).color(if on { p.ink } else { p.muted }));
+        if !compact {
+            face = face.gap(6.).center_y().child(
+                text(name).font(Type::LABEL).color(if on { p.ink } else { p.muted }),
+            );
+        }
         well = well.child(
-            row()
-                .key(key)
-                .role("radio")
-                .label(tip)
+            segment
                 .checked(on)
                 .help(format!("{tip}  {keys}"))
-                .size(30., 24.)
                 .center()
                 .radius(6.)
                 .fill(if on { p.floating } else { Color::TRANSPARENT })
@@ -375,7 +381,7 @@ fn build_view_switch(s: &StudioApp, t: &StudioTheme) -> El {
                 .cursor(Cursor::Pointer)
                 .focus_ring(2., 2., p.accent_text)
                 .on_press(move |s: &mut StudioApp| s.single_view = single)
-                .child(icon(glyph, 14.).color(if on { p.ink } else { p.muted })),
+                .child(face),
         );
     }
     well

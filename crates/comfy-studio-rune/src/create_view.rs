@@ -1249,12 +1249,12 @@ pub fn side_by_side(s: &StudioApp, t: &StudioTheme) -> El {
         .child(grid)
 }
 
-/// The row over the comparison: how many workflows, the run's progress, Compare or
-/// Single, and the panel. Labelled while there is room, icons with tooltips when tight.
+/// The row over the comparison: how many workflows, the run's progress and the panel.
+/// Compare or Single is the title strip's switch, the one that shows in both views. The
+/// panel button is labelled while there is room, an icon with a tooltip when tight.
 fn view_controls(s: &StudioApp, t: &StudioTheme, count: usize, width: f32, side_pad: f32) -> El {
     let labelled = width >= 620.0;
     let docked = !s.viewer_fullscreen && crate::panel::panel_open(s, crate::viewer::Host::Feed);
-    let view_keys = crate::shortcuts::format_chord("mod+shift+g");
     let panel_tip = format!(
         "{} the panel ({})",
         if docked { "Hide" } else { "Show" },
@@ -1277,36 +1277,6 @@ fn view_controls(s: &StudioApp, t: &StudioTheme, count: usize, width: f32, side_
                 .child(ui::progress(live_frac(s), 72.0, t)),
         );
     }
-    let view = if labelled {
-        ui::segmented_options(
-            &["Compare", "Single"],
-            &[&icons::COMPARE, &icons::IMAGE],
-            None,
-            0,
-            t,
-            |s: &mut StudioApp, i| s.single_view = i == 1,
-        )
-        .w(200.0)
-        .help(format!("Compare workflows, or one large picture  {view_keys}"))
-        .key("sbs-view-switch")
-    } else {
-        row()
-            .key("sbs-view-switch")
-            .gap(2.0)
-            .child(
-                ui::icon_button(&icons::COMPARE, "Compare", true, false, t, |s: &mut StudioApp| {
-                    s.single_view = false
-                })
-                .help(format!("Compare, each workflow's newest take  {view_keys}")),
-            )
-            .child(
-                ui::icon_button(&icons::IMAGE, "Single", false, false, t, |s: &mut StudioApp| {
-                    s.single_view = true
-                })
-                .key("sbs-view-single")
-                .help(format!("Single, one large picture  {view_keys}")),
-            )
-    };
     let toggle = |s: &mut StudioApp| crate::panel::toggle_panel(s, crate::viewer::Host::Feed);
     let panel = if labelled {
         ui::button_icon(
@@ -1333,7 +1303,6 @@ fn view_controls(s: &StudioApp, t: &StudioTheme, count: usize, width: f32, side_
         .center_y()
         .child(lead)
         .child(spacer())
-        .child(view)
         .child(panel)
 }
 

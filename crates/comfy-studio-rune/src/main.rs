@@ -3901,12 +3901,31 @@ mod tests {
         assert!(!rt.state.panel_feed, "the toggle hides the panel");
         assert!(rt.find("create-panel").is_none());
         assert!(rt.find("positive-prompt-field").is_some(), "the compact composer takes over");
+        rt.update(|s, _| s.panel_feed = true);
+
+        // Compare and Single are one labelled switch, in the title strip only.
+        let views = |rt: &Runtime<StudioApp>| {
+            ["create-view-feed", "create-view-single"].map(|k| key_count(rt, k))
+        };
+        let labels = |rt: &Runtime<StudioApp>| {
+            rt.elements()
+                .iter()
+                .filter(|e| e.text.as_deref().is_some_and(|t| t == "Compare" || t == "Single"))
+                .count()
+        };
+        compare_rects(&mut rt);
+        assert_eq!(views(&rt), [1, 1]);
+        assert_eq!(labels(&rt), 2, "each view named once");
+        let bar = rt.presented("topbar").unwrap().0;
+        let single = rt.presented("create-view-single").unwrap().0;
+        assert!(single[1] + single[3] <= bar[1] + bar[3] + 0.5, "the switch is in the title strip");
 
         // Tight: icons with tooltips, and Single is still one press away.
         rt.set_viewport((920.0, 640.0), 1.0);
-        rt.update(|s, _| s.panel_feed = true);
         compare_rects(&mut rt);
-        let (x, y) = rt.find("sbs-view-single").expect("the Single icon in a tight window");
+        assert_eq!(labels(&rt), 0, "icons only when tight");
+        assert!(rt.find("panel-toggle").is_some(), "the panel stays one press away");
+        let (x, y) = rt.find("create-view-single").expect("the Single icon in a tight window");
         rt.pointer_move(x, y);
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
@@ -3915,6 +3934,14 @@ mod tests {
         }
         assert!(rt.state.single_view);
         assert!(rt.find("single-artwork").is_some());
+        // The same switch leads back, and the panel button is still there in Single.
+        assert!(rt.find("panel-toggle").is_some(), "Hide panel in Single");
+        let (x, y) = rt.find("create-view-feed").expect("Compare from Single");
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        compare_rects(&mut rt);
+        assert!(!rt.state.single_view);
     }
 
     #[test]
@@ -4388,6 +4415,34 @@ mod tests {
             assert!(!rt.state.panel_controls_open);
             assert!(rt.find("controls-filter").is_none());
         }
+    }
+
+    #[test]
+    fn docked_panel_names_seed_mode_once_and_keeps_every_seed_edit() {
+        let seed_behavior = |rt: &Runtime<StudioApp>| {
+            rt.elements().iter().filter(|e| e.label.as_deref() == Some("Seed behavior")).count()
+        };
+        let mut rt = docked_panel_rt((1440.0, 900.0), |s| scene_create_panel(s, true, false));
+        assert!(rt.find("controls-filter").is_some(), "All controls open");
+        assert_eq!(seed_behavior(&rt), 0, "the panel's Seed cell is the one mode switch");
+        // The seed value stays editable in the list, found by the filter too.
+        let seed_id = control_id(&rt, "seed");
+        rt.update(|s, _| s.controls_filter.replace_text("seed"));
+        settle(&mut rt);
+        assert!(rt.find(&format!("seed-dice-{seed_id}")).is_some(), "seed value in the list");
+        rt.update(|s, _| s.controls_filter.replace_text(""));
+        settle(&mut rt);
+
+        // From the keyboard: the Seed cell opens Advanced with the mode and value.
+        rt.update(|_, tx| tx.focus("chip-seed", false));
+        settle(&mut rt);
+        hit(&mut rt, Key::Enter);
+        assert_eq!(rt.state.open_chip.as_deref(), Some("settings"));
+        assert!(rt.find("segment-Fixed").is_some(), "mode in Advanced");
+        tap(&mut rt, "segment-Fixed");
+        assert_eq!(rt.state.seed_mode, SeedMode::Fixed);
+        hit(&mut rt, Key::Escape);
+        assert!(rt.state.open_chip.is_none());
     }
 
     #[test]
