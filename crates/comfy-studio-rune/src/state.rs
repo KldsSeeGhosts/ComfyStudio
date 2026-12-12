@@ -663,6 +663,8 @@ pub struct StudioApp {
     pub preset_art: std::cell::RefCell<HashMap<&'static str, Image>>,
     /// Whether Workflows lists the built-in workflows that need setup.
     pub workflows_setup_open: bool,
+    /// The built-in group the Workflows page shows, by index; `None` shows them all.
+    pub workflows_group: Option<usize>,
     pub inspector: PaneState,
 
     pub demo_mode: bool,
@@ -863,6 +865,9 @@ pub struct StudioApp {
     pub number_target: Option<NumberTarget>,
     pub chip_number_edit: TextEdit,
     pub lora_add_open: bool,
+    /// The docked Create panel's Avoid field is expanded. Session only: the
+    /// collapsed row already previews the saved text.
+    pub panel_avoid_open: bool,
     pub tune_drawer_open: bool,
     pub hovered_tune_ctrl: Option<String>,
     pub queue_popover_open: bool,
@@ -1308,6 +1313,7 @@ impl StudioApp {
             finishes: settings.finishes.clone(),
             preset_art: std::cell::RefCell::new(HashMap::new()),
             workflows_setup_open: false,
+            workflows_group: None,
 
             run_phase: ActiveRunPhase::Idle,
             queue: Vec::new(),
@@ -1413,6 +1419,7 @@ impl StudioApp {
             number_target: None,
             chip_number_edit: TextEdit::new(""),
             lora_add_open: false,
+            panel_avoid_open: false,
             tune_drawer_open: false,
             hovered_tune_ctrl: None,
             queue_popover_open: false,

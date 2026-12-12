@@ -38,6 +38,7 @@ mod ui;
 mod updates;
 mod viewer;
 mod workflow_chooser;
+mod workflows_page;
 
 use dialogs::mount_dialogs;
 use graph_view::build_node_graph_mode;
@@ -852,6 +853,59 @@ fn scene_create_compare(s: &mut StudioApp) {
     s.selected_result_id = Some("demo|cmp-01|9|/cmp-01.png".into());
 }
 
+/// The saved comparison profile from a real report: compare on, the docked panel open
+/// with All controls, and four workflows where three have a take (portrait, landscape,
+/// portrait) and the active one has none yet. Nothing is running.
+fn scene_compare_four(s: &mut StudioApp) {
+    scene_compare_mix(s, &[(1664, 2432), (2496, 1680), (1248, 1824)]);
+}
+
+/// The compare fixture with one take per listed size, each on its own workflow, and the
+/// active workflow left empty when there is room for it. Shared by the four-cell scenes
+/// and the layout tests.
+fn scene_compare_mix(s: &mut StudioApp, sizes: &[(u32, u32)]) {
+    if s.demo_mode {
+        s.enter_demo();
+    }
+    s.appearance = AppearanceMode::Dark;
+    scene_server_workflows(s);
+    // A subject no demo take shares, so the stage holds only this fixture's takes.
+    let subject = "1girl, solo, sun hat, white sundress, reading a book on the beach";
+    let base = s.results.iter().find(|r| r.prompt_id == "run-02").map(|r| (**r).clone());
+    let Some(base) = base else { return };
+    let workflows = [
+        "Anima Aesthetic v1.1 - Beach",
+        "Krea2 Sick Ollie - Manga Sketch",
+        "One Obsession Anima v5 Turbo - Beach",
+        "JANIMA Anima - BunnySlop HiRes",
+    ];
+    for (n, (w, h)) in sizes.iter().copied().enumerate().take(workflows.len()) {
+        let pid = format!("mix-{n:02}");
+        let mut r = base.clone();
+        r.id = format!("demo|{pid}|9|/{pid}.png");
+        r.prompt_id = pid;
+        r.workflow = workflows[n].into();
+        r.title = format!("masterpiece, best quality, {subject}");
+        r.dimensions = Some(comfy_core::types::Dimensions { width: w, height: h });
+        r.created = base.created + 60_000 * (n as u64 + 1);
+        r.duration_secs = Some(3.1 + n as f64 * 1.6);
+        s.results.insert(0, std::sync::Arc::new(r.clone()));
+        s.render_demo_take(&r, 20 + n * 3);
+    }
+    s.invalidate_takes();
+    // The active workflow has made nothing yet, so it is the empty slot.
+    s.select_workflow("srv-janima-clean");
+    s.prompt_edit.replace_text(&format!("masterpiece, best quality, {subject}"));
+    s.queue.clear();
+    s.run_phase = ActiveRunPhase::Idle;
+    s.single_view = false;
+    s.panel_feed = true;
+    s.panel_single = true;
+    s.panel_controls_open = true;
+    s.follow_latest = false;
+    s.selected_result_id = Some("demo|mix-00|9|/mix-00.png".into());
+}
+
 /// The switcher scene with One Obsession on the real Turbo hires shape: both passes
 /// euler, simple, CFG 1, 10 steps at 1.0 then a 1.5x bislerp latent upscale and 5 steps
 /// at 0.4. The draft matches the Turbo lead, so Advanced offers its preset choices.
@@ -930,6 +984,36 @@ fn scene_create_preset_docked(s: &mut StudioApp) {
 fn scene_create_preset_unmatched(s: &mut StudioApp) {
     scene_create_preset(s);
     s.update_control_value("76", "steps", serde_json::json!(12));
+}
+
+/// The docked Create panel the way a saved Windows profile opens it: the comparison
+/// canvas (or Single), the panel docked in both hosts, idle, with All controls open or
+/// closed. JANIMA BunnySlop carries an active LoRA and saved Avoid text.
+fn scene_create_panel(s: &mut StudioApp, controls_open: bool, single: bool) {
+    scene_switcher(s);
+    scene_create_panel_profile(s, controls_open, single);
+}
+
+/// The panel profile over the two-pass One Obsession Turbo draft.
+fn scene_create_panel_passes(s: &mut StudioApp) {
+    scene_create_preset(s);
+    s.open_chip = None;
+    scene_create_panel_profile(s, true, false);
+}
+
+fn scene_create_panel_profile(s: &mut StudioApp, controls_open: bool, single: bool) {
+    s.queue.clear();
+    s.run_phase = ActiveRunPhase::Idle;
+    s.auto_queue = false;
+    s.single_view = single;
+    s.panel_feed = true;
+    s.panel_single = true;
+    s.panel_details = false;
+    s.panel_controls_open = controls_open;
+    if let Some(wf) = s.active_workflow().cloned() {
+        s.capture_baseline(&wf);
+        s.graph_revision = s.graph_revision.wrapping_add(1);
+    }
 }
 
 /// The live feed with the real workflow names in the switcher.
@@ -1023,6 +1107,82 @@ fn scene_node_graph(s: &mut StudioApp) {
 fn scene_gallery(s: &mut StudioApp) {
     s.appearance = AppearanceMode::Dark;
     s.page = Page::Gallery;
+}
+
+/// The Workflows page with a representative library: six workflows of the person's own
+/// (server, imported and a recipe, a long name, one waiting on a node, one with no take
+/// yet), two pinned, one active, beside the built-in ones.
+fn scene_workflows_library(s: &mut StudioApp) {
+    use comfy_core::types::{MediaKind, WorkflowSource};
+    s.appearance = AppearanceMode::Dark;
+    s.page = Page::Workflows;
+    let starter = |id: &str| s.workflows.iter().find(|w| w.id == id).cloned();
+    let mut own = Vec::new();
+    let anima = comfy_core::workflows::anime_lora_workflow();
+    let mut eros = anima.clone();
+    eros.id = "scene-wf-eros".into();
+    eros.name = "10Eros Max Beta 7 - Two Pass".into();
+    eros.server_file = Some("workflows/10Eros Max Beta 7 - Two Pass.json".into());
+    own.push(eros);
+    if let Some(mut w) = starter("starter-krea2-create").or_else(|| starter("starter-h3-create")) {
+        w.id = "scene-wf-krea".into();
+        w.name = "Krea 2 split passes with hires fix and a face detailer for long portrait sessions".into();
+        w.source = WorkflowSource::Imported;
+        own.push(w);
+    }
+    let mut recipe = anima.clone();
+    recipe.id = "scene-wf-recipe".into();
+    recipe.name = "Soft window light portrait".into();
+    recipe.source = WorkflowSource::Preset;
+    own.push(recipe);
+    if let Some(mut w) = starter("starter-upscale") {
+        w.id = "scene-wf-upscale".into();
+        w.name = "Upscale 4x anime".into();
+        w.source = WorkflowSource::Server;
+        own.push(w);
+    }
+    let mut inks = anima.clone();
+    inks.id = "scene-wf-inks".into();
+    inks.name = "Comic panel inks".into();
+    inks.source = WorkflowSource::Imported;
+    if let Some(node) = inks.prompt.get_mut("6") {
+        node.class_type = "ComicInkDecode".into();
+    }
+    own.push(inks);
+    s.workflows.retain(|w| !own.iter().any(|o| o.id == w.id));
+    s.workflows.extend(own);
+    s.quick_pins = vec!["scene-wf-eros".into(), "starter-anima".into()];
+    s.select_workflow("scene-wf-eros");
+    // Latest takes of the person's own workflows. They are not demo stand-ins, so they
+    // cover their workflow; Upscale 4x anime and Comic panel inks have none yet.
+    let template = s
+        .results
+        .iter()
+        .filter(|r| r.media == MediaKind::Image && !r.animated)
+        .map(|r| r.as_ref().clone())
+        .collect::<Vec<_>>();
+    for (i, name) in [
+        "10Eros Max Beta 7 - Two Pass",
+        "Anima Portrait + LoRA",
+        "Krea 2 split passes with hires fix and a face detailer for long portrait sessions",
+        "Soft window light portrait",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let Some(mut r) = template.get(i % template.len().max(1)).cloned() else {
+            break;
+        };
+        r.prompt_id = format!("scene-wf-{i}");
+        r.workflow = name.into();
+        // Drawn like the demo take it copies, which renders first from the list's end.
+        r.parent = Some(r.id.clone());
+        r.action = comfy_core::types::ActionKind::Create;
+        r.id = format!("scene|wf-{i}|7|/wf_{i}.png");
+        r.created += 1_000 + i as u64;
+        s.results.insert(0, std::sync::Arc::new(r));
+    }
+    s.invalidate_takes();
 }
 
 fn scene_manager(s: &mut StudioApp) {
@@ -1275,6 +1435,35 @@ const SCENES: &[(&str, fn(&mut StudioApp))] = &[
         s.appearance = AppearanceMode::Light
     }),
     ("studio-create-compact", scene_create_compare),
+    ("studio-compare-four", scene_compare_four),
+    ("studio-compare-four-light", |s| {
+        scene_compare_four(s);
+        s.appearance = AppearanceMode::Light
+    }),
+    ("studio-compare-four-nopanel", |s| {
+        scene_compare_four(s);
+        s.panel_feed = false
+    }),
+    ("studio-compare-four-nopanel-light", |s| {
+        scene_compare_four(s);
+        s.panel_feed = false;
+        s.appearance = AppearanceMode::Light
+    }),
+    ("studio-compare-four-single", |s| {
+        scene_compare_four(s);
+        s.single_view = true
+    }),
+    ("studio-compare-four-single-light", |s| {
+        scene_compare_four(s);
+        s.single_view = true;
+        s.appearance = AppearanceMode::Light
+    }),
+    ("studio-compare-two", |s| {
+        scene_compare_mix(s, &[(1664, 2432)]);
+    }),
+    ("studio-compare-wide", |s| {
+        scene_compare_mix(s, &[(2496, 1680), (1920, 1080), (1024, 1024)]);
+    }),
     ("studio-create-one", |s| {
         scene_create_compare(s);
         s.single_view = true;
@@ -1342,6 +1531,24 @@ const SCENES: &[(&str, fn(&mut StudioApp))] = &[
         s.appearance = AppearanceMode::Light
     }),
     ("studio-create-preset-unmatched", scene_create_preset_unmatched),
+    // The docked Create panel on a saved profile: Compare or Single, All controls
+    // closed or open, dark and light, and the two-pass draft with controls open.
+    ("studio-create-panel", |s| scene_create_panel(s, false, false)),
+    ("studio-create-panel-light", |s| {
+        scene_create_panel(s, false, false);
+        s.appearance = AppearanceMode::Light
+    }),
+    ("studio-create-panel-all", |s| scene_create_panel(s, true, false)),
+    ("studio-create-panel-all-light", |s| {
+        scene_create_panel(s, true, false);
+        s.appearance = AppearanceMode::Light
+    }),
+    ("studio-create-panel-single", |s| scene_create_panel(s, true, true)),
+    ("studio-create-panel-passes", scene_create_panel_passes),
+    ("studio-create-panel-passes-light", |s| {
+        scene_create_panel_passes(s);
+        s.appearance = AppearanceMode::Light
+    }),
     ("studio-create-advanced", |s| {
         scene_switcher(s);
         s.open_chip = Some("settings".into());
@@ -1424,6 +1631,20 @@ const SCENES: &[(&str, fn(&mut StudioApp))] = &[
     ("workflows", |s| {
         s.appearance = AppearanceMode::Dark;
         s.page = Page::Workflows
+    }),
+    ("workflows-library", scene_workflows_library),
+    ("workflows-library-light", |s| {
+        scene_workflows_library(s);
+        s.appearance = AppearanceMode::Light
+    }),
+    ("workflows-library-search", |s| {
+        scene_workflows_library(s);
+        s.workflow_search.replace_text("anima");
+    }),
+    ("workflows-starters", |s| {
+        s.appearance = AppearanceMode::Dark;
+        s.page = Page::Workflows;
+        s.workflows.retain(|w| w.source == comfy_core::types::WorkflowSource::Starter);
     }),
     ("manager", scene_manager),
     ("server", scene_server),
@@ -3569,6 +3790,133 @@ mod tests {
         assert!(rt.state.prompt_edit.text.contains("observatory dome"));
     }
 
+    /// Frames until the compare stage settles, then each cell's picture rect.
+    fn compare_rects(rt: &mut Runtime<StudioApp>) -> Vec<[f32; 4]> {
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        (0..4)
+            .filter_map(|i| {
+                rt.presented(&format!("sbs-take-{i}"))
+                    .or_else(|| rt.presented(&format!("sbs-empty-{i}")))
+                    .map(|r| r.0.map(f32::round))
+            })
+            .collect()
+    }
+
+    fn compare_rows(rt: &Runtime<StudioApp>) -> usize {
+        (0..4).filter(|r| rt.find(&format!("sbs-row-{r}")).is_some()).count()
+    }
+
+    #[test]
+    fn the_saved_compare_profile_shows_four_takes_two_by_two_and_large() {
+        let mut rt = test_runtime();
+        rt.set_viewport((1220.0, 1390.0), 1.44);
+        rt.update(|s, _| scene_compare_four(s));
+        let rects = compare_rects(&mut rt);
+        assert_eq!(rects.len(), 4, "four cells: {rects:?}");
+        assert_eq!(compare_rows(&rt), 2, "two rows");
+        // The portraits are large, not the 360 px strip of the report.
+        assert!(rects[0][3] >= 480.0, "first portrait too small: {:?}", rects[0]);
+        // The empty slot is narrower than the pictures.
+        assert!(rects[1][2] < rects[0][2], "slot {:?} vs take {:?}", rects[1], rects[0]);
+        // Everything sits on the stage left of the panel and above the take bar.
+        let panel = rt.presented("create-panel").unwrap().0;
+        let bar = rt.presented("create-take-bar").unwrap().0;
+        for (i, r) in rects.iter().enumerate() {
+            assert!(r[0] + r[2] <= panel[0] + 0.5, "cell {i} under the panel: {r:?}");
+            assert!(r[1] + r[3] <= bar[1] + 0.5, "cell {i} under the take bar: {r:?}");
+        }
+        for i in 0..4 {
+            let name = rt.presented(&format!("sbs-use-{i}")).unwrap().0;
+            let art = rects[i];
+            assert!(name[1] >= art[1] + art[3] - 0.5, "caption {i} above its picture");
+            assert!(name[1] - (art[1] + art[3]) <= 16.0, "caption {i} drifts from its picture");
+            assert!(name[3] >= 24.0, "name {i} is too small to press: {name:?}");
+        }
+        // The profile the user saved is left as it was.
+        let s = &rt.state;
+        assert!(!s.single_view && s.panel_feed && s.panel_single && s.panel_controls_open);
+
+        // A press on a picture selects it; a press on a name switches workflow.
+        let (x, y) = rt.find("sbs-take-2").unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.selected_result_id.as_deref(), Some("demo|mix-01|9|/mix-01.png"));
+        let before = rt.state.active_workflow_id.clone();
+        let (x, y) = rt.find("sbs-use-0").unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert_ne!(rt.state.active_workflow_id, before);
+        assert!(rt.state.prompt_edit.text.contains("sundress"), "the prompt stays");
+    }
+
+    #[test]
+    fn compare_layout_settles_after_each_resize() {
+        let mut rt = test_runtime();
+        rt.set_viewport((1220.0, 1390.0), 1.44);
+        rt.update(|s, _| scene_compare_four(s));
+        let mut seen = Vec::new();
+        for (size, scale) in [
+            ((1220.0, 1390.0), 1.44),
+            ((1440.0, 900.0), 1.0),
+            ((920.0, 640.0), 1.0),
+            ((1600.0, 700.0), 1.0),
+            ((1220.0, 1390.0), 1.44),
+        ] {
+            rt.set_viewport(size, scale);
+            let first = compare_rects(&mut rt);
+            let again = compare_rects(&mut rt);
+            assert_eq!(first, again, "layout still moving at {size:?}");
+            assert_eq!(first.len(), 4, "cells at {size:?}");
+            let stage = rt.presented("create-sbs").unwrap().0;
+            for r in &first {
+                assert!(r[0] >= stage[0] - 0.5 && r[0] + r[2] <= stage[0] + stage[2] + 0.5, "{r:?} outside {stage:?} at {size:?}");
+                assert!(r[1] >= stage[1] - 0.5 && r[1] + r[3] <= stage[1] + stage[3] + 0.5, "{r:?} outside {stage:?} at {size:?}");
+                assert!(r[3] >= 72.0, "picture too small at {size:?}: {r:?}");
+            }
+            seen.push((compare_rows(&rt), first));
+        }
+        // Back at the first size, the same layout as at the start.
+        assert_eq!(seen.first(), seen.last());
+    }
+
+    #[test]
+    fn compare_controls_name_the_views_and_reach_one_large_picture() {
+        let mut rt = test_runtime();
+        rt.set_viewport((1440.0, 900.0), 1.0);
+        rt.update(|s, _| scene_compare_four(s));
+        compare_rects(&mut rt);
+        let toggle = rt.presented("panel-toggle").unwrap().0;
+        assert!(toggle[2] >= 80.0, "the panel toggle is labelled when there is room: {toggle:?}");
+        let (x, y) = rt.find("panel-toggle").unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        compare_rects(&mut rt);
+        assert!(!rt.state.panel_feed, "the toggle hides the panel");
+        assert!(rt.find("create-panel").is_none());
+        assert!(rt.find("positive-prompt-field").is_some(), "the compact composer takes over");
+
+        // Tight: icons with tooltips, and Single is still one press away.
+        rt.set_viewport((920.0, 640.0), 1.0);
+        rt.update(|s, _| s.panel_feed = true);
+        compare_rects(&mut rt);
+        let (x, y) = rt.find("sbs-view-single").expect("the Single icon in a tight window");
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(rt.state.single_view);
+        assert!(rt.find("single-artwork").is_some());
+    }
+
     #[test]
     fn minimum_window_keeps_picture_and_run_controls_inside() {
         let mut rt = test_runtime();
@@ -3739,5 +4087,481 @@ mod tests {
             rt.frame(0.05);
         }
         assert_eq!(rt.state.results.len(), before - 1);
+    }
+    fn workflows_runtime(size: (f32, f32), scene: fn(&mut StudioApp)) -> Runtime<StudioApp> {
+        let mut rt = test_runtime();
+        rt.set_viewport(size, 1.0);
+        rt.update(|s, _| scene(s));
+        frames(&mut rt, 10);
+        rt
+    }
+
+    fn press(rt: &mut Runtime<StudioApp>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        frames(rt, 3);
+    }
+
+    #[test]
+    fn workflows_page_leads_with_the_library_across_the_width() {
+        let rt = workflows_runtime((1220.0, 1390.0), scene_workflows_library);
+        let own = rt.presented("wf-own-grid").expect("own grid").0;
+        let built_in = rt.presented("wf-built-in").expect("built-in section").0;
+        assert!(own[1] < built_in[1], "the library comes before the built-in ones");
+        let rows: Vec<f32> = ["scene-wf-eros", "starter-anima", "scene-wf-krea", "scene-wf-recipe"]
+            .iter()
+            .map(|id| rt.presented(&format!("wf-card-{id}")).unwrap_or_else(|| panic!("card {id}")).0[1])
+            .collect();
+        assert!(rows[..3].iter().all(|y| *y == rows[0]), "the library fills the width: {rows:?}");
+        for id in ["scene-wf-eros", "scene-wf-krea", "scene-wf-inks"] {
+            let card = rt.presented(&format!("wf-card-{id}")).unwrap().0;
+            let last = rt.presented(&format!("wf-ren-{id}")).unwrap().0;
+            assert!(last[0] + last[2] <= card[0] + card[2], "{id} tools overflow: {last:?} {card:?}");
+        }
+        // Pinned ones lead in pin order, and the active one says so.
+        let order: Vec<_> = workflows_page::own_workflows(&rt.state, "").iter().map(|w| w.id.clone()).collect();
+        assert_eq!(&order[..2], ["scene-wf-eros", "starter-anima"]);
+        assert_eq!(order.len(), 6);
+        assert!(rt.find("wf-active-scene-wf-eros").is_some());
+        for key in ["wf-graph-scene-wf-krea", "wf-dup-scene-wf-krea", "wf-ren-scene-wf-krea", "wf-uses-scene-wf-krea"] {
+            assert!(rt.find(key).is_some(), "{key}");
+        }
+    }
+
+    #[test]
+    fn workflows_page_cards_stay_inside_small_windows() {
+        for size in [(920.0, 640.0), (1440.0, 900.0)] {
+            let rt = workflows_runtime(size, scene_workflows_library);
+            let card = rt.presented("wf-card-scene-wf-eros").expect("card").0;
+            assert!(card[0] + card[2] <= size.0, "{size:?}: {card:?}");
+            let search = rt.presented("workflows-search").expect("search").0;
+            assert!(search[0] + search[2] <= size.0, "{size:?}: {search:?}");
+        }
+    }
+
+    #[test]
+    fn workflows_page_use_switches_through_pick_workflow() {
+        let mut rt = workflows_runtime((1440.0, 900.0), scene_workflows_library);
+        press(&mut rt, "wf-use-scene-wf-recipe");
+        assert_eq!(rt.state.active_workflow_id, "scene-wf-recipe");
+        assert_eq!(rt.state.page, Page::Studio);
+        rt.update(|s, _| s.page = Page::Workflows);
+        frames(&mut rt, 5);
+        press(&mut rt, "wf-row-starter-anima");
+        assert_eq!(rt.state.active_workflow_id, "starter-anima");
+        assert_eq!(rt.state.page, Page::Studio);
+    }
+
+    #[test]
+    fn workflows_page_pins_and_actions() {
+        let mut rt = workflows_runtime((1440.0, 900.0), scene_workflows_library);
+        press(&mut rt, "wf-pin-scene-wf-krea");
+        assert!(rt.state.quick_pins.iter().any(|p| p == "scene-wf-krea"));
+        assert_eq!(rt.state.page, Page::Workflows, "pinning does not leave the page");
+        press(&mut rt, "wf-pin-scene-wf-krea");
+        assert!(!rt.state.quick_pins.iter().any(|p| p == "scene-wf-krea"));
+        press(&mut rt, "wf-uses-scene-wf-eros");
+        assert!(rt.find("wf-use-for-scene-wf-eros").is_some());
+        let before = rt.state.workflows.len();
+        press(&mut rt, "wf-dup-scene-wf-eros");
+        assert_eq!(rt.state.workflows.len(), before + 1);
+        rt.update(|s, _| s.page = Page::Workflows);
+        frames(&mut rt, 5);
+        press(&mut rt, "wf-ren-scene-wf-eros");
+        assert_eq!(rt.state.rename_tab_id.as_deref(), Some("scene-wf-eros"));
+        rt.update(|s, _| s.rename_tab_id = None);
+        // P on a focused card pins it, as in Create's chooser.
+        let id = "scene-wf-recipe".to_string();
+        rt.update(move |s, _| {
+            workflow_chooser::row_keys(
+                s,
+                &id,
+                &KeyEvent { key: Key::Text("p".into()), mods: Default::default() },
+            );
+        });
+        assert!(rt.state.quick_pins.iter().any(|p| p == "scene-wf-recipe"));
+    }
+
+    #[test]
+    fn workflows_page_search_covers_both_and_clears() {
+        let mut rt = workflows_runtime((1440.0, 900.0), scene_workflows_library);
+        rt.update(|s, _| s.workflow_search.replace_text("krea"));
+        frames(&mut rt, 5);
+        assert!(rt.find("wf-card-scene-wf-krea").is_some());
+        assert!(rt.find("wf-card-scene-wf-recipe").is_none());
+        let (ready, waiting) = workflows_page::built_ins(&rt.state, "krea");
+        assert!(
+            ready.iter().any(|(w, _)| w.id.contains("krea")) || waiting.iter().any(|(w, _, _)| w.id.contains("krea")),
+            "built-in workflows are searched too"
+        );
+        // A search shows every group even with a filter set.
+        rt.update(|s, _| {
+            s.workflows_group = Some(3);
+            s.workflow_search.replace_text("sdxl");
+        });
+        frames(&mut rt, 5);
+        assert!(rt.find("preset-tile-starter-sdxl").is_some());
+        rt.update(|s, _| s.workflow_search.replace_text("zzz-nothing"));
+        frames(&mut rt, 5);
+        assert!(rt.find("workflows-nothing").is_some());
+        press(&mut rt, "workflows-clear-search");
+        assert!(rt.state.workflow_search.text.is_empty());
+        frames(&mut rt, 3);
+        assert!(rt.find("wf-card-scene-wf-krea").is_some());
+    }
+
+    #[test]
+    fn workflows_page_group_filters_built_ins() {
+        let mut rt = workflows_runtime((1440.0, 900.0), scene_workflows_library);
+        assert!(rt.find("preset-tile-starter-sdxl").is_some());
+        press(&mut rt, "wf-group-upscale");
+        assert_eq!(rt.state.workflows_group, Some(3));
+        assert!(rt.find("preset-tile-starter-sdxl").is_none());
+        assert!(rt.find("preset-tile-starter-upscale").is_some());
+        press(&mut rt, "wf-group-all");
+        assert_eq!(rt.state.workflows_group, None);
+    }
+
+    #[test]
+    fn workflows_page_without_own_workflows_leads_with_starters() {
+        let rt = workflows_runtime((1220.0, 1390.0), |s| {
+            s.appearance = AppearanceMode::Dark;
+            s.page = Page::Workflows;
+            s.workflows.retain(|w| w.source == comfy_core::types::WorkflowSource::Starter);
+        });
+        let built_in = rt.presented("wf-built-in").expect("built-in").0;
+        let empty = rt.presented("workflows-empty").expect("empty note").0;
+        assert!(built_in[1] < empty[1]);
+        assert!(rt.find("preset-tile-starter-sdxl").is_some());
+    }
+
+    // --- Docked Create panel (saved profile: Compare or Single, panel docked) ---
+
+    fn docked_panel_rt(size: (f32, f32), setup: fn(&mut StudioApp)) -> Runtime<StudioApp> {
+        let mut rt = Runtime::new(StudioApp::init(), view, size, Env::new(true, 1.0));
+        rt.on_key = Some(on_key);
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        rt.update(|s, _| setup(s));
+        settle(&mut rt);
+        rt
+    }
+
+    fn settle(rt: &mut Runtime<StudioApp>) {
+        for _ in 0..8 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    fn tap(rt: &mut Runtime<StudioApp>, key: &str) {
+        let target = key.to_string();
+        rt.update(move |_, tx| tx.scroll_into_view(target));
+        settle(rt);
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} mounted"));
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_up(x, y);
+        settle(rt);
+    }
+
+    fn hit(rt: &mut Runtime<StudioApp>, key: Key) {
+        rt.key(KeyEvent {
+            key,
+            mods: Mods::default(),
+        });
+        settle(rt);
+    }
+
+    fn type_text(rt: &mut Runtime<StudioApp>, text: &str) {
+        for ch in text.chars() {
+            rt.key(KeyEvent {
+                key: Key::Text(ch.to_string()),
+                mods: Mods::default(),
+            });
+            rt.frame(1.0 / 60.0);
+        }
+        settle(rt);
+    }
+
+    fn focused_key(rt: &Runtime<StudioApp>) -> Option<String> {
+        rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key)
+    }
+
+    fn key_count(rt: &Runtime<StudioApp>, key: &str) -> usize {
+        rt.elements()
+            .iter()
+            .filter(|e| e.key.as_deref() == Some(key))
+            .count()
+    }
+
+    fn control_id(rt: &Runtime<StudioApp>, key: &str) -> String {
+        let s = &rt.state;
+        let wf = s.active_workflow().expect("active workflow");
+        s.controls(wf)
+            .iter()
+            .find(|c| c.key == key)
+            .unwrap_or_else(|| panic!("{key} control"))
+            .id
+            .clone()
+    }
+
+    /// Generate sits inside the panel and the window, whatever the panel holds.
+    fn assert_footer_clear(rt: &Runtime<StudioApp>, size: (f32, f32), what: &str) {
+        let panel = rt.presented("create-panel").expect("panel").0;
+        let generate = rt.presented("generate-button").expect("generate").0;
+        assert!(
+            generate[0] >= panel[0] - 0.5 && generate[0] + generate[2] <= panel[0] + panel[2] + 0.5,
+            "{what}: Generate {generate:?} outside panel {panel:?}"
+        );
+        assert!(
+            generate[1] + generate[3] <= size.1 + 0.5 && generate[1] >= 0.0,
+            "{what}: Generate {generate:?} off a {size:?} window"
+        );
+    }
+
+    #[test]
+    fn docked_panel_leads_with_workflow_and_keeps_one_editor_per_setting() {
+        for size in [(1220.0, 1390.0), (1440.0, 900.0), (920.0, 640.0)] {
+            let mut rt = docked_panel_rt(size, |s| scene_create_panel(s, false, false));
+            assert!(!rt.state.single_view && rt.state.panel_feed);
+
+            // All controls closed: the essentials, nothing from the long list.
+            for key in [
+                "panel-head",
+                "panel-workflow",
+                "chip-model",
+                "positive-prompt-field",
+                "panel-avoid",
+                "panel-avoid-preview",
+                "chip-size",
+                "panel-aspects",
+                "panel-lora-8",
+                "panel-lora-add",
+                "chip-quality",
+                "batch-runs-cycle",
+                "chip-seed",
+                "panel-advanced",
+                "settings-all-controls",
+                "chip-changes",
+            ] {
+                assert!(rt.find(key).is_some(), "{key} at {size:?}");
+            }
+            assert!(rt.find("negative-prompt-field").is_none(), "Avoid starts folded");
+            assert!(rt.find("controls-filter").is_none());
+            assert_footer_clear(&rt, size, "closed");
+            // The workflow sits above the prompt, the model right under it.
+            let wf_y = rt.presented("panel-workflow").unwrap().0[1];
+            let model_y = rt.presented("chip-model").unwrap().0[1];
+            let prompt_y = rt.presented("positive-prompt-field").unwrap().0[1];
+            assert!(wf_y < model_y && model_y < prompt_y, "{size:?}");
+
+            // All controls open: the filter, but no second model, LoRA or size editor.
+            tap(&mut rt, "settings-all-controls");
+            assert!(rt.state.panel_controls_open);
+            assert!(rt.find("controls-filter").is_some());
+            let model_sel = format!("tune-sel-{}-trigger", control_id(&rt, "ckpt_name"));
+            let width_slider = format!("slider-{}", control_id(&rt, "width"));
+            assert!(rt.find(&model_sel).is_none(), "model edited once, in the header");
+            assert!(rt.find(&width_slider).is_none(), "size edited once, by aspect");
+            assert_eq!(key_count(&rt, "num-lora-8"), 1, "one LoRA strength field");
+            assert!(rt.find(&format!("slider-{}", control_id(&rt, "steps"))).is_some());
+            assert_footer_clear(&rt, size, "open");
+
+            // The filter and Show advanced still reach every input.
+            rt.update(|s, _| s.controls_filter.replace_text("ckpt"));
+            settle(&mut rt);
+            assert!(rt.find(&model_sel).is_some(), "filter finds the model input");
+            rt.update(|s, _| {
+                s.controls_filter.replace_text("");
+                s.section_all_open = true;
+            });
+            settle(&mut rt);
+            assert!(rt.find(&model_sel).is_some(), "Show advanced lists every node");
+            assert!(rt.find(&width_slider).is_some());
+
+            // Closing again saves the choice and drops the list.
+            rt.update(|s, _| s.section_all_open = false);
+            tap(&mut rt, "settings-all-controls");
+            assert!(!rt.state.panel_controls_open);
+            assert!(rt.find("controls-filter").is_none());
+        }
+    }
+
+    #[test]
+    fn docked_panel_lists_two_pass_sampling_by_pass() {
+        let mut rt = docked_panel_rt((1220.0, 1390.0), scene_create_panel_passes);
+        assert!(rt.state.panel_controls_open);
+        assert!(rt.find("controls-pass-76").is_some() && rt.find("controls-pass-92").is_some());
+        let first = rt.presented("controls-pass-76").unwrap().0[1];
+        let second = rt.presented("controls-pass-92").unwrap().0[1];
+        assert!(first < second, "first pass listed first");
+        // The width, height and model file the panel edits above are not repeated.
+        assert!(rt.find(&format!("slider-{}", control_id(&rt, "width"))).is_none());
+        assert!(rt.find(&format!("tune-sel-{}-trigger", control_id(&rt, "unet_name"))).is_none());
+
+        // Advanced opens beside the panel with a block per pass.
+        tap(&mut rt, "panel-advanced");
+        assert_eq!(rt.state.open_chip.as_deref(), Some("settings"));
+        assert_eq!(rt.state.chip_anchor.as_deref(), Some("panel-advanced"));
+        assert!(rt.find("settings-pass-76").is_some() && rt.find("settings-pass-92").is_some());
+        let card = rt.presented("chip-popover").unwrap().0;
+        let panel = rt.presented("create-panel").unwrap().0;
+        assert!(card[0] + card[2] <= panel[0] + 0.5, "Advanced {card:?} beside {panel:?}");
+        assert!(card[1] >= 0.0 && card[1] + card[3] <= 1390.5);
+        hit(&mut rt, Key::Escape);
+        assert!(rt.state.open_chip.is_none());
+    }
+
+    #[test]
+    fn docked_panel_edits_by_pointer_and_keyboard() {
+        let mut rt = docked_panel_rt((1440.0, 900.0), |s| scene_create_panel(s, false, true));
+        assert!(rt.state.single_view && rt.state.panel_single);
+
+        // Avoid: Enter on the folded row opens it with the caret in the field.
+        let saved_avoid = rt.state.negative_edit.text.clone();
+        assert!(!saved_avoid.is_empty());
+        rt.update(|_, tx| tx.focus("panel-avoid", false));
+        settle(&mut rt);
+        hit(&mut rt, Key::Enter);
+        assert!(rt.state.panel_avoid_open);
+        assert!(rt.state.negative_edit.focused, "focus {:?}", focused_key(&rt));
+        rt.update(|s, _| {
+            let end = s.negative_edit.text.len();
+            s.negative_edit.focus = end;
+            s.negative_edit.anchor = end;
+        });
+        type_text(&mut rt, ", sepia");
+        assert_eq!(rt.state.negative_edit.text, format!("{saved_avoid}, sepia"));
+        assert!(rt.state.negative_changed());
+        assert!(rt.find("chip-avoid-dot").is_some(), "edited Avoid is marked");
+        // Esc leaves the field; the opened row stays open.
+        hit(&mut rt, Key::Escape);
+        assert!(!rt.state.negative_edit.focused);
+        assert!(rt.find("negative-prompt-field").is_some());
+        tap(&mut rt, "panel-avoid");
+        assert!(!rt.state.panel_avoid_open);
+        assert!(rt.find("panel-avoid-preview").is_some());
+
+        // Aspect: one press sets both edges.
+        tap(&mut rt, "panel-aspect-1:1");
+        let dims = |rt: &Runtime<StudioApp>| {
+            let s = &rt.state;
+            let wf = s.active_workflow().unwrap();
+            let c = s.controls(wf);
+            let get = |k: &str| c.iter().find(|c| c.key == k).and_then(|c| c.value.as_i64());
+            (get("width"), get("height"))
+        };
+        assert_eq!(dims(&rt), (Some(1024), Some(1024)));
+
+        // LoRA strength: type a value into the card's field.
+        tap(&mut rt, "num-lora-8");
+        assert!(rt.state.number_target.is_some());
+        rt.update(|s, _| s.number_edit.replace_text(""));
+        type_text(&mut rt, "0.55");
+        hit(&mut rt, Key::Enter);
+        let strength = {
+            let s = &rt.state;
+            s.workflow_loras(s.active_workflow().unwrap())[0].2
+        };
+        assert!((strength - 0.55).abs() < 1e-6, "strength {strength}");
+
+        // Quality and images are radios with their own keys.
+        tap(&mut rt, "chip-quality-0");
+        assert_eq!(
+            rt.state.effective_run_summary().quality,
+            comfy_core::models::Quality::Draft
+        );
+        tap(&mut rt, "batch-runs-cycle-2");
+        assert_eq!(rt.state.batch_runs, 4);
+
+        // The workflow row opens the searchable chooser from the keyboard and
+        // hands focus back when it closes.
+        rt.update(|_, tx| tx.focus("panel-workflow", false));
+        settle(&mut rt);
+        hit(&mut rt, Key::Enter);
+        assert_eq!(rt.state.open_chip.as_deref(), Some("workflow"));
+        assert_eq!(rt.state.chip_anchor.as_deref(), Some("panel-workflow"));
+        hit(&mut rt, Key::Escape);
+        assert!(rt.state.open_chip.is_none());
+        assert_eq!(focused_key(&rt).as_deref(), Some("panel-workflow"));
+
+        // One Add action opens the LoRA search inside the panel.
+        tap(&mut rt, "panel-lora-add");
+        assert!(rt.state.lora_add_open);
+        assert!(rt.find("panel-lora-search").is_some());
+        tap(&mut rt, "panel-lora-add");
+        assert!(!rt.state.lora_add_open);
+    }
+
+    #[test]
+    fn docked_panel_footer_and_select_popovers_stay_usable() {
+        for size in [(1220.0, 1390.0), (1440.0, 900.0), (920.0, 640.0)] {
+            let mut rt = docked_panel_rt(size, |s| scene_create_panel(s, true, false));
+            // An edit shows in the change chip; Reset and Run as saved are one press away.
+            rt.update(|s, _| {
+                let wf = s.active_workflow().cloned().unwrap();
+                let c = s.controls(&wf).iter().find(|c| c.key == "steps").cloned().unwrap();
+                let next = c.value.as_u64().unwrap_or(20) + 4;
+                s.update_control_value(&c.node_id, &c.key, serde_json::json!(next));
+            });
+            settle(&mut rt);
+            assert!(!rt.state.effective_run_summary().pristine);
+            assert_footer_clear(&rt, size, "edited");
+            tap(&mut rt, "chip-changes");
+            assert_eq!(rt.state.open_chip.as_deref(), Some("changes"));
+            assert!(rt.find("reset-to-saved").is_some() && rt.find("run-as-saved").is_some());
+            tap(&mut rt, "reset-to-saved");
+            settle(&mut rt);
+            assert!(rt.state.effective_run_summary().pristine, "{size:?}");
+            if rt.state.open_chip.is_some() {
+                hit(&mut rt, Key::Escape);
+            }
+
+            // A Select in All controls opens, survives idle frames (the panel
+            // body is memoised), and a choice lands and closes it.
+            let sampler = format!("tune-sel-{}", control_id(&rt, "sampler_name"));
+            rt.update(|_, tx| tx.scroll_into_view(format!("{sampler}-trigger")));
+            settle(&mut rt);
+            tap(&mut rt, &format!("{sampler}-trigger"));
+            assert_eq!(rt.state.open_select.as_deref(), Some(sampler.as_str()), "{size:?}");
+            for _ in 0..20 {
+                rt.frame(1.0 / 60.0);
+            }
+            assert!(rt.find(&format!("{sampler}-content")).is_some(), "menu after idle frames");
+            let sampler_now = |rt: &Runtime<StudioApp>| {
+                let s = &rt.state;
+                s.controls(s.active_workflow().unwrap())
+                    .iter()
+                    .find(|c| c.key == "sampler_name")
+                    .and_then(|c| c.value.as_str().map(str::to_owned))
+            };
+            let before = sampler_now(&rt);
+            tap(&mut rt, "option1");
+            assert!(rt.state.open_select.is_none());
+            assert!(rt.find(&format!("{sampler}-content")).is_none());
+            assert_ne!(sampler_now(&rt), before, "the chosen sampler lands");
+
+            // Stop shares the footer with Generate while a run is going.
+            rt.update(|s, _| {
+                s.queue.push(state::QueuedJob {
+                    prompt_id: "panel-run".into(),
+                    workflow_name: "JANIMA Anima - BunnySlop HiRes".into(),
+                    state: comfy_core::jobs::JobState::Running {
+                        step: 3,
+                        max: 24,
+                        node: None,
+                    },
+                    ..Default::default()
+                })
+            });
+            settle(&mut rt);
+            assert!(rt.find("stop-button").is_some());
+            let stop = rt.presented("stop-button").unwrap().0;
+            assert!(stop[1] + stop[3] <= size.1 + 0.5);
+            assert_footer_clear(&rt, size, "running");
+        }
     }
 }

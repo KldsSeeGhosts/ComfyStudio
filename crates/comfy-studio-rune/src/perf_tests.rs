@@ -3060,6 +3060,9 @@ fn visible_workflow_take_cover_is_pinned_across_rest_trim() {
     }
     s.selected_result_id = Some("take-010".into());
     s.page = crate::state::Page::Workflows;
+    // The built-in grid is one compact row; the open setup list makes the page long
+    // enough to scroll that row out of view.
+    s.workflows_setup_open = true;
 
     let mut rt = Runtime::new(s, crate::view, (1280., 640.), Env::new(true, 1.));
     rt.frame(0.0);
