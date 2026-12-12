@@ -3771,4 +3771,332 @@ mod tests {
         }
         assert_eq!(rt.state.results.len(), before - 1);
     }
+
+    // --- Docked Create panel (saved profile: Compare or Single, panel docked) ---
+
+    fn docked_panel_rt(size: (f32, f32), setup: fn(&mut StudioApp)) -> Runtime<StudioApp> {
+        let mut rt = Runtime::new(StudioApp::init(), view, size, Env::new(true, 1.0));
+        rt.on_key = Some(on_key);
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        rt.update(|s, _| setup(s));
+        settle(&mut rt);
+        rt
+    }
+
+    fn settle(rt: &mut Runtime<StudioApp>) {
+        for _ in 0..8 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    fn tap(rt: &mut Runtime<StudioApp>, key: &str) {
+        let target = key.to_string();
+        rt.update(move |_, tx| tx.scroll_into_view(target));
+        settle(rt);
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} mounted"));
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_up(x, y);
+        settle(rt);
+    }
+
+    fn hit(rt: &mut Runtime<StudioApp>, key: Key) {
+        rt.key(KeyEvent {
+            key,
+            mods: Mods::default(),
+        });
+        settle(rt);
+    }
+
+    fn type_text(rt: &mut Runtime<StudioApp>, text: &str) {
+        for ch in text.chars() {
+            rt.key(KeyEvent {
+                key: Key::Text(ch.to_string()),
+                mods: Mods::default(),
+            });
+            rt.frame(1.0 / 60.0);
+        }
+        settle(rt);
+    }
+
+    fn focused_key(rt: &Runtime<StudioApp>) -> Option<String> {
+        rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key)
+    }
+
+    fn key_count(rt: &Runtime<StudioApp>, key: &str) -> usize {
+        rt.elements()
+            .iter()
+            .filter(|e| e.key.as_deref() == Some(key))
+            .count()
+    }
+
+    fn control_id(rt: &Runtime<StudioApp>, key: &str) -> String {
+        let s = &rt.state;
+        let wf = s.active_workflow().expect("active workflow");
+        s.controls(wf)
+            .iter()
+            .find(|c| c.key == key)
+            .unwrap_or_else(|| panic!("{key} control"))
+            .id
+            .clone()
+    }
+
+    /// Generate sits inside the panel and the window, whatever the panel holds.
+    fn assert_footer_clear(rt: &Runtime<StudioApp>, size: (f32, f32), what: &str) {
+        let panel = rt.presented("create-panel").expect("panel").0;
+        let generate = rt.presented("generate-button").expect("generate").0;
+        assert!(
+            generate[0] >= panel[0] - 0.5 && generate[0] + generate[2] <= panel[0] + panel[2] + 0.5,
+            "{what}: Generate {generate:?} outside panel {panel:?}"
+        );
+        assert!(
+            generate[1] + generate[3] <= size.1 + 0.5 && generate[1] >= 0.0,
+            "{what}: Generate {generate:?} off a {size:?} window"
+        );
+    }
+
+    #[test]
+    fn docked_panel_leads_with_workflow_and_keeps_one_editor_per_setting() {
+        for size in [(1220.0, 1390.0), (1440.0, 900.0), (920.0, 640.0)] {
+            let mut rt = docked_panel_rt(size, |s| scene_create_panel(s, false, false));
+            assert!(!rt.state.single_view && rt.state.panel_feed);
+
+            // All controls closed: the essentials, nothing from the long list.
+            for key in [
+                "panel-head",
+                "panel-workflow",
+                "chip-model",
+                "positive-prompt-field",
+                "panel-avoid",
+                "panel-avoid-preview",
+                "chip-size",
+                "panel-aspects",
+                "panel-lora-8",
+                "panel-lora-add",
+                "chip-quality",
+                "batch-runs-cycle",
+                "chip-seed",
+                "panel-advanced",
+                "settings-all-controls",
+                "chip-changes",
+            ] {
+                assert!(rt.find(key).is_some(), "{key} at {size:?}");
+            }
+            assert!(rt.find("negative-prompt-field").is_none(), "Avoid starts folded");
+            assert!(rt.find("controls-filter").is_none());
+            assert_footer_clear(&rt, size, "closed");
+            // The workflow sits above the prompt, the model right under it.
+            let wf_y = rt.presented("panel-workflow").unwrap().0[1];
+            let model_y = rt.presented("chip-model").unwrap().0[1];
+            let prompt_y = rt.presented("positive-prompt-field").unwrap().0[1];
+            assert!(wf_y < model_y && model_y < prompt_y, "{size:?}");
+
+            // All controls open: the filter, but no second model, LoRA or size editor.
+            tap(&mut rt, "settings-all-controls");
+            assert!(rt.state.panel_controls_open);
+            assert!(rt.find("controls-filter").is_some());
+            let model_sel = format!("tune-sel-{}-trigger", control_id(&rt, "ckpt_name"));
+            let width_slider = format!("slider-{}", control_id(&rt, "width"));
+            assert!(rt.find(&model_sel).is_none(), "model edited once, in the header");
+            assert!(rt.find(&width_slider).is_none(), "size edited once, by aspect");
+            assert_eq!(key_count(&rt, "num-lora-8"), 1, "one LoRA strength field");
+            assert!(rt.find(&format!("slider-{}", control_id(&rt, "steps"))).is_some());
+            assert_footer_clear(&rt, size, "open");
+
+            // The filter and Show advanced still reach every input.
+            rt.update(|s, _| s.controls_filter.replace_text("ckpt"));
+            settle(&mut rt);
+            assert!(rt.find(&model_sel).is_some(), "filter finds the model input");
+            rt.update(|s, _| {
+                s.controls_filter.replace_text("");
+                s.section_all_open = true;
+            });
+            settle(&mut rt);
+            assert!(rt.find(&model_sel).is_some(), "Show advanced lists every node");
+            assert!(rt.find(&width_slider).is_some());
+
+            // Closing again saves the choice and drops the list.
+            rt.update(|s, _| s.section_all_open = false);
+            tap(&mut rt, "settings-all-controls");
+            assert!(!rt.state.panel_controls_open);
+            assert!(rt.find("controls-filter").is_none());
+        }
+    }
+
+    #[test]
+    fn docked_panel_lists_two_pass_sampling_by_pass() {
+        let mut rt = docked_panel_rt((1220.0, 1390.0), scene_create_panel_passes);
+        assert!(rt.state.panel_controls_open);
+        assert!(rt.find("controls-pass-76").is_some() && rt.find("controls-pass-92").is_some());
+        let first = rt.presented("controls-pass-76").unwrap().0[1];
+        let second = rt.presented("controls-pass-92").unwrap().0[1];
+        assert!(first < second, "first pass listed first");
+        // The width, height and model file the panel edits above are not repeated.
+        assert!(rt.find(&format!("slider-{}", control_id(&rt, "width"))).is_none());
+        assert!(rt.find(&format!("tune-sel-{}-trigger", control_id(&rt, "unet_name"))).is_none());
+
+        // Advanced opens beside the panel with a block per pass.
+        tap(&mut rt, "panel-advanced");
+        assert_eq!(rt.state.open_chip.as_deref(), Some("settings"));
+        assert_eq!(rt.state.chip_anchor.as_deref(), Some("panel-advanced"));
+        assert!(rt.find("settings-pass-76").is_some() && rt.find("settings-pass-92").is_some());
+        let card = rt.presented("chip-popover").unwrap().0;
+        let panel = rt.presented("create-panel").unwrap().0;
+        assert!(card[0] + card[2] <= panel[0] + 0.5, "Advanced {card:?} beside {panel:?}");
+        assert!(card[1] >= 0.0 && card[1] + card[3] <= 1390.5);
+        hit(&mut rt, Key::Escape);
+        assert!(rt.state.open_chip.is_none());
+    }
+
+    #[test]
+    fn docked_panel_edits_by_pointer_and_keyboard() {
+        let mut rt = docked_panel_rt((1440.0, 900.0), |s| scene_create_panel(s, false, true));
+        assert!(rt.state.single_view && rt.state.panel_single);
+
+        // Avoid: Enter on the folded row opens it with the caret in the field.
+        let saved_avoid = rt.state.negative_edit.text.clone();
+        assert!(!saved_avoid.is_empty());
+        rt.update(|_, tx| tx.focus("panel-avoid", false));
+        settle(&mut rt);
+        hit(&mut rt, Key::Enter);
+        assert!(rt.state.panel_avoid_open);
+        assert!(rt.state.negative_edit.focused, "focus {:?}", focused_key(&rt));
+        rt.update(|s, _| {
+            let end = s.negative_edit.text.len();
+            s.negative_edit.focus = end;
+            s.negative_edit.anchor = end;
+        });
+        type_text(&mut rt, ", sepia");
+        assert_eq!(rt.state.negative_edit.text, format!("{saved_avoid}, sepia"));
+        assert!(rt.state.negative_changed());
+        assert!(rt.find("chip-avoid-dot").is_some(), "edited Avoid is marked");
+        // Esc leaves the field; the opened row stays open.
+        hit(&mut rt, Key::Escape);
+        assert!(!rt.state.negative_edit.focused);
+        assert!(rt.find("negative-prompt-field").is_some());
+        tap(&mut rt, "panel-avoid");
+        assert!(!rt.state.panel_avoid_open);
+        assert!(rt.find("panel-avoid-preview").is_some());
+
+        // Aspect: one press sets both edges.
+        tap(&mut rt, "panel-aspect-1:1");
+        let dims = |rt: &Runtime<StudioApp>| {
+            let s = &rt.state;
+            let wf = s.active_workflow().unwrap();
+            let c = s.controls(wf);
+            let get = |k: &str| c.iter().find(|c| c.key == k).and_then(|c| c.value.as_i64());
+            (get("width"), get("height"))
+        };
+        assert_eq!(dims(&rt), (Some(1024), Some(1024)));
+
+        // LoRA strength: type a value into the card's field.
+        tap(&mut rt, "num-lora-8");
+        assert!(rt.state.number_target.is_some());
+        rt.update(|s, _| s.number_edit.replace_text(""));
+        type_text(&mut rt, "0.55");
+        hit(&mut rt, Key::Enter);
+        let strength = {
+            let s = &rt.state;
+            s.workflow_loras(s.active_workflow().unwrap())[0].2
+        };
+        assert!((strength - 0.55).abs() < 1e-6, "strength {strength}");
+
+        // Quality and images are radios with their own keys.
+        tap(&mut rt, "chip-quality-0");
+        assert_eq!(
+            rt.state.effective_run_summary().quality,
+            comfy_core::models::Quality::Draft
+        );
+        tap(&mut rt, "batch-runs-cycle-2");
+        assert_eq!(rt.state.batch_runs, 4);
+
+        // The workflow row opens the searchable chooser from the keyboard and
+        // hands focus back when it closes.
+        rt.update(|_, tx| tx.focus("panel-workflow", false));
+        settle(&mut rt);
+        hit(&mut rt, Key::Enter);
+        assert_eq!(rt.state.open_chip.as_deref(), Some("workflow"));
+        assert_eq!(rt.state.chip_anchor.as_deref(), Some("panel-workflow"));
+        hit(&mut rt, Key::Escape);
+        assert!(rt.state.open_chip.is_none());
+        assert_eq!(focused_key(&rt).as_deref(), Some("panel-workflow"));
+
+        // One Add action opens the LoRA search inside the panel.
+        tap(&mut rt, "panel-lora-add");
+        assert!(rt.state.lora_add_open);
+        assert!(rt.find("panel-lora-search").is_some());
+        tap(&mut rt, "panel-lora-add");
+        assert!(!rt.state.lora_add_open);
+    }
+
+    #[test]
+    fn docked_panel_footer_and_select_popovers_stay_usable() {
+        for size in [(1220.0, 1390.0), (1440.0, 900.0), (920.0, 640.0)] {
+            let mut rt = docked_panel_rt(size, |s| scene_create_panel(s, true, false));
+            // An edit shows in the change chip; Reset and Run as saved are one press away.
+            rt.update(|s, _| {
+                let wf = s.active_workflow().cloned().unwrap();
+                let c = s.controls(&wf).iter().find(|c| c.key == "steps").cloned().unwrap();
+                let next = c.value.as_u64().unwrap_or(20) + 4;
+                s.update_control_value(&c.node_id, &c.key, serde_json::json!(next));
+            });
+            settle(&mut rt);
+            assert!(!rt.state.effective_run_summary().pristine);
+            assert_footer_clear(&rt, size, "edited");
+            tap(&mut rt, "chip-changes");
+            assert_eq!(rt.state.open_chip.as_deref(), Some("changes"));
+            assert!(rt.find("reset-to-saved").is_some() && rt.find("run-as-saved").is_some());
+            tap(&mut rt, "reset-to-saved");
+            settle(&mut rt);
+            assert!(rt.state.effective_run_summary().pristine, "{size:?}");
+            if rt.state.open_chip.is_some() {
+                hit(&mut rt, Key::Escape);
+            }
+
+            // A Select in All controls opens, survives idle frames (the panel
+            // body is memoised), and a choice lands and closes it.
+            let sampler = format!("tune-sel-{}", control_id(&rt, "sampler_name"));
+            rt.update(|_, tx| tx.scroll_into_view(format!("{sampler}-trigger")));
+            settle(&mut rt);
+            tap(&mut rt, &format!("{sampler}-trigger"));
+            assert_eq!(rt.state.open_select.as_deref(), Some(sampler.as_str()), "{size:?}");
+            for _ in 0..20 {
+                rt.frame(1.0 / 60.0);
+            }
+            assert!(rt.find(&format!("{sampler}-content")).is_some(), "menu after idle frames");
+            let sampler_now = |rt: &Runtime<StudioApp>| {
+                let s = &rt.state;
+                s.controls(s.active_workflow().unwrap())
+                    .iter()
+                    .find(|c| c.key == "sampler_name")
+                    .and_then(|c| c.value.as_str().map(str::to_owned))
+            };
+            let before = sampler_now(&rt);
+            tap(&mut rt, "option1");
+            assert!(rt.state.open_select.is_none());
+            assert!(rt.find(&format!("{sampler}-content")).is_none());
+            assert_ne!(sampler_now(&rt), before, "the chosen sampler lands");
+
+            // Stop shares the footer with Generate while a run is going.
+            rt.update(|s, _| {
+                s.queue.push(state::QueuedJob {
+                    prompt_id: "panel-run".into(),
+                    workflow_name: "JANIMA Anima - BunnySlop HiRes".into(),
+                    state: comfy_core::jobs::JobState::Running {
+                        step: 3,
+                        max: 24,
+                        node: None,
+                    },
+                    ..Default::default()
+                })
+            });
+            settle(&mut rt);
+            assert!(rt.find("stop-button").is_some());
+            let stop = rt.presented("stop-button").unwrap().0;
+            assert!(stop[1] + stop[3] <= size.1 + 0.5);
+            assert_footer_clear(&rt, size, "running");
+        }
+    }
 }
