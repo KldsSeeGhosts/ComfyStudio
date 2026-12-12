@@ -3601,6 +3601,69 @@ mod tests {
     }
 
     #[test]
+    fn title_strip_clears_windows_caption_buttons_and_view_controls() {
+        // Render the strip at full window width, even on a Mac with a sidebar.
+        let mut rt = Runtime::new(
+            StudioApp::init(),
+            |s, cx| {
+                build_topbar(s, &StudioTheme::build(true), cx.chrome_insets(), false, &mut vec![])
+            },
+            (920.0, 640.0),
+            Env::new(true, 1.0),
+        );
+        for &font in theme::FONTS {
+            rt.add_font(font);
+        }
+        rt.set_font_families(theme::FONT_FAMILY, theme::FONT_FAMILY);
+        let check = |rt: &mut Runtime<StudioApp>, state: &str| {
+            for (scale, inset) in [(1.0, 138.0), (1.44, 137.5)] {
+                let mut chrome = rune::ChromeInsets::default();
+                chrome.trailing = inset;
+                rt.set_chrome_insets(chrome);
+                for width in [920., 1100., 1179., 1180., 1190., 1200., 1220., 1240., 1300., 1440.] {
+                    rt.set_viewport((width, 1390.0), scale);
+                    frames(rt, 3);
+                    let tabs = rt.presented("workspace-mode-switch").unwrap().0;
+                    let views = rt.presented("create-view-switch").unwrap().0;
+                    let status = rt.presented("queue-popover-trigger").unwrap().0;
+                    let gap = views[0] - (tabs[0] + tabs[2]);
+                    assert!(gap >= 8.0, "{state} at {width} @{scale}: gap {gap}");
+                    assert!(status[0] + status[2] <= width - inset - 5.0, "{state}: {status:?}");
+                    if state == "idle" && width == 1220.0 {
+                        assert!((tabs[0] + tabs[2] / 2.0 - width / 2.0).abs() < 1.0);
+                        for label in ["Compare", "Single"] {
+                            assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(label)));
+                        }
+                    }
+                }
+            }
+        };
+
+        rt.update(|s, _| {
+            topbar_server_state(s, "qa-topbar-offline");
+            s.queue.clear();
+            s.run_phase = ActiveRunPhase::Idle;
+        });
+        assert_eq!(rt.state.connect_verb(), "Connect");
+        check(&mut rt, "Connect");
+        rt.update(|s, _| {
+            s.profile_ssh_edit.replace_text("test-host");
+            s.profile_service_edit.replace_text("test-service");
+        });
+        assert_eq!(rt.state.connect_verb(), "Start ComfyUI");
+        check(&mut rt, "Start ComfyUI");
+        rt.update(|s, _| topbar_server_state(s, "qa-topbar-connected"));
+        check(&mut rt, "idle");
+        rt.update(|s, _| scene_topbar_running(s));
+        check(&mut rt, "running");
+        rt.update(|s, _| {
+            s.queue.clear();
+            s.run_phase = ActiveRunPhase::Failed { message: "Failed".into() };
+        });
+        check(&mut rt, "failed");
+    }
+
+    #[test]
     fn quiet_activity_capsule_still_opens_the_queue_popover() {
         let mut rt = test_runtime();
         let (cx, cy) = rt.find("activity-capsule").unwrap();
