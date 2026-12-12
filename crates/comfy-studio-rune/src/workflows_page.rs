@@ -192,6 +192,22 @@ fn picture(
                 .child(text("Active").font(Type::SMALL).color(t.p.glass_ink)),
         );
     }
+    // The partial graph can still have a model and a Create action even when
+    // conversion issues prevent Run as saved. Keep the model line visible.
+    if let Some(issue) = w.issues.first() {
+        frame = frame.child(
+            row()
+                .key(format!("wf-export-{}", w.id))
+                .pin(None, None, Some(8.0), Some(8.0))
+                .h(22.0)
+                .px(8.0)
+                .radius(11.0)
+                .fill(t.p.glass)
+                .center_y()
+                .help(format!("Run as saved needs an API export. {issue}"))
+                .child(text("Needs API export").font(Type::SMALL).color(t.p.glass_ink)),
+        );
+    }
     frame
 }
 
