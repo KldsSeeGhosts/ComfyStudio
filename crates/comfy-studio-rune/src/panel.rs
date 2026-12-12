@@ -987,6 +987,16 @@ fn build_prompt_section(s: &StudioApp, t: &StudioTheme) -> El {
         .active_workflow()
         .is_some_and(|w| comfy_core::workflows::primary_prompt_target(&w.prompt).is_some());
     if has_prompt {
+        if let Some(button) = composer::new_prompt_button(s, t) {
+            section = section.child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .child(text("Prompt").font(Type::LABEL).color(t.p.muted))
+                    .child(spacer())
+                    .child(button),
+            );
+        }
         let input = rune::text_input(&s.prompt_edit, Type::PROMPT)
             .w_full()
             .color(t.p.ink)

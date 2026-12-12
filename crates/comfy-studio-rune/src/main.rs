@@ -741,14 +741,14 @@ fn scene_studio_live(s: &mut StudioApp) {
 fn scene_server_workflows(s: &mut StudioApp) {
     use comfy_core::workflows::{primary_prompt_target, remove_lora};
     let subject = "1girl, solo, observatory dome, starlight, brass telescope, cel shading, crisp lineart";
-    let anima_head = "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe";
+    let anima_head = "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest";
     let specs: [(&str, &str, &str, Option<&str>, &str); 5] = [
         (
             "srv-janima-bunny",
             "JANIMA Anima - BunnySlop HiRes",
             "starter-anima",
             Some("BunnySlop_anima_v1.safetensors"),
-            "@sl0p, masterpiece, highres, absurdres, newest, best quality, score_7, safe",
+            "@sl0p, masterpiece, highres, absurdres, newest, best quality, score_7",
         ),
         ("srv-janima-clean", "JANIMA Anima - Clean HiRes", "starter-anima", None, anima_head),
         ("srv-anima-aesthetic", "Anima Aesthetic v1.1 - Beach", "starter-anima", None, anima_head),
@@ -4455,6 +4455,107 @@ mod tests {
             .iter()
             .filter(|e| e.key.as_deref() == Some(key))
             .count()
+    }
+
+    #[test]
+    fn new_prompt_focuses_the_end_in_both_create_layouts() {
+        for (size, docked) in [((1220.0, 1390.0), true), ((920.0, 640.0), false)] {
+            let mut rt = test_runtime();
+            rt.set_viewport(size, 1.0);
+            rt.update(move |s, _| {
+                scene_create_panel(s, false, false);
+                s.panel_feed = docked;
+                s.prompt_edit.replace_text("my subject");
+                s.negative_edit.replace_text("my exclusions");
+                s.update_control_value("5", "steps", serde_json::json!(37));
+            });
+            frames(&mut rt, 30);
+            assert_eq!(rt.find("create-panel").is_some(), docked);
+            assert_eq!(key_count(&rt, "new-prompt"), 1, "{size:?}");
+            tap(&mut rt, "new-prompt");
+            let starter = "@sl0p, masterpiece, highres, absurdres, newest, best quality, score_7, ";
+            let edit = &rt.state.prompt_edit;
+            assert!(edit.focused);
+            assert_eq!(edit.text, starter);
+            assert_eq!((edit.anchor, edit.focus), (starter.len(), starter.len()));
+            assert_eq!(rt.state.negative_edit.text, "lowres, bad anatomy, text, cropped");
+            let graph = &rt.state.active_workflow().unwrap().prompt;
+            assert_eq!(graph["5"].inputs["steps"], 37);
+            assert_eq!(graph["2"].inputs["text"], starter);
+            rt.paste("safe harbor, safety");
+            settle(&mut rt);
+            assert_eq!(rt.state.prompt_edit.text, format!("{starter}safe harbor, safety"));
+            rt.state.prompt_edit.undo();
+            rt.state.prompt_edit.undo();
+            rt.state.negative_edit.undo();
+            assert_eq!(rt.state.prompt_edit.text, "my subject");
+            assert_eq!(rt.state.negative_edit.text, "my exclusions");
+        }
+    }
+
+    #[test]
+    fn new_prompt_uses_saved_starters_and_the_loaded_lora_switches() {
+        let mut s = StudioApp::init();
+        scene_server_workflows(&mut s);
+        let a = "srv-janima-bunny";
+        let b = "srv-krea2-ollie";
+        for (id, positive, negative) in [
+            (a, "@sl0p, masterpiece, ", "blurry"),
+            (b, "manga_sketch, vibrant colors, ", ""),
+        ] {
+            let w = s.workflows.iter_mut().find(|w| w.id == id).unwrap();
+            w.server = Some("http://demo-server.test:8188".into());
+            w.prompt.get_mut("2").unwrap().inputs.insert("text".into(), positive.into());
+            w.prompt.get_mut("3").unwrap().inputs.insert("text".into(), negative.into());
+            let saved = w.clone();
+            s.prompt_templates.insert(id.into(), state::PromptTemplate::of(&saved.prompt));
+            s.capture_baseline(&saved);
+        }
+        s.reload_active_workflow_fields();
+        s.toggle_lora("8");
+        s.new_prompt();
+        assert_eq!(s.prompt_edit.text, "masterpiece, ");
+        s.pick_workflow(b);
+        assert_eq!(s.prompt_edit.text, "manga_sketch, vibrant colors, ");
+        assert_eq!(s.negative_edit.text, "");
+        s.negative_edit.replace_text("edited");
+        s.new_prompt();
+        assert_eq!(s.negative_edit.text, "");
+        s.prompt_edit.insert("safe harbor, safety");
+        s.pick_workflow(a);
+        assert_eq!(s.prompt_edit.text, "@sl0p, masterpiece, safe harbor, safety");
+        assert_eq!(s.negative_edit.text, "blurry");
+        s.new_prompt();
+        assert_eq!(s.prompt_edit.text, "@sl0p, masterpiece, ");
+        assert!(s.effective_run_summary().pristine);
+
+        // A saved subject loads on an untouched switch. Starting over there
+        // must still leave the next workflow's starter ready for typing.
+        s.pick_workflow("srv-janima-clean");
+        assert!(s.prompt_edit.text.contains("observatory dome"));
+        s.new_prompt();
+        s.pick_workflow(b);
+        assert_eq!(s.prompt_edit.text, "manga_sketch, vibrant colors, ");
+        assert!(s.effective_run_summary().pristine);
+    }
+
+    #[test]
+    fn new_prompt_omits_safe_and_the_saved_subject_until_explicit_restore() {
+        let mut s = StudioApp::init();
+        scene_server_workflows(&mut s);
+        let saved = "masterpiece, safe, a lighthouse";
+        let tpl = s.prompt_templates.get_mut(&s.active_workflow_id).unwrap();
+        tpl.positive = saved.into();
+        tpl.head = comfy_core::prompt_head::template_head(saved).into();
+        s.new_prompt();
+        assert_eq!(s.prompt_edit.text, "@sl0p, masterpiece, ");
+        s.prompt_edit.replace_text("");
+        s.negative_edit.replace_text("");
+        s.update_control_value("5", "steps", serde_json::json!(31));
+        s.pick_workflow("srv-janima-bunny");
+        assert!(s.prompt_edit.text.is_empty() && s.negative_edit.text.is_empty());
+        s.use_workflow_prompt();
+        assert_eq!(s.prompt_edit.text, saved);
     }
 
     fn control_id(rt: &Runtime<StudioApp>, key: &str) -> String {

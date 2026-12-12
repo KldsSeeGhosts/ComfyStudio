@@ -1,6 +1,7 @@
 use crate::state::{NoticeTone, Page, StudioApp, WorkspaceMode};
 use comfy_core::{
     capabilities::*,
+    prompt_head::{carry_caret, join_head, prompt_starter, split_head_known},
     types::*,
     workflows::{
         GraphEdge, GraphNodePosition, bypass_nodes, controls_for, graph_layout,
@@ -121,6 +122,28 @@ impl StudioApp {
         }
         self.mark_projects_changed()
     }
+
+    pub(crate) fn creating_image(&self) -> bool {
+        self.action == ActionKind::Create
+            && self.active_workflow().is_some_and(|w| self.capabilities(w).output == Some(MediaKind::Image))
+    }
+
+    /// Start a new subject in the current draft. Keep the saved template intact
+    /// for explicit restore and record each replacement in its field's undo stack.
+    pub(crate) fn new_prompt(&mut self) {
+        let id = &self.active_workflow_id;
+        let Some(template) = self.prompt_template(id) else { return };
+        let starter = prompt_starter(&self.effective_head(id));
+        self.prompt_edit.replace_text_recorded(starter);
+        if template.has_negative {
+            self.negative_edit.replace_text_recorded(template.negative);
+        }
+        self.prompt_history_index = None;
+        crate::composer::tags_follow_typing(self);
+        self.sync_prompt_edits_to_workflow();
+        self.focus_composer = true;
+    }
+
     /// Switch to a workflow through the one Create policy every entry point shares
     /// (picker, tabs, shortcuts, image column): carry only a subject the person
     /// actually edited, under the target workflow's own head. An untouched prompt
@@ -136,30 +159,17 @@ impl StudioApp {
         };
         let actions = self.allowed_actions(w);
         self.preferences_dirty = true;
-        // Caret and anchor before the switch resets them.
-        let (caret_pos, _caret_neg) = (
-            (self.prompt_edit.focus, self.prompt_edit.anchor),
-            (self.negative_edit.focus, self.negative_edit.anchor),
-        );
+        let (pf, pa) = (self.prompt_edit.focus, self.prompt_edit.anchor);
         // Capture the draft before switching, then read it against the source
         // workflow's saved subject: only a subject that differs was edited here.
         let source_id = self.active_workflow_id.clone();
         self.sync_prompt_edits_to_workflow();
-        let (pos, _neg) = (self.prompt_edit.text.clone(), self.negative_edit.text.clone());
+        let pos = self.prompt_edit.text.clone();
         let known = self.known_heads();
-        let subject_of = |text: &str| {
-            comfy_core::prompt_head::split_head_known(text, &known)
-                .1
-                .trim()
-                .to_string()
-        };
+        let (_, subject) = split_head_known(&pos, &known);
         let edited_subject = self
             .prompt_template(&source_id)
-            .is_some_and(|tpl| subject_of(&pos) != subject_of(&tpl.positive));
-        let own = self.prompt_template(id).map(|mut t| {
-            t.head = self.effective_head(id);
-            t
-        });
+            .is_some_and(|tpl| subject != split_head_known(&tpl.positive, &known).1);
         let mut armed = false;
         if actions.contains(&self.action) {
             self.action_workflows.insert(self.action, id.into());
@@ -204,18 +214,24 @@ impl StudioApp {
             && source_id != id
             && self.action == ActionKind::Create
             && edited_subject
-            && let Some(own) = own
+            && let Some(own) = self.prompt_template(id)
         {
-            use comfy_core::prompt_head::{carry_caret, carry_prompt, split_head_known};
-            let (pf, pa) = caret_pos;
-            let carried = carry_prompt(&pos, &own.head, &known);
+            // Selection can restore saved LoRA switches over a stashed draft.
+            let head = self.effective_head(id);
+            let (_, saved_subject) = split_head_known(&own.positive, &known);
+            // Keep the separator when a cleared subject lands on a saved starter.
+            let saved_starter = saved_subject.is_empty() && own.positive.trim_end().ends_with(',');
+            let carried = if subject.is_empty() && saved_starter && self.creating_image() {
+                prompt_starter(&head)
+            } else {
+                join_head(&head, subject)
+            };
             self.prompt_edit.replace_text(&carried);
             self.prompt_edit.focus = carry_caret(&pos, &carried, pf, &known);
             self.prompt_edit.anchor = carry_caret(&pos, &carried, pa, &known);
             // Only a different subject is worth a word: flipping back and forth between
             // workflows that already hold this subject stays quiet.
-            let subject = |p: &str| split_head_known(p, &known).1.to_string();
-            if subject(&own.positive) != subject(&carried) {
+            if saved_subject != subject {
                 self.workflow_prompt_restore =
                     Some((id.to_string(), own.positive.clone(), own.negative.clone()));
                 self.push_toast(
