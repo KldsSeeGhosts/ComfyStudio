@@ -338,7 +338,7 @@ pub fn build_topbar(
         .child(trailing)
 }
 
-/// Side by side or one picture, in Create: two icons in a small well, the chosen one raised.
+/// Compare or Single, in Create: two icons in a small well, the chosen one raised.
 fn build_view_switch(s: &StudioApp, t: &StudioTheme) -> El {
     let p = &t.p;
     let keys = crate::shortcuts::format_chord("mod+shift+g");
@@ -353,8 +353,8 @@ fn build_view_switch(s: &StudioApp, t: &StudioTheme) -> El {
         .radius(8.)
         .fill(if t.dark { p.well } else { p.press });
     for (single, glyph, key, tip) in [
-        (false, &icons::COMPARE, "create-view-feed", "Side by side, each workflow's newest take"),
-        (true, &icons::IMAGE, "create-view-single", "One picture, following each new one"),
+        (false, &icons::COMPARE, "create-view-feed", "Compare, each workflow's newest take"),
+        (true, &icons::IMAGE, "create-view-single", "Single, one large picture following each new one"),
     ] {
         let on = s.single_view == single;
         let shadow = if on { t.small_shadow() } else { Default::default() };

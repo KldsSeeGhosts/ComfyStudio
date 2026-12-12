@@ -851,6 +851,59 @@ fn scene_create_compare(s: &mut StudioApp) {
     s.selected_result_id = Some("demo|cmp-01|9|/cmp-01.png".into());
 }
 
+/// The saved comparison profile from a real report: compare on, the docked panel open
+/// with All controls, and four workflows where three have a take (portrait, landscape,
+/// portrait) and the active one has none yet. Nothing is running.
+fn scene_compare_four(s: &mut StudioApp) {
+    scene_compare_mix(s, &[(1664, 2432), (2496, 1680), (1248, 1824)]);
+}
+
+/// The compare fixture with one take per listed size, each on its own workflow, and the
+/// active workflow left empty when there is room for it. Shared by the four-cell scenes
+/// and the layout tests.
+fn scene_compare_mix(s: &mut StudioApp, sizes: &[(u32, u32)]) {
+    if s.demo_mode {
+        s.enter_demo();
+    }
+    s.appearance = AppearanceMode::Dark;
+    scene_server_workflows(s);
+    // A subject no demo take shares, so the stage holds only this fixture's takes.
+    let subject = "1girl, solo, sun hat, white sundress, reading a book on the beach";
+    let base = s.results.iter().find(|r| r.prompt_id == "run-02").map(|r| (**r).clone());
+    let Some(base) = base else { return };
+    let workflows = [
+        "Anima Aesthetic v1.1 - Beach",
+        "Krea2 Sick Ollie - Manga Sketch",
+        "One Obsession Anima v5 Turbo - Beach",
+        "JANIMA Anima - BunnySlop HiRes",
+    ];
+    for (n, (w, h)) in sizes.iter().copied().enumerate().take(workflows.len()) {
+        let pid = format!("mix-{n:02}");
+        let mut r = base.clone();
+        r.id = format!("demo|{pid}|9|/{pid}.png");
+        r.prompt_id = pid;
+        r.workflow = workflows[n].into();
+        r.title = format!("masterpiece, best quality, {subject}");
+        r.dimensions = Some(comfy_core::types::Dimensions { width: w, height: h });
+        r.created = base.created + 60_000 * (n as u64 + 1);
+        r.duration_secs = Some(3.1 + n as f64 * 1.6);
+        s.results.insert(0, std::sync::Arc::new(r.clone()));
+        s.render_demo_take(&r, 20 + n * 3);
+    }
+    s.invalidate_takes();
+    // The active workflow has made nothing yet, so it is the empty slot.
+    s.select_workflow("srv-janima-clean");
+    s.prompt_edit.replace_text(&format!("masterpiece, best quality, {subject}"));
+    s.queue.clear();
+    s.run_phase = ActiveRunPhase::Idle;
+    s.single_view = false;
+    s.panel_feed = true;
+    s.panel_single = true;
+    s.panel_controls_open = true;
+    s.follow_latest = false;
+    s.selected_result_id = Some("demo|mix-00|9|/mix-00.png".into());
+}
+
 /// The switcher scene with One Obsession on the real Turbo hires shape: both passes
 /// euler, simple, CFG 1, 10 steps at 1.0 then a 1.5x bislerp latent upscale and 5 steps
 /// at 0.4. The draft matches the Turbo lead, so Advanced offers its preset choices.
@@ -1274,6 +1327,35 @@ const SCENES: &[(&str, fn(&mut StudioApp))] = &[
         s.appearance = AppearanceMode::Light
     }),
     ("studio-create-compact", scene_create_compare),
+    ("studio-compare-four", scene_compare_four),
+    ("studio-compare-four-light", |s| {
+        scene_compare_four(s);
+        s.appearance = AppearanceMode::Light
+    }),
+    ("studio-compare-four-nopanel", |s| {
+        scene_compare_four(s);
+        s.panel_feed = false
+    }),
+    ("studio-compare-four-nopanel-light", |s| {
+        scene_compare_four(s);
+        s.panel_feed = false;
+        s.appearance = AppearanceMode::Light
+    }),
+    ("studio-compare-four-single", |s| {
+        scene_compare_four(s);
+        s.single_view = true
+    }),
+    ("studio-compare-four-single-light", |s| {
+        scene_compare_four(s);
+        s.single_view = true;
+        s.appearance = AppearanceMode::Light
+    }),
+    ("studio-compare-two", |s| {
+        scene_compare_mix(s, &[(1664, 2432)]);
+    }),
+    ("studio-compare-wide", |s| {
+        scene_compare_mix(s, &[(2496, 1680), (1920, 1080), (1024, 1024)]);
+    }),
     ("studio-create-one", |s| {
         scene_create_compare(s);
         s.single_view = true;
@@ -3550,6 +3632,133 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert_ne!(rt.state.active_workflow_id, before);
         assert!(rt.state.prompt_edit.text.contains("observatory dome"));
+    }
+
+    /// Frames until the compare stage settles, then each cell's picture rect.
+    fn compare_rects(rt: &mut Runtime<StudioApp>) -> Vec<[f32; 4]> {
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        (0..4)
+            .filter_map(|i| {
+                rt.presented(&format!("sbs-take-{i}"))
+                    .or_else(|| rt.presented(&format!("sbs-empty-{i}")))
+                    .map(|r| r.0.map(f32::round))
+            })
+            .collect()
+    }
+
+    fn compare_rows(rt: &Runtime<StudioApp>) -> usize {
+        (0..4).filter(|r| rt.find(&format!("sbs-row-{r}")).is_some()).count()
+    }
+
+    #[test]
+    fn the_saved_compare_profile_shows_four_takes_two_by_two_and_large() {
+        let mut rt = test_runtime();
+        rt.set_viewport((1220.0, 1390.0), 1.44);
+        rt.update(|s, _| scene_compare_four(s));
+        let rects = compare_rects(&mut rt);
+        assert_eq!(rects.len(), 4, "four cells: {rects:?}");
+        assert_eq!(compare_rows(&rt), 2, "two rows");
+        // The portraits are large, not the 360 px strip of the report.
+        assert!(rects[0][3] >= 480.0, "first portrait too small: {:?}", rects[0]);
+        // The empty slot is narrower than the pictures.
+        assert!(rects[1][2] < rects[0][2], "slot {:?} vs take {:?}", rects[1], rects[0]);
+        // Everything sits on the stage left of the panel and above the take bar.
+        let panel = rt.presented("create-panel").unwrap().0;
+        let bar = rt.presented("create-take-bar").unwrap().0;
+        for (i, r) in rects.iter().enumerate() {
+            assert!(r[0] + r[2] <= panel[0] + 0.5, "cell {i} under the panel: {r:?}");
+            assert!(r[1] + r[3] <= bar[1] + 0.5, "cell {i} under the take bar: {r:?}");
+        }
+        for i in 0..4 {
+            let name = rt.presented(&format!("sbs-use-{i}")).unwrap().0;
+            let art = rects[i];
+            assert!(name[1] >= art[1] + art[3] - 0.5, "caption {i} above its picture");
+            assert!(name[1] - (art[1] + art[3]) <= 16.0, "caption {i} drifts from its picture");
+            assert!(name[3] >= 24.0, "name {i} is too small to press: {name:?}");
+        }
+        // The profile the user saved is left as it was.
+        let s = &rt.state;
+        assert!(!s.single_view && s.panel_feed && s.panel_single && s.panel_controls_open);
+
+        // A press on a picture selects it; a press on a name switches workflow.
+        let (x, y) = rt.find("sbs-take-2").unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.selected_result_id.as_deref(), Some("demo|mix-01|9|/mix-01.png"));
+        let before = rt.state.active_workflow_id.clone();
+        let (x, y) = rt.find("sbs-use-0").unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert_ne!(rt.state.active_workflow_id, before);
+        assert!(rt.state.prompt_edit.text.contains("sundress"), "the prompt stays");
+    }
+
+    #[test]
+    fn compare_layout_settles_after_each_resize() {
+        let mut rt = test_runtime();
+        rt.set_viewport((1220.0, 1390.0), 1.44);
+        rt.update(|s, _| scene_compare_four(s));
+        let mut seen = Vec::new();
+        for (size, scale) in [
+            ((1220.0, 1390.0), 1.44),
+            ((1440.0, 900.0), 1.0),
+            ((920.0, 640.0), 1.0),
+            ((1600.0, 700.0), 1.0),
+            ((1220.0, 1390.0), 1.44),
+        ] {
+            rt.set_viewport(size, scale);
+            let first = compare_rects(&mut rt);
+            let again = compare_rects(&mut rt);
+            assert_eq!(first, again, "layout still moving at {size:?}");
+            assert_eq!(first.len(), 4, "cells at {size:?}");
+            let stage = rt.presented("create-sbs").unwrap().0;
+            for r in &first {
+                assert!(r[0] >= stage[0] - 0.5 && r[0] + r[2] <= stage[0] + stage[2] + 0.5, "{r:?} outside {stage:?} at {size:?}");
+                assert!(r[1] >= stage[1] - 0.5 && r[1] + r[3] <= stage[1] + stage[3] + 0.5, "{r:?} outside {stage:?} at {size:?}");
+                assert!(r[3] >= 72.0, "picture too small at {size:?}: {r:?}");
+            }
+            seen.push((compare_rows(&rt), first));
+        }
+        // Back at the first size, the same layout as at the start.
+        assert_eq!(seen.first(), seen.last());
+    }
+
+    #[test]
+    fn compare_controls_name_the_views_and_reach_one_large_picture() {
+        let mut rt = test_runtime();
+        rt.set_viewport((1440.0, 900.0), 1.0);
+        rt.update(|s, _| scene_compare_four(s));
+        compare_rects(&mut rt);
+        let toggle = rt.presented("panel-toggle").unwrap().0;
+        assert!(toggle[2] >= 80.0, "the panel toggle is labelled when there is room: {toggle:?}");
+        let (x, y) = rt.find("panel-toggle").unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        compare_rects(&mut rt);
+        assert!(!rt.state.panel_feed, "the toggle hides the panel");
+        assert!(rt.find("create-panel").is_none());
+        assert!(rt.find("positive-prompt-field").is_some(), "the compact composer takes over");
+
+        // Tight: icons with tooltips, and Single is still one press away.
+        rt.set_viewport((920.0, 640.0), 1.0);
+        rt.update(|s, _| s.panel_feed = true);
+        compare_rects(&mut rt);
+        let (x, y) = rt.find("sbs-view-single").expect("the Single icon in a tight window");
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(rt.state.single_view);
+        assert!(rt.find("single-artwork").is_some());
     }
 
     #[test]

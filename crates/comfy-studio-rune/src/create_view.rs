@@ -740,191 +740,300 @@ pub fn side_cells(s: &StudioApp) -> Vec<SideCell<'_>> {
     cells
 }
 
-/// The side by side stage: each workflow's newest take for this prompt in its own
-/// column, named underneath. A press on a name switches to that workflow, keeping the
-/// prompt, so the next run fills its column.
-pub fn side_by_side(s: &StudioApp, t: &StudioTheme) -> El {
-    let cells = side_cells(s);
-    let live_anim = s.background_animations_active();
-    let active = s.active_workflow().map(|w| w.name.clone());
-    let selected = focus_take(s).map(|r| r.id.clone());
-    let content_w =
-        rune::memo::window_layout_with("studio-app-mode", |[_, _, w, _]| w).unwrap_or(1440.0);
-    let side_pad = if content_w >= 760.0 { 32.0 } else { 16.0 };
-    let names: Vec<String> = s.workflows.iter().map(|w| w.name.clone()).collect();
+// The comparison grid ---------------------------------------------------------------
 
-    let mut columns = row()
-        .key("create-sbs")
-        .role("group")
-        .label("Side by side")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .gap(12.0)
-        .px(side_pad)
-        .pt(4.0);
-    // Size every picture from the stage measured last frame: each as large as its column
-    // and the height allow, all standing on one shelf as tall as the tallest, and the
-    // shelf with its names centred in the stage. Before the first layout, the frames
-    // fit themselves.
-    const CAPTION_H: f32 = 56.0;
-    let aspects: Vec<f32> = cells
-        .iter()
-        .map(|c| c.take.map(aspect_of).unwrap_or_else(|| crate::viewer::run_aspect(s)))
-        .collect();
-    let sizes: Option<Vec<(f32, f32)>> =
-        rune::memo::layout_with("create-sbs", |[_, _, w, h]| (w, h)).map(|(w, h)| {
-            let n = cells.len().max(1) as f32;
-            let cell_w = ((w - 2.0 * side_pad - 12.0 * (n - 1.0)) / n).max(40.0);
-            let max_h = (h - 4.0 - CAPTION_H - 6.0).max(40.0);
-            aspects
-                .iter()
-                .map(|a| {
-                    let fh = max_h.min(cell_w / a);
-                    (fh * a, fh)
-                })
-                .collect()
-        });
-    let shelf = sizes
-        .as_ref()
-        .map(|v| v.iter().fold(0.0f32, |m, (_, h)| m.max(*h)));
-    if shelf.is_some() {
-        columns = columns.center_y();
-    }
-    for (i, cell) in cells.iter().enumerate() {
-        let is_active = active.as_deref() == Some(cell.workflow.as_str());
-        let is_selected = cell.take.is_some_and(|r| Some(&r.id) == selected.as_ref());
-        let label = crate::composer::quick_label(&cell.workflow, &names);
+/// Space between columns of the comparison grid.
+pub const GRID_COL_GAP: f32 = 16.0;
+/// Space between rows of the comparison grid.
+pub const GRID_ROW_GAP: f32 = 18.0;
+/// Height of the name and size under each picture.
+pub const GRID_CAPTION_H: f32 = 52.0;
+/// Widest an empty slot gets beside pictures on one row.
+pub const GRID_SLOT_W: f32 = 220.0;
+/// Tallest an empty slot gets when it has a row to itself.
+pub const GRID_SLOT_ROW_H: f32 = 140.0;
+/// A layout whose pictures would be shorter than this is not considered.
+const GRID_MIN_FRAME_H: f32 = 72.0;
 
-        let media: El = match (cell.job, cell.take) {
-            (Some((job, true)), take) => {
-                let frac = live_frac(s);
-                let (step, max) = match &s.run_phase {
-                    ActiveRunPhase::Running {
-                        step, max_steps, ..
-                    } => (*step, *max_steps),
-                    _ => (0, 0),
-                };
-                // Until a step frame arrives, the column keeps what it showed before the
-                // run (its newest take, else the source being worked on) with nothing
-                // over it; with neither, the quiet developing field.
-                let held = take.or_else(|| job.parent.as_deref().and_then(|id| s.take(id)));
-                let art = match (&s.live_preview_image, held) {
-                    (Some(img), _) => el()
-                        .absolute(0.0, 0.0)
-                        .w_full()
-                        .h_full()
-                        .pixels_fit(img.pixels(), SurfaceFit::Fill),
-                    (None, Some(p)) => el().absolute(0.0, 0.0).w_full().h_full().child(
-                        loads_when_visible(
-                            crate::compare::media(s, p, t, SurfaceFit::Fill)
-                                .key(format!("sbs-media-{i}-{}", p.id))
-                                .w_full()
-                                .h_full(),
-                            &p.id,
-                            format!("create-sbs-{i}"),
-                            true,
-                        ),
-                    ),
-                    (None, None) => el().absolute(0.0, 0.0).w_full().h_full().child(
-                        crate::dither::well(t, crate::dither::Look::Developing(frac), live_anim),
-                    ),
-                };
-                let previewing = s.live_preview_image.is_some();
-                let mut m = el()
-                    .key("sbs-live")
-                    .label(format!("{} making, step {step} of {max}", label))
-                    .w_full()
-                    .h_full()
-                    .fill(t.p.well)
-                    .child(art);
-                if previewing {
-                    m = m.child(
-                        el().pin(Some(10.0), Some(10.0), None, None).child(ui::media_badge(
-                            &if max > 0 {
-                                format!("{step} / {max}")
-                            } else {
-                                "Loading model".to_string()
-                            },
-                            Some(t.p.live),
-                            t,
-                        )),
-                    );
-                    if job.action != ActionKind::Create {
-                        m = m.child(el().pin(None, Some(10.0), Some(10.0), None).child(
-                            ui::media_badge(job.action.running_label(), None, t),
-                        ));
-                    }
-                }
-                // The one cue on the picture: a thin line along its bottom edge, so the
-                // working column is clear among the others.
-                m.child(
-                    row()
-                        .pin(Some(0.0), None, Some(0.0), Some(0.0))
-                        .h(3.0)
-                        .fill(t.p.line_strong)
-                        .child(el().h_full().grow(frac.max(0.001)).fill(t.p.accent))
-                        .child(el().grow((1.0 - frac).max(0.001))),
-                )
+/// One cell of a planned comparison grid.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GridCell {
+    pub row: usize,
+    /// The cell's width, which its caption shares.
+    pub cell_w: f32,
+    /// The picture's size, fitted to its own aspect inside the cell.
+    pub frame: (f32, f32),
+}
+
+/// Where each comparison cell goes: how many columns, and each picture's size.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GridPlan {
+    pub cols: usize,
+    pub rows: usize,
+    pub cells: Vec<GridCell>,
+    /// Each row's shelf: the tallest picture in it, so captions line up along the row.
+    pub shelves: Vec<f32>,
+    /// The total picture area of the cells that hold a take or a run.
+    pub score: f32,
+}
+
+fn fit(a: f32, w: f32, h: f32) -> (f32, f32) {
+    let a = a.max(0.01);
+    let fw = w.min(h * a).max(1.0);
+    (fw.floor(), (fw / a).floor())
+}
+
+/// Lay `aspects.len()` cells out in `cols` columns inside `w` by `h`. `slots` marks the
+/// cells that are an empty slot for the next run: they never count toward the score,
+/// take a narrow column beside pictures, and a short row on their own.
+fn plan_with_cols(w: f32, h: f32, aspects: &[f32], slots: &[bool], cols: usize) -> GridPlan {
+    let n = aspects.len();
+    let cols = cols.clamp(1, n.max(1));
+    let rows = n.div_ceil(cols).max(1);
+    let slot = |i: usize| slots.get(i).copied().unwrap_or(false);
+    let row_of = |i: usize| i / cols;
+    let only_slots = |r: usize| (r * cols..((r + 1) * cols).min(n)).all(slot);
+    let slot_rows = (0..rows).filter(|r| only_slots(*r)).count();
+    let full_rows = rows - slot_rows;
+    let frames_h = (h - GRID_ROW_GAP * (rows as f32 - 1.0) - GRID_CAPTION_H * rows as f32).max(0.0);
+    let (row_h, slot_row_h) = if full_rows == 0 {
+        let each = frames_h / rows as f32;
+        (each, each)
+    } else {
+        let slot_h = GRID_SLOT_ROW_H.min(frames_h / rows as f32);
+        ((frames_h - slot_h * slot_rows as f32) / full_rows as f32, slot_h)
+    };
+    let uniform = ((w - GRID_COL_GAP * (cols as f32 - 1.0)) / cols as f32).max(1.0);
+    let mut cells = Vec::with_capacity(n);
+    for i in 0..n {
+        let r = row_of(i);
+        let in_row: Vec<usize> = (r * cols..((r + 1) * cols).min(n)).collect();
+        let slots_here = in_row.iter().filter(|j| slot(**j)).count();
+        let real_here = in_row.len() - slots_here;
+        // An empty slot beside pictures stays narrow, so the pictures get the width.
+        let cell_w = if slots_here > 0 && real_here > 0 {
+            let slot_w = GRID_SLOT_W.min(uniform);
+            if slot(i) {
+                slot_w
+            } else {
+                ((w - GRID_COL_GAP * (in_row.len() as f32 - 1.0) - slot_w * slots_here as f32)
+                    / real_here as f32)
+                    .max(1.0)
             }
-            (_, Some(r)) => {
-                let id = r.id.clone();
-                let twice = r.id.clone();
-                let mut m = el()
-                    .key(format!("sbs-take-{i}"))
-                    .role("button")
-                    .label(format!("{label}: {}", r.title))
+        } else {
+            uniform
+        };
+        let avail_h = if only_slots(r) { slot_row_h } else { row_h };
+        cells.push(GridCell {
+            row: r,
+            cell_w: cell_w.floor(),
+            frame: fit(aspects[i], cell_w, avail_h.max(1.0)),
+        });
+    }
+    let shelves: Vec<f32> = (0..rows)
+        .map(|r| {
+            cells
+                .iter()
+                .filter(|c| c.row == r)
+                .fold(0.0f32, |m, c| m.max(c.frame.1))
+        })
+        .collect();
+    let all_slots = (0..n).all(slot);
+    let too_short = (0..rows).any(|r| !only_slots(r) && row_h < GRID_MIN_FRAME_H);
+    let score = if too_short {
+        0.0
+    } else {
+        cells
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| all_slots || !slot(*i))
+            .map(|(_, c)| c.frame.0 * c.frame.1)
+            .sum()
+    };
+    GridPlan {
+        cols,
+        rows,
+        cells,
+        shelves,
+        score,
+    }
+}
+
+/// The column count that shows the pictures largest in `w` by `h`. One row wins ties,
+/// so wide windows keep a comparison on one line; a grid has to be clearly larger. With
+/// `prev`, the current count stays unless another is clearly better, so a small resize
+/// never flips the layout back and forth.
+pub fn plan_grid(w: f32, h: f32, aspects: &[f32], slots: &[bool], prev: Option<usize>) -> GridPlan {
+    let n = aspects.len().max(1);
+    let mut best = plan_with_cols(w, h, aspects, slots, n);
+    for cols in (1..n).rev() {
+        let p = plan_with_cols(w, h, aspects, slots, cols);
+        if p.score > best.score * 1.04 {
+            best = p;
+        }
+    }
+    if let Some(prev) = prev.filter(|c| (1..=n).contains(c) && *c != best.cols) {
+        let kept = plan_with_cols(w, h, aspects, slots, prev);
+        if kept.score > 0.0 && kept.score >= best.score * 0.94 {
+            return kept;
+        }
+    }
+    best
+}
+
+thread_local! {
+    /// The comparison grid's last column count, per cell count, for [`plan_grid`]'s
+    /// hysteresis.
+    static GRID_COLS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// What a comparison cell shows: the live run, a take, a queued run or the empty slot.
+fn cell_media(
+    s: &StudioApp,
+    t: &StudioTheme,
+    i: usize,
+    cell: &SideCell<'_>,
+    label: &str,
+    frame_w: f32,
+) -> El {
+    let live_anim = s.background_animations_active();
+    match (cell.job, cell.take) {
+        (Some((job, true)), take) => {
+            let frac = live_frac(s);
+            let (step, max) = match &s.run_phase {
+                ActiveRunPhase::Running {
+                    step, max_steps, ..
+                } => (*step, *max_steps),
+                _ => (0, 0),
+            };
+            // Until a step frame arrives, the cell keeps what it showed before the run
+            // (its newest take, else the source being worked on) with nothing over it;
+            // with neither, the quiet developing field.
+            let held = take.or_else(|| job.parent.as_deref().and_then(|id| s.take(id)));
+            let art = match (&s.live_preview_image, held) {
+                (Some(img), _) => el()
+                    .absolute(0.0, 0.0)
                     .w_full()
                     .h_full()
-                    .fill(t.p.well)
-                    .cursor(Cursor::Pointer)
-                    .transition(crate::stage::art_reveal())
-                    .child(loads_when_visible(
-                        crate::compare::media(s, r, t, SurfaceFit::Fill)
-                            .key(format!("sbs-media-{i}-{}", r.id))
-                            .absolute(0.0, 0.0)
+                    .pixels_fit(img.pixels(), SurfaceFit::Fill),
+                (None, Some(p)) => el().absolute(0.0, 0.0).w_full().h_full().child(
+                    loads_when_visible(
+                        crate::compare::media(s, p, t, SurfaceFit::Fill)
+                            .key(format!("sbs-media-{i}-{}", p.id))
                             .w_full()
                             .h_full(),
-                        &r.id,
+                        &p.id,
                         format!("create-sbs-{i}"),
                         true,
-                    ))
-                    .on_press(move |s: &mut StudioApp| s.select_result(&id))
-                    .on_double_press(move |s: &mut StudioApp, tx: &mut Tx| {
-                        s.select_result(&twice);
-                        open_fullscreen_viewer(s, tx)
-                    });
-                if let Some((_, false)) = cell.job {
-                    m = m.child(
-                        el().pin(Some(10.0), Some(10.0), None, None)
-                            .child(ui::media_badge("Queued", None, t)),
-                    );
-                }
-                if s.favorites.contains(&r.id) {
-                    m = m.child(
-                        el().pin(None, Some(10.0), Some(10.0), None)
-                            .size(24.0, 24.0)
-                            .radius(12.0)
-                            .center()
-                            .fill(t.p.glass)
-                            .child(icon(&icons::STAR, 14.0).color(t.p.media_favorite)),
-                    );
-                }
-                m
-            }
-            (Some((_, false)), None) => el()
+                    ),
+                ),
+                (None, None) => el().absolute(0.0, 0.0).w_full().h_full().child(
+                    crate::dither::well(t, crate::dither::Look::Developing(frac), live_anim),
+                ),
+            };
+            let previewing = s.live_preview_image.is_some();
+            let mut m = el()
+                .key("sbs-live")
+                .label(format!("{label} making, step {step} of {max}"))
                 .w_full()
                 .h_full()
-                .fill(t.p.raised)
-                .center()
-                .child(text("Queued").font(Type::LABEL).color(t.p.muted)),
-            (None, None) => col()
+                .fill(t.p.well)
+                .child(art);
+            if previewing {
+                m = m.child(
+                    el().pin(Some(10.0), Some(10.0), None, None).child(ui::media_badge(
+                        &if max > 0 {
+                            format!("{step} / {max}")
+                        } else {
+                            "Loading model".to_string()
+                        },
+                        Some(t.p.live),
+                        t,
+                    )),
+                );
+                if job.action != ActionKind::Create {
+                    m = m.child(
+                        el().pin(None, Some(10.0), Some(10.0), None)
+                            .child(ui::media_badge(job.action.running_label(), None, t)),
+                    );
+                }
+            }
+            // The one cue on the picture: a thin line along its bottom edge, so the
+            // working cell is clear among the others.
+            m.child(
+                row()
+                    .pin(Some(0.0), None, Some(0.0), Some(0.0))
+                    .h(3.0)
+                    .fill(t.p.line_strong)
+                    .child(el().h_full().grow(frac.max(0.001)).fill(t.p.accent))
+                    .child(el().grow((1.0 - frac).max(0.001))),
+            )
+        }
+        (_, Some(r)) => {
+            let id = r.id.clone();
+            let twice = r.id.clone();
+            let mut m = el()
+                .key(format!("sbs-take-{i}"))
+                .role("button")
+                .label(format!("{label}: {}", r.title))
+                .help("Press to select, double press to open it large".to_string())
+                .w_full()
+                .h_full()
+                .fill(t.p.well)
+                .cursor(Cursor::Pointer)
+                .transition(crate::stage::art_reveal())
+                .child(loads_when_visible(
+                    crate::compare::media(s, r, t, SurfaceFit::Fill)
+                        .key(format!("sbs-media-{i}-{}", r.id))
+                        .absolute(0.0, 0.0)
+                        .w_full()
+                        .h_full(),
+                    &r.id,
+                    format!("create-sbs-{i}"),
+                    true,
+                ))
+                .on_press(move |s: &mut StudioApp| s.select_result(&id))
+                .on_double_press(move |s: &mut StudioApp, tx: &mut Tx| {
+                    s.select_result(&twice);
+                    open_fullscreen_viewer(s, tx)
+                });
+            if let Some((_, false)) = cell.job {
+                m = m.child(
+                    el().pin(Some(10.0), Some(10.0), None, None)
+                        .child(ui::media_badge("Queued", None, t)),
+                );
+            }
+            if s.favorites.contains(&r.id) {
+                m = m.child(
+                    el().pin(None, Some(10.0), Some(10.0), None)
+                        .size(24.0, 24.0)
+                        .radius(12.0)
+                        .center()
+                        .fill(t.p.glass)
+                        .child(icon(&icons::STAR, 14.0).color(t.p.media_favorite)),
+                );
+            }
+            m
+        }
+        (Some((_, false)), None) => el()
+            .w_full()
+            .h_full()
+            .fill(t.p.raised)
+            .center()
+            .child(text("Queued").font(Type::LABEL).color(t.p.muted)),
+        (None, None) => {
+            // The slot the next run fills: as quiet and as small as it can be while
+            // still saying what goes there.
+            let roomy = frame_w >= 200.0;
+            let mut slot = col()
                 .key(format!("sbs-empty-{i}"))
+                .label(format!("{label}: nothing yet"))
                 .w_full()
                 .h_full()
                 .fill(t.p.raised)
                 .center()
                 .gap(8.0)
+                .px(10.0)
                 .child(
                     el().absolute(0.0, 0.0)
                         .w_full()
@@ -932,34 +1041,91 @@ pub fn side_by_side(s: &StudioApp, t: &StudioTheme) -> El {
                         .child(crate::dither::well(t, crate::dither::Look::Pool, false)),
                 )
                 .child(
-                    text("Nothing from this one yet")
+                    text(if roomy { "Nothing from this one yet" } else { "Nothing yet" })
                         .font(Type::LABEL)
-                        .color(t.p.muted),
-                )
-                .child(
-                    row()
-                        .gap(6.0)
-                        .center_y()
-                        .child(ui::keycap("mod+enter", t))
-                        .child(text("to make it").font(Type::SMALL).color(t.p.faint)),
-                ),
-        };
-        // Each picture keeps its own shape inside its column, so a square take beside a
+                        .color(t.p.muted)
+                        .truncate(),
+                );
+            slot = slot.child(if roomy {
+                row()
+                    .gap(6.0)
+                    .center_y()
+                    .child(ui::keycap("mod+enter", t))
+                    .child(text("to make it").font(Type::SMALL).color(t.p.faint))
+            } else {
+                row().child(ui::keycap("mod+enter", t))
+            });
+            slot
+        }
+    }
+}
+
+/// The side by side stage: each workflow's newest take for this prompt, named
+/// underneath, in a grid fitted to the stage. The grid picks its column count from the
+/// room left after the panel, the take bar and the strip, and the pictures' shapes, so
+/// four takes in a tall window stand two by two and a wide window keeps them on one
+/// row. A press on a name switches to that workflow, keeping the prompt.
+pub fn side_by_side(s: &StudioApp, t: &StudioTheme) -> El {
+    let cells = side_cells(s);
+    let active = s.active_workflow().map(|w| w.name.clone());
+    let selected = focus_take(s).map(|r| r.id.clone());
+    let content_w =
+        rune::memo::window_layout_with("studio-app-mode", |[_, _, w, _]| w).unwrap_or(1440.0);
+    let side_pad = if content_w >= 760.0 { 28.0 } else { 16.0 };
+    let names: Vec<String> = s.workflows.iter().map(|w| w.name.clone()).collect();
+
+    const GRID_PAD_TOP: f32 = 4.0;
+    const GRID_PAD_BOTTOM: f32 = 8.0;
+    let aspects: Vec<f32> = cells
+        .iter()
+        .map(|c| c.take.map(aspect_of).unwrap_or_else(|| crate::viewer::run_aspect(s)))
+        .collect();
+    let slots: Vec<bool> = cells
+        .iter()
+        .map(|c| c.take.is_none() && c.job.is_none())
+        .collect();
+    // The grid area measured last layout, whole pixels so sub-pixel jitter never re-runs
+    // the view. The area's size never depends on what is in it, so the plan cannot feed
+    // back into its own measurement. Before the first layout, guess a stage.
+    let area = rune::memo::layout_with("create-sbs", |[_, _, w, h]| (w.round(), h.round()));
+    let stage_w = area.map(|(w, _)| w).unwrap_or(content_w * 0.6);
+    let (w, h) = area.unwrap_or((stage_w, 560.0));
+    let inner_w = (w - 2.0 * side_pad).max(40.0);
+    let inner_h = (h - GRID_PAD_TOP - GRID_PAD_BOTTOM).max(40.0);
+    let n = cells.len();
+    let prev = GRID_COLS.with(|c| {
+        let (count, cols) = c.get();
+        (count == n).then_some(cols)
+    });
+    let plan = plan_grid(inner_w, inner_h, &aspects, &slots, prev);
+    GRID_COLS.with(|c| c.set((n, plan.cols)));
+
+    let mut rows: Vec<El> = (0..plan.rows)
+        .map(|r| row().key(format!("sbs-row-{r}")).gap(GRID_COL_GAP).items_start())
+        .collect();
+    for (i, cell) in cells.iter().enumerate() {
+        let gc = plan.cells[i];
+        let is_active = active.as_deref() == Some(cell.workflow.as_str());
+        let is_selected = cell.take.is_some_and(|r| Some(&r.id) == selected.as_ref());
+        let label = crate::composer::quick_label(&cell.workflow, &names);
+        let media = cell_media(s, t, i, cell, &label, gc.frame.0);
+
+        // Each picture keeps its own shape in its cell, so a square take beside a
         // portrait one reads as what each workflow made, with no bars.
-        let mut frame = match sizes.as_ref().map(|v| v[i]) {
-            Some((w, h)) => el().size(w, h),
-            None => el().aspect_fit(aspects[i]),
-        };
-        frame = frame
+        let mut frame = el()
+            .size(gc.frame.0, gc.frame.1)
             .radius(StudioTheme::R_LG)
             .clip_rounded(StudioTheme::R_LG)
             .fill(t.p.well)
             .child(media);
         if let Some(r) = cell.take.filter(|_| is_selected) {
-            // The selected column lends its picture to the viewer, so opening and closing
+            // The selected cell lends its picture to the viewer, so opening and closing
             // it flies the picture between the two.
             frame = frame
-                .matched_if(!s.viewer_fullscreen && cell.job.is_none_or(|(_, live)| !live), format!("art-{}", r.id))
+                .matched_if(
+                    !s.viewer_fullscreen && cell.job.is_none_or(|(_, live)| !live),
+                    format!("art-{}", r.id),
+                )
                 .key(if s.viewer_fullscreen { "stage-artwork-lent" } else { "stage-artwork" });
             if cells.len() > 1 {
                 // Drawn inside the frame: an outline outside it would be clipped.
@@ -973,42 +1139,57 @@ pub fn side_by_side(s: &StudioApp, t: &StudioTheme) -> El {
                 );
             }
         }
-        // Pictures stand on one line, so each name sits right under its picture.
-        let frame = match shelf {
-            Some(h) => col().w_full().h(h).justify_end().items_center().child(frame),
-            None => col()
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .justify_end()
-                .items_center()
-                .child(frame),
-        };
+        // Pictures in a row stand on one shelf, so each name sits right under its
+        // picture and the names line up.
+        let shelf = plan.shelves[gc.row];
+        let frame = col()
+            .w_full()
+            .h(shelf)
+            .justify_end()
+            .items_center()
+            .child(frame);
 
         let workflow_id = s
             .workflows
             .iter()
             .find(|w| w.name == cell.workflow)
             .map(|w| w.id.clone());
-        let meta = cell.take.map(meta_line).unwrap_or_default();
+        let meta = match (cell.take, is_active) {
+            (Some(r), _) => meta_line(r),
+            (None, true) if cell.job.is_none() => "Next run".to_string(),
+            _ => String::new(),
+        };
         let mut name = row()
             .key(format!("sbs-use-{i}"))
             .role("button")
-            .label(format!("Use {label}"))
+            .label(if is_active {
+                format!("{label}, used by the next run")
+            } else {
+                format!("Use {label}")
+            })
             .h(28.0)
             .px(8.0)
             .gap(6.0)
             .radius(StudioTheme::R_SM)
             .center_y()
             .min_w(0.0)
+            .max_w(gc.cell_w)
             .shrink();
         if is_active {
-            name = name.child(el().size(6.0, 6.0).radius(3.0).fill(t.p.accent_text));
+            name = name
+                .fill(t.p.accent_bg)
+                .child(el().size(6.0, 6.0).radius(3.0).fill(t.p.accent_text));
         }
         name = name.child(
             text(label.clone())
                 .font(Type::LABEL)
-                .color(if is_active { t.p.ink } else { t.p.muted })
+                .color(if is_active {
+                    t.p.accent_text
+                } else if is_selected {
+                    t.p.ink
+                } else {
+                    t.p.muted
+                })
                 .truncate(),
         );
         if let Some(id) = workflow_id.filter(|_| !is_active) {
@@ -1016,6 +1197,7 @@ pub fn side_by_side(s: &StudioApp, t: &StudioTheme) -> El {
                 .help(format!("Switch to {label}, keeping the prompt"))
                 .cursor(Cursor::Pointer)
                 .hover(t.p.hover)
+                .focusable(true)
                 .focus_ring(2.0, 2.0, t.p.accent_text)
                 .on_press(move |s: &mut StudioApp| {
                     s.pick_workflow(&id);
@@ -1023,46 +1205,71 @@ pub fn side_by_side(s: &StudioApp, t: &StudioTheme) -> El {
         } else if is_active {
             name = name.help("The workflow the next run uses".to_string());
         }
-        // Name and size sit centred under the picture, whatever its shape.
         let caption = col()
             .w_full()
-            .h(CAPTION_H)
-            .pt(8.0)
+            .h(GRID_CAPTION_H)
+            .pt(6.0)
             .gap(2.0)
             .items_center()
             .child(name)
             .child(text(meta).font(Type::NUM).color(t.p.faint).truncate());
 
-        columns = columns.child(
+        let r = gc.row;
+        rows[r] = std::mem::replace(&mut rows[r], el()).child(
             col()
                 .key(format!("sbs-cell-{i}"))
-                .w(0.0)
-                .grow(1.0)
+                .w(gc.cell_w)
                 .min_w(0.0)
-                .gap(6.0)
                 .child(frame)
                 .child(caption),
         );
     }
+    let mut grid = col()
+        .key("create-sbs")
+        .role("group")
+        .label("Side by side")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .px(side_pad)
+        .pt(GRID_PAD_TOP)
+        .pb(GRID_PAD_BOTTOM)
+        .gap(GRID_ROW_GAP)
+        .center();
+    for r in rows {
+        grid = grid.child(r);
+    }
 
-    // The same capsule the one picture view has: progress, the panel and the viewer.
+    col()
+        .key("create-sbs-stage")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .child(view_controls(s, t, cells.len(), stage_w, side_pad))
+        .child(grid)
+}
+
+/// The row over the comparison: how many workflows, the run's progress, Compare or
+/// Single, and the panel. Labelled while there is room, icons with tooltips when tight.
+fn view_controls(s: &StudioApp, t: &StudioTheme, count: usize, width: f32, side_pad: f32) -> El {
+    let labelled = width >= 620.0;
     let docked = !s.viewer_fullscreen && crate::panel::panel_open(s, crate::viewer::Host::Feed);
-    let mut capsule = row()
-        .key("sbs-controls")
-        .h(32.0)
-        .px(12.0)
-        .gap(10.0)
-        .center_y()
-        .child(
-            text(match cells.len() {
-                1 => "1 workflow".to_string(),
-                n => format!("{n} workflows"),
-            })
-            .font(Type::NUM)
-            .color(t.p.muted),
-        );
+    let view_keys = crate::shortcuts::format_chord("mod+shift+g");
+    let panel_tip = format!(
+        "{} the panel ({})",
+        if docked { "Hide" } else { "Show" },
+        crate::shortcuts::format_chord("mod+.")
+    );
+    let mut lead = row().gap(10.0).center_y().min_w(0.0).child(
+        text(match count {
+            1 => "1 workflow".to_string(),
+            n => format!("{n} workflows"),
+        })
+        .font(Type::NUM)
+        .color(t.p.muted),
+    );
     if matches!(s.run_phase, ActiveRunPhase::Running { .. }) {
-        capsule = capsule.child(
+        lead = lead.child(
             row()
                 .gap(6.0)
                 .center_y()
@@ -1070,38 +1277,64 @@ pub fn side_by_side(s: &StudioApp, t: &StudioTheme) -> El {
                 .child(ui::progress(live_frac(s), 72.0, t)),
         );
     }
-    capsule = capsule.child(
-        ui::icon_button(
+    let view = if labelled {
+        ui::segmented_options(
+            &["Compare", "Single"],
+            &[&icons::COMPARE, &icons::IMAGE],
+            None,
+            0,
+            t,
+            |s: &mut StudioApp, i| s.single_view = i == 1,
+        )
+        .w(200.0)
+        .help(format!("Compare workflows, or one large picture  {view_keys}"))
+        .key("sbs-view-switch")
+    } else {
+        row()
+            .key("sbs-view-switch")
+            .gap(2.0)
+            .child(
+                ui::icon_button(&icons::COMPARE, "Compare", true, false, t, |s: &mut StudioApp| {
+                    s.single_view = false
+                })
+                .help(format!("Compare, each workflow's newest take  {view_keys}")),
+            )
+            .child(
+                ui::icon_button(&icons::IMAGE, "Single", false, false, t, |s: &mut StudioApp| {
+                    s.single_view = true
+                })
+                .key("sbs-view-single")
+                .help(format!("Single, one large picture  {view_keys}")),
+            )
+    };
+    let toggle = |s: &mut StudioApp| crate::panel::toggle_panel(s, crate::viewer::Host::Feed);
+    let panel = if labelled {
+        ui::button_icon(
             &icons::SIDEBAR,
-            &format!(
-                "Show or hide the panel ({})",
-                crate::shortcuts::format_chord("mod+.")
-            ),
-            docked,
+            if docked { "Hide panel" } else { "Show panel" },
+            ButtonVariant::Ghost,
+            ButtonSize::Sm,
             false,
             t,
-            |s: &mut StudioApp| crate::panel::toggle_panel(s, crate::viewer::Host::Feed),
+            toggle,
         )
-        .key("panel-toggle"),
-    );
-
-    col()
-        .key("create-sbs-stage")
+        .help(panel_tip)
+    } else {
+        ui::icon_button(&icons::SIDEBAR, &panel_tip, docked, false, t, toggle)
+    }
+    .key("panel-toggle");
+    row()
+        .key("sbs-controls")
         .w_full()
-        .h_full()
-        .min_h(0.0)
-        .child(
-            row()
-                .w_full()
-                .h(52.0)
-                .px(side_pad)
-                .pt(8.0)
-                .center_y()
-                .child(spacer())
-                .child(capsule)
-                .child(spacer()),
-        )
-        .child(columns)
+        .h(48.0)
+        .px(side_pad)
+        .pt(6.0)
+        .gap(10.0)
+        .center_y()
+        .child(lead)
+        .child(spacer())
+        .child(view)
+        .child(panel)
 }
 
 #[cfg(test)]
@@ -1115,6 +1348,109 @@ mod tests {
         let b = subject_key("1girl, Red coat, snow", &known);
         assert_eq!(a, b);
         assert_ne!(a, subject_key("1girl, blue coat, snow", &known));
+    }
+
+    const P: f32 = 1664.0 / 2432.0;
+    const L: f32 = 2496.0 / 1680.0;
+
+    fn fits(plan: &GridPlan, w: f32, h: f32) {
+        for r in 0..plan.rows {
+            let cells: Vec<_> = plan.cells.iter().filter(|c| c.row == r).collect();
+            let row_w: f32 = cells.iter().map(|c| c.cell_w).sum::<f32>()
+                + GRID_COL_GAP * (cells.len() as f32 - 1.0);
+            assert!(row_w <= w + 0.5, "row {r} is {row_w} wide in {w}: {plan:?}");
+            for c in cells {
+                assert!(c.frame.0 <= c.cell_w + 0.5, "picture wider than its cell: {plan:?}");
+            }
+        }
+        let tall: f32 = plan.shelves.iter().sum::<f32>()
+            + GRID_CAPTION_H * plan.rows as f32
+            + GRID_ROW_GAP * (plan.rows as f32 - 1.0);
+        assert!(tall <= h + 0.5, "grid is {tall} tall in {h}: {plan:?}");
+    }
+
+    #[test]
+    fn four_cells_in_a_tall_stage_stand_two_by_two_and_large() {
+        // The reported profile: the stage left beside the open panel at 1220 by 1390.
+        let (w, h) = (830.0, 1080.0);
+        let aspects = [P, L, P, 0.78];
+        let slots = [false, false, false, true];
+        let plan = plan_grid(w, h, &aspects, &slots, None);
+        assert_eq!((plan.cols, plan.rows), (2, 2), "{plan:?}");
+        fits(&plan, w, h);
+        let one_row = plan_with_cols(w, h, &aspects, &slots, 4);
+        assert!(plan.score > one_row.score * 1.5, "{plan:?} vs {one_row:?}");
+        // Each portrait is half again as tall as it would be four across.
+        assert!(plan.cells[0].frame.1 >= 1.5 * one_row.cells[0].frame.1, "{plan:?} vs {one_row:?}");
+    }
+
+    #[test]
+    fn a_wide_stage_keeps_the_comparison_on_one_row() {
+        let (w, h) = (1180.0, 440.0);
+        let plan = plan_grid(w, h, &[P, P, P, P], &[false; 4], None);
+        assert_eq!(plan.rows, 1, "{plan:?}");
+        fits(&plan, w, h);
+    }
+
+    #[test]
+    fn one_to_four_mixed_cells_always_fit_their_stage() {
+        let shapes = [P, L, 1.0, 16.0 / 9.0];
+        for n in 1..=4 {
+            for (w, h) in [(830.0, 1080.0), (760.0, 520.0), (330.0, 300.0), (1180.0, 440.0), (400.0, 900.0)] {
+                for slot_at in [None, Some(n - 1), Some(0)] {
+                    let aspects: Vec<f32> = (0..n).map(|i| shapes[(i + n) % 4]).collect();
+                    let slots: Vec<bool> = (0..n).map(|i| Some(i) == slot_at).collect();
+                    let plan = plan_grid(w, h, &aspects, &slots, None);
+                    assert_eq!(plan.cells.len(), n);
+                    assert!(plan.cols * plan.rows >= n);
+                    fits(&plan, w, h);
+                    for (i, c) in plan.cells.iter().enumerate() {
+                        let a = c.frame.0 / c.frame.1;
+                        assert!((a - aspects[i]).abs() / aspects[i] < 0.05, "aspect {i} lost: {plan:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn one_take_fills_the_stage() {
+        let plan = plan_grid(830.0, 1080.0, &[P], &[false], None);
+        assert_eq!(plan.cols, 1);
+        assert!(plan.cells[0].frame.1 >= 1080.0 - GRID_CAPTION_H - 1.0, "{plan:?}");
+    }
+
+    #[test]
+    fn an_empty_slot_stays_narrow_beside_pictures() {
+        let plan = plan_grid(1180.0, 440.0, &[P, P, 0.78], &[false, false, true], None);
+        assert!(plan.cells[2].cell_w <= GRID_SLOT_W, "{plan:?}");
+        assert!(plan.cells[0].cell_w > GRID_SLOT_W, "{plan:?}");
+        // The slot never makes the pictures smaller than they would be without it.
+        let alone = plan_grid(1180.0 - GRID_SLOT_W - GRID_COL_GAP, 440.0, &[P, P], &[false, false], None);
+        assert!(plan.score >= alone.score * 0.99, "{plan:?} vs {alone:?}");
+    }
+
+    #[test]
+    fn small_resizes_never_flip_the_column_count() {
+        let aspects = [P, L, P, 0.78];
+        let slots = [false, false, false, true];
+        let mut prev = None;
+        let mut flips = 0;
+        let mut last = 0;
+        // Sweep the height down and back up a pixel at a time: each count change must
+        // stick, so the sweep flips at most once each way.
+        let heights: Vec<f32> = (300..1100).chain((300..1100).rev()).map(|h| h as f32).collect();
+        for h in heights {
+            let plan = plan_grid(830.0, h, &aspects, &slots, prev);
+            if last != 0 && plan.cols != last {
+                flips += 1;
+            }
+            last = plan.cols;
+            prev = Some(plan.cols);
+            // The same size planned again gives the same answer.
+            assert_eq!(plan_grid(830.0, h, &aspects, &slots, prev).cols, plan.cols);
+        }
+        assert!(flips <= 4, "{flips} flips");
     }
 
     #[test]
