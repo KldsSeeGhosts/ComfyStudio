@@ -1654,12 +1654,84 @@ const SCENES: &[(&str, fn(&mut StudioApp))] = &[
         qa_fixtures::create_compare(s);
         s.appearance = AppearanceMode::Light
     }),
+    // The title strip's states on the Create fixture: a real server idle, offline,
+    // mid-run and failed, and the Mac window with its sidebar hidden. They render in the
+    // demo workspace and leave it after setup (`topbar_server_state`), with no client,
+    // so no scene ever reaches a server.
+    ("qa-topbar-connected", qa_fixtures::create_compare),
+    ("qa-topbar-connected-light", |s| {
+        qa_fixtures::create_compare(s);
+        s.appearance = AppearanceMode::Light
+    }),
+    ("qa-topbar-offline", qa_fixtures::create_compare),
+    ("qa-topbar-offline-light", |s| {
+        qa_fixtures::create_compare(s);
+        s.appearance = AppearanceMode::Light
+    }),
+    ("qa-topbar-running", |s| {
+        qa_fixtures::create_compare(s);
+        scene_topbar_running(s);
+    }),
+    ("qa-topbar-failed", |s| {
+        qa_fixtures::workflows_library(s);
+        s.run_phase = ActiveRunPhase::Failed {
+            message: "Out of memory on the GPU".into(),
+        };
+    }),
+    ("qa-topbar-sidebar-hidden", |s| {
+        qa_fixtures::create_compare(s);
+        s.mac_sidebar_hidden = true;
+    }),
     ("qa-workflows", qa_fixtures::workflows_library),
     ("qa-workflows-light", |s| {
         qa_fixtures::workflows_library(s);
         s.appearance = AppearanceMode::Light
     }),
 ];
+/// The `qa-topbar-` scenes as a real server would leave them: out of the demo workspace,
+/// connected or offline. The client goes first, so nothing can reach a server.
+fn topbar_server_state(s: &mut StudioApp, scene: &str) {
+    use comfy_core::types::ConnectionState;
+    let connection = match scene {
+        "qa-topbar-connected" | "qa-topbar-connected-light" | "qa-topbar-running"
+        | "qa-topbar-failed" => ConnectionState::Connected,
+        "qa-topbar-offline" | "qa-topbar-offline-light" => ConnectionState::Disconnected,
+        _ => return,
+    };
+    s.client = None;
+    // Both flags, so the first poll does not take the flip for a settings change.
+    s.demo_mode = false;
+    s.last_demo_mode = false;
+    s.connection = connection;
+}
+
+/// A run at step 16 of 24 with two more queued, for the title strip's progress.
+fn scene_topbar_running(s: &mut StudioApp) {
+    for (i, running) in [(0, true), (1, false), (2, false)] {
+        s.queue.push(state::QueuedJob {
+            prompt_id: format!("topbar-{i}"),
+            workflow_name: "Anima Portrait + LoRA".into(),
+            state: if running {
+                comfy_core::jobs::JobState::Running {
+                    step: 16,
+                    max: 24,
+                    node: Some("5".into()),
+                }
+            } else {
+                Default::default()
+            },
+            ..Default::default()
+        });
+    }
+    s.run_phase = ActiveRunPhase::Running {
+        prompt_id: "topbar-0".into(),
+        step: 16,
+        max_steps: 24,
+        node_id: Some("5".into()),
+        started_at: 0.0,
+    };
+}
+
 fn scene_select(s: &mut StudioApp, pid: &str) {
     let id = s
         .results
@@ -1718,6 +1790,9 @@ fn setup(s: &mut StudioApp, waker: rune::Waker) {
         && qa_fixtures::is_fixture(&scene)
     {
         qa_fixtures::art_after_setup(s);
+    }
+    if let Some(scene) = std::env::args().skip_while(|a| a != "--scene").nth(1) {
+        topbar_server_state(s, &scene);
     }
     // Headless scenes never reach the network.
     s.auto_update_checks = !std::env::args_os().any(|arg| arg == "--scene");
@@ -3465,6 +3540,64 @@ mod tests {
         assert_eq!(rt.state.active_workflow().map(|w| w.id.clone()), Some(id));
         assert!(!rt.state.sidebar.is_open());
         assert!(rt.find("sidebar").is_none());
+    }
+
+    /// The title strip's status says "Demo" quietly in the demo workspace, nothing while
+    /// a real server is idle, and words for anything to act on.
+    #[test]
+    fn title_strip_status_speaks_only_when_there_is_something_to_say() {
+        let mut rt = test_runtime();
+        let says = |rt: &Runtime<StudioApp>, words: &str| {
+            rt.elements().iter().any(|e| e.text.as_deref() == Some(words))
+        };
+        let settle = |rt: &mut Runtime<StudioApp>| {
+            for _ in 0..4 {
+                rt.frame(1.0 / 60.0);
+            }
+        };
+        assert!(says(&rt, "Demo"), "the demo workspace is named");
+
+        // A real server, idle: one square glyph button and no words.
+        rt.update(|s, _| {
+            s.client = None;
+            s.demo_mode = false;
+            s.last_demo_mode = false;
+            s.connection = comfy_core::types::ConnectionState::Connected;
+            s.queue.clear();
+            s.run_phase = ActiveRunPhase::Idle;
+        });
+        settle(&mut rt);
+        assert!(!says(&rt, "Demo") && !says(&rt, "Offline"));
+        let chip = rt.presented("activity-capsule").expect("status stays reachable").0;
+        assert!(chip[2] <= 30.0, "idle is one icon button: {chip:?}");
+
+        // Mid-run: the step count.
+        rt.update(|s, _| {
+            s.run_phase = ActiveRunPhase::Running {
+                prompt_id: "t".into(),
+                step: 16,
+                max_steps: 24,
+                node_id: None,
+                started_at: 0.0,
+            }
+        });
+        settle(&mut rt);
+        assert!(says(&rt, "16 / 24"));
+
+        // Offline: the word, and Connect one press away.
+        rt.update(|s, _| {
+            s.run_phase = ActiveRunPhase::Idle;
+            s.connection = comfy_core::types::ConnectionState::Disconnected;
+        });
+        settle(&mut rt);
+        assert!(says(&rt, "Offline") && says(&rt, "Connect"));
+
+        // Tight: Create and Graph never touch the Compare and Single switch.
+        rt.set_viewport((920.0, 640.0), 1.0);
+        settle(&mut rt);
+        let graph = rt.presented("segment-Graph").expect("Graph tab").0;
+        let views = rt.presented("create-view-switch").expect("view switch").0;
+        assert!(graph[0] + graph[2] + 8.0 <= views[0], "{graph:?} {views:?}");
     }
 
     #[test]
