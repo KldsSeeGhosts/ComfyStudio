@@ -4581,7 +4581,7 @@ impl StudioApp {
         });
     }
 
-    fn reconcile_server_workflows(
+    pub(crate) fn reconcile_server_workflows(
         &mut self,
         sync: ServerWorkflowSync,
         can_choose_initial_workflow: bool,
@@ -7493,11 +7493,26 @@ impl StudioApp {
 
 #[derive(Default)]
 pub struct ServerWorkflowSync {
-    workflows: Vec<Workflow>,
-    covers: ComparisonCovers,
+    pub(crate) workflows: Vec<Workflow>,
+    pub(crate) covers: ComparisonCovers,
     listed: HashSet<String>,
     complete_dirs: HashSet<&'static str>,
     incomplete: bool,
+}
+
+pub(crate) fn import_server_workflow(
+    raw: &Value,
+    relative: &str,
+    defs: &NodeDefinitions,
+    server: &str,
+) -> Result<Workflow, String> {
+    let mut wf = import_workflow(raw, relative, defs, WorkflowSource::Server, Some(server.into()))?;
+    let path = format!("{WORKFLOW_DIR}/{relative}");
+    wf.id = format!("workflow:{server}:{path}");
+    wf.server_file = Some(path);
+    wf.server_revision = comfy_core::saved_state::saved_state_signature(raw).ok();
+    wf.synced_hash = hash_workflow_state(&wf).ok();
+    Ok(wf)
 }
 
 async fn fetch_server_workflows(
@@ -7579,17 +7594,7 @@ async fn fetch_workflow_files(
                 if let Some(wf) = workflow_from_recipe(&raw, &path, server) {
                     sync.workflows.push(wf);
                 }
-            } else if let Ok(mut wf) = import_workflow(
-                &raw,
-                relative,
-                defs,
-                WorkflowSource::Server,
-                Some(server.to_string()),
-            ) {
-                wf.id = format!("workflow:{server}:{path}");
-                wf.server_file = Some(path);
-                wf.server_revision = comfy_core::saved_state::saved_state_signature(&raw).ok();
-                wf.synced_hash = hash_workflow_state(&wf).ok();
+            } else if let Ok(wf) = import_server_workflow(&raw, relative, defs, server) {
                 sync.workflows.push(wf);
             } else {
                 sync.incomplete = true;

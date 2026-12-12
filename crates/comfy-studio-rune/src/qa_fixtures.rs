@@ -1,5 +1,5 @@
 //! Matched before and after fixtures for comparing desktop builds. Each scene sets up
-//! only state, from deterministic demo data, so an older and a newer build render the
+//! only state, from demo data or an opt-in debug snapshot, so both builds render the
 //! same takes, workflows and saved profile. The profile is the one a Windows user saved:
 //! the narrow rail, dark, the comparison stage with the panel docked in both hosts and
 //! All controls open.
@@ -7,7 +7,7 @@
 use crate::state::{ActiveRunPhase, Page, StudioApp};
 use crate::theme::AppearanceMode;
 use comfy_core::types::{ActionKind, Dimensions, GenerationResult, MediaKind, WorkflowSource};
-use std::sync::Arc;
+use std::{io::Read, path::Path, sync::Arc};
 
 /// The subject every Create fixture take shares, and no demo take does.
 const SUBJECT: &str = "1girl, solo, sun hat, white sundress, reading a book on the beach";
@@ -50,6 +50,15 @@ pub fn is_fixture(scene: &str) -> bool {
 /// Swaps each fixture take's demo art for its bundled picture. Scene functions run
 /// before the image cache exists, so setup calls this after it.
 pub fn art_after_setup(s: &mut StudioApp) {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("COMFY_STUDIO_QA_DIR").is_some() {
+        // Finish setup in demo mode first, then show the idle bar without a client.
+        super::topbar_server_state(s, "qa-topbar-connected");
+        if s.page == Page::Studio {
+            comparison_previews(s);
+        }
+        return;
+    }
     for (id, name) in TAKE_ART {
         if !s.results.iter().any(|r| r.id == *id) {
             continue;
@@ -59,6 +68,106 @@ pub fn art_after_setup(s: &mut StudioApp) {
             s.cache_image(id.to_string(), img);
         }
     }
+}
+
+fn read_covers(server: &str, path: &Path) -> crate::preset_art::ComparisonCovers {
+    use crate::preset_art::{ComparisonCovers, MAX_MANIFEST_BYTES};
+
+    let mut text = String::new();
+    let read = std::fs::File::open(path).and_then(|file| {
+        file.take(MAX_MANIFEST_BYTES as u64 + 1).read_to_string(&mut text)
+    });
+    if read.is_err() {
+        eprintln!("Could not read the QA workflow covers.");
+        text.clear();
+    }
+    let covers = ComparisonCovers::decode(server, &text, Default::default());
+    eprintln!("Loaded {} QA workflow covers.", covers.images.len());
+    covers
+}
+
+/// Debug scenes accept a local snapshot with definitions.json, workflow-covers.json
+/// and workflows/*.json. Import every graph, including ones without a picture.
+#[cfg(debug_assertions)]
+fn local_workflows(s: &mut StudioApp, page: Page) -> bool {
+    use crate::state::{ServerWorkflowSync, import_server_workflow};
+    use comfy_core::demo::DEMO_SERVER;
+    use std::fs;
+
+    let Some(dir) = std::env::var_os("COMFY_STUDIO_QA_DIR") else {
+        return false;
+    };
+    let dir = Path::new(&dir);
+    let json = |path: &Path| {
+        let bytes = fs::read(path).expect("Could not read a QA snapshot file");
+        serde_json::from_slice(&bytes).expect("Invalid QA snapshot JSON")
+    };
+    let (defs, _) = comfy_core::types::parse_node_definitions(json(&dir.join("definitions.json")));
+    assert!(!defs.is_empty(), "No QA node definitions");
+    let mut sync = ServerWorkflowSync::default();
+    sync.covers = read_covers(DEMO_SERVER, &dir.join("workflow-covers.json"));
+    for entry in fs::read_dir(dir.join("workflows")).expect("Missing QA workflows directory") {
+        let path = entry.expect("Unreadable QA workflow entry").path();
+        if path.extension().is_some_and(|ext| ext == "json") && path.is_file() {
+            let file = path.file_name().unwrap().to_str().expect("Non-UTF-8 workflow name");
+            let wf = import_server_workflow(&json(&path), file, &defs, DEMO_SERVER)
+                .expect("Could not import QA workflow");
+            sync.workflows.push(wf);
+        }
+    }
+    assert!(!sync.workflows.is_empty(), "No QA workflow files");
+    saved_profile(s);
+    s.profile.url = DEMO_SERVER.into();
+    s.definitions = defs;
+    s.workflows.retain(|w| w.source == WorkflowSource::Starter);
+    s.reconcile_server_workflows(sync, true);
+    if let Ok(name) = std::env::var("COMFY_STUDIO_QA_WORKFLOW") {
+        let id = s.workflows.iter()
+            .find(|w| w.source == WorkflowSource::Server && w.name == name)
+            .map(|w| w.id.clone())
+            .expect("COMFY_STUDIO_QA_WORKFLOW must match a workflow name without .json");
+        s.select_workflow(&id);
+    }
+    s.page = page;
+    s.results.clear();
+    s.selected_result_id = None;
+    s.invalidate_takes();
+    if page == Page::Studio && s.creating_image() {
+        s.panel_avoid_open = true;
+        s.new_prompt();
+    }
+    true
+}
+
+/// Use the matched pictures as preview takes for the comparison stage only.
+#[cfg(debug_assertions)]
+fn comparison_previews(s: &mut StudioApp) {
+    let cache = s.image_cache.clone().expect("image cache after setup");
+    let base = comfy_core::demo::demo_results()
+        .into_iter()
+        .find(|r| r.media == MediaKind::Image && !r.animated)
+        .expect("still demo take");
+    for w in &s.workflows {
+        let Some(pixels) = s.comparison_covers.get(s.project_server(), w) else {
+            continue;
+        };
+        let mut r = base.clone();
+        r.id = format!("demo|{}", w.id);
+        r.prompt_id = w.id.clone();
+        r.workflow = w.name.clone();
+        r.title = w.name.clone();
+        r.prompt = w.prompt.clone();
+        r.duration_secs = None;
+        let (width, height) = pixels.size();
+        r.dimensions = Some(Dimensions { width, height });
+        let image = cache.rgba(width, height, pixels.rgba().to_vec());
+        s.result_images.insert(r.id.clone(), image);
+        if w.id == s.active_workflow_id {
+            s.selected_result_id = Some(r.id.clone());
+        }
+        s.results.push(Arc::new(r));
+    }
+    s.invalidate_takes();
 }
 
 /// Commits the prompt fields into the active workflow and marks that state as saved, so
@@ -115,6 +224,10 @@ pub fn create_compare(s: &mut StudioApp) {
     // Enter the demo first: it would otherwise reset the takes on the first poll.
     if s.demo_mode {
         s.enter_demo();
+    }
+    #[cfg(debug_assertions)]
+    if local_workflows(s, Page::Studio) {
+        return;
     }
     super::scene_server_workflows(s);
     let Some(base) = demo_base(s) else { return };
@@ -173,6 +286,10 @@ pub fn workflows_library(s: &mut StudioApp) {
     if s.demo_mode {
         s.enter_demo();
     }
+    #[cfg(debug_assertions)]
+    if local_workflows(s, Page::Workflows) {
+        return;
+    }
     let Some(base) = demo_base(s) else { return };
     let anima = comfy_core::workflows::anime_lora_workflow();
     let saved = |mut w: comfy_core::types::Workflow, name: &str| {
@@ -185,20 +302,8 @@ pub fn workflows_library(s: &mut StudioApp) {
     // Only the headless QA scene accepts a local manifest. Give each decoded
     // picture a synthetic server workflow so any private set can be checked.
     if let Some(path) = std::env::var_os("COMFY_STUDIO_QA_WORKFLOW_COVERS") {
-        use crate::preset_art::{ComparisonCovers, MAX_MANIFEST_BYTES};
-        use std::io::Read;
-
-        let mut text = String::new();
-        let read = std::fs::File::open(path).and_then(|file| {
-            file.take(MAX_MANIFEST_BYTES as u64 + 1).read_to_string(&mut text)
-        });
-        if read.is_err() {
-            eprintln!("Could not read the QA workflow covers.");
-            text.clear();
-        }
         let server = s.project_server().to_owned();
-        s.comparison_covers = ComparisonCovers::decode(&server, &text, Default::default());
-        eprintln!("Loaded {} QA workflow covers.", s.comparison_covers.images.len());
+        s.comparison_covers = read_covers(&server, Path::new(&path));
         s.workflows.retain(|w| w.source == WorkflowSource::Starter);
         for (i, path) in s.comparison_covers.images.keys().enumerate() {
             let Some(name) = path.strip_prefix("workflows/").and_then(|p| p.strip_suffix(".json")) else {
