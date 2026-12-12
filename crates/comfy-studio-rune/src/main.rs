@@ -37,6 +37,7 @@ mod ui;
 mod updates;
 mod viewer;
 mod workflow_chooser;
+mod workflows_page;
 
 use dialogs::mount_dialogs;
 use graph_view::build_node_graph_mode;
@@ -1088,11 +1089,14 @@ fn scene_workflows_library(s: &mut StudioApp) {
         let Some(mut r) = template.get(i % template.len().max(1)).cloned() else {
             break;
         };
-        r.id = format!("scene|wf-{i}|7|/wf_{i}.png");
         r.prompt_id = format!("scene-wf-{i}");
         r.workflow = name.into();
+        // Drawn like the demo take it copies, which renders first from the list's end.
+        r.parent = Some(r.id.clone());
+        r.action = comfy_core::types::ActionKind::Create;
+        r.id = format!("scene|wf-{i}|7|/wf_{i}.png");
         r.created += 1_000 + i as u64;
-        s.results.push(std::sync::Arc::new(r));
+        s.results.insert(0, std::sync::Arc::new(r));
     }
     s.invalidate_takes();
 }
@@ -3809,5 +3813,153 @@ mod tests {
             rt.frame(0.05);
         }
         assert_eq!(rt.state.results.len(), before - 1);
+    }
+    fn workflows_runtime(size: (f32, f32), scene: fn(&mut StudioApp)) -> Runtime<StudioApp> {
+        let mut rt = test_runtime();
+        rt.set_viewport(size, 1.0);
+        rt.update(|s, _| scene(s));
+        frames(&mut rt, 10);
+        rt
+    }
+
+    fn press(rt: &mut Runtime<StudioApp>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        frames(rt, 3);
+    }
+
+    #[test]
+    fn workflows_page_leads_with_the_library_across_the_width() {
+        let rt = workflows_runtime((1220.0, 1390.0), scene_workflows_library);
+        let own = rt.presented("wf-own-grid").expect("own grid").0;
+        let built_in = rt.presented("wf-built-in").expect("built-in section").0;
+        assert!(own[1] < built_in[1], "the library comes before the built-in ones");
+        let rows: Vec<f32> = ["scene-wf-eros", "starter-anima", "scene-wf-krea", "scene-wf-recipe"]
+            .iter()
+            .map(|id| rt.presented(&format!("wf-card-{id}")).unwrap_or_else(|| panic!("card {id}")).0[1])
+            .collect();
+        assert!(rows[..3].iter().all(|y| *y == rows[0]), "the library fills the width: {rows:?}");
+        for id in ["scene-wf-eros", "scene-wf-krea", "scene-wf-inks"] {
+            let card = rt.presented(&format!("wf-card-{id}")).unwrap().0;
+            let last = rt.presented(&format!("wf-ren-{id}")).unwrap().0;
+            assert!(last[0] + last[2] <= card[0] + card[2], "{id} tools overflow: {last:?} {card:?}");
+        }
+        // Pinned ones lead in pin order, and the active one says so.
+        let order: Vec<_> = workflows_page::own_workflows(&rt.state, "").iter().map(|w| w.id.clone()).collect();
+        assert_eq!(&order[..2], ["scene-wf-eros", "starter-anima"]);
+        assert_eq!(order.len(), 6);
+        assert!(rt.find("wf-active-scene-wf-eros").is_some());
+        for key in ["wf-graph-scene-wf-krea", "wf-dup-scene-wf-krea", "wf-ren-scene-wf-krea", "wf-uses-scene-wf-krea"] {
+            assert!(rt.find(key).is_some(), "{key}");
+        }
+    }
+
+    #[test]
+    fn workflows_page_cards_stay_inside_small_windows() {
+        for size in [(920.0, 640.0), (1440.0, 900.0)] {
+            let rt = workflows_runtime(size, scene_workflows_library);
+            let card = rt.presented("wf-card-scene-wf-eros").expect("card").0;
+            assert!(card[0] + card[2] <= size.0, "{size:?}: {card:?}");
+            let search = rt.presented("workflows-search").expect("search").0;
+            assert!(search[0] + search[2] <= size.0, "{size:?}: {search:?}");
+        }
+    }
+
+    #[test]
+    fn workflows_page_use_switches_through_pick_workflow() {
+        let mut rt = workflows_runtime((1440.0, 900.0), scene_workflows_library);
+        press(&mut rt, "wf-use-scene-wf-recipe");
+        assert_eq!(rt.state.active_workflow_id, "scene-wf-recipe");
+        assert_eq!(rt.state.page, Page::Studio);
+        rt.update(|s, _| s.page = Page::Workflows);
+        frames(&mut rt, 5);
+        press(&mut rt, "wf-row-starter-anima");
+        assert_eq!(rt.state.active_workflow_id, "starter-anima");
+        assert_eq!(rt.state.page, Page::Studio);
+    }
+
+    #[test]
+    fn workflows_page_pins_and_actions() {
+        let mut rt = workflows_runtime((1440.0, 900.0), scene_workflows_library);
+        press(&mut rt, "wf-pin-scene-wf-krea");
+        assert!(rt.state.quick_pins.iter().any(|p| p == "scene-wf-krea"));
+        assert_eq!(rt.state.page, Page::Workflows, "pinning does not leave the page");
+        press(&mut rt, "wf-pin-scene-wf-krea");
+        assert!(!rt.state.quick_pins.iter().any(|p| p == "scene-wf-krea"));
+        press(&mut rt, "wf-uses-scene-wf-eros");
+        assert!(rt.find("wf-use-for-scene-wf-eros").is_some());
+        let before = rt.state.workflows.len();
+        press(&mut rt, "wf-dup-scene-wf-eros");
+        assert_eq!(rt.state.workflows.len(), before + 1);
+        rt.update(|s, _| s.page = Page::Workflows);
+        frames(&mut rt, 5);
+        press(&mut rt, "wf-ren-scene-wf-eros");
+        assert_eq!(rt.state.rename_tab_id.as_deref(), Some("scene-wf-eros"));
+        rt.update(|s, _| s.rename_tab_id = None);
+        // P on a focused card pins it, as in Create's chooser.
+        let id = "scene-wf-recipe".to_string();
+        rt.update(move |s, _| {
+            workflow_chooser::row_keys(
+                s,
+                &id,
+                &KeyEvent { key: Key::Text("p".into()), mods: Default::default() },
+            );
+        });
+        assert!(rt.state.quick_pins.iter().any(|p| p == "scene-wf-recipe"));
+    }
+
+    #[test]
+    fn workflows_page_search_covers_both_and_clears() {
+        let mut rt = workflows_runtime((1440.0, 900.0), scene_workflows_library);
+        rt.update(|s, _| s.workflow_search.replace_text("krea"));
+        frames(&mut rt, 5);
+        assert!(rt.find("wf-card-scene-wf-krea").is_some());
+        assert!(rt.find("wf-card-scene-wf-recipe").is_none());
+        let (ready, waiting) = workflows_page::built_ins(&rt.state, "krea");
+        assert!(
+            ready.iter().any(|(w, _)| w.id.contains("krea")) || waiting.iter().any(|(w, _, _)| w.id.contains("krea")),
+            "built-in workflows are searched too"
+        );
+        // A search shows every group even with a filter set.
+        rt.update(|s, _| {
+            s.workflows_group = Some(3);
+            s.workflow_search.replace_text("sdxl");
+        });
+        frames(&mut rt, 5);
+        assert!(rt.find("preset-tile-starter-sdxl").is_some());
+        rt.update(|s, _| s.workflow_search.replace_text("zzz-nothing"));
+        frames(&mut rt, 5);
+        assert!(rt.find("workflows-nothing").is_some());
+        press(&mut rt, "workflows-clear-search");
+        assert!(rt.state.workflow_search.text.is_empty());
+        frames(&mut rt, 3);
+        assert!(rt.find("wf-card-scene-wf-krea").is_some());
+    }
+
+    #[test]
+    fn workflows_page_group_filters_built_ins() {
+        let mut rt = workflows_runtime((1440.0, 900.0), scene_workflows_library);
+        assert!(rt.find("preset-tile-starter-sdxl").is_some());
+        press(&mut rt, "wf-group-upscale");
+        assert_eq!(rt.state.workflows_group, Some(3));
+        assert!(rt.find("preset-tile-starter-sdxl").is_none());
+        assert!(rt.find("preset-tile-starter-upscale").is_some());
+        press(&mut rt, "wf-group-all");
+        assert_eq!(rt.state.workflows_group, None);
+    }
+
+    #[test]
+    fn workflows_page_without_own_workflows_leads_with_starters() {
+        let rt = workflows_runtime((1220.0, 1390.0), |s| {
+            s.appearance = AppearanceMode::Dark;
+            s.page = Page::Workflows;
+            s.workflows.retain(|w| w.source == comfy_core::types::WorkflowSource::Starter);
+        });
+        let built_in = rt.presented("wf-built-in").expect("built-in").0;
+        let empty = rt.presented("workflows-empty").expect("empty note").0;
+        assert!(built_in[1] < empty[1]);
+        assert!(rt.find("preset-tile-starter-sdxl").is_some());
     }
 }

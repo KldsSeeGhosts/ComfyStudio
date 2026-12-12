@@ -663,6 +663,8 @@ pub struct StudioApp {
     pub preset_art: std::cell::RefCell<HashMap<&'static str, Image>>,
     /// Whether Workflows lists the built-in workflows that need setup.
     pub workflows_setup_open: bool,
+    /// The built-in group the Workflows page shows, by index; `None` shows them all.
+    pub workflows_group: Option<usize>,
     pub inspector: PaneState,
 
     pub demo_mode: bool,
@@ -1308,6 +1310,7 @@ impl StudioApp {
             finishes: settings.finishes.clone(),
             preset_art: std::cell::RefCell::new(HashMap::new()),
             workflows_setup_open: false,
+            workflows_group: None,
 
             run_phase: ActiveRunPhase::Idle,
             queue: Vec::new(),

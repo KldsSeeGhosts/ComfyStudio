@@ -68,7 +68,7 @@ pub fn ordered<'a>(s: &'a StudioApp) -> (Vec<&'a Workflow>, usize) {
     (out, favorites)
 }
 
-fn matches(s: &StudioApp, w: &Workflow, query: &str) -> bool {
+pub(crate) fn matches(s: &StudioApp, w: &Workflow, query: &str) -> bool {
     query.is_empty()
         || s.preset_name(w).to_lowercase().contains(query)
         || w.name.to_lowercase().contains(query)
@@ -109,7 +109,7 @@ fn pick(s: &mut StudioApp, id: &str) {
 
 /// The newest still take of each workflow, by workflow name, in one pass. Demo takes are
 /// stand-ins and never cover a workflow.
-fn latest_takes(s: &StudioApp) -> HashMap<&str, &Arc<GenerationResult>> {
+pub(crate) fn latest_takes(s: &StudioApp) -> HashMap<&str, &Arc<GenerationResult>> {
     let mut map: HashMap<&str, &Arc<GenerationResult>> = HashMap::new();
     for r in s.results.iter() {
         if r.media != MediaKind::Image || r.animated || r.id.starts_with("demo|") {
@@ -123,24 +123,35 @@ fn latest_takes(s: &StudioApp) -> HashMap<&str, &Arc<GenerationResult>> {
     map
 }
 
-fn thumb(s: &StudioApp, t: &StudioTheme, w: &Workflow, latest: &HashMap<&str, &Arc<GenerationResult>>) -> El {
+/// The picture that stands for a workflow, from the takes indexed once by
+/// [`latest_takes`]: the one picked for it, else its newest still take, else the drawn
+/// picture of a built-in one. `None` for a workflow of the person's own with no take yet.
+pub(crate) fn cover_of<'a>(
+    s: &'a StudioApp,
+    w: &Workflow,
+    latest: &HashMap<&str, &'a Arc<GenerationResult>>,
+) -> Option<crate::preset_art::Cover<'a>> {
     use crate::preset_art::{self, Cover};
+    if s.workflow_covers.contains_key(&w.id) {
+        Some(preset_art::cover(s, w))
+    } else if let Some(r) = latest.get(w.name.as_str()).copied() {
+        Some(Cover::Take(r))
+    } else if w.source == WorkflowSource::Starter {
+        Some(Cover::Drawn(preset_art::art_for(&w.id)))
+    } else {
+        None
+    }
+}
+
+fn thumb(s: &StudioApp, t: &StudioTheme, w: &Workflow, latest: &HashMap<&str, &Arc<GenerationResult>>) -> El {
+    use crate::preset_art::Cover;
     let frame = el()
         .size(THUMB, THUMB)
         .radius(8.0)
         .clip_rounded(8.0)
         .fill(t.p.well)
         .a11y_hidden();
-    let cover = if s.workflow_covers.contains_key(&w.id) {
-        Some(preset_art::cover(s, w))
-    } else if let Some(r) = latest.get(w.name.as_str()) {
-        Some(Cover::Take(r))
-    } else if w.source == WorkflowSource::Starter {
-        Some(Cover::Drawn(preset_art::art_for(&w.id)))
-    } else {
-        None
-    };
-    match cover {
+    match cover_of(s, w, latest) {
         Some(Cover::Take(r)) => {
             let rid = r.id.clone();
             let holder = format!("wf-chooser-{}", w.id);
