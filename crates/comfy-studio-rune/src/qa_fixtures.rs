@@ -182,6 +182,40 @@ pub fn workflows_library(s: &mut StudioApp) {
         w
     };
 
+    // Only the headless QA scene accepts a local manifest. Give each decoded
+    // picture a synthetic server workflow so any private set can be checked.
+    if let Some(path) = std::env::var_os("COMFY_STUDIO_QA_WORKFLOW_COVERS") {
+        use crate::preset_art::{ComparisonCovers, MAX_MANIFEST_BYTES};
+        use std::io::Read;
+
+        let mut text = String::new();
+        let read = std::fs::File::open(path).and_then(|file| {
+            file.take(MAX_MANIFEST_BYTES as u64 + 1).read_to_string(&mut text)
+        });
+        if read.is_err() {
+            eprintln!("Could not read the QA workflow covers.");
+            text.clear();
+        }
+        let server = s.project_server().to_owned();
+        s.comparison_covers = ComparisonCovers::decode(&server, &text, Default::default());
+        eprintln!("Loaded {} QA workflow covers.", s.comparison_covers.images.len());
+        s.workflows.retain(|w| w.source == WorkflowSource::Starter);
+        for (i, path) in s.comparison_covers.images.keys().enumerate() {
+            let Some(name) = path.strip_prefix("workflows/").and_then(|p| p.strip_suffix(".json")) else {
+                continue;
+            };
+            let mut w = saved(anima.clone(), name);
+            w.id = format!("qa-cover-{i}");
+            w.name = name.into();
+            w.server = Some(server.clone());
+            s.workflows.push(w);
+        }
+        s.graph_revision = s.graph_revision.wrapping_add(1);
+        saved_profile(s);
+        s.page = Page::Workflows;
+        return;
+    }
+
     let mut own = Vec::new();
     let mut eros = anima.clone();
     eros.id = "qa-wf-eros".into();
