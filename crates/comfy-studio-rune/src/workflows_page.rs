@@ -9,15 +9,11 @@
 use crate::preset_art::{self, Cover};
 use crate::state::{Page, StudioApp, WorkspaceMode};
 use crate::theme::{StudioTheme, Type};
-use crate::workflow_chooser::{self, cover_of, latest_takes};
+use crate::workflow_chooser::{self, Latest, cover_of, latest_takes};
 use crate::{icons, ui};
-use comfy_core::types::{ActionKind, GenerationResult, Workflow, WorkflowSource};
+use comfy_core::types::{ActionKind, Workflow, WorkflowSource};
 use rune::{Color, Cursor, El, col, el, icon, memo, row, spacer, text};
 use rune_kit::TextInput;
-use std::collections::HashMap;
-use std::sync::Arc;
-
-type Latest<'a> = HashMap<&'a str, &'a Arc<GenerationResult>>;
 
 /// Built-in groups, in page order.
 pub(crate) const GROUPS: [(&str, &rune::Icon); 4] = [
@@ -804,6 +800,7 @@ fn ghost_text_button(t: &StudioTheme, label: &str, help: &str, active: bool, f: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     fn comparison_fixture() -> (StudioApp, Workflow) {
         let mut s = StudioApp::init();
@@ -835,6 +832,7 @@ mod tests {
         take.id = id.into();
         take.created = created;
         s.results.push(Arc::new(take));
+        s.invalidate_takes();
     }
 
     fn selected<'a>(s: &'a StudioApp, w: &Workflow) -> Option<Cover<'a>> {
@@ -863,6 +861,7 @@ mod tests {
         crate::stage::run_tile_menu(&mut s, "first", "Use as workflow cover");
         assert!(matches!(selected(&s, &w), Some(Cover::Take(r)) if r.id == "first"));
         s.results.remove(0);
+        s.invalidate_takes();
         assert!(matches!(selected(&s, &w), Some(Cover::Comparison(_))));
         choose_cover(&mut s, w.id.clone(), Some("latest"));
         assert_eq!(s.settings_snapshot().workflow_covers[&w.id], preset_art::LATEST);

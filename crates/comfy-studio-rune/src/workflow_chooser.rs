@@ -14,7 +14,8 @@ use comfy_core::types::{GenerationResult, Workflow, WorkflowSource};
 use rune::{Color, Cursor, El, ScrollSpec, col, el, icon, row, spacer, text};
 use rune_kit::TextInput;
 use std::collections::HashMap;
-use std::sync::Arc;
+
+pub(crate) type Latest<'a> = HashMap<&'a str, &'a GenerationResult>;
 
 /// Width of the chooser's body by the docked panel: with the card padding, its 340.
 pub const BODY_W: f32 = 312.0;
@@ -110,8 +111,8 @@ fn pick(s: &mut StudioApp, id: &str) {
 
 /// The newest still take of each workflow, by workflow name, in one pass. Demo takes are
 /// stand-ins and never cover a workflow.
-pub(crate) fn latest_takes(s: &StudioApp) -> HashMap<&str, &Arc<GenerationResult>> {
-    let mut map: HashMap<&str, &Arc<GenerationResult>> = HashMap::new();
+pub(crate) fn latest_takes(s: &StudioApp) -> Latest<'_> {
+    let mut map = Latest::new();
     for r in s.results.iter() {
         if !preset_art::is_cover_take(r) {
             continue;
@@ -129,13 +130,13 @@ pub(crate) fn latest_takes(s: &StudioApp) -> HashMap<&str, &Arc<GenerationResult
 pub(crate) fn cover_of<'a>(
     s: &'a StudioApp,
     w: &Workflow,
-    latest: &HashMap<&str, &'a Arc<GenerationResult>>,
+    latest: &Latest<'a>,
 ) -> Option<Cover<'a>> {
     let newest = latest.get(w.name.as_str()).copied();
     let picked = match s.workflow_covers.get(&w.id).map(String::as_str) {
         Some(preset_art::BUNDLED) => return Some(Cover::Drawn(preset_art::art_for(&w.id))),
         Some(preset_art::LATEST) => newest,
-        Some(id) => s.results.iter().find(|r| r.id == id && preset_art::is_cover_take(r)),
+        Some(id) => s.take(id).filter(|r| preset_art::is_cover_take(r)),
         None => None,
     };
     if let Some(take) = picked {
@@ -150,7 +151,7 @@ pub(crate) fn cover_of<'a>(
     (w.source == WorkflowSource::Starter).then(|| Cover::Drawn(preset_art::art_for(&w.id)))
 }
 
-fn thumb(s: &StudioApp, t: &StudioTheme, w: &Workflow, latest: &HashMap<&str, &Arc<GenerationResult>>) -> El {
+fn thumb(s: &StudioApp, t: &StudioTheme, w: &Workflow, latest: &Latest<'_>) -> El {
     let frame = el()
         .size(THUMB, THUMB)
         .radius(8.0)
