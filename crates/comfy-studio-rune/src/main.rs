@@ -931,6 +931,36 @@ fn scene_create_preset_unmatched(s: &mut StudioApp) {
     s.update_control_value("76", "steps", serde_json::json!(12));
 }
 
+/// The docked Create panel the way a saved Windows profile opens it: the comparison
+/// canvas (or Single), the panel docked in both hosts, idle, with All controls open or
+/// closed. JANIMA BunnySlop carries an active LoRA and saved Avoid text.
+fn scene_create_panel(s: &mut StudioApp, controls_open: bool, single: bool) {
+    scene_switcher(s);
+    scene_create_panel_profile(s, controls_open, single);
+}
+
+/// The panel profile over the two-pass One Obsession Turbo draft.
+fn scene_create_panel_passes(s: &mut StudioApp) {
+    scene_create_preset(s);
+    s.open_chip = None;
+    scene_create_panel_profile(s, true, false);
+}
+
+fn scene_create_panel_profile(s: &mut StudioApp, controls_open: bool, single: bool) {
+    s.queue.clear();
+    s.run_phase = ActiveRunPhase::Idle;
+    s.auto_queue = false;
+    s.single_view = single;
+    s.panel_feed = true;
+    s.panel_single = true;
+    s.panel_details = false;
+    s.panel_controls_open = controls_open;
+    if let Some(wf) = s.active_workflow().cloned() {
+        s.capture_baseline(&wf);
+        s.graph_revision = s.graph_revision.wrapping_add(1);
+    }
+}
+
 /// The live feed with the real workflow names in the switcher.
 fn scene_switcher(s: &mut StudioApp) {
     scene_studio_live(s);
@@ -1341,6 +1371,24 @@ const SCENES: &[(&str, fn(&mut StudioApp))] = &[
         s.appearance = AppearanceMode::Light
     }),
     ("studio-create-preset-unmatched", scene_create_preset_unmatched),
+    // The docked Create panel on a saved profile: Compare or Single, All controls
+    // closed or open, dark and light, and the two-pass draft with controls open.
+    ("studio-create-panel", |s| scene_create_panel(s, false, false)),
+    ("studio-create-panel-light", |s| {
+        scene_create_panel(s, false, false);
+        s.appearance = AppearanceMode::Light
+    }),
+    ("studio-create-panel-all", |s| scene_create_panel(s, true, false)),
+    ("studio-create-panel-all-light", |s| {
+        scene_create_panel(s, true, false);
+        s.appearance = AppearanceMode::Light
+    }),
+    ("studio-create-panel-single", |s| scene_create_panel(s, true, true)),
+    ("studio-create-panel-passes", scene_create_panel_passes),
+    ("studio-create-panel-passes-light", |s| {
+        scene_create_panel_passes(s);
+        s.appearance = AppearanceMode::Light
+    }),
     ("studio-create-advanced", |s| {
         scene_switcher(s);
         s.open_chip = Some("settings".into());
