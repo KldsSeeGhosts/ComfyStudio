@@ -6,10 +6,11 @@
 //! line reads each workflow's loader input directly instead of building its controls.
 
 use crate::controls::shorten_model_name;
+use crate::preset_art::{self, Cover};
 use crate::state::StudioApp;
 use crate::theme::{StudioTheme, Type};
 use crate::{icons, ui};
-use comfy_core::types::{GenerationResult, MediaKind, Workflow, WorkflowSource};
+use comfy_core::types::{GenerationResult, Workflow, WorkflowSource};
 use rune::{Color, Cursor, El, ScrollSpec, col, el, icon, row, spacer, text};
 use rune_kit::TextInput;
 use std::collections::HashMap;
@@ -112,7 +113,7 @@ fn pick(s: &mut StudioApp, id: &str) {
 pub(crate) fn latest_takes(s: &StudioApp) -> HashMap<&str, &Arc<GenerationResult>> {
     let mut map: HashMap<&str, &Arc<GenerationResult>> = HashMap::new();
     for r in s.results.iter() {
-        if r.media != MediaKind::Image || r.animated || r.id.starts_with("demo|") {
+        if !preset_art::is_cover_take(r) {
             continue;
         }
         let slot = map.entry(r.workflow.as_str()).or_insert(r);
@@ -123,28 +124,33 @@ pub(crate) fn latest_takes(s: &StudioApp) -> HashMap<&str, &Arc<GenerationResult
     map
 }
 
-/// The picture that stands for a workflow, from the takes indexed once by
-/// [`latest_takes`]: the one picked for it, else its newest still take, else the drawn
-/// picture of a built-in one. `None` for a workflow of the person's own with no take yet.
+/// A saved choice wins while available. Otherwise the server's comparison picture
+/// stays in place as history changes. Workflows without one keep the usual fallback.
 pub(crate) fn cover_of<'a>(
     s: &'a StudioApp,
     w: &Workflow,
     latest: &HashMap<&str, &'a Arc<GenerationResult>>,
-) -> Option<crate::preset_art::Cover<'a>> {
-    use crate::preset_art::{self, Cover};
-    if s.workflow_covers.contains_key(&w.id) {
-        Some(preset_art::cover(s, w))
-    } else if let Some(r) = latest.get(w.name.as_str()).copied() {
-        Some(Cover::Take(r))
-    } else if w.source == WorkflowSource::Starter {
-        Some(Cover::Drawn(preset_art::art_for(&w.id)))
-    } else {
-        None
+) -> Option<Cover<'a>> {
+    let newest = latest.get(w.name.as_str()).copied();
+    let picked = match s.workflow_covers.get(&w.id).map(String::as_str) {
+        Some(preset_art::BUNDLED) => return Some(Cover::Drawn(preset_art::art_for(&w.id))),
+        Some(preset_art::LATEST) => newest,
+        Some(id) => s.results.iter().find(|r| r.id == id && preset_art::is_cover_take(r)),
+        None => None,
+    };
+    if let Some(take) = picked {
+        return Some(Cover::Take(take));
     }
+    if let Some(pixels) = s.comparison_covers.get(s.project_server(), w) {
+        return Some(Cover::Comparison(pixels));
+    }
+    if let Some(take) = newest {
+        return Some(Cover::Take(take));
+    }
+    (w.source == WorkflowSource::Starter).then(|| Cover::Drawn(preset_art::art_for(&w.id)))
 }
 
 fn thumb(s: &StudioApp, t: &StudioTheme, w: &Workflow, latest: &HashMap<&str, &Arc<GenerationResult>>) -> El {
-    use crate::preset_art::Cover;
     let frame = el()
         .size(THUMB, THUMB)
         .radius(8.0)
@@ -152,6 +158,7 @@ fn thumb(s: &StudioApp, t: &StudioTheme, w: &Workflow, latest: &HashMap<&str, &A
         .fill(t.p.well)
         .a11y_hidden();
     match cover_of(s, w, latest) {
+        Some(Cover::Comparison(pixels)) => frame.pixels_fit(pixels, rune::SurfaceFit::Fill),
         Some(Cover::Take(r)) => {
             let rid = r.id.clone();
             let holder = format!("wf-chooser-{}", w.id);
