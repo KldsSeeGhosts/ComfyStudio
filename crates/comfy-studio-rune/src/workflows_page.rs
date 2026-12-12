@@ -1,23 +1,19 @@
 //! The Workflows page. The person's own workflows come first, as a gallery that fills the
-//! width, each card with its latest take, name, model, readiness and a Use button. The
+//! width, each card with its cover, name, model, readiness and a Use button. The
 //! built-in workflows follow in one grid with group filters, and the ones that need setup
 //! fold into one line. One search covers both.
 //!
 //! Covers come from one pass over the takes (`workflow_chooser::latest_takes`), and the
 //! model line reads each workflow's loader input, so no card scans the history.
 
-use crate::preset_art::Cover;
+use crate::preset_art::{self, Cover};
 use crate::state::{Page, StudioApp, WorkspaceMode};
 use crate::theme::{StudioTheme, Type};
-use crate::workflow_chooser::{self, cover_of, latest_takes};
+use crate::workflow_chooser::{self, Latest, cover_of, latest_takes};
 use crate::{icons, ui};
-use comfy_core::types::{ActionKind, GenerationResult, Workflow, WorkflowSource};
+use comfy_core::types::{ActionKind, Workflow, WorkflowSource};
 use rune::{Color, Cursor, El, col, el, icon, memo, row, spacer, text};
 use rune_kit::TextInput;
-use std::collections::HashMap;
-use std::sync::Arc;
-
-type Latest<'a> = HashMap<&'a str, &'a Arc<GenerationResult>>;
 
 /// Built-in groups, in page order.
 pub(crate) const GROUPS: [(&str, &rune::Icon); 4] = [
@@ -130,6 +126,7 @@ fn picture(
             .child(text(initial).font(Type::TITLE).color(t.p.faint))
     };
     let art = match cover {
+        Some(Cover::Comparison(pixels)) => el().pixels_fit(pixels, rune::SurfaceFit::Fill),
         Some(Cover::Take(r)) => {
             let rid = r.id.clone();
             let key = format!("{holder}-{}", r.id);
@@ -449,7 +446,7 @@ fn built_in_card(s: &StudioApp, t: &StudioTheme, w: &Workflow, width: f32, lates
         .child(face)
 }
 
-/// A workflow card's right-click menu: show its latest take, or the drawn picture.
+/// Right-clicking a card can also restore its default comparison picture.
 fn open_cover_menu(s: &mut StudioApp, id: &str, at: rune::PointerPress, tx: &mut rune::Tx) {
     if !rune::popup_menu_supported() {
         return;
@@ -457,28 +454,52 @@ fn open_cover_menu(s: &mut StudioApp, id: &str, at: rune::PointerPress, tx: &mut
     let Some(w) = s.workflows.iter().find(|w| w.id == id) else {
         return;
     };
-    let has_takes = s.results.iter().any(|r| r.workflow == w.name);
+    let latest = latest_takes(s);
     let current = s.workflow_covers.get(id).map(String::as_str);
-    let menu = rune::PopupMenu::new()
+    let checked = match cover_of(s, w, &latest) {
+        _ if current == Some(preset_art::LATEST) => Some("latest"),
+        Some(Cover::Comparison(_)) => Some("comparison"),
+        Some(Cover::Drawn(_)) => Some("drawn"),
+        Some(Cover::Take(r)) if current != Some(&r.id) => Some("latest"),
+        _ => None,
+    };
+    let mut menu = rune::PopupMenu::new();
+    if s.comparison_covers.get(s.project_server(), w).is_some() {
+        menu = menu.item(
+            rune::PopupItem::new("comparison", "Show comparison picture")
+                .checked(checked == Some("comparison")),
+        );
+    }
+    let menu = menu
         .item(
             rune::PopupItem::new("latest", "Show latest picture")
-                .enabled(has_takes)
-                .checked(has_takes && current != Some(crate::preset_art::BUNDLED)),
+                .enabled(latest.contains_key(w.name.as_str()))
+                .checked(checked == Some("latest")),
         )
-        .item(rune::PopupItem::new("drawn", "Show built-in picture").checked(!has_takes || current == Some(crate::preset_art::BUNDLED)));
+        .item(
+            rune::PopupItem::new("drawn", "Show built-in picture")
+                .checked(checked == Some("drawn")),
+        );
     let id = id.to_string();
     tx.popup_menu(menu, at, move |s: &mut StudioApp, picked, _| {
-        match picked {
-            Some("latest") => {
-                s.workflow_covers.remove(&id);
-            }
-            Some("drawn") => {
-                s.workflow_covers.insert(id, crate::preset_art::BUNDLED.to_string());
-            }
-            _ => return,
-        }
-        s.save_settings();
+        choose_cover(s, id, picked);
     });
+}
+
+fn choose_cover(s: &mut StudioApp, id: String, picked: Option<&str>) {
+    match picked {
+        Some("comparison") => {
+            s.workflow_covers.remove(&id);
+        }
+        Some("latest") => {
+            s.workflow_covers.insert(id, preset_art::LATEST.to_string());
+        }
+        Some("drawn") => {
+            s.workflow_covers.insert(id, preset_art::BUNDLED.to_string());
+        }
+        _ => return,
+    }
+    s.save_settings();
 }
 
 /// The person's own workflows in page order: pinned ones first in pin order, then the
@@ -774,4 +795,102 @@ fn ghost_text_button(t: &StudioTheme, label: &str, help: &str, active: bool, f: 
         .on_press(f)
         .child(text(label.to_string()).font(Type::SMALL).color(t.p.muted))
         .child(icon(if active { &icons::CHEVRON_UP } else { &icons::CHEVRON_DOWN }, 11.0).color(t.p.faint))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn comparison_fixture() -> (StudioApp, Workflow) {
+        let mut s = StudioApp::init();
+        s.demo_mode = false;
+        s.profile.url = "http://example.test".into();
+        s.comparison_covers = preset_art::ComparisonCovers::decode(
+            s.project_server(),
+            &preset_art::test_manifest(),
+            Default::default(),
+        );
+        let mut w = comfy_core::workflows::starter_workflow();
+        w.source = WorkflowSource::Server;
+        w.name = "Same display name".into();
+        w.id = "synthetic-workflow".into();
+        w.server = Some(s.profile.url.clone());
+        w.server_file = Some("workflows/nested/Picture.json".into());
+        s.workflows.push(w.clone());
+        s.results.clear();
+        (s, w)
+    }
+
+    fn add_take(s: &mut StudioApp, w: &Workflow, id: &str, created: u64) {
+        let mut take = comfy_core::demo::demo_results()
+            .into_iter()
+            .find(|r| r.media == comfy_core::types::MediaKind::Image && !r.animated)
+            .unwrap();
+        take.workflow = w.name.clone();
+        take.server = s.profile.url.clone();
+        take.id = id.into();
+        take.created = created;
+        s.results.push(Arc::new(take));
+        s.invalidate_takes();
+    }
+
+    fn selected<'a>(s: &'a StudioApp, w: &Workflow) -> Option<Cover<'a>> {
+        cover_of(s, w, &latest_takes(s))
+    }
+
+    #[test]
+    fn comparison_cover_survives_new_takes_and_history_eviction() {
+        let (mut s, w) = comparison_fixture();
+        let pixels = s.comparison_covers.images.values().next().unwrap().signature();
+        for (id, created) in [("first", 1), ("second", 2)] {
+            add_take(&mut s, &w, id, created);
+            assert!(matches!(selected(&s, &w), Some(Cover::Comparison(p)) if p.signature() == pixels));
+        }
+        s.results.clear();
+        assert!(matches!(selected(&s, &w), Some(Cover::Comparison(p)) if p.signature() == pixels));
+        s.enter_demo();
+        assert!(s.comparison_covers.images.is_empty());
+    }
+
+    #[test]
+    fn comparison_cover_respects_saved_choices_and_can_be_restored() {
+        let (mut s, w) = comparison_fixture();
+        add_take(&mut s, &w, "first", 1);
+        add_take(&mut s, &w, "second", 2);
+        crate::stage::run_tile_menu(&mut s, "first", "Use as workflow cover");
+        assert!(matches!(selected(&s, &w), Some(Cover::Take(r)) if r.id == "first"));
+        s.results.remove(0);
+        s.invalidate_takes();
+        assert!(matches!(selected(&s, &w), Some(Cover::Comparison(_))));
+        choose_cover(&mut s, w.id.clone(), Some("latest"));
+        assert_eq!(s.settings_snapshot().workflow_covers[&w.id], preset_art::LATEST);
+        assert!(matches!(selected(&s, &w), Some(Cover::Take(r)) if r.id == "second"));
+        add_take(&mut s, &w, "third", 3);
+        assert!(matches!(selected(&s, &w), Some(Cover::Take(r)) if r.id == "third"));
+        choose_cover(&mut s, w.id.clone(), Some("drawn"));
+        assert!(matches!(selected(&s, &w), Some(Cover::Drawn(_))));
+        choose_cover(&mut s, w.id.clone(), Some("comparison"));
+        assert!(!s.settings_snapshot().workflow_covers.contains_key(&w.id));
+        assert!(matches!(selected(&s, &w), Some(Cover::Comparison(_))));
+    }
+
+    #[test]
+    fn comparison_cover_requires_exact_server_and_path_before_falling_back() {
+        let (mut s, mut w) = comparison_fixture();
+        w.server = Some("http://other.test".into());
+        assert!(selected(&s, &w).is_none());
+        w.server = Some(s.profile.url.clone());
+        for path in ["workflows/Picture.json", "workflows/nested/picture.json"] {
+            w.server_file = Some(path.into());
+            assert!(selected(&s, &w).is_none());
+        }
+        add_take(&mut s, &w, "still", 1);
+        add_take(&mut s, &w, "demo|ignored", 2);
+        add_take(&mut s, &w, "animated", 3);
+        Arc::make_mut(&mut s.results[2]).animated = true;
+        assert!(matches!(selected(&s, &w), Some(Cover::Take(r)) if r.id == "still"));
+        let starter = comfy_core::workflows::starter_workflow();
+        assert!(matches!(selected(&s, &starter), Some(Cover::Drawn(_))));
+    }
 }

@@ -1,4 +1,5 @@
 use crate::actions::demo_steps;
+use crate::preset_art::ComparisonCovers;
 use crate::settings::{AppSettings, SavedProfile, ServerProfile};
 use crate::theme::AppearanceMode;
 use comfy_core::capabilities::*;
@@ -657,6 +658,7 @@ pub struct StudioApp {
     pub mac_sidebar_hidden: bool,
     /// The picture on each workflow's card (see `AppSettings::workflow_covers`).
     pub workflow_covers: std::collections::BTreeMap<String, String>,
+    pub comparison_covers: ComparisonCovers,
     /// How each workflow's Create runs end (see `AppSettings::finishes`).
     pub finishes: std::collections::BTreeMap<String, comfy_core::finish::Finish>,
     /// The drawn cover pictures, decoded lazily when Workflows renders a card.
@@ -1310,6 +1312,7 @@ impl StudioApp {
             batch_runs,
             quality: settings.quality,
             workflow_covers: settings.workflow_covers.clone(),
+            comparison_covers: ComparisonCovers::default(),
             finishes: settings.finishes.clone(),
             preset_art: std::cell::RefCell::new(HashMap::new()),
             workflows_setup_open: false,
@@ -1924,6 +1927,7 @@ impl StudioApp {
     }
 
     pub fn enter_demo(&mut self) {
+        self.comparison_covers = ComparisonCovers::default();
         self.tag_suggestions.get_mut().take();
         self.demo_pending.clear();
         self.stop_playback();
@@ -1998,6 +2002,7 @@ impl StudioApp {
     /// Drop server-scoped results, queue, workflows and metadata so switching servers
     /// cannot leak stale data or route mutations to the wrong host.
     fn clear_server_state(&mut self) {
+        self.comparison_covers = ComparisonCovers::default();
         self.reset_service_control();
         self.demo_pending.clear();
         self.workflow_sync_active = false;
@@ -3725,6 +3730,7 @@ impl StudioApp {
 
         self.workflow_sync_active = true;
         let server = self.profile.url.clone();
+        let covers = self.comparison_covers.clone();
         let client_id = self.client_id.clone();
 
         // Spawn WebSocket listener
@@ -3839,7 +3845,7 @@ impl StudioApp {
             let workflows_fut = async {
                 // Load server workflows & recipes using the live node definitions so editor
                 // graphs map their widget values instead of landing with empty inputs.
-                let sync = fetch_server_workflows(&client, &server, &defs).await;
+                let sync = fetch_server_workflows(&client, &server, &defs, covers).await;
                 let _ = tx.send(WorkerMessage::Scoped(
                     epoch,
                     Box::new(WorkerMessage::WorkflowsLoaded {
@@ -4559,10 +4565,11 @@ impl StudioApp {
         };
         self.workflow_sync_active = true;
         let server = self.profile.url.clone();
+        let covers = self.comparison_covers.clone();
         let defs = self.definitions.clone();
         let epoch = self.connection_gen;
         rt.spawn(async move {
-            let sync = fetch_server_workflows(&client, &server, &defs).await;
+            let sync = fetch_server_workflows(&client, &server, &defs, covers).await;
             let _ = tx.send(WorkerMessage::Scoped(
                 epoch,
                 Box::new(WorkerMessage::WorkflowsLoaded {
@@ -4579,6 +4586,7 @@ impl StudioApp {
         sync: ServerWorkflowSync,
         can_choose_initial_workflow: bool,
     ) {
+        self.comparison_covers = sync.covers;
         // Token-free typing keeps the draft only in the text fields. Commit it to
         // the active workflow's graph first, so the unsaved-edits check below sees
         // it and a newer server revision cannot replace the workflow under the
@@ -7486,12 +7494,37 @@ impl StudioApp {
 #[derive(Default)]
 pub struct ServerWorkflowSync {
     workflows: Vec<Workflow>,
+    covers: ComparisonCovers,
     listed: HashSet<String>,
     complete_dirs: HashSet<&'static str>,
     incomplete: bool,
 }
 
 async fn fetch_server_workflows(
+    client: &ComfyClient,
+    server: &str,
+    defs: &NodeDefinitions,
+    previous: ComparisonCovers,
+) -> ServerWorkflowSync {
+    // The optional file shares the workflow sync's connection generation. A slow
+    // or missing file must not turn an otherwise successful sync into an error.
+    let covers = async {
+        let route = userdata_route("comfy-studio/workflow-covers.json", None);
+        let request = client.fetch_text(server, &route);
+        let Ok(Ok(Some(text))) = tokio::time::timeout(Duration::from_secs(5), request).await else {
+            return ComparisonCovers::default();
+        };
+        let server = server.to_owned();
+        tokio::task::spawn_blocking(move || ComparisonCovers::decode(&server, &text, previous))
+            .await
+            .unwrap_or_default()
+    };
+    let (mut sync, covers) = tokio::join!(fetch_workflow_files(client, server, defs), covers);
+    sync.covers = covers;
+    sync
+}
+
+async fn fetch_workflow_files(
     client: &ComfyClient,
     server: &str,
     defs: &NodeDefinitions,
@@ -10341,7 +10374,15 @@ mod tests {
                 service: String::new(),
             },
         ];
+        let covers = ComparisonCovers::decode(
+            &app.server_profiles[0].url,
+            &crate::preset_art::test_manifest(),
+            ComparisonCovers::default(),
+        );
+        app.comparison_covers = covers.clone();
+        assert!(!app.comparison_covers.images.is_empty());
         app.switch_server_profile(1);
+        assert!(app.comparison_covers.images.is_empty());
         assert!(app.results.is_empty());
         assert!(
             app.workflows
@@ -10351,6 +10392,14 @@ mod tests {
         assert_ne!(app.connection_gen, old_gen);
 
         // A stale response stamped with the old generation is ignored.
+        app.connection = ConnectionState::Connected;
+        let _ = tx.send(WorkerMessage::Scoped(
+            old_gen,
+            Box::new(WorkerMessage::WorkflowsLoaded {
+                sync: ServerWorkflowSync { covers, ..Default::default() },
+                announce: false,
+            }),
+        ));
         let _ = tx.send(WorkerMessage::Scoped(
             old_gen,
             Box::new(WorkerMessage::HistoryResults(demo_results())),
@@ -10358,6 +10407,7 @@ mod tests {
         let mut rune_tx = rune::Tx::default();
         app.poll(1.0, &mut rune_tx);
         assert!(app.results.is_empty());
+        assert!(app.comparison_covers.images.is_empty());
     }
 
     #[test]
@@ -10534,8 +10584,7 @@ mod tests {
         assert_eq!(format_error_message("Plain error."), "Plain error.");
     }
 
-    #[test]
-    fn server_workflow_sync_maps_widgets_from_live_definitions() {
+    fn workflow_sync_fixture(manifest: Option<String>) -> ServerWorkflowSync {
         use std::io::{BufRead, BufReader, Write};
         use std::net::TcpListener;
 
@@ -10549,38 +10598,40 @@ mod tests {
             "links": []
         });
         let fixture = std::thread::spawn(move || {
-            for (path, body) in [
+            let mut responses = HashMap::from([
                 (
                     "/userdata?dir=workflows&recurse=true",
-                    json!([
+                    Some(json!([
                         {"path": "/workflows/nested/Picture.json"},
-                        "nested/Picture.json",
-                    ]),
+                        "nested\\Picture.json",
+                    ]).to_string()),
                 ),
-                ("/userdata/workflows%2Fnested%2FPicture.json", graph),
+                ("/userdata/workflows%2Fnested%2FPicture.json", Some(graph.to_string())),
                 (
                     "/userdata?dir=comfy-studio%2Frecipes&recurse=true",
-                    json!([]),
+                    Some("[]".to_string()),
                 ),
-            ] {
+                ("/userdata/comfy-studio%2Fworkflow-covers.json", manifest),
+            ]);
+            while !responses.is_empty() {
                 let (mut stream, _) = listener.accept().unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(2)))
                     .unwrap();
                 let mut lines = BufReader::new(&stream).lines();
-                assert_eq!(
-                    lines.next().unwrap().unwrap(),
-                    format!("GET {path} HTTP/1.1")
-                );
+                let request = lines.next().unwrap().unwrap();
+                let path = request.strip_prefix("GET ").unwrap().strip_suffix(" HTTP/1.1").unwrap();
+                let body = responses.remove(path).expect("one GET per userdata file");
                 for line in lines {
                     if line.unwrap().is_empty() {
                         break;
                     }
                 }
-                let body = body.to_string();
+                let status = if body.is_some() { "200 OK" } else { "404 Not Found" };
+                let body = body.unwrap_or_default();
                 write!(
                     stream,
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len(),
                 )
                 .unwrap();
@@ -10588,16 +10639,33 @@ mod tests {
         });
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let client = ComfyClient::new().unwrap();
-        let sync = runtime.block_on(fetch_server_workflows(&client, &server, &sdxl_defs()));
-        assert!(!sync.incomplete);
+        let sync = runtime.block_on(fetch_server_workflows(
+            &client, &server, &sdxl_defs(), ComparisonCovers::default(),
+        ));
         fixture.join().unwrap();
+        assert!(!sync.incomplete);
         assert_eq!(sync.workflows.len(), 1);
+        sync
+    }
+
+    #[test]
+    fn server_workflow_sync_tolerates_missing_or_invalid_comparison_covers() {
+        for manifest in [None, Some("invalid".into())] {
+            let sync = workflow_sync_fixture(manifest);
+            assert!(sync.covers.images.is_empty());
+        }
+    }
+
+    #[test]
+    fn server_workflow_sync_maps_widgets_from_live_definitions() {
+        let sync = workflow_sync_fixture(Some(crate::preset_art::test_manifest()));
         let wf = &sync.workflows[0];
         assert_eq!(
             wf.server_file.as_deref(),
             Some("workflows/nested/Picture.json")
         );
         assert_eq!(prompt_text(&wf.prompt), "Text from the server");
+        assert!(sync.covers.images.contains_key(wf.server_file.as_ref().unwrap()));
         assert!(!has_unsaved_edits(wf));
     }
 

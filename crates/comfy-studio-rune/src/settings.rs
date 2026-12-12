@@ -127,8 +127,8 @@ pub struct AppSettings {
     pub prompt_history: Vec<String>,
     /// Draft runs fast for exploring; Final runs the workflow as saved.
     pub quality: comfy_core::models::Quality,
-    /// The picture on each workflow's card, by workflow id: a take's id, or "bundled" for
-    /// the drawn one. A workflow not listed shows its latest take, else the drawn one.
+    /// Cover overrides by workflow id: a take id, "latest" or "bundled".
+    /// An unlisted workflow prefers the server's comparison picture.
     pub workflow_covers: std::collections::BTreeMap<String, String>,
     /// How each workflow's Create runs end (upscaled or not), by workflow id.
     pub finishes: std::collections::BTreeMap<String, comfy_core::finish::Finish>,
