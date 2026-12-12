@@ -3611,22 +3611,26 @@ mod tests {
             (920.0, 640.0),
             Env::new(true, 1.0),
         );
-        for &font in theme::FONTS {
-            rt.add_font(font);
-        }
-        rt.set_font_families(theme::FONT_FAMILY, theme::FONT_FAMILY);
         let check = |rt: &mut Runtime<StudioApp>, state: &str| {
             for (scale, inset) in [(1.0, 138.0), (1.44, 137.5)] {
                 let mut chrome = rune::ChromeInsets::default();
                 chrome.trailing = inset;
                 rt.set_chrome_insets(chrome);
-                for width in [920., 1100., 1179., 1180., 1190., 1200., 1220., 1240., 1300., 1440.] {
+                for width in [
+                    920., 1063., 1064., 1074., 1100., 1179., 1180., 1190., 1200., 1220., 1240.,
+                    1300., 1440.,
+                ] {
                     rt.set_viewport((width, 1390.0), scale);
                     frames(rt, 3);
+                    let project = rt.presented("project-pill").unwrap().0;
                     let tabs = rt.presented("workspace-mode-switch").unwrap().0;
                     let views = rt.presented("create-view-switch").unwrap().0;
                     let status = rt.presented("queue-popover-trigger").unwrap().0;
                     let gap = views[0] - (tabs[0] + tabs[2]);
+                    assert!(
+                        project[0] + project[2] + 8.0 <= tabs[0],
+                        "{state} at {width} @{scale}: {project:?} {tabs:?}"
+                    );
                     assert!(gap >= 8.0, "{state} at {width} @{scale}: gap {gap}");
                     assert!(status[0] + status[2] <= width - inset - 5.0, "{state}: {status:?}");
                     if state == "idle" && width == 1220.0 {
@@ -3649,6 +3653,7 @@ mod tests {
         rt.update(|s, _| {
             s.profile_ssh_edit.replace_text("test-host");
             s.profile_service_edit.replace_text("test-service");
+            s.projects[0].name = "A project name long enough to truncate".into();
         });
         assert_eq!(rt.state.connect_verb(), "Start ComfyUI");
         check(&mut rt, "Start ComfyUI");

@@ -46,7 +46,11 @@ pub fn build_topbar(
     };
     // Windows draws its caption buttons in the trailing inset; keep a step clear of them.
     let trail_pad = if chrome.trailing > 0.0 { chrome.trailing + 6.0 } else { 12.0 };
-    let compact = memo::layout_with("topbar", |[_, _, w, _]| w < 1180.0).unwrap_or(false);
+    let creating = s.page == Page::Studio && s.workspace_mode == WorkspaceMode::App;
+    // Create omits the workflow path. Budget its labels against usable strip width,
+    // including room for the longest project name and the Start ComfyUI action.
+    let wide_min = if creating { lead_pad + 920.0 + trail_pad } else { 1180.0 };
+    let compact = memo::layout_with("topbar", move |[_, _, w, _]| w < wide_min).unwrap_or(false);
     // Inspection (brief 3.5): only the drag strip remains; window buttons are Rune
     // chrome in the reserved insets, so they stay reachable untouched.
     if s.inspecting_single() {
@@ -82,7 +86,6 @@ pub fn build_topbar(
     }
     // In Create the composer's workflow chip already names and switches the workflow,
     // so the path carries it only on the other pages and in the graph.
-    let creating = s.page == Page::Studio && s.workspace_mode == WorkspaceMode::App;
     let project_name = s.project().map_or("Main", |p| p.name.as_str());
     leading_content = leading_content.child(
         row()
@@ -322,20 +325,19 @@ pub fn build_topbar(
             .child(text("/").font(Type::LABEL).color(p.faint).px(2.0))
             .child(wf_button);
     }
-    // With room, Create and Graph sit at the strip's true centre between two equal
-    // sides. When tight they follow the path instead, so the trailing tools and status
-    // can never run into them; the space between stays a drag zone.
+    // Equal flex shares centre the tabs until the tools and caption inset need more
+    // room. Keep the trailing row's intrinsic minimum so it pushes the tabs left.
     let mut trailing = row().h_full().center_y().justify_end().child(trailing_content);
     let mut centre = el();
     if let Some(tabs) = mode_switch {
         if compact {
             leading = leading.child(el().w(12.0)).child(tabs);
         } else {
-            centre = tabs;
+            centre = tabs.ml(12.0).mr(12.0);
         }
     }
     if !compact {
-        trailing = trailing.grow(1.0).min_w(0.0);
+        trailing = trailing.grow(1.0);
     }
 
     row()
