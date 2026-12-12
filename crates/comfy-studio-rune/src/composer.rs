@@ -42,6 +42,26 @@ pub(crate) fn has_negative(s: &StudioApp) -> bool {
         .is_some_and(|w| comfy_core::workflows::negative_prompt_text(&w.prompt).is_some())
 }
 
+pub(crate) fn new_prompt_button(s: &StudioApp, t: &StudioTheme) -> Option<El> {
+    if !s.creating_image() {
+        return None;
+    }
+    Some(
+        ui::button(
+            "New prompt",
+            ui::ButtonVariant::Ghost,
+            ui::ButtonSize::Sm,
+            false,
+            t,
+            StudioApp::new_prompt,
+        )
+        .key("new-prompt")
+        .focusable(true)
+        .press_on_return()
+        .help("Start with this workflow's tags and saved Avoid text"),
+    )
+}
+
 /// The floating composer under the stage: one calm pill holding the prompt, a quiet row of
 /// ghost controls and the round Generate button. Returns the pill and, when a popover is
 /// open, the overlay to mount in the layer vec.
@@ -275,7 +295,10 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
                 .min_w(0.)
                 .pt(8.)
                 .child(rune::auto_grow(pos_input, 1, 6).px(2.0)),
-        )
+        );
+        if let Some(button) = new_prompt_button(s, t) {
+            prompt_row = prompt_row.child(el().pt(6.0).child(button));
+        }
     } else {
         prompt_row = prompt_row.child(
             text("This workflow has no prompt")
