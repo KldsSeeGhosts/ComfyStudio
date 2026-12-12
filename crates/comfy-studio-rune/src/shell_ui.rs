@@ -18,9 +18,12 @@ pub const RAIL_WIDTH: f32 = 72.0;
 /// Width of the floating workflow switcher.
 const SWITCHER_WIDTH: f32 = 340.0;
 
-/// The title strip: the boat mark and pixel wordmark on the leading edge, the current
-/// workflow as a quiet centred button, and the mode switch plus activity dot trailing.
-/// The strip is transparent over the canvas and carries no border.
+/// The title strip, in three groups on the canvas with no border or fill:
+/// - leading: where you are. On Windows the app mark sits over the rail's column, then the
+///   project and, off Create, the workflow as one path ("Main / Workflow").
+/// - centre: Create or Graph, as two quiet tabs.
+/// - trailing: what the page shows (the Compare and Single switch, favorites), then the
+///   server status, which says nothing while all is well.
 pub fn build_topbar(
     s: &StudioApp,
     t: &StudioTheme,
@@ -35,13 +38,14 @@ pub fn build_topbar(
     // sidebar hidden it starts after them (a preview run reserves where they would be).
     let lights_end = if cfg!(target_os = "macos") { chrome.leading } else { platform::TRAFFIC_LIGHTS_END };
     let lead_pad = if mac_sidebar {
-        14.0
+        10.0
     } else if mac {
         lights_end + 10.0
     } else {
-        chrome.leading.max(12.0)
+        chrome.leading
     };
-    let trail_pad = chrome.trailing.max(8.0);
+    // Windows draws its caption buttons in the trailing inset; keep a step clear of them.
+    let trail_pad = if chrome.trailing > 0.0 { chrome.trailing + 6.0 } else { 12.0 };
     let compact = memo::layout_with("topbar", |[_, _, w, _]| w < 1180.0).unwrap_or(false);
     // Inspection (brief 3.5): only the drag strip remains; window buttons are Rune
     // chrome in the reserved insets, so they stay reachable untouched.
@@ -55,39 +59,37 @@ pub fn build_topbar(
             .center_y();
     }
 
-    let mut leading_content = row().h_full().center_y().gap(8.0).pl(lead_pad);
+    let mut leading_content = row().h_full().center_y().pl(lead_pad);
     if mac {
         // A Mac window names the app in the menu bar, not in its toolbar.
         if !mac_sidebar {
-            leading_content = leading_content.child(mac_sidebar_toggle(s, t));
+            leading_content = leading_content.child(mac_sidebar_toggle(s, t)).child(el().w(6.0));
         }
     } else {
+        // The mark alone, centred over the rail's icons so the two read as one column.
+        // Where the window reserves a leading inset (the rail preview on a Mac), it
+        // follows the inset instead.
         leading_content = leading_content.child(
-            icon(
-                if t.dark {
-                    &brand::MARK_DARK
-                } else {
-                    &brand::MARK_LIGHT
-                },
-                22.0,
-            )
-            .color(p.ink),
+            row()
+                .w(if chrome.leading > 0.0 { 36.0 } else { RAIL_WIDTH })
+                .h_full()
+                .center()
+                .child(
+                    icon(if t.dark { &brand::MARK_DARK } else { &brand::MARK_LIGHT }, 18.0)
+                        .color(p.ink),
+                ),
         );
     }
-    // The app's name beside its mark, then a hairline, then the project: a folder and
-    // its name, so it reads as "which project" rather than a mystery word.
-    if !compact && !mac {
-        leading_content = leading_content
-            .child(text("ComfyStudio").font(Type::HEADING).color(p.ink))
-            .child(el().size(1.0, 16.0).fill(p.line_strong));
-    }
+    // In Create the composer's workflow chip already names and switches the workflow,
+    // so the path carries it only on the other pages and in the graph.
+    let creating = s.page == Page::Studio && s.workspace_mode == WorkspaceMode::App;
     let project_name = s.project().map_or("Main", |p| p.name.as_str());
     leading_content = leading_content.child(
         row()
             .key("project-pill")
             .h(28.)
             .px(8.)
-            .gap(5.)
+            .gap(6.)
             .center_y()
             .radius(8.)
             .hover(p.hover)
@@ -100,15 +102,16 @@ pub fn build_topbar(
                 s.project_open = !s.project_open;
                 s.sidebar.set_open(false)
             })
-            .child(icon(&icons::FOLDER, 14.).color(p.muted))
+            .child(icon(&icons::FOLDER, 14.).color(p.faint))
             .child(
                 text(project_name.to_string())
                     .font(Type::LABEL)
-                    .color(p.ink)
-                    .max_w(if compact { 120. } else { 200. })
+                    // The parent in the path steps back when the workflow follows it.
+                    .color(if creating { p.ink } else { p.muted })
+                    .max_w(if compact { 110. } else { 180. })
                     .truncate(),
             )
-            .child(icon(&icons::CHEVRON_DOWN, 12.).color(p.faint)),
+            .child(icon(&icons::CHEVRON_DOWN, 11.).color(p.faint)),
     );
     if s.project_open {
         let mut menu = col()
@@ -222,7 +225,7 @@ pub fn build_topbar(
         ));
     }
 
-    // Centre: the current workflow opens the switcher. A brass dot flags unsaved edits.
+    // The current workflow opens the switcher. A brass dot flags unsaved edits.
     let wf_name = s
         .active_workflow()
         .map(|w| s.preset_name(w))
@@ -234,11 +237,11 @@ pub fn build_topbar(
         .label("Workflows")
         .help(format!("Open the workflow switcher ({})", crate::shortcuts::format_chord("mod+b")))
         .h(28.0)
-        .px(10.0)
+        .px(8.0)
         .gap(6.0)
         .center_y()
         .radius(8.0)
-        .hover(p.ink.alpha(0.06))
+        .hover(p.hover)
         .cursor(Cursor::Pointer)
         .focus_ring(2.0, 2.0, p.accent_text)
         .on_press(|s: &mut StudioApp| s.sidebar.toggle())
@@ -247,31 +250,21 @@ pub fn build_topbar(
                 .font(Type::LABEL)
                 .color(p.ink)
                 .truncate()
-                .max_w(if compact { 130.0 } else { 220.0 }),
-        )
-        .child(icon(&icons::CHEVRON_DOWN, 11.0).color(p.faint));
+                .max_w(if compact { 150.0 } else { 260.0 }),
+        );
     let wf_button = if dirty {
-        wf_button.child(el().size(6.0, 6.0).radius(3.0).fill(p.warn))
+        wf_button.child(el().size(6.0, 6.0).radius(3.0).fill(p.warn).label("Unsaved changes"))
     } else {
         wf_button
-    };
-
-    let mode_switch = (s.page == Page::Studio).then(|| build_mode_switch(s, t, compact));
-
-    let mut trailing_content = row()
-        .h_full()
-        .center_y()
-        .justify_end()
-        .gap(8.0)
-        .pr(trail_pad);
-    // In Create the composer's workflow chip already names and switches the workflow,
-    // so the bar only carries it on the other pages and in the graph.
-    let creating = s.page == Page::Studio && s.workspace_mode == WorkspaceMode::App;
-    if creating {
-        trailing_content = trailing_content.child(build_view_switch(s, t, compact));
     }
+    .child(icon(&icons::CHEVRON_DOWN, 11.0).color(p.faint));
+
+    let mode_switch = (s.page == Page::Studio).then(|| build_mode_switch(s, t));
+
+    // Two groups: the page's own view tools, then the status, a wider step apart.
+    let mut view_tools = row().h_full().center_y().gap(4.0);
     if creating {
-        trailing_content = trailing_content.child(
+        view_tools = view_tools.child(build_view_switch(s, t, compact)).child(
             ui::icon_button(
                 if s.feed_favorites {
                     &icons::STAR
@@ -290,6 +283,15 @@ pub fn build_topbar(
             )
             .key("feed-favorites"),
         );
+    }
+    let mut trailing_content = row()
+        .h_full()
+        .center_y()
+        .justify_end()
+        .gap(14.0)
+        .pr(trail_pad);
+    if creating {
+        trailing_content = trailing_content.child(view_tools);
     }
     trailing_content = trailing_content.child(build_activity_capsule(s, t, layer));
     // Windows full screen is borderless with the title strip still drawn: the
@@ -316,15 +318,25 @@ pub fn build_topbar(
         .center_y()
         .child(leading_content);
     if !creating {
-        leading = leading.child(wf_button);
+        leading = leading
+            .child(text("/").font(Type::LABEL).color(p.faint).px(2.0))
+            .child(wf_button);
     }
-    let trailing = row()
-        .grow(1.0)
-        .min_w(0.0)
-        .h_full()
-        .center_y()
-        .justify_end()
-        .child(trailing_content);
+    // With room, Create and Graph sit at the strip's true centre between two equal
+    // sides. When tight they follow the path instead, so the trailing tools and status
+    // can never run into them; the space between stays a drag zone.
+    let mut trailing = row().h_full().center_y().justify_end().child(trailing_content);
+    let mut centre = el();
+    if let Some(tabs) = mode_switch {
+        if compact {
+            leading = leading.child(el().w(12.0)).child(tabs);
+        } else {
+            centre = tabs;
+        }
+    }
+    if !compact {
+        trailing = trailing.grow(1.0).min_w(0.0);
+    }
 
     row()
         .key("topbar")
@@ -334,7 +346,7 @@ pub fn build_topbar(
         .h(titlebar_height())
         .center_y()
         .child(leading)
-        .child(mode_switch.unwrap_or_else(el))
+        .child(centre)
         .child(trailing)
 }
 
@@ -375,7 +387,6 @@ fn build_view_switch(s: &StudioApp, t: &StudioTheme, compact: bool) -> El {
                 .center()
                 .radius(6.)
                 .fill(if on { p.floating } else { Color::TRANSPARENT })
-                .border(1., if on { p.line } else { Color::TRANSPARENT })
                 .box_shadow(shadow)
                 .hover(if on { p.floating } else { p.hover })
                 .cursor(Cursor::Pointer)
@@ -387,24 +398,54 @@ fn build_view_switch(s: &StudioApp, t: &StudioTheme, compact: bool) -> El {
     well
 }
 
-/// The App mode / Node graph segmented control, Studio page only.
-fn build_mode_switch(s: &StudioApp, t: &StudioTheme, _compact: bool) -> El {
-    ui::segmented_options(
-        &["Create", "Graph"],
-        &[&icons::CREATE, &icons::GRAPH],
-        None,
-        usize::from(s.workspace_mode == WorkspaceMode::Graph),
-        t,
-        |s: &mut StudioApp, i| {
-            if i == 0 {
-                s.leave_graph_mode();
-            } else {
-                s.enter_graph_mode();
-            }
-        },
-    )
-    .w(168.)
-    .key("workspace-mode-switch")
+/// Create or Graph, Studio page only: two quiet tabs rather than a second segmented well,
+/// so the Compare and Single switch stays the strip's one control of that shape. The
+/// current tab sits on a soft fill in ink; the other is muted until hovered.
+fn build_mode_switch(s: &StudioApp, t: &StudioTheme) -> El {
+    let p = &t.p;
+    let graph = s.workspace_mode == WorkspaceMode::Graph;
+    let mut tabs = row()
+        .key("workspace-mode-switch")
+        .role("segmented")
+        .label("Workspace")
+        .h(28.)
+        .gap(2.)
+        .center_y();
+    for (i, label, glyph, help) in [
+        (0usize, "Create", &icons::CREATE, "Create, the prompt and its controls"),
+        (1, "Graph", &icons::GRAPH, "Graph, the workflow's nodes"),
+    ] {
+        let on = usize::from(graph) == i;
+        let fg = if on { p.ink } else { p.muted };
+        tabs = tabs.child(
+            row()
+                .key(format!("segment-{label}"))
+                .role("segment")
+                .label(label)
+                .help(help)
+                .checked(on)
+                .focus_selected(on)
+                .h(28.)
+                .px(12.)
+                .gap(6.)
+                .center()
+                .radius(8.)
+                .fill(if on { p.hover } else { Color::TRANSPARENT })
+                .hover(p.hover)
+                .cursor(Cursor::Pointer)
+                .focus_ring(2., 2., p.accent_text)
+                .on_press(move |s: &mut StudioApp| {
+                    if i == 0 {
+                        s.leave_graph_mode();
+                    } else {
+                        s.enter_graph_mode();
+                    }
+                })
+                .child(icon(glyph, 14.).color(fg))
+                .child(text(label).font(Type::LABEL).color(fg)),
+        );
+    }
+    tabs
 }
 
 /// The left rail. At rest it is a slim column of icons; hovering it opens a glass
@@ -863,43 +904,37 @@ fn server_card(s: &StudioApp, t: &StudioTheme) -> El {
     col().w_full().padding(8.0).child(card_inner)
 }
 
-/// The activity chip in the title strip. Idle: a small sea dot only. Live: a coral dot,
-/// the step count in pixel type and the queue count. Offline: a danger dot and "Offline".
-/// Pressing it opens the queue popover.
+/// The server status at the trailing end of the title strip. While all is well it is
+/// one quiet chip glyph with the card and its memory in the tooltip; in the demo
+/// workspace it says "Demo" in muted type. Anything to act on gets words: the step count
+/// and a thin bar while a run goes, "Offline" with Connect, "Failed", "Stopped" and
+/// "Starting". No coloured dot in any state. Pressing it opens the queue popover.
 fn build_activity_capsule(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) -> El {
     let p = &t.p;
     let k = &t.kit;
     let offline = !s.demo_mode && s.connection == ConnectionState::Disconnected;
     let starting = s.is_starting();
     let can_start = s.can_start_service();
+    let live = matches!(&s.run_phase, ActiveRunPhase::Running { .. });
+    let failed = matches!(&s.run_phase, ActiveRunPhase::Failed { .. });
 
-    let (status_label, dot_color, show_text) = match &s.run_phase {
+    // What the strip says, and in which colour. Empty while all is well.
+    let (status_label, label_color) = match &s.run_phase {
         ActiveRunPhase::Running {
             step, max_steps, ..
-        } => (format!("{step} / {max_steps}"), p.live, true),
-        _ if starting => ("Starting".to_string(), p.warn, true),
-        _ if offline => ("Offline".to_string(), p.danger, true),
-        ActiveRunPhase::Done { duration_secs } => {
-            (format!("Finished in {duration_secs:.1} s"), p.ok, false)
-        }
-        ActiveRunPhase::Failed { .. } => ("Failed".to_string(), p.danger, true),
-        ActiveRunPhase::Stopped => ("Stopped".to_string(), p.warn, true),
-        ActiveRunPhase::Idle => (String::new(), p.ok, false),
+        } => (format!("{step} / {max_steps}"), p.ink),
+        _ if starting => ("Starting".to_string(), p.muted),
+        _ if offline => ("Offline".to_string(), p.danger),
+        ActiveRunPhase::Failed { .. } => ("Failed".to_string(), p.danger),
+        ActiveRunPhase::Stopped => ("Stopped".to_string(), p.muted),
+        _ if s.demo_mode => ("Demo".to_string(), p.muted),
+        _ => (String::new(), p.muted),
+    };
+    let done = match &s.run_phase {
+        ActiveRunPhase::Done { duration_secs } => Some(format!("Finished in {duration_secs:.1} s")),
+        _ => None,
     };
 
-    let live = matches!(&s.run_phase, ActiveRunPhase::Running { .. });
-    let label_color = if live {
-        p.ink
-    } else if offline || matches!(&s.run_phase, ActiveRunPhase::Failed { .. }) {
-        p.danger
-    } else {
-        p.muted
-    };
-
-    let mut dot = el().size(6., 6.).radius(3.).fill(dot_color);
-    if live && s.background_animations_active() {
-        dot = dot.looping(rune::LoopSpec::opacity(1.6, 0., 0.45, 1.))
-    }
     let gpu = s
         .stats
         .as_ref()
@@ -918,74 +953,67 @@ fn build_activity_capsule(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) -
                 used as f32 / d.vram_total.max(1) as f32,
             )
         });
+    let help = if s.demo_mode && !live {
+        "Demo workspace: simulated runs, no server. Queue".to_string()
+    } else if !status_label.is_empty() {
+        format!("{status_label}. Server and queue")
+    } else if let Some(done) = &done {
+        format!("{done}. Server and queue")
+    } else if let Some((name, vram, _)) = &gpu {
+        format!("{name} · {vram}")
+    } else {
+        "Server and queue".into()
+    };
+    let quiet = status_label.is_empty();
     let mut trigger_inner = row()
         .key("activity-capsule")
         .role("button")
         .label("Execution activity and queue")
-        // Idle, the bar shows only a dot; the card and its memory live in the tooltip.
-        .help(match (&gpu, status_label.is_empty()) {
-            (_, false) => status_label.clone(),
-            (Some((name, vram, _)), true) => format!("{name} · {vram}"),
-            (None, true) => "Server and queue".into(),
-        })
+        .help(help)
         .h(28.0)
-        .px(8.0)
         .gap(6.0)
         .center_y()
-        .radius(14.0)
-        .hover(p.ink.alpha(0.06))
+        .radius(8.0)
+        .hover(p.hover)
         .cursor(Cursor::Pointer)
+        .focus_ring(2.0, 2.0, p.accent_text)
         .on_press(|s: &mut StudioApp| {
             s.queue_popover_open = !s.queue_popover_open;
             if s.queue_popover_open {
                 s.refresh_stats()
             }
-        })
-        .child(dot);
+        });
+    trigger_inner = if quiet {
+        // All is well: a square icon button, the same size as its neighbours.
+        trigger_inner.w(28.0).center().child(icon(&icons::CHIP, 15.0).color(p.muted))
+    } else {
+        let mut inner = trigger_inner.px(8.0);
+        if failed || offline {
+            inner = inner.child(icon(&icons::ALERT, 13.0).color(p.danger));
+        }
+        inner.child(text(status_label).font(Type::NUM).color(label_color))
+    };
 
-    if show_text && !status_label.is_empty() {
-        trigger_inner = trigger_inner.child(text(status_label).font(Type::NUM).color(label_color));
-    }
-
-    if !live && s.demo_mode {
-        trigger_inner = trigger_inner.child(ui::badge("Demo", ui::BadgeTone::Warn, t))
-    }
     if let ActiveRunPhase::Running {
         step, max_steps, ..
     } = s.run_phase
     {
         trigger_inner =
-            trigger_inner.child(ui::progress(step as f32 / max_steps.max(1) as f32, 40., t))
+            trigger_inner.child(ui::progress(step as f32 / max_steps.max(1) as f32, 44., t))
     }
     if s.queue.len() > 1 {
         trigger_inner = trigger_inner.child(
-            row()
-                .px(6.0)
-                .py(1.0)
-                .radius(7.0)
-                .fill(p.raised)
-                .border(1.0, p.line)
-                .child(
-                    text(format!("+{}", s.queue.len() - 1))
-                        .font(Type::NUM)
-                        .color(p.warn),
-                ),
+            text(format!("+{}", s.queue.len() - 1))
+                .font(Type::NUM)
+                .color(p.muted)
+                .label(format!("{} more queued", s.queue.len() - 1)),
         );
     }
 
     let mut trigger = trigger_inner;
-    if can_start {
+    if can_start || offline {
         trigger = row().center_y().gap(6.0).child(trigger).child(ui::button(
             s.connect_verb(),
-            ButtonVariant::Primary,
-            ButtonSize::Sm,
-            false,
-            t,
-            |s: &mut StudioApp| s.connect_action(),
-        ));
-    } else if offline {
-        trigger = row().center_y().gap(6.0).child(trigger).child(ui::button(
-            "Connect",
             ButtonVariant::Primary,
             ButtonSize::Sm,
             false,
