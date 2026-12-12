@@ -741,14 +741,14 @@ fn scene_studio_live(s: &mut StudioApp) {
 fn scene_server_workflows(s: &mut StudioApp) {
     use comfy_core::workflows::{primary_prompt_target, remove_lora};
     let subject = "1girl, solo, observatory dome, starlight, brass telescope, cel shading, crisp lineart";
-    let anima_head = "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest, safe";
+    let anima_head = "masterpiece, best quality, amazing quality, very aesthetic, absurdres, newest";
     let specs: [(&str, &str, &str, Option<&str>, &str); 5] = [
         (
             "srv-janima-bunny",
             "JANIMA Anima - BunnySlop HiRes",
             "starter-anima",
             Some("BunnySlop_anima_v1.safetensors"),
-            "@sl0p, masterpiece, highres, absurdres, newest, best quality, score_7, safe",
+            "@sl0p, masterpiece, highres, absurdres, newest, best quality, score_7",
         ),
         ("srv-janima-clean", "JANIMA Anima - Clean HiRes", "starter-anima", None, anima_head),
         ("srv-anima-aesthetic", "Anima Aesthetic v1.1 - Beach", "starter-anima", None, anima_head),

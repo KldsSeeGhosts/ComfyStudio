@@ -1,5 +1,5 @@
 //! A prompt in two parts: the workflow's head (its trigger, quality and rating tags, such
-//! as "masterpiece, best quality, ..., safe," or "@sl0p, score_7,") and the subject the
+//! as "masterpiece, best quality," or "@sl0p, score_7,") and the subject the
 //! person wrote after it. Switching workflows keeps the subject and swaps the head, so a
 //! subject written for one model runs on another with that model's own tags.
 //!
@@ -225,6 +225,20 @@ pub fn template_head(prompt: &str) -> &str {
     split_at(prompt, end).0
 }
 
+/// Format an effective workflow head for a fresh, editable prompt. Keep the
+/// separator ready for typing and omit the standalone rating only here.
+pub fn prompt_starter(head: &str) -> String {
+    let mut starter = String::new();
+    for piece in pieces(head) {
+        let tag = piece.strip_suffix(',').unwrap_or(piece).trim();
+        if !tag.is_empty() && bare(tag) != "safe" {
+            starter.push_str(tag);
+            starter.push_str(", ");
+        }
+    }
+    starter
+}
+
 /// Join a head and a subject the way prompts are written: "head, subject".
 pub fn join_head(head: &str, subject: &str) -> String {
     match (head.trim().is_empty(), subject.trim().is_empty()) {
@@ -376,6 +390,16 @@ mod tests {
 
     fn known() -> KnownHeads {
         KnownHeads::new([ANIMA, KREA, JANIMA])
+    }
+
+    #[test]
+    fn prompt_starter_omits_only_the_safe_tag_and_leaves_room_to_type() {
+        let head = template_head("SAFE, (masterpiece, best quality:1.2), safe, manga_sketch, safe harbor");
+        assert_eq!(prompt_starter(head), "(masterpiece, best quality:1.2), manga_sketch, ");
+        assert_eq!(prompt_starter("safe harbor style, safety style, safe"), "safe harbor style, safety style, ");
+        assert_eq!(prompt_starter("best quality, "), "best quality, ");
+        assert_eq!(prompt_starter("safe"), "");
+        assert_eq!(prompt_starter(""), "");
     }
 
     #[test]
