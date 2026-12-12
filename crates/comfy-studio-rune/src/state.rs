@@ -863,6 +863,9 @@ pub struct StudioApp {
     pub number_target: Option<NumberTarget>,
     pub chip_number_edit: TextEdit,
     pub lora_add_open: bool,
+    /// The docked Create panel's Avoid field is expanded. Session only: the
+    /// collapsed row already previews the saved text.
+    pub panel_avoid_open: bool,
     pub tune_drawer_open: bool,
     pub hovered_tune_ctrl: Option<String>,
     pub queue_popover_open: bool,
@@ -1413,6 +1416,7 @@ impl StudioApp {
             number_target: None,
             chip_number_edit: TextEdit::new(""),
             lora_add_open: false,
+            panel_avoid_open: false,
             tune_drawer_open: false,
             hovered_tune_ctrl: None,
             queue_popover_open: false,

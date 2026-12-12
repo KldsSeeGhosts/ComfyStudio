@@ -1196,7 +1196,6 @@ fn settings_number(s: &StudioApp, t: &StudioTheme, key: &str, ctrl: &Control) ->
 /// The LoRA list inside the settings popover: each LoRA with its switch, strength and
 /// remove, then the search box for adding one.
 pub(crate) fn settings_loras(s: &StudioApp, t: &StudioTheme) -> El {
-    let k = &t.kit;
     let mut items = col().w_full().gap(8.0);
 
     if let Some(wf) = s.active_workflow() {
@@ -1285,50 +1284,7 @@ pub(crate) fn settings_loras(s: &StudioApp, t: &StudioTheme) -> El {
 
     let available = lora_choices(&s.definitions);
     let add_section = if s.lora_add_open {
-        let q = s.chip_search.text.trim().to_ascii_lowercase();
-        let search = TextInput::new(&s.chip_search)
-            .placeholder("Search LoRAs\u{2026}")
-            .width(None)
-            .on_edit(|s: &mut StudioApp| &mut s.chip_search)
-            .on_key(field_escape)
-            .build(k);
-        let mut pick_list = col().w_full().gap(3.0);
-        for name in available
-            .iter()
-            .filter(|n| q.is_empty() || n.to_ascii_lowercase().contains(&q))
-            .take(12)
-        {
-            let chosen = name.clone();
-            pick_list = pick_list.child(
-                row()
-                    .role("button")
-                    .label(chosen.clone())
-                    .cursor(Cursor::Pointer)
-                    .w_full()
-                    .px(8.0)
-                    .py(5.0)
-                    .radius(6.0)
-                    .fill(t.p.canvas)
-                    .on_press(move |s: &mut StudioApp| {
-                        s.add_lora_to_active(&chosen);
-                        s.lora_add_open = false;
-                    })
-                    .child(
-                        text(shorten_model_name(name))
-                            .font(Type::SMALL)
-                            .color(t.p.ink),
-                    ),
-            );
-        }
-        col().w_full().gap(6.0).child(search).child(
-            col()
-                .w_full()
-                .max_h(140.0)
-                .scroll(ScrollSpec {
-                    stick_bottom: false,
-                })
-                .child(pick_list),
-        )
+        lora_add_list(s, t)
     } else if !available.is_empty() {
         row()
             .role("button")
@@ -1352,6 +1308,57 @@ pub(crate) fn settings_loras(s: &StudioApp, t: &StudioTheme) -> El {
     };
 
     col().w_full().gap(8.0).child(items).child(add_section)
+}
+
+/// The LoRA search and pick list behind an Add LoRA action. The settings popover
+/// and the docked Create panel open the same list with `lora_add_open`.
+pub(crate) fn lora_add_list(s: &StudioApp, t: &StudioTheme) -> El {
+    let k = &t.kit;
+    let available = lora_choices(&s.definitions);
+    let q = s.chip_search.text.trim().to_ascii_lowercase();
+    let search = TextInput::new(&s.chip_search)
+        .placeholder("Search LoRAs\u{2026}")
+        .width(None)
+        .on_edit(|s: &mut StudioApp| &mut s.chip_search)
+        .on_key(field_escape)
+        .build(k);
+    let mut pick_list = col().w_full().gap(3.0);
+    for name in available
+        .iter()
+        .filter(|n| q.is_empty() || n.to_ascii_lowercase().contains(&q))
+        .take(12)
+    {
+        let chosen = name.clone();
+        pick_list = pick_list.child(
+            row()
+                .role("button")
+                .label(chosen.clone())
+                .cursor(Cursor::Pointer)
+                .w_full()
+                .px(8.0)
+                .py(5.0)
+                .radius(6.0)
+                .fill(t.p.canvas)
+                .on_press(move |s: &mut StudioApp| {
+                    s.add_lora_to_active(&chosen);
+                    s.lora_add_open = false;
+                })
+                .child(
+                    text(shorten_model_name(name))
+                        .font(Type::SMALL)
+                        .color(t.p.ink),
+                ),
+        );
+    }
+    col().w_full().gap(6.0).child(search).child(
+        col()
+            .w_full()
+            .max_h(140.0)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(pick_list),
+    )
 }
 
 /// One pinned control row inside the settings popover, carrying its old `chip-pin-*` key.
@@ -2205,14 +2212,17 @@ pub(crate) fn mount_chip_popover(
         if matches!(open_id, "workflow" | "quick-more" | "model-only" | "model" | "changes") {
             card = card.focus_return(anchor_key.clone());
         }
-        // Advanced opened from a docked panel row (Seed, Preset) sits beside the
+        // Advanced opened from a docked panel row (Seed, Preset, Advanced) sits beside the
         // panel, level with that row. Beside it, the window clamps the card on both
         // ends and fits its height, wherever the row sits or the window is resized;
         // above a low row it could run off the bottom. The floating composer keeps
         // the card above its chip.
         let docked_row = docked
             && open_id == "settings"
-            && matches!(s.chip_anchor.as_deref(), Some("chip-preset" | "chip-seed"));
+            && matches!(
+                s.chip_anchor.as_deref(),
+                Some("chip-preset" | "chip-seed" | "panel-advanced")
+            );
         let (place_on, placement, gap) = if docked_row {
             (format!("{anchor_key}-row"), Placement::LeftStart, 22.0)
         } else {

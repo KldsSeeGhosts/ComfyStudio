@@ -45,6 +45,11 @@ pub fn tune_sections(
     inline_menus: bool,
 ) -> El {
     let k = &t.kit;
+    // Only the docked Create panel builds its menus outside (it memoises its
+    // body), so `inline_menus` false is the docked host. The panel edits the
+    // model file, LoRAs, width and height above this list, so the docked
+    // groups leave those out; the filter and Show advanced still list them.
+    let docked = !inline_menus;
     let Some(wf) = s.active_workflow() else {
         return col()
             .w_full()
@@ -65,17 +70,12 @@ pub fn tune_sections(
     let model_controls: Vec<&Control> = controls
         .iter()
         .copied()
-        .filter(|c| {
-            matches!(
-                c.key.as_str(),
-                "ckpt_name" | "unet_name" | "vae_name" | "clip_name" | "model_name"
-            )
-        })
+        .filter(|c| in_model_group(c, docked))
         .collect();
     let size_controls: Vec<&Control> = controls
         .iter()
         .copied()
-        .filter(|c| c.group == ControlGroup::Image)
+        .filter(|c| in_size_group(c, docked))
         .collect();
     let sampling_controls: Vec<&Control> = controls
         .iter()
@@ -130,7 +130,11 @@ pub fn tune_sections(
         .collect();
     let available_loras = lora_choices(&s.definitions);
 
-    let mut body = col().w_full().padding(14.0).gap(10.0);
+    let mut body = if docked {
+        col().w_full().pt(6.0).gap(10.0)
+    } else {
+        col().w_full().padding(14.0).gap(10.0)
+    };
 
     // Filter parameters (SwarmUI): typing narrows the panel to matching inputs from every node.
     let filter_input = rune::text_input(&s.controls_filter, Type::SMALL)
@@ -254,7 +258,8 @@ pub fn tune_sections(
         }
     }
 
-    // LORAS
+    // LORAS: the docked panel shows them as cards above.
+    if !docked {
     body = body.child(drawer_section_header(
         t,
         "LoRAs",
@@ -357,6 +362,7 @@ pub fn tune_sections(
             );
         }
     }
+    }
 
     // SIZE
     if !size_controls.is_empty() {
@@ -415,7 +421,53 @@ pub fn tune_sections(
                     .label("Seed behavior"),
                 ),
         );
-        for ctrl in sampling_controls {
+        // Docked, a graph with several sampling passes lists each pass under
+        // its name, so two Steps rows always say which pass they set.
+        let owned: Vec<Control> = cached.to_vec();
+        let passes = if docked {
+            crate::composer::sampling_passes(&wf.prompt, &owned)
+        } else {
+            Vec::new()
+        };
+        if passes.len() >= 2 {
+            for (i, node) in passes.iter().enumerate() {
+                body = body.child(
+                    row()
+                        .key(format!("controls-pass-{node}"))
+                        .w_full()
+                        .pt(4.0)
+                        .child(
+                            text(crate::composer::pass_name(i))
+                                .font(Type::LABEL)
+                                .color(t.p.muted),
+                        ),
+                );
+                for ctrl in sampling_controls.iter().filter(|c| &c.node_id == node) {
+                    body = body.child(render_tune_row(
+                        s,
+                        t,
+                        ctrl,
+                        wf.pinned.contains(&ctrl.id),
+                        false,
+                        layer,
+                        inline_menus,
+                    ));
+                }
+            }
+        }
+        let rest = sampling_controls
+            .iter()
+            .filter(|c| passes.len() < 2 || !passes.contains(&c.node_id));
+        if passes.len() >= 2 && rest.clone().next().is_some() {
+            body = body.child(
+                row().w_full().pt(4.0).child(
+                    text("Other sampling inputs")
+                        .font(Type::LABEL)
+                        .color(t.p.muted),
+                ),
+            );
+        }
+        for ctrl in rest {
             body = body.child(render_tune_row(
                 s,
                 t,
@@ -511,7 +563,11 @@ pub fn tune_sections(
             .child(text("Show advanced").font(Type::SMALL).color(t.p.ink))
             .child(spacer())
             .child(
-                text(format!("{} INPUTS", controls.len()))
+                text(if docked {
+                    format!("{} inputs", controls.len())
+                } else {
+                    format!("{} INPUTS", controls.len())
+                })
                     .font(Type::SMALL)
                     .color(t.p.faint),
             ),
@@ -535,6 +591,22 @@ pub fn tune_sections(
 }
 
 
+
+/// Whether a control sits in the Model group. Docked, the main model file is
+/// left out: the panel's model row edits it. VAE and text encoder stay.
+fn in_model_group(c: &Control, docked: bool) -> bool {
+    match c.key.as_str() {
+        "vae_name" | "clip_name" => true,
+        "ckpt_name" | "unet_name" | "model_name" => !docked,
+        _ => false,
+    }
+}
+
+/// Whether a control sits in the Size group. Docked, width and height are left
+/// out: the panel's aspect track and resolution edit them.
+fn in_size_group(c: &Control, docked: bool) -> bool {
+    c.group == ControlGroup::Image && !(docked && matches!(c.key.as_str(), "width" | "height"))
+}
 
 /// The drawer panel, pinned to the window's trailing edge below the title strip.
 fn drawer_frame(t: &StudioTheme, title: &str, body: El) -> El {
@@ -701,11 +773,9 @@ fn tune_ctrl_visible(s: &StudioApp, ctrl: &Control) -> bool {
             || ctrl.key.to_lowercase().contains(&query)
             || ctrl.node_title.to_lowercase().contains(&query);
     }
-    let in_model = matches!(
-        ctrl.key.as_str(),
-        "ckpt_name" | "unet_name" | "vae_name" | "clip_name" | "model_name"
-    );
-    let in_size = ctrl.group == ControlGroup::Image;
+    // Only the docked panel asks, so its docked groups apply.
+    let in_model = in_model_group(ctrl, true);
+    let in_size = in_size_group(ctrl, true);
     let in_sampling = ctrl.group == ControlGroup::Sampling
         && !matches!(
             ctrl.key.as_str(),

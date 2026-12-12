@@ -127,6 +127,9 @@ fn panel_version(s: &StudioApp, width: f32, t: &StudioTheme) -> u64 {
     s.graph_revision.hash(&mut h);
     s.panel_details.hash(&mut h);
     s.panel_controls_open.hash(&mut h);
+    s.panel_avoid_open.hash(&mut h);
+    s.lora_add_open.hash(&mut h);
+    s.chip_anchor.as_deref().hash(&mut h);
     fn hash_edit(edit: &rune::TextEdit, h: &mut impl Hasher) {
         edit.text.hash(h);
         edit.focus.hash(h);
@@ -144,6 +147,10 @@ fn panel_version(s: &StudioApp, width: f32, t: &StudioTheme) -> u64 {
         hash_edit(edit, &mut h);
     }
     hash_edit(&s.controls_filter, &mut h);
+    // The docked LoRA search reads the shared picker query while it is open.
+    if s.lora_add_open {
+        hash_edit(&s.chip_search, &mut h);
+    }
     hash_edit(&s.number_edit, &mut h);
     s.number_target
         .as_ref()
@@ -318,8 +325,11 @@ fn count_build() {
     PANEL_BUILDS.with(|c| c.set(c.get() + 1));
 }
 
-fn build_panel_head(s: &StudioApp, t: &StudioTheme, width: f32) -> El {
-    let mut head = col().w_full().gap(20.0);
+fn build_panel_head(s: &StudioApp, t: &StudioTheme, width: f32) -> Option<El> {
+    if s.source.is_none() && build_run_row_shown(s).is_none() {
+        return None;
+    }
+    let mut head = col().w_full().gap(16.0);
     if let Some(run_row) = build_run_row(s, t, width) {
         head = head.child(run_row);
     }
@@ -354,25 +364,14 @@ fn build_panel_head(s: &StudioApp, t: &StudioTheme, width: f32) -> El {
                 ),
         );
     }
-    head
+    Some(head)
 }
 
-fn build_panel_tail(s: &StudioApp, t: &StudioTheme) -> El {
-    col()
-        .w_full()
-        .gap(20.0)
-        .child(build_workflow_model_rows(s, t))
-        .child(build_size_section(s, t))
-        .child(build_settings_grid(s, t))
-        .child(
-            col()
-                .key("chip-loras")
-                .w_full()
-                .gap(8.0)
-                .child(text("LoRAs").font(Type::SECTION).color(t.p.faint))
-                .child(composer::settings_loras(s, t)),
-        )
-        .child(build_all_controls(s, t))
+/// Whether the run row has anything to show, without building it.
+fn build_run_row_shown(s: &StudioApp) -> Option<()> {
+    let job = s.queue.iter().find(|j| j.running()).or_else(|| s.queue.first());
+    let waiting = s.auto_queue && s.auto_due().is_some_and(|due| due > s.clock);
+    (job.is_some() || waiting).then_some(())
 }
 
 fn build_panel_body(s: &StudioApp, t: &StudioTheme, width: f32) -> El {
@@ -411,13 +410,17 @@ fn build_panel_body(s: &StudioApp, t: &StudioTheme, width: f32) -> El {
         .grow(1.0)
         .min_h(0.0)
         .px(16.0)
-        .gap(20.0)
+        .gap(18.0)
         .scroll(ScrollSpec {
             stick_bottom: false,
         });
-    scroll = scroll.child(build_panel_head(s, t, width));
-    scroll = scroll.child(build_prompt_section(s, t, width));
-    scroll = scroll.child(build_panel_tail(s, t));
+    if let Some(head) = build_panel_head(s, t, width) {
+        scroll = scroll.child(head);
+    }
+    scroll = scroll.child(build_workflow_header(s, t));
+    scroll = scroll.child(build_prompt_section(s, t));
+    scroll = scroll.child(build_panel_tail(s, t, width));
+    scroll = scroll.child(el().w_full().h(4.0));
     panel = panel.child(scroll);
 
     // Fixed footer with a fade above it (brief 3.3): no line, tone only.
@@ -749,151 +752,108 @@ fn field_box(t: &StudioTheme, focused: bool, child: El) -> El {
         .child(child)
 }
 
-fn build_prompt_section(s: &StudioApp, t: &StudioTheme, width: f32) -> El {
-    let k = &t.kit;
-    let suggestions = s.current_tag_suggestions();
-    let avoid_focused = s.tag_field() == Some(crate::state::TagField::Avoid);
-    let _ = width;
-    let mut section = col().w_full().gap(6.0);
-    section = section.child(ui::section_label("Prompt", t));
-    let has_prompt = s
-        .active_workflow()
-        .is_some_and(|w| comfy_core::workflows::primary_prompt_target(&w.prompt).is_some());
-    if has_prompt {
-        let input = rune::text_input(&s.prompt_edit, Type::PROMPT)
-            .w_full()
-            .color(t.p.ink)
-            .placeholder(
-                match s.action {
-                    ActionKind::Edit => "Describe the change",
-                    ActionKind::Animate => "Describe the motion",
-                    _ => "Describe what you want to see",
-                },
-                t.p.faint,
-            )
-            .caret(t.p.accent_text, k.selection())
-            .on_edit(|s: &mut StudioApp| &mut s.prompt_edit)
-            .on_input_paste(|s: &mut StudioApp, content, _| s.paste_images(content))
-            .on_input_change(|s: &mut StudioApp, _| composer::tags_follow_typing(s))
-            .on_input_key(|s: &mut StudioApp, ev, tx| prompt_key_handler(s, ev, tx, false))
-            .label("Prompt")
-            .key("positive-prompt-field");
-        section = section.child(
-            el()
-                .key("prompt-composer")
-                .matched("prompt-bar")
-                .on_press(|s: &mut StudioApp| s.focus_composer = true)
-                .w_full()
-                .child(field_box(t, s.prompt_edit.focused, rune::auto_grow(input, 4, 12).px(2.0))),
-        );
-    } else {
-        section = section.child(
-            text("This workflow has no prompt")
-                .font(Type::BODY)
-                .color(t.p.faint),
-        );
-    }
-    if !avoid_focused && !suggestions.is_empty() {
-        section = section.child(composer::tag_row(s, t, &suggestions));
-    }
-    if composer::has_negative(s) {
-        let mut avoid_head = row().center_y().gap(6.0);
-        avoid_head = avoid_head.child(ui::section_label("Avoid", t));
-        if s.negative_changed() {
-            avoid_head = avoid_head.child(
-                el().key("chip-avoid-dot")
-                    .size(5.0, 5.0)
-                    .radius(2.5)
-                    .fill(t.p.accent_text),
-            );
-        }
-        section = section.child(avoid_head);
-        let neg_input = rune::text_input(&s.negative_edit, Type::BODY)
-            .w_full()
-            .color(t.p.ink)
-            .placeholder("Things to leave out", t.p.faint)
-            .caret(t.p.accent_text, k.selection())
-            .on_edit(|s: &mut StudioApp| &mut s.negative_edit)
-            .on_input_change(|s: &mut StudioApp, _| composer::tags_follow_typing(s))
-            .on_input_key(|s: &mut StudioApp, ev, tx| prompt_key_handler(s, ev, tx, true))
-            .label("Avoid")
-            .key("negative-prompt-field");
-        section = section.child(
-            field_box(
-                t,
-                s.negative_edit.focused,
-                rune::auto_grow(neg_input, 2, 6).px(2.0),
-            ),
-        );
-        if avoid_focused && !suggestions.is_empty() {
-            section = section.child(composer::tag_row(s, t, &suggestions));
-        }
-    }
-    section
+/// Below the prompt: size, LoRAs, the run settings, Advanced, then All controls.
+fn build_panel_tail(s: &StudioApp, t: &StudioTheme, width: f32) -> El {
+    col()
+        .w_full()
+        .gap(22.0)
+        .child(build_size_section(s, t, width))
+        .child(build_lora_section(s, t))
+        .child(build_settings_grid(s, t))
+        .child(build_all_controls(s, t))
 }
 
-fn panel_row_button(
-    s: &StudioApp,
+/// A quiet button that fills its cell: a soft tint, an icon, a value and an
+/// optional trailing mark. Seed, Upscale, Preset and Advanced share it.
+fn cell_button<M>(
     t: &StudioTheme,
     key: &str,
     label: &str,
-    value: String,
-    full_value: String,
-    value_color: rune::Color,
-    trailing: Option<String>,
-    dot: bool,
-    on_press: fn(&mut StudioApp),
+    active: bool,
+    on_press: impl rune::IntoPressHandler<M>,
 ) -> El {
-    let _ = s;
-    // The inner row must carry the bound, or `grow` on the text has nothing
-    // to shrink against and a long name pushes the family and chevron past
-    // the button edge (at the 300 px panel the chevron left the window).
-    let mut inner = row().w_full().min_w(0.0).center_y().gap(6.0).child(
-        text(value.clone())
-            .font(Type::LABEL)
-            .color(value_color)
-            .truncate()
-            .grow(1.0)
-            .min_w(0.0),
-    );
-    if dot {
-        inner = inner.child(el().size(5.0, 5.0).radius(2.5).fill(t.p.accent_text));
-    }
-    if let Some(trail) = trailing {
-        inner = inner.child(text(trail).font(Type::SMALL).color(t.p.faint));
-    }
-    inner = inner.child(icon(&icons::CHEVRON_DOWN, 12.0).color(t.p.muted));
     row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
         .w_full()
+        .min_w(0.0)
         .h(32.0)
+        .px(10.0)
+        .gap(7.0)
         .center_y()
-        .gap(8.0)
-        .child(text(label.to_string()).font(Type::SMALL).color(t.p.muted).w(84.0))
-        .child(
-            el()
-                .key(key)
-                .role("button")
-                .focusable(true)
-                // The accessible name carries the full value even when the
-                // drawn text is shortened or truncated to fit the row.
-                .label(format!("{label}: {full_value}"))
-                .help(format!("Pick a {}", label.to_lowercase()))
-                .grow(1.0)
-                .min_w(0.0)
-                .h_full()
-                .px(10.0)
-                .center_y()
-                .radius(8.0)
-                .fill(t.p.canvas)
-                .hover(t.p.hover)
-                .cursor(Cursor::Pointer)
-                .focus_ring(2.0, 2.0, t.p.accent_text)
-                .child(inner)
-                .on_press(on_press),
-        )
+        .radius(8.0)
+        .fill(if active { t.p.accent_bg } else { t.p.ink.alpha(0.05) })
+        .hover(if active {
+            t.p.accent_bg.mix(t.p.accent_text, 0.08)
+        } else {
+            t.p.ink.alpha(0.1)
+        })
+        .focus_ring(2.0, 2.0, t.p.accent_text)
+        .on_press(on_press)
 }
 
-fn build_workflow_model_rows(s: &StudioApp, t: &StudioTheme) -> El {
+/// A segmented track in the panel's own keys, so it never shares a key with
+/// the same choice in the Advanced popover open beside it.
+fn panel_segments(
+    t: &StudioTheme,
+    key: &str,
+    label: String,
+    help: Option<String>,
+    labels: &[String],
+    selected: Option<usize>,
+    pick: impl Fn(&mut StudioApp, usize) + Clone + 'static,
+) -> El {
+    let mut track = row()
+        .key(key)
+        .role("radiogroup")
+        .label(label)
+        .w_full()
+        .h(32.0)
+        .padding(2.0)
+        .gap(2.0)
+        .radius(8.0)
+        .fill(if t.dark { t.p.well } else { t.p.press });
+    if let Some(help) = help {
+        track = track.help(help);
+    }
+    for (i, l) in labels.iter().enumerate() {
+        let on = selected == Some(i);
+        let cb = pick.clone();
+        let mut seg = row()
+            .key(format!("{key}-{i}"))
+            .role("radio")
+            .label(l.clone())
+            .checked(on)
+            .focus_selected(on)
+            .h_full()
+            .grow(1.0)
+            .min_w(0.0)
+            .center()
+            .radius(6.0)
+            .cursor(Cursor::Pointer)
+            .focus_ring(2.0, 2.0, t.p.accent_text)
+            .on_press(move |s: &mut StudioApp| cb(s, i))
+            .child(
+                text(l.clone())
+                    .font(Type::LABEL)
+                    .color(if on { t.p.ink } else { t.p.muted }),
+            );
+        if on {
+            seg = seg.fill(t.p.floating).box_shadow(t.small_shadow());
+        }
+        track = track.child(seg);
+    }
+    track
+}
+
+/// The workflow and its model at the top of the panel: the workflow name is the
+/// largest text in the panel, a press opens the searchable chooser, and the model
+/// file sits right under it.
+fn build_workflow_header(s: &StudioApp, t: &StudioTheme) -> El {
     let wf = s.active_workflow();
     let controls = wf.map(|w| s.controls(w)).unwrap_or_default();
     let model_ctrl = controls
@@ -919,44 +879,268 @@ fn build_workflow_model_rows(s: &StudioApp, t: &StudioTheme) -> El {
                 t.p.ink,
             )
         }
-        None => ("Model".into(), "Model".into(), t.p.ink),
+        None => ("No model input".into(), "No model input".into(), t.p.faint),
     };
-    let diff = s
+    let running_diff = s
         .queue
         .iter()
         .find(|j| j.running())
         .map(|j| s.draft_diff_vs(j))
         .unwrap_or_default();
-    col()
+    let workflow_open = s.open_chip.as_deref() == Some("workflow")
+        && s.chip_anchor.as_deref() == Some("panel-workflow");
+    let model_open = s.open_chip.as_deref() == Some("model-only")
+        && s.chip_anchor.as_deref() == Some("chip-model");
+
+    let name_line = text(preset.clone())
+        .font(Type::HEADING)
+        .color(t.p.ink)
+        .truncate()
+        .min_w(0.0);
+    let workflow_row = row()
+        .key("panel-workflow")
+        .role("button")
+        .label(format!("Workflow: {preset}"))
+        .help(format!("{preset}. Press to search workflows"))
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
         .w_full()
+        .min_w(0.0)
+        .h(44.0)
+        .px(12.0)
+        .gap(10.0)
+        .center_y()
+        .radius(10.0)
+        .fill(if workflow_open { t.p.accent_bg } else { rune::Color::TRANSPARENT })
+        .hover(t.p.hover)
+        .focus_ring(2.0, 2.0, t.p.accent_text)
+        .on_press(|s: &mut StudioApp| {
+            composer::toggle_chip_at(s, "workflow", Some("panel-workflow"))
+        })
+        .child(el().grow(1.0).min_w(0.0).child(name_line))
+        .child(icon(&icons::SEARCH, 14.0).color(t.p.muted));
+
+    let mut model_inner = row()
+        .w_full()
+        .min_w(0.0)
+        .center_y()
         .gap(8.0)
-        .child(panel_row_button(
-            s,
-            t,
-            "panel-workflow",
-            "Workflow",
-            preset.clone(),
-            preset,
-            t.p.ink,
-            Some(family),
-            false,
-            |s: &mut StudioApp| composer::toggle_chip_at(s, "workflow", Some("panel-workflow")),
-        ))
-        .child(panel_row_button(
-            s,
-            t,
-            "chip-model",
-            "Model",
-            model_value,
-            model_full,
-            model_color,
-            None,
-            diff.contains(&DraftField::Model),
-            |s: &mut StudioApp| composer::toggle_chip_at(s, "model-only", Some("chip-model")),
-        ))
+        .child(icon(&icons::MODELS, 13.0).color(t.p.muted))
+        .child(
+            text(model_value)
+                .font(Type::LABEL)
+                .color(model_color)
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        );
+    if running_diff.contains(&DraftField::Model) {
+        model_inner = model_inner.child(el().size(5.0, 5.0).radius(2.5).fill(t.p.accent_text));
+    }
+    if !family.is_empty() {
+        model_inner = model_inner.child(text(family).font(Type::SMALL).color(t.p.faint));
+    }
+    model_inner = model_inner.child(icon(&icons::CHEVRON_DOWN, 12.0).color(t.p.muted));
+    let mut model_row = row()
+        .key("chip-model")
+        .role("button")
+        .label(format!("Model: {model_full}"))
+        .help("Pick a model")
+        .w_full()
+        .min_w(0.0)
+        .h(34.0)
+        .px(12.0)
+        .center_y()
+        .radius(8.0)
+        .fill(if model_open { t.p.accent_bg } else { rune::Color::TRANSPARENT })
+        .child(model_inner);
+    if model_ctrl.is_some() {
+        model_row = model_row
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .hover(t.p.hover)
+            .focus_ring(2.0, 2.0, t.p.accent_text)
+            .on_press(|s: &mut StudioApp| {
+                composer::toggle_chip_at(s, "model-only", Some("chip-model"))
+            });
+    }
+    col()
+        .key("panel-head")
+        .w_full()
+        .padding(4.0)
+        .gap(2.0)
+        .radius(StudioTheme::R_MD)
+        .fill(t.p.canvas)
+        .child(workflow_row)
+        .child(el().w_full().px(12.0).child(el().w_full().h(1.0).fill(t.p.line)))
+        .child(model_row)
 }
 
-fn build_size_section(s: &StudioApp, t: &StudioTheme) -> El {
+fn build_prompt_section(s: &StudioApp, t: &StudioTheme) -> El {
+    let k = &t.kit;
+    let suggestions = s.current_tag_suggestions();
+    let avoid_focused = s.tag_field() == Some(crate::state::TagField::Avoid);
+    let mut section = col().w_full().gap(8.0);
+    let has_prompt = s
+        .active_workflow()
+        .is_some_and(|w| comfy_core::workflows::primary_prompt_target(&w.prompt).is_some());
+    if has_prompt {
+        let input = rune::text_input(&s.prompt_edit, Type::PROMPT)
+            .w_full()
+            .color(t.p.ink)
+            .placeholder(
+                match s.action {
+                    ActionKind::Edit => "Describe the change",
+                    ActionKind::Animate => "Describe the motion",
+                    _ => "Describe what you want to see",
+                },
+                t.p.faint,
+            )
+            .caret(t.p.accent_text, k.selection())
+            .on_edit(|s: &mut StudioApp| &mut s.prompt_edit)
+            .on_input_paste(|s: &mut StudioApp, content, _| s.paste_images(content))
+            .on_input_change(|s: &mut StudioApp, _| composer::tags_follow_typing(s))
+            .on_input_key(|s: &mut StudioApp, ev, tx| prompt_key_handler(s, ev, tx, false))
+            .label("Prompt")
+            .key("positive-prompt-field");
+        section = section.child(
+            el().key("prompt-composer")
+                .matched("prompt-bar")
+                .on_press(|s: &mut StudioApp| s.focus_composer = true)
+                .w_full()
+                .child(field_box(
+                    t,
+                    s.prompt_edit.focused,
+                    rune::auto_grow(input, 6, 14).px(4.0).py(2.0),
+                )),
+        );
+    } else {
+        section = section.child(
+            text("This workflow has no prompt")
+                .font(Type::BODY)
+                .color(t.p.faint),
+        );
+    }
+    if !avoid_focused && !suggestions.is_empty() {
+        section = section.child(composer::tag_row(s, t, &suggestions));
+    }
+    if !composer::has_negative(s) {
+        return section;
+    }
+    // Avoid folds to one line that previews the saved text, so the prompt keeps
+    // the room. It opens on a press, on Enter, or whenever the field has focus.
+    let open = s.panel_avoid_open || s.negative_edit.focused;
+    let existing = s.negative_edit.text.trim();
+    let mut head = row()
+        .key("panel-avoid")
+        .role("button")
+        .label(if open { "Hide Avoid" } else { "Edit Avoid" })
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .w_full()
+        .min_w(0.0)
+        .h(32.0)
+        .px(10.0)
+        .gap(8.0)
+        .center_y()
+        .radius(8.0)
+        .hover(t.p.hover)
+        .focus_ring(2.0, 2.0, t.p.accent_text)
+        .on_press(|s: &mut StudioApp, tx: &mut Tx| {
+            let open = s.panel_avoid_open || s.negative_edit.focused;
+            s.panel_avoid_open = !open;
+            if open {
+                s.negative_edit.focused = false;
+            } else {
+                tx.focus("negative-prompt-field", false);
+            }
+        })
+        .child(
+            icon(
+                if open {
+                    &icons::CHEVRON_DOWN
+                } else {
+                    &icons::CHEVRON_RIGHT
+                },
+                12.0,
+            )
+            .color(t.p.faint),
+        )
+        .child(text("Avoid").font(Type::LABEL).color(t.p.muted));
+    if s.negative_changed() {
+        head = head.child(
+            el().key("chip-avoid-dot")
+                .size(5.0, 5.0)
+                .radius(2.5)
+                .fill(t.p.accent_text)
+                .help("Changed from the saved workflow"),
+        );
+    }
+    if !open {
+        head = head.child(
+            text(if existing.is_empty() {
+                "Nothing".to_string()
+            } else {
+                existing.replace('\n', " ")
+            })
+            .key("panel-avoid-preview")
+            .font(Type::SMALL)
+            .color(if existing.is_empty() { t.p.faint } else { t.p.ink.alpha(0.72) })
+            .truncate()
+            .grow(1.0)
+            .min_w(0.0),
+        );
+    }
+    section = section.child(
+        el().w_full()
+            .radius(8.0)
+            .fill(if open { rune::Color::TRANSPARENT } else { t.p.ink.alpha(0.04) })
+            .child(head),
+    );
+    if open {
+        let neg_input = rune::text_input(&s.negative_edit, Type::BODY)
+            .w_full()
+            .color(t.p.ink)
+            .placeholder("Things to leave out", t.p.faint)
+            .caret(t.p.accent_text, k.selection())
+            .on_edit(|s: &mut StudioApp| &mut s.negative_edit)
+            .on_input_change(|s: &mut StudioApp, _| composer::tags_follow_typing(s))
+            .on_input_key(|s: &mut StudioApp, ev, tx| prompt_key_handler(s, ev, tx, true))
+            .label("Avoid")
+            .key("negative-prompt-field");
+        section = section.child(field_box(
+            t,
+            s.negative_edit.focused,
+            rune::auto_grow(neg_input, 2, 6).px(4.0),
+        ));
+        if avoid_focused && !suggestions.is_empty() {
+            section = section.child(composer::tag_row(s, t, &suggestions));
+        }
+    }
+    section
+}
+
+/// A group heading with an optional trailing control on the same line.
+fn group_head(t: &StudioTheme, label: &str, trailing: Option<El>) -> El {
+    let mut head = row()
+        .w_full()
+        .min_h(28.0)
+        .center_y()
+        .gap(8.0)
+        .child(text(label.to_string()).font(Type::LABEL).color(t.p.muted))
+        .child(spacer());
+    if let Some(trailing) = trailing {
+        head = head.child(trailing);
+    }
+    head
+}
+
+/// Aspect in one track, with the real resolution beside the heading. The
+/// resolution opens the size popover for exact width and height.
+fn build_size_section(s: &StudioApp, t: &StudioTheme, width: f32) -> El {
     let Some(wf) = s.active_workflow() else {
         return el();
     };
@@ -969,79 +1153,295 @@ fn build_size_section(s: &StudioApp, t: &StudioTheme) -> El {
     let cur_w = wc.value.as_i64().unwrap_or(1024);
     let cur_h = hc.value.as_i64().unwrap_or(1024);
     let presets = composer::size_presets(cur_w, cur_h, s.active_family());
-    let mut section = col().w_full().gap(8.0).child(ui::section_label("Size", t));
-    for chunk in [0..3usize, 3..5] {
-        let mut prow = row().w_full().gap(6.0);
-        for (label, pw, ph) in presets.iter().filter(|_| true).enumerate().filter_map(|(i, p)| chunk.contains(&i).then_some(*p)) {
-            let active = cur_w == pw && cur_h == ph;
-            let (rw, rh) = composer::aspect_box(pw, ph);
-            let (wnid, wk) = (wc.node_id.clone(), wc.key.clone());
-            let (hnid, hk) = (hc.node_id.clone(), hc.key.clone());
-            prow = prow.child(
-                row()
-                    .role("radio")
-                    .label(format!("Aspect {label}"))
-                    .checked(active)
-                    .focus_selected(active)
-                    .cursor(Cursor::Pointer)
-                    .grow(1.0)
-                    .h(28.0)
-                    .center()
-                    .gap(6.0)
-                    .radius(14.0)
-                    .fill(if active { t.p.accent_bg } else { t.p.hover })
-                    .focus_ring(2.0, 2.0, t.p.accent_text)
-                    .on_press(move |s: &mut StudioApp| {
-                        s.update_control_value(&wnid, &wk, serde_json::json!(pw));
-                        s.update_control_value(&hnid, &hk, serde_json::json!(ph));
-                    })
-                    .child(
-                        el().size(rw * 0.8, rh * 0.8)
-                            .radius(1.5)
-                            .border(1.25, if active { t.p.accent_text } else { t.p.ink }),
-                    )
-                    .child(
-                        text(label.to_string())
-                            .font(Type::LABEL)
-                            .color(if active { t.p.accent_text } else { t.p.ink }),
-                    ),
+    let size_open = s.open_chip.as_deref() == Some("size");
+    let resolution = composer::ghost_button(
+        t,
+        "chip-size",
+        &format!("Size {cur_w} by {cur_h}. Set exact size"),
+        size_open,
+        |s: &mut StudioApp| composer::toggle_chip_at(s, "size", Some("chip-size")),
+    )
+    .focusable(true)
+    .press_on_return()
+    .help("Set exact width and height")
+    .child(
+        text(format!("{cur_w} \u{00d7} {cur_h}"))
+            .font(Type::NUM)
+            .color(if size_open { t.p.accent_text } else { t.p.ink }),
+    )
+    .child(icon(&icons::CHEVRON_DOWN, 11.0).color(t.p.muted));
+    let glyphs = width >= 340.0;
+    let mut track = row()
+        .key("panel-aspects")
+        .role("radiogroup")
+        .label("Aspect")
+        .w_full()
+        .h(34.0)
+        .padding(2.0)
+        .gap(2.0)
+        .radius(8.0)
+        .fill(if t.dark { t.p.well } else { t.p.press });
+    for (label, pw, ph) in presets {
+        let active = cur_w == pw && cur_h == ph;
+        let (rw, rh) = composer::aspect_box(pw, ph);
+        let (wnid, wk) = (wc.node_id.clone(), wc.key.clone());
+        let (hnid, hk) = (hc.node_id.clone(), hc.key.clone());
+        let fg = if active { t.p.ink } else { t.p.muted };
+        let mut item = row()
+            .key(format!("panel-aspect-{label}"))
+            .role("radio")
+            .label(format!("Aspect {label}"))
+            .help(format!("{pw} \u{00d7} {ph}"))
+            .checked(active)
+            .focus_selected(active)
+            .cursor(Cursor::Pointer)
+            .grow(1.0)
+            .min_w(0.0)
+            .h_full()
+            .center()
+            .gap(5.0)
+            .radius(6.0)
+            .focus_ring(2.0, 2.0, t.p.accent_text)
+            .on_press(move |s: &mut StudioApp| {
+                s.update_control_value(&wnid, &wk, serde_json::json!(pw));
+                s.update_control_value(&hnid, &hk, serde_json::json!(ph));
+            });
+        if active {
+            item = item.fill(t.p.floating).box_shadow(t.small_shadow());
+        }
+        if glyphs {
+            item = item.child(
+                el().size(rw * 0.62, rh * 0.62)
+                    .radius(1.5)
+                    .border(1.25, fg),
             );
         }
-        section = section.child(prow);
+        track = track.child(item.child(text(label.to_string()).font(Type::LABEL).color(fg)));
     }
-    section = section.child(
-        row()
-            .w_full()
-            .center_y()
-            .gap(8.0)
-            .child(
-                text(format!("{cur_w} × {cur_h}"))
-                    .font(Type::NUM)
-                    .color(t.p.muted),
-            )
-            .child(spacer())
-            .child(
-                composer::ghost_button(t, "chip-size", "Size", s.open_chip.as_deref() == Some("size"), |s: &mut StudioApp| {
-                    composer::toggle_chip_at(s, "size", Some("chip-size"))
-                })
-                .child(text("Adjust").font(Type::LABEL).color(t.p.ink)),
-            ),
+    col()
+        .key("panel-size")
+        .w_full()
+        .gap(8.0)
+        .child(group_head(t, "Size", Some(resolution)))
+        .child(track)
+}
+
+/// One LoRA as a card: on or off, its name and trigger, a strength you can drag
+/// or type, and remove.
+fn lora_card(
+    s: &StudioApp,
+    t: &StudioTheme,
+    nid: &str,
+    name: &str,
+    strength: f64,
+    enabled: bool,
+) -> El {
+    let short = composer::lora_label(name);
+    let trigger = comfy_core::prompt_head::lora_trigger(name);
+    let mut names = col().grow(1.0).min_w(0.0).gap(1.0).child(
+        text(short.clone())
+            .font(Type::LABEL)
+            .color(if enabled { t.p.ink } else { t.p.faint })
+            .truncate(),
     );
+    if let Some(trigger) = trigger {
+        names = names.child(
+            text(format!("Trigger {trigger}"))
+                .font(Type::SMALL)
+                .color(t.p.muted)
+                .truncate(),
+        );
+    }
+    let (nid_toggle, nid_rm, nid_slide) = (nid.to_string(), nid.to_string(), nid.to_string());
+    col()
+        .key(format!("panel-lora-{nid}"))
+        .w_full()
+        .padding(10.0)
+        .gap(8.0)
+        .radius(10.0)
+        .fill(t.p.canvas)
+        .opacity(if enabled { 1.0 } else { 0.78 })
+        .child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .center_y()
+                .gap(10.0)
+                .child(
+                    ui::switch(enabled, false, t, move |s: &mut StudioApp| {
+                        s.toggle_lora(&nid_toggle)
+                    })
+                    .label(format!("Use {short}")),
+                )
+                .child(names)
+                .child(
+                    ui::icon_button(
+                        &icons::TRASH,
+                        &format!("Remove {short}"),
+                        false,
+                        false,
+                        t,
+                        move |s: &mut StudioApp| s.remove_lora_from_active(&nid_rm),
+                    )
+                    .key(format!("panel-lora-remove-{nid}"))
+                    .size(26.0, 26.0),
+                ),
+        )
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(10.0)
+                .child(
+                    el().grow(1.0).min_w(0.0).child(
+                        ui::slider(
+                            &format!("{short} strength"),
+                            strength,
+                            -2.0,
+                            2.0,
+                            0.05,
+                            t,
+                            move |s: &mut StudioApp, v| {
+                                let v = (v * 100.0).round() / 100.0;
+                                s.update_control_value(
+                                    &nid_slide,
+                                    "strength_model",
+                                    serde_json::json!(v),
+                                )
+                            },
+                        )
+                        .key(format!("panel-lora-slider-{nid}")),
+                    ),
+                )
+                .child(crate::controls::number_field(
+                    s,
+                    t,
+                    &format!("lora-{nid}"),
+                    nid,
+                    "strength_model",
+                    strength,
+                    Some(-4.0),
+                    Some(4.0),
+                    false,
+                    56.0,
+                )),
+        )
+}
+
+/// Active LoRAs as cards with one Add action in the heading.
+fn build_lora_section(s: &StudioApp, t: &StudioTheme) -> El {
+    let Some(wf) = s.active_workflow() else {
+        return el();
+    };
+    let loras = s.workflow_loras(wf);
+    let can_add = !comfy_core::workflows::lora_choices(&s.definitions).is_empty();
+    if loras.is_empty() && !can_add {
+        return el();
+    }
+    let add = can_add.then(|| {
+        composer::ghost_button(
+            t,
+            "panel-lora-add",
+            if s.lora_add_open { "Close LoRA search" } else { "Add LoRA" },
+            s.lora_add_open,
+            |s: &mut StudioApp| {
+                s.lora_add_open = !s.lora_add_open;
+                s.chip_search.replace_text("");
+                s.open_chip = None;
+                s.open_select = None;
+            },
+        )
+        .focusable(true)
+        .press_on_return()
+        .child(
+            icon(if s.lora_add_open { &icons::CLOSE } else { &icons::PLUS }, 12.0)
+                .color(if s.lora_add_open { t.p.accent_text } else { t.p.ink }),
+        )
+        .child(
+            text(if s.lora_add_open { "Close" } else { "Add" })
+                .font(Type::LABEL)
+                .color(if s.lora_add_open { t.p.accent_text } else { t.p.ink }),
+        )
+    });
+    let mut head = row().w_full().min_h(28.0).center_y().gap(8.0).child(
+        text("LoRAs").font(Type::LABEL).color(t.p.muted),
+    );
+    if loras.is_empty() {
+        head = head.child(text("None").font(Type::SMALL).color(t.p.faint));
+    }
+    head = head.child(spacer());
+    if let Some(add) = add {
+        head = head.child(add);
+    }
+    let mut section = col().key("chip-loras").w_full().gap(8.0).child(head);
+    for (nid, name, strength, enabled) in &loras {
+        section = section.child(lora_card(s, t, nid, name, *strength, *enabled));
+    }
+    if s.lora_add_open && can_add {
+        section = section.child(
+            el().key("panel-lora-search")
+                .w_full()
+                .padding(8.0)
+                .radius(10.0)
+                .fill(t.p.canvas)
+                .child(composer::lora_add_list(s, t)),
+        );
+    }
     section
 }
 
-fn grid_row(label: &str, t: &StudioTheme, control: El) -> El {
-    row()
-        .w_full()
-        .h(32.0)
-        .center_y()
-        .gap(8.0)
-        .child(text(label.to_string()).font(Type::SMALL).color(t.p.muted).w(84.0))
+/// One caption over its control, half the panel wide.
+fn cell(t: &StudioTheme, label: &str, control: El) -> El {
+    col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(6.0)
+        .child(text(label.to_string()).font(Type::SMALL).color(t.p.muted))
         .child(control)
 }
 
+/// What Advanced holds, in a few words: the passes and their steps, or the
+/// one pass's steps, CFG and sampler.
+fn advanced_summary(s: &StudioApp, wf: &comfy_core::types::Workflow) -> String {
+    let controls = s.controls(wf);
+    let num = |c: &comfy_core::types::Control| {
+        c.value
+            .as_f64()
+            .map(crate::controls::format_num)
+            .unwrap_or_default()
+    };
+    let passes = if s.action == ActionKind::Create {
+        composer::sampling_passes(&wf.prompt, &controls)
+    } else {
+        Vec::new()
+    };
+    if passes.len() >= 2 {
+        let steps: Vec<String> = passes
+            .iter()
+            .filter_map(|n| controls.iter().find(|c| &c.node_id == n && c.key == "steps"))
+            .map(num)
+            .collect();
+        return format!("{} passes \u{00b7} {} steps", passes.len(), steps.join(" + "));
+    }
+    let mut parts = Vec::new();
+    if let Some(c) = controls.iter().find(|c| c.key == "steps") {
+        parts.push(format!("{} steps", num(c)));
+    }
+    if let Some(c) = controls.iter().find(|c| c.key == "cfg") {
+        parts.push(format!("CFG {}", num(c)));
+    }
+    if let Some(name) = controls
+        .iter()
+        .find(|c| c.key == "sampler_name")
+        .and_then(|c| c.value.as_str())
+    {
+        parts.push(name.to_string());
+    }
+    parts.join(" \u{00b7} ")
+}
+
+/// The run settings as a two-column grid, then Advanced.
 fn build_settings_grid(s: &StudioApp, t: &StudioTheme) -> El {
-    let mut grid = col().w_full().gap(8.0);
     let wf = s.active_workflow();
     let controls = wf.map(|w| s.controls(w)).unwrap_or_default();
     let steps_ctrl = controls.iter().find(|c| c.key == "steps").cloned();
@@ -1049,117 +1449,78 @@ fn build_settings_grid(s: &StudioApp, t: &StudioTheme) -> El {
         .iter()
         .find(|c| matches!(c.key.as_str(), "seed" | "noise_seed"))
         .cloned();
-
     // Quality and finish show what the next run uses, not the sticky preference.
     let summary = s.effective_run_summary();
-    // Quality: Fast and Full, help shows the step counts.
+    let mut cells: Vec<El> = Vec::new();
+
     if let (Some(sc), Some(w)) = (&steps_ctrl, wf) {
         use comfy_core::models::Quality;
         let full_steps = sc.value.as_u64().unwrap_or(0);
         let fast_steps = (comfy_core::models::profile(s.capabilities(w).family).draft_steps
             as u64)
             .min(full_steps.max(1));
-        let mut seg = row()
-            .key("chip-quality")
-            .role("radiogroup")
-            .label(format!("Quality {}", summary.quality.label()))
-            .h(28.0)
-            .padding(2.0)
-            .gap(2.0)
-            .center_y()
-            .radius(14.0)
-            .fill(t.p.hover)
-            .help(format!(
-                "Fast uses {fast_steps} steps for quick ideas. Full uses all {full_steps}."
-            ));
-        for q in [Quality::Draft, Quality::Final] {
-            let on = summary.quality == q;
-            seg = seg.child(
-                el()
-                    .role("radio")
-                    .label(q.label())
-                    .checked(on)
-                    .focus_selected(on)
-                    .h_full()
-                    .px(10.0)
-                    .center()
-                    .radius(12.0)
-                    .cursor(Cursor::Pointer)
-                    .fill(if on { t.p.raised } else { rune::Color::TRANSPARENT })
-                    .on_press(move |s: &mut StudioApp| s.set_quality(q))
-                    .child(
-                        text(q.label())
-                            .font(Type::LABEL)
-                            .color(if on { t.p.ink } else { t.p.muted }),
-                    ),
-            );
-        }
-        grid = grid.child(grid_row("Quality", t, seg));
+        let qualities = [Quality::Draft, Quality::Final];
+        cells.push(cell(
+            t,
+            "Quality",
+            panel_segments(
+                t,
+                "chip-quality",
+                format!("Quality {}", summary.quality.label()),
+                Some(format!(
+                    "Fast uses {fast_steps} steps for quick ideas. Full uses all {full_steps}."
+                )),
+                &qualities.map(|q| q.label().to_string()),
+                qualities.iter().position(|q| *q == summary.quality),
+                move |s: &mut StudioApp, i| s.set_quality(qualities[i]),
+            ),
+        ));
     }
 
-    // Images per run.
     if matches!(s.action, ActionKind::Create | ActionKind::Vary | ActionKind::Edit) {
-        let mut seg = row()
-            .key("batch-runs-cycle")
-            .role("radiogroup")
-            .label(format!("Images per run {}", s.batch_runs))
-            .h(28.0)
-            .padding(2.0)
-            .gap(2.0)
-            .center_y()
-            .radius(14.0)
-            .fill(t.p.hover);
-        for n in [1u32, 2, 4] {
-            let on = s.batch_runs == n;
-            seg = seg.child(
-                el()
-                    .role("radio")
-                    .label(format!("{n}"))
-                    .checked(on)
-                    .focus_selected(on)
-                    .h_full()
-                    .px(10.0)
-                    .center()
-                    .radius(12.0)
-                    .cursor(Cursor::Pointer)
-                    .fill(if on { t.p.raised } else { rune::Color::TRANSPARENT })
-                    .on_press(move |s: &mut StudioApp| {
-                        s.batch_runs = n;
-                        if s.action == ActionKind::Vary {
-                            s.vary_count = n;
-                        }
-                        s.draft_revision = s.draft_revision.wrapping_add(1);
-                    })
-                    .child(
-                        text(n.to_string())
-                            .font(Type::LABEL)
-                            .color(if on { t.p.ink } else { t.p.muted }),
-                    ),
-            );
-        }
-        grid = grid.child(grid_row("Images", t, seg));
+        let counts = [1u32, 2, 4];
+        cells.push(cell(
+            t,
+            "Images",
+            panel_segments(
+                t,
+                "batch-runs-cycle",
+                format!("Images per run {}", s.batch_runs),
+                None,
+                &counts.map(|n| n.to_string()),
+                counts.iter().position(|n| *n == s.batch_runs),
+                move |s: &mut StudioApp, i| {
+                    s.batch_runs = counts[i];
+                    if s.action == ActionKind::Vary {
+                        s.vary_count = counts[i];
+                    }
+                    s.draft_revision = s.draft_revision.wrapping_add(1);
+                },
+            ),
+        ));
     }
 
-    // Seed.
     if let Some(seed) = &seed_ctrl {
         let value = seed.value.as_i64();
         let count = s.batch_runs.max(1);
         let label = crate::run_summary_ui::seed_short(s.seed_mode, value, count, s.auto_queue);
-        let mut seed_row = composer::ghost_button(
-            t,
-            "chip-seed",
-            "Seed",
-            s.seed_mode != SeedMode::Random,
-            |s: &mut StudioApp| {
-                composer::toggle_chip_at(s, "settings", Some("chip-seed"));
-                s.reveal_key = Some("chip-seed-row".into());
-            },
-        )
+        let locked = s.seed_mode != SeedMode::Random;
+        let mut btn = cell_button(t, "chip-seed", "Seed", locked, |s: &mut StudioApp| {
+            composer::toggle_chip_at(s, "settings", Some("chip-seed"));
+            s.reveal_key = Some("chip-seed-row".into());
+        })
         .help(crate::run_summary_ui::seed_text(s.seed_mode, value, count, s.auto_queue))
-        .child(icon(&icons::SEED, 13.0).color(t.p.accent_text))
-        .child(text(label).font(Type::NUM).color(t.p.ink));
-        if s.seed_mode != SeedMode::Random {
-            seed_row = seed_row.child(
+        .child(icon(&icons::SEED, 13.0).color(if locked { t.p.accent_text } else { t.p.muted }))
+        .child(
+            text(label)
+                .font(Type::NUM)
+                .color(t.p.ink)
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        );
+        if locked {
+            btn = btn.child(
                 row()
                     .key("chip-seed-unlock")
                     .role("button")
@@ -1173,64 +1534,72 @@ fn build_settings_grid(s: &StudioApp, t: &StudioTheme) -> El {
                     .child(icon(&icons::CLOSE, 10.0).color(t.p.accent_text)),
             );
         }
-        // Keyed so Advanced opened here can sit beside the whole row.
-        grid = grid.child(grid_row("Seed", t, seed_row).key("chip-seed-row"));
+        // Keyed so Advanced opened here can sit beside the whole cell.
+        cells.push(cell(t, "Seed", btn).key("chip-seed-row"));
     }
 
-    // Matched preset: shown only when the draft matches a known lead. It opens Advanced
-    // here, where the choices sit above the per-pass sampling fields.
+    if wf.is_some() && summary.finish_available {
+        let finish = summary.finish;
+        let on = finish != comfy_core::finish::Finish::Off;
+        cells.push(cell(
+            t,
+            "Upscale",
+            cell_button(
+                t,
+                "chip-upscale",
+                &format!("Upscale {}", finish.label()),
+                on,
+                |s: &mut StudioApp| s.cycle_finish(),
+            )
+            .help("Press to cycle the finish")
+            .child(icon(&icons::UPSCALE, 13.0).color(if on { t.p.accent_text } else { t.p.muted }))
+            .child(
+                text(finish.label())
+                    .font(Type::LABEL)
+                    .color(if on { t.p.accent_text } else { t.p.ink }),
+            ),
+        ));
+    }
+
+    // Matched preset: shown only when the draft matches a known lead. It opens
+    // Advanced beside the panel, where the choices sit above the per-pass fields.
     if wf.is_some() && s.action == ActionKind::Create {
         let choices = s.preset_choices();
         if !choices.is_empty() {
             let open = s.open_chip.as_deref() == Some("settings")
                 && s.chip_anchor.as_deref() == Some("chip-preset");
             let current = choices.iter().any(|c| c.selected);
-            let value = if current { "Matched" } else { "Choose" };
-            let mut btn = composer::ghost_button(
-                t,
-                "chip-preset",
-                "Matched preset",
-                open,
-                |s: &mut StudioApp| {
-                    composer::toggle_chip_at(s, "settings", Some("chip-preset"));
-                    // A row cut by the footer comes fully into view beside its card.
-                    s.reveal_key = Some("chip-preset-row".into());
-                },
-            )
+            let mut btn = cell_button(t, "chip-preset", "Matched preset", open, |s: &mut StudioApp| {
+                composer::toggle_chip_at(s, "settings", Some("chip-preset"));
+                s.reveal_key = Some("chip-preset-row".into());
+            })
             .child(icon(&icons::FILTER, 13.0).color(if open { t.p.accent_text } else { t.p.muted }))
-            .child(text(value).font(Type::LABEL).color(if open { t.p.accent_text } else { t.p.ink }));
-            // It still opens during Generate forever, where its switch is, but the
-            // choices inside wait and say why.
+            .child(
+                text(if current { "Matched" } else { "Choose" })
+                    .font(Type::LABEL)
+                    .color(if open { t.p.accent_text } else { t.p.ink }),
+            );
             if let Some(reason) = s.preset_change_blocker() {
                 btn = btn.help(reason);
             }
-            grid = grid.child(grid_row("Preset", t, btn).key("chip-preset-row"));
+            cells.push(cell(t, "Preset", btn).key("chip-preset-row"));
         }
     }
 
-    // Upscale finish.
-    if wf.is_some() && summary.finish_available {
-        let finish = summary.finish;
-        let on = finish != comfy_core::finish::Finish::Off;
-        let chip = composer::ghost_button(t, "chip-upscale", &format!("Upscale {}", finish.label()), on, |s: &mut StudioApp| {
-            s.cycle_finish();
-        })
-        .child(icon(&icons::UPSCALE, 14.0).color(if on { t.p.accent_text } else { t.p.muted }))
-        .child(text(finish.label()).font(Type::LABEL).color(if on { t.p.accent_text } else { t.p.muted }));
-        grid = grid.child(grid_row("Upscale", t, chip));
-    }
-
-    // Armed source-action chips (strength, length, scale).
+    // Armed source-action value (strength, length, scale).
     if let Some(w) = wf {
         let slots = comfy_core::capabilities::action_controls(s.action, &w.prompt, &controls);
         let chip = match s.action {
             ActionKind::Vary => slots.strength.map(|c| {
-                ("strength".to_string(), format!("Strength {:.2}", c.value.as_f64().unwrap_or(0.55)))
+                ("strength".to_string(), format!("{:.2}", c.value.as_f64().unwrap_or(0.55)))
             }),
             ActionKind::Animate => slots.frames.zip(slots.fps).map(|(n, f)| {
                 (
                     "length".to_string(),
-                    format!("{:.1} s", n.value.as_f64().unwrap_or(121.) / f.value.as_f64().unwrap_or(24.).max(1.)),
+                    format!(
+                        "{:.1} s",
+                        n.value.as_f64().unwrap_or(121.) / f.value.as_f64().unwrap_or(24.).max(1.)
+                    ),
                 )
             }),
             ActionKind::Upscale => slots.scale.map(|c| {
@@ -1244,7 +1613,10 @@ fn build_settings_grid(s: &StudioApp, t: &StudioTheme) -> El {
                     .unwrap_or(1.);
                 (
                     "scale".to_string(),
-                    format!("{}×", crate::controls::format_num(c.value.as_f64().unwrap_or(1.) * factor)),
+                    format!(
+                        "{}\u{00d7}",
+                        crate::controls::format_num(c.value.as_f64().unwrap_or(1.) * factor)
+                    ),
                 )
             }),
             _ => None,
@@ -1252,46 +1624,102 @@ fn build_settings_grid(s: &StudioApp, t: &StudioTheme) -> El {
         if let Some((id, value)) = chip {
             let open = s.open_chip.as_deref() == Some(id.as_str());
             let anchor = format!("chip-{id}");
-            let btn = composer::ghost_button(t, &anchor.clone(), &value, open, move |s: &mut StudioApp| {
-                composer::toggle_chip_at(s, &anchor.clone(), Some(&anchor.clone()))
-            })
-            .child(text(value).font(Type::NUM).color(if open { t.p.accent_text } else { t.p.ink }));
             let label = match s.action {
                 ActionKind::Vary => "Strength",
                 ActionKind::Animate => "Length",
                 _ => "Scale",
             };
-            grid = grid.child(grid_row(label, t, btn));
+            let press_anchor = anchor.clone();
+            cells.push(cell(
+                t,
+                label,
+                cell_button(t, &anchor, &format!("{label} {value}"), open, move |s: &mut StudioApp| {
+                    composer::toggle_chip_at(s, &press_anchor, Some(&press_anchor))
+                })
+                .child(
+                    text(value)
+                        .font(Type::NUM)
+                        .color(if open { t.p.accent_text } else { t.p.ink }),
+                ),
+            ));
         }
+    }
+
+    let mut grid = col().key("panel-settings").w_full().gap(14.0);
+    let mut cells = cells.into_iter();
+    while let Some(first) = cells.next() {
+        let mut line = row().w_full().gap(12.0).child(first);
+        line = match cells.next() {
+            Some(second) => line.child(second),
+            None => line.child(el().grow(1.0).min_w(0.0)),
+        };
+        grid = grid.child(line);
+    }
+
+    // Advanced: the pass-by-pass sampling, seed and the rest, beside the panel.
+    if let Some(w) = wf {
+        let open = s.open_chip.as_deref() == Some("settings")
+            && s.chip_anchor.as_deref() == Some("panel-advanced");
+        let summary_text = advanced_summary(s, w);
+        grid = grid.child(
+            el().key("panel-advanced-row").w_full().child(
+                cell_button(t, "panel-advanced", "Advanced settings", open, |s: &mut StudioApp| {
+                    composer::toggle_chip_at(s, "settings", Some("panel-advanced"));
+                    s.reveal_key = Some("panel-advanced-row".into());
+                })
+                .h(36.0)
+                .child(icon(&icons::SLIDERS, 14.0).color(if open { t.p.accent_text } else { t.p.muted }))
+                .child(
+                    text("Advanced")
+                        .font(Type::LABEL)
+                        .color(if open { t.p.accent_text } else { t.p.ink }),
+                )
+                .child(
+                    text(summary_text)
+                        .font(Type::SMALL)
+                        .color(t.p.muted)
+                        .truncate()
+                        .grow(1.0)
+                        .min_w(0.0),
+                )
+                .child(icon(&icons::CHEVRON_RIGHT, 12.0).color(t.p.faint)),
+            ),
+        );
     }
     grid
 }
 
 fn build_all_controls(s: &StudioApp, t: &StudioTheme) -> El {
-    let mut section = col().w_full().gap(8.0);
+    let open = s.panel_controls_open;
+    let count = s
+        .active_workflow()
+        .map(|w| s.controls(w).len())
+        .unwrap_or_default();
+    let mut section = col().w_full().gap(4.0);
     section = section.child(
         row()
             .key("settings-all-controls")
             .role("button")
-            .label("All controls")
+            .label(if open { "Hide all controls" } else { "All controls" })
+            .focusable(true)
+            .press_on_return()
             .cursor(Cursor::Pointer)
             .w_full()
-            .h(30.0)
-            .px(9.0)
+            .h(36.0)
+            .px(10.0)
             .center_y()
-            .gap(6.0)
-            .radius(10.0)
-            .hover(t.p.ink.alpha(0.06))
+            .gap(8.0)
+            .radius(8.0)
+            .fill(if open { rune::Color::TRANSPARENT } else { t.p.ink.alpha(0.04) })
+            .hover(t.p.ink.alpha(0.08))
             .focus_ring(2.0, 2.0, t.p.accent_text)
             .on_press(|s: &mut StudioApp| {
                 s.panel_controls_open = !s.panel_controls_open;
                 s.save_settings();
             })
-            .child(text("All controls").font(Type::LABEL).color(t.p.muted))
-            .child(spacer())
             .child(
                 icon(
-                    if s.panel_controls_open {
+                    if open {
                         &icons::CHEVRON_DOWN
                     } else {
                         &icons::CHEVRON_RIGHT
@@ -1299,12 +1727,20 @@ fn build_all_controls(s: &StudioApp, t: &StudioTheme) -> El {
                     12.0,
                 )
                 .color(t.p.faint),
+            )
+            .child(text("All controls").font(Type::LABEL).color(t.p.ink))
+            .child(spacer())
+            .child(
+                text(format!("{count} inputs"))
+                    .font(Type::SMALL)
+                    .color(t.p.faint),
             ),
     );
-    if s.panel_controls_open {
+    if open {
         // Fields only: the open Select's menu is built outside the memo by
-        // `build_create_panel`, so it survives memo hits. Nothing collects
-        // menus into this scratch layer.
+        // `build_create_panel`, so it survives memo hits. The docked list leaves
+        // out what the panel already edits above (model file, LoRAs, width and
+        // height); the filter and Show advanced still reach every input.
         let mut no_menus: Vec<El> = Vec::new();
         section = section.child(crate::controls::tune_sections(s, t, &mut no_menus, false));
     }
@@ -1315,16 +1751,16 @@ fn build_all_controls(s: &StudioApp, t: &StudioTheme) -> El {
             .label("Interrupt and generate")
             .cursor(Cursor::Pointer)
             .w_full()
-            .h(30.0)
-            .px(9.0)
+            .h(32.0)
+            .px(10.0)
             .center_y()
-            .radius(10.0)
+            .radius(8.0)
             .hover(t.p.ink.alpha(0.06))
             .focus_ring(2.0, 2.0, t.p.accent_text)
             .on_press(|s: &mut StudioApp| s.interrupt_and_generate(scene_clock().now))
             .child(
                 text("Interrupt and generate")
-                    .font(Type::LABEL)
+                    .font(Type::SMALL)
                     .color(t.p.muted),
             ),
     );
