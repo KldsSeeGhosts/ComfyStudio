@@ -23,6 +23,7 @@ mod perf_tests;
 mod platform;
 mod preset_art;
 mod projects;
+mod qa_fixtures;
 mod run_summary_ui;
 mod settings;
 mod shell_ui;
@@ -1426,6 +1427,17 @@ const SCENES: &[(&str, fn(&mut StudioApp))] = &[
     }),
     ("manager", scene_manager),
     ("server", scene_server),
+    // Matched before and after fixtures, the same on every build (see qa_fixtures.rs).
+    ("qa-create-compare", qa_fixtures::create_compare),
+    ("qa-create-compare-light", |s| {
+        qa_fixtures::create_compare(s);
+        s.appearance = AppearanceMode::Light
+    }),
+    ("qa-workflows", qa_fixtures::workflows_library),
+    ("qa-workflows-light", |s| {
+        qa_fixtures::workflows_library(s);
+        s.appearance = AppearanceMode::Light
+    }),
 ];
 fn scene_select(s: &mut StudioApp, pid: &str) {
     let id = s
@@ -1481,6 +1493,11 @@ fn scene_vary(s: &mut StudioApp) {
 
 fn setup(s: &mut StudioApp, waker: rune::Waker) {
     s.setup_runtime(waker);
+    if let Some(scene) = std::env::args().skip_while(|a| a != "--scene").nth(1)
+        && qa_fixtures::is_fixture(&scene)
+    {
+        qa_fixtures::art_after_setup(s);
+    }
     // Headless scenes never reach the network.
     s.auto_update_checks = !std::env::args_os().any(|arg| arg == "--scene");
     if std::env::args_os().any(|arg| arg == "--scene") {
