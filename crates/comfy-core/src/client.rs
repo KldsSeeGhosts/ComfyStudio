@@ -1548,8 +1548,15 @@ mod tests {
         )
         .unwrap();
 
-        // Wait past the initial attempt and the 1 s retry; Connecting must still fire once.
-        tokio::time::sleep(Duration::from_millis(1400)).await;
+        // Connecting fires after the first failed attempt. A refused connect returns at once on macOS and
+        // Linux but takes about 2 s on Windows, so wait for the first report instead of a fixed time, then
+        // stay through at least one more failed retry (backoff plus a slow refusal) and check it stays at one.
+        let started = tokio::time::Instant::now();
+        while count.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            assert!(started.elapsed() < Duration::from_secs(10), "no Connecting event within 10 s");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(4000)).await;
         handle.abort();
         assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
