@@ -8,6 +8,12 @@ The app writes to the server only on an explicit Save, inside the `workflows/` a
 existing ComfyUI service over your own SSH connection, and delete media it generated
 through the optional helper node.
 
+## Optional art workflows
+
+Install the [14 art workflows](server/workflow-pack/README.md) once on the ComfyUI
+server. Desktop and iPhone read the same API files. The pack includes Anima,
+Krea, Moss, Qwen lighting and expression edits, and transparent sprite cutouts.
+
 ## Build and run
 
 Requires a Rust toolchain with the 2024 edition.

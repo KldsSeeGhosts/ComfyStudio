@@ -1,0 +1,8 @@
+{
+  "1": {"inputs":{"image":"studio-art/sprite.png"},"class_type":"LoadImage","_meta":{"title":"Source sprite"}},
+  "2": {"inputs":{"bg_removal_name":"birefnet.safetensors"},"class_type":"LoadBackgroundRemovalModel","_meta":{"title":"Load Background Removal Model"}},
+  "3": {"inputs":{"resolution":1024,"bg_removal_model":["2",0],"image":["1",0]},"class_type":"RemoveBackground","_meta":{"title":"Remove Background"}},
+  "4": {"inputs":{"mask":["3",0]},"class_type":"InvertMask","_meta":{"title":"Invert Mask"}},
+  "5": {"inputs":{"image":["1",0],"alpha":["4",0]},"class_type":"JoinImageWithAlpha","_meta":{"title":"Join Image with Alpha"}},
+  "6": {"inputs":{"filename_prefix":"StudioRecipes/09d-cutout","images":["5",0]},"class_type":"SaveImage","_meta":{"title":"Save PNG"}}
+}
