@@ -142,6 +142,52 @@ fn distances(prompt: &Prompt) -> BTreeMap<String, usize> {
     }
     seen
 }
+/// Nodes that read an image as a structural guide (lineart, pose, depth) for a
+/// new picture, rather than as the picture to rework.
+const GUIDE_NODES: &[&str] = &["controlnet", "lllite", "t2iadapter"];
+/// Nodes that use an image as the picture itself: encoded to a latent, edited,
+/// referenced, upscaled or saved.
+const SOURCE_USES: &[&str] = &[
+    "vaeencode",
+    "encode",
+    "sampler",
+    "save",
+    "preview",
+    "reference",
+    "inpaint",
+    "edit",
+    "upscale",
+];
+
+/// Whether the image loaded at `loader` only reaches guide nodes (through any
+/// preprocessing), so it is a saved guide of the workflow and not a source slot.
+/// A take picked in the feed must never replace such an input.
+fn guide_only(prompt: &Prompt, loader: &str) -> bool {
+    let mut seen = BTreeSet::new();
+    let mut queue = vec![loader.to_owned()];
+    let mut guided = false;
+    while let Some(from) = queue.pop() {
+        for (id, node) in prompt {
+            let reads = node
+                .inputs
+                .values()
+                .any(|v| as_link(v, prompt).is_some_and(|(src, _)| src == from));
+            if !reads || !seen.insert(id.clone()) {
+                continue;
+            }
+            let lc = node.class_type.to_ascii_lowercase();
+            if contains(&lc, GUIDE_NODES) {
+                guided = true;
+            } else if contains(&lc, SOURCE_USES) {
+                return false;
+            } else {
+                queue.push(id.clone());
+            }
+        }
+    }
+    guided
+}
+
 pub fn classify(prompt: &Prompt) -> WorkflowCapabilities {
     let mut loaders = Vec::new();
     let (mut output, mut mask, mut video, mut edit, mut upscale) =
@@ -159,6 +205,7 @@ pub fn classify(prompt: &Prompt) -> WorkflowCapabilities {
         if lc.contains("loadimage")
             && !lc.contains("mask")
             && node.inputs.get("image").is_some_and(Value::is_string)
+            && !guide_only(prompt, id)
         {
             let title = node
                 ._meta
@@ -1063,6 +1110,39 @@ mod tests {
         let c = classify(&p);
         assert_eq!(c.family, ModelFamily::Krea2);
         assert_eq!(c.actions, [ActionKind::Vary]);
+    }
+    /// The 01-turbo-pinup recipe's only LoadImage is a lineart guide for Anima
+    /// LLLite. It is a Create workflow: a take in the feed must never replace it.
+    #[test]
+    fn a_guide_image_is_not_a_source_slot() {
+        let p: Prompt =
+            serde_json::from_str(include_str!("../testdata/turbo_pinup_api.json")).unwrap();
+        let c = classify(&p);
+        assert_eq!(c.actions, [ActionKind::Create]);
+        assert!(c.source_slot.is_none() && c.extra_image_slots.is_empty());
+
+        // Through a preprocessor into a ControlNet it is still a guide.
+        let mut cn = p.clone();
+        let node = |class: &str, inputs: Value| crate::types::PromptNode {
+            class_type: class.into(),
+            inputs: serde_json::from_value(inputs).unwrap(),
+            _meta: None,
+        };
+        cn.insert("20".into(), node("LineArtPreprocessor", json!({"image": ["10", 0]})));
+        cn.insert(
+            "21".into(),
+            node("ControlNetApplyAdvanced", json!({"image": ["20", 0], "positive": ["4", 0]})),
+        );
+        cn.get_mut("12").unwrap().inputs.insert("image".into(), json!(["20", 0]));
+        assert_eq!(classify(&cn).actions, [ActionKind::Create]);
+
+        // The same loader also encoded as the starting latent is a real source.
+        let mut img2img = p;
+        img2img.insert("20".into(), node("VAEEncode", json!({"pixels": ["10", 0], "vae": ["3", 0]})));
+        img2img.get_mut("7").unwrap().inputs.insert("latent_image".into(), json!(["20", 0]));
+        let c = classify(&img2img);
+        assert_eq!(c.actions, [ActionKind::Vary]);
+        assert_eq!(c.source_slot.unwrap().node_id, "10");
     }
     #[test]
     fn diff_and_clip_metadata() {
