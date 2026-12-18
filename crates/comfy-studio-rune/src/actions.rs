@@ -776,8 +776,20 @@ impl StudioApp {
         self.page = Page::Studio;
         self.workspace_mode = WorkspaceMode::App;
         self.tile_menu = None;
+        // A workflow the person saved (server, preset or import) keeps its own
+        // prompt, or the draft they typed into it: the source picture never
+        // rewrites it. Built-in and take-made variations start from the
+        // source's prompt.
+        let keeps_own = self.active_workflow().is_some_and(|w| {
+            matches!(
+                w.source,
+                WorkflowSource::Server | WorkflowSource::Preset | WorkflowSource::Imported
+            )
+        }) && !self.prompt_edit.text.trim().is_empty();
         let text = if a == ActionKind::Edit {
             self.drafts.get(&a).cloned().unwrap_or_default()
+        } else if keeps_own {
+            self.prompt_edit.text.clone()
         } else {
             source_prompt
         };
