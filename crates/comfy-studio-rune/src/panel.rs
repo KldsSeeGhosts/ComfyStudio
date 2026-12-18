@@ -136,6 +136,7 @@ fn panel_version(s: &StudioApp, width: f32, t: &StudioTheme) -> u64 {
     s.inspect.hash(&mut h);
     s.panel_controls_open.hash(&mut h);
     s.panel_avoid_open.hash(&mut h);
+    s.panel_style_open.hash(&mut h);
     s.lora_add_open.hash(&mut h);
     s.chip_anchor.as_deref().hash(&mut h);
     fn hash_edit(edit: &rune::TextEdit, h: &mut impl Hasher) {
@@ -151,7 +152,7 @@ fn panel_version(s: &StudioApp, width: f32, t: &StudioTheme) -> u64 {
             None => 0u8.hash(h),
         }
     }
-    for edit in [&s.prompt_edit, &s.negative_edit] {
+    for edit in [&s.prompt_edit, &s.negative_edit, &s.style_edit] {
         hash_edit(edit, &mut h);
     }
     hash_edit(&s.controls_filter, &mut h);
@@ -1006,16 +1007,25 @@ fn build_prompt_section(s: &StudioApp, t: &StudioTheme) -> El {
     let has_prompt = s
         .active_workflow()
         .is_some_and(|w| comfy_core::workflows::primary_prompt_target(&w.prompt).is_some());
+    // A two-part workflow: the person's own prompt is the big field, and the
+    // workflow's Style folds away under it.
+    let split = has_prompt && s.active_split().is_some();
     if has_prompt {
-        if let Some(button) = composer::new_prompt_button(s, t) {
-            section = section.child(
-                row()
-                    .w_full()
-                    .center_y()
-                    .child(text("Prompt").font(Type::HEADING).color(t.p.ink))
-                    .child(spacer())
-                    .child(button),
-            );
+        let button = composer::new_prompt_button(s, t);
+        if split || button.is_some() {
+            let mut head = row()
+                .w_full()
+                .center_y()
+                .child(
+                    text(if split { "Your prompt" } else { "Prompt" })
+                        .font(Type::HEADING)
+                        .color(t.p.ink),
+                )
+                .child(spacer());
+            if let Some(button) = button {
+                head = head.child(button);
+            }
+            section = section.child(head);
         }
         let input = rune::text_input(&s.prompt_edit, Type::PROMPT)
             .w_full()
@@ -1024,6 +1034,7 @@ fn build_prompt_section(s: &StudioApp, t: &StudioTheme) -> El {
                 match s.action {
                     ActionKind::Edit => "Describe the change",
                     ActionKind::Animate => "Describe the motion",
+                    _ if split => "Character, pose, outfit, place",
                     _ => "Describe what you want to see",
                 },
                 t.p.faint,
@@ -1033,7 +1044,7 @@ fn build_prompt_section(s: &StudioApp, t: &StudioTheme) -> El {
             .on_input_paste(|s: &mut StudioApp, content, _| s.paste_images(content))
             .on_input_change(|s: &mut StudioApp, _| composer::tags_follow_typing(s))
             .on_input_key(|s: &mut StudioApp, ev, tx| prompt_key_handler(s, ev, tx, false))
-            .label("Prompt")
+            .label(if split { "Your prompt" } else { "Prompt" })
             .key("positive-prompt-field");
         section = section.child(
             el().key("prompt-composer")
@@ -1055,6 +1066,9 @@ fn build_prompt_section(s: &StudioApp, t: &StudioTheme) -> El {
     }
     if !avoid_focused && !suggestions.is_empty() {
         section = section.child(composer::tag_row(s, t, &suggestions));
+    }
+    if split {
+        section = section.child(build_style_fold(s, t));
     }
     if !composer::has_negative(s) {
         return section;
@@ -1151,6 +1165,115 @@ fn build_prompt_section(s: &StudioApp, t: &StudioTheme) -> El {
         }
     }
     section
+}
+
+/// The Style part of a two-part prompt: a fold like Avoid that previews the
+/// workflow's style text, opens to edit it, and offers Reset when it differs from
+/// the saved workflow.
+fn build_style_fold(s: &StudioApp, t: &StudioTheme) -> El {
+    let k = &t.kit;
+    let open = s.panel_style_open || s.style_edit.focused;
+    let existing = s.style_edit.text.trim();
+    let changed = s.style_changed();
+    let mut head = row()
+        .key("panel-style")
+        .role("button")
+        .label(if open { "Hide Style" } else { "Edit Style" })
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .grow(1.0)
+        .min_w(0.0)
+        .h(32.0)
+        .px(10.0)
+        .gap(8.0)
+        .center_y()
+        .radius(8.0)
+        .hover(t.p.hover)
+        .focus_ring(2.0, 2.0, t.p.accent_text)
+        .on_press(|s: &mut StudioApp, tx: &mut Tx| {
+            let open = s.panel_style_open || s.style_edit.focused;
+            s.panel_style_open = !open;
+            if open {
+                s.style_edit.focused = false;
+            } else {
+                tx.focus("style-prompt-field", false);
+            }
+        })
+        .child(
+            icon(
+                if open {
+                    &icons::CHEVRON_DOWN
+                } else {
+                    &icons::CHEVRON_RIGHT
+                },
+                12.0,
+            )
+            .color(t.p.faint),
+        )
+        .child(text("Style").font(Type::LABEL).color(t.p.muted));
+    if changed {
+        head = head.child(
+            el().key("chip-style-dot")
+                .size(5.0, 5.0)
+                .radius(2.5)
+                .fill(t.p.accent_text)
+                .help("Changed from the saved workflow"),
+        );
+    }
+    if !open {
+        head = head.child(
+            text(if existing.is_empty() {
+                "Nothing".to_string()
+            } else {
+                existing.replace('\n', " ")
+            })
+            .key("panel-style-preview")
+            .font(Type::SMALL)
+            .color(if existing.is_empty() { t.p.faint } else { t.p.ink.alpha(0.72) })
+            .truncate()
+            .grow(1.0)
+            .min_w(0.0),
+        );
+    }
+    let mut bar = row().w_full().min_w(0.0).center_y().gap(4.0).child(head);
+    if changed {
+        bar = bar.child(
+            composer::ghost_button(t, "style-reset", "Reset Style to saved", false, |s: &mut StudioApp| {
+                s.reset_style()
+            })
+            .focusable(true)
+            .press_on_return()
+            .help("Put the workflow's saved Style back")
+            .child(text("Reset").font(Type::SMALL).color(t.p.muted)),
+        );
+    }
+    let mut fold = col().w_full().gap(8.0).child(
+        el().w_full()
+            .radius(8.0)
+            .fill(if open { rune::Color::TRANSPARENT } else { t.p.ink.alpha(0.04) })
+            .child(bar),
+    );
+    if open {
+        let input = rune::text_input(&s.style_edit, Type::BODY)
+            .w_full()
+            .color(t.p.ink)
+            .placeholder("Artist, quality and style tags", t.p.faint)
+            .caret(t.p.accent_text, k.selection())
+            .on_edit(|s: &mut StudioApp| &mut s.style_edit)
+            .on_input_change(|s: &mut StudioApp, _| composer::tags_follow_typing(s))
+            .on_input_key(|s: &mut StudioApp, ev, tx| {
+                composer::field_escape(s, ev, tx) || composer::run_keys(s, ev)
+            })
+            .label("Style")
+            .key("style-prompt-field");
+        fold = fold.child(field_box(
+            t,
+            s.style_edit.focused,
+            rune::auto_grow(input, 2, 6).px(4.0),
+        ));
+    }
+    fold
 }
 
 /// A group heading with an optional trailing control on the same line.

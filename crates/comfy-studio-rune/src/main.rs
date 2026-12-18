@@ -782,6 +782,32 @@ fn scene_studio_live(s: &mut StudioApp) {
     };
 }
 
+/// Two style workflows with the two-part prompt ("Style prompt" and "Your prompt"), the
+/// person's prompt typed once, on the Make panel.
+fn scene_studio_split(s: &mut StudioApp) {
+    scene_studio_live(s);
+    s.single_view = true;
+    s.panel_single = true;
+    s.panel_feed = true;
+    for (id, name, style) in [
+        ("split-mel", "Anima @mel", "@mel, masterpiece, best quality, newest, very aesthetic"),
+        ("split-moss", "Moss + Diives", "by moss, by diives, masterpiece, best quality"),
+    ] {
+        let mut wf = comfy_core::workflows::split_prompt_example(
+            id,
+            style,
+            "1girl, solo, full body, standing, simple background",
+        );
+        wf.name = name.into();
+        s.capture_baseline(&wf);
+        s.workflows.push(wf);
+    }
+    s.pick_workflow("split-mel");
+    s.prompt_edit
+        .replace_text("rukia kuchiki, black kimono, sitting on a veranda, cherry blossoms, evening light");
+    s.sync_prompt_edits_to_workflow();
+}
+
 /// The five workflows a real server switches between, with their real long names and
 /// heads, pinned in the quick switcher, and JANIMA BunnySlop active with its LoRA on.
 fn scene_server_workflows(s: &mut StudioApp) {
@@ -1362,6 +1388,20 @@ const SCENES: &[(&str, fn(&mut StudioApp))] = &[
         scene_studio_live(s);
         s.single_view = true;
         s.auto_queue = true;
+        s.appearance = AppearanceMode::Light
+    }),
+    ("studio-split", |s| {
+        scene_studio_split(s);
+    }),
+    ("studio-split-open", |s| {
+        scene_studio_split(s);
+        s.panel_style_open = true;
+        s.style_edit.replace_text("@mel, masterpiece, best quality, flat color, lineart");
+        s.sync_prompt_edits_to_workflow();
+    }),
+    ("studio-split-light", |s| {
+        scene_studio_split(s);
+        s.panel_style_open = true;
         s.appearance = AppearanceMode::Light
     }),
     ("studio-panel-details", |s| {

@@ -1496,6 +1496,7 @@ fn control_order_key(control: &Control) -> (usize, &str, &str) {
 pub fn controls_for(prompt: &Prompt, definitions: &NodeDefinitions) -> Vec<Control> {
     let positives = text_sources(prompt, "positive");
     let negatives = text_sources(prompt, "negative");
+    let style_node = split_prompt(prompt).map(|s| s.style_node);
     let mut controls = Vec::new();
 
     // Sort node IDs numerically when possible so controls stay in natural node order.
@@ -1546,7 +1547,9 @@ pub fn controls_for(prompt: &Prompt, definitions: &NodeDefinitions) -> Vec<Contr
                 && value.is_string()
             {
                 group = ControlGroup::Prompt;
-                label = if positives.contains(id) {
+                label = if style_node.as_ref() == Some(id) {
+                    "Style".into()
+                } else if positives.contains(id) {
                     "Prompt".into()
                 } else if negatives.contains(id) {
                     "Negative prompt".into()
@@ -1608,7 +1611,68 @@ pub fn has_image_input(prompt: &Prompt) -> bool {
     })
 }
 
+/// `_meta.title` of the node holding a workflow's own style text (artist, quality and
+/// style LoRA tags) in a two-part positive prompt.
+pub const STYLE_PROMPT_TITLE: &str = "Style prompt";
+/// `_meta.title` of the node holding the person's own part of a two-part prompt.
+pub const YOUR_PROMPT_TITLE: &str = "Your prompt";
+
+/// A two-part positive prompt: the workflow's style text and the person's own text,
+/// each in its own string node. The graph joins them itself (for example with
+/// `StringConcatenate`); the app only fills the two values.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SplitPrompt {
+    pub style_node: String,
+    pub style: String,
+    pub your_node: String,
+    pub yours: String,
+}
+
+/// The node with this exact title (trimmed, any case) and a literal string `value`,
+/// when exactly one node qualifies.
+fn titled_value_node<'a>(prompt: &'a Prompt, title: &str) -> Option<(&'a String, &'a str)> {
+    let mut found = prompt.iter().filter_map(|(id, node)| {
+        let t = node._meta.as_ref()?.title.as_deref()?;
+        if !t.trim().eq_ignore_ascii_case(title) {
+            return None;
+        }
+        node.inputs.get("value")?.as_str().map(|v| (id, v))
+    });
+    let first = found.next()?;
+    found.next().is_none().then_some(first)
+}
+
+/// The "Style prompt" and "Your prompt" pair, when the workflow has both. A workflow
+/// without the pair (or with duplicates) returns `None` and keeps the one-field prompt.
+pub fn split_prompt(prompt: &Prompt) -> Option<SplitPrompt> {
+    let (style_node, style) = titled_value_node(prompt, STYLE_PROMPT_TITLE)?;
+    let (your_node, yours) = titled_value_node(prompt, YOUR_PROMPT_TITLE)?;
+    (style_node != your_node).then(|| SplitPrompt {
+        style_node: style_node.clone(),
+        style: style.to_string(),
+        your_node: your_node.clone(),
+        yours: yours.to_string(),
+    })
+}
+
+/// Fill the two parts of a split prompt. `None` leaves that part as it is. Returns
+/// false (and changes nothing) when the workflow has no pair.
+pub fn fill_split_prompt(prompt: &mut Prompt, style: Option<&str>, yours: Option<&str>) -> bool {
+    let Some(split) = split_prompt(prompt) else {
+        return false;
+    };
+    for (node, text) in [(&split.style_node, style), (&split.your_node, yours)] {
+        if let (Some(text), Some(n)) = (text, prompt.get_mut(node)) {
+            n.inputs.insert("value".into(), Value::String(text.to_string()));
+        }
+    }
+    true
+}
+
 pub fn prompt_text(prompt: &Prompt) -> String {
+    if let Some(split) = split_prompt(prompt) {
+        return split.yours;
+    }
     let controls = controls_for(prompt, &NodeDefinitions::new());
     controls
         .iter()
@@ -1635,6 +1699,9 @@ pub fn negative_prompt_text(prompt: &Prompt) -> Option<(String, String, String)>
 }
 
 pub fn primary_prompt_target(prompt: &Prompt) -> Option<(String, String, String)> {
+    if let Some(split) = split_prompt(prompt) {
+        return Some((split.your_node, "value".into(), split.yours));
+    }
     let controls = controls_for(prompt, &NodeDefinitions::new());
     controls
         .iter()
@@ -2296,6 +2363,28 @@ pub fn graph_layout(
     (positions, edges)
 }
 
+/// A starter graph with a two-part positive prompt: "Style prompt" and "Your prompt"
+/// joined by `StringConcatenate` into the positive encoder. For tests and QA scenes.
+#[doc(hidden)]
+pub fn split_prompt_example(id: &str, style: &str, yours: &str) -> Workflow {
+    let mut wf = starter_workflow();
+    wf.id = id.into();
+    wf.name = id.into();
+    wf.source = WorkflowSource::Preset;
+    let extra = json!({
+        "8": { "class_type": "PrimitiveStringMultiline", "inputs": { "value": style }, "_meta": { "title": STYLE_PROMPT_TITLE } },
+        "9": { "class_type": "PrimitiveStringMultiline", "inputs": { "value": yours }, "_meta": { "title": YOUR_PROMPT_TITLE } },
+        "10": { "class_type": "StringConcatenate", "inputs": { "string_a": ["8", 0], "string_b": ["9", 0], "delimiter": ", " }, "_meta": { "title": "Join prompt" } }
+    });
+    for (nid, node) in validate_prompt(&extra).expect("split nodes are valid") {
+        wf.prompt.insert(nid, node);
+    }
+    if let Some(enc) = wf.prompt.get_mut("2") {
+        enc.inputs.insert("text".into(), json!(["10", 0]));
+    }
+    wf
+}
+
 pub fn starter_workflow() -> Workflow {
     let raw = json!({
         "1": { "class_type": "CheckpointLoaderSimple", "inputs": { "ckpt_name": "sd_xl_base_1.0.safetensors" }, "_meta": { "title": "Load Checkpoint" } },
@@ -2818,6 +2907,82 @@ fn h3_variation_from(prompt: &Prompt) -> Option<Prompt> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_split_prompt_is_found_by_its_two_titles() {
+        let wf = split_prompt_example("split", "by mel, masterpiece", "1girl, solo, standing");
+        let split = split_prompt(&wf.prompt).expect("pair");
+        assert_eq!(split.style, "by mel, masterpiece");
+        assert_eq!(split.yours, "1girl, solo, standing");
+        assert_eq!((split.style_node.as_str(), split.your_node.as_str()), ("8", "9"));
+        // The one-field helpers point at the person's part, never the style.
+        assert_eq!(prompt_text(&wf.prompt), "1girl, solo, standing");
+        assert_eq!(primary_prompt_target(&wf.prompt).unwrap().0, "9");
+        let controls = controls_for(&wf.prompt, &NodeDefinitions::new());
+        let label = |id: &str| controls.iter().find(|c| c.node_id == id).unwrap().label.clone();
+        assert_eq!(label("8"), "Style");
+        assert_eq!(label("9"), "Prompt");
+        // Negative stays where it was.
+        assert_eq!(negative_prompt_text(&wf.prompt).unwrap().0, "3");
+    }
+
+    #[test]
+    fn a_workflow_without_the_pair_keeps_the_one_field_prompt() {
+        let plain = starter_workflow();
+        assert!(split_prompt(&plain.prompt).is_none());
+        assert_eq!(primary_prompt_target(&plain.prompt).unwrap().0, "2");
+        let mut p = plain.prompt.clone();
+        assert!(!fill_split_prompt(&mut p, Some("x"), Some("y")));
+        assert_eq!(p, plain.prompt);
+        // Only one of the two titles is not a pair either.
+        let mut half = split_prompt_example("half", "style", "yours").prompt;
+        half.get_mut("8").unwrap()._meta = None;
+        assert!(split_prompt(&half).is_none());
+        // Nor are two nodes with the same title.
+        let mut twice = split_prompt_example("twice", "style", "yours").prompt;
+        twice.get_mut("8").unwrap()._meta.as_mut().unwrap().title = Some("Your prompt".into());
+        assert!(split_prompt(&twice).is_none());
+    }
+
+    #[test]
+    fn filling_a_split_prompt_sets_only_the_two_values() {
+        let wf = split_prompt_example("split", "style a", "yours a");
+        let mut p = wf.prompt.clone();
+        assert!(fill_split_prompt(&mut p, None, Some("Rukia, kimono, sitting")));
+        let split = split_prompt(&p).unwrap();
+        assert_eq!((split.style.as_str(), split.yours.as_str()), ("style a", "Rukia, kimono, sitting"));
+        assert!(fill_split_prompt(&mut p, Some("by moss, by diives"), None));
+        assert_eq!(split_prompt(&p).unwrap().style, "by moss, by diives");
+        // The app never joins them: the join node and encoder keep their links.
+        assert_eq!(p["10"].inputs, wf.prompt["10"].inputs);
+        assert_eq!(p["2"].inputs, wf.prompt["2"].inputs);
+    }
+
+    #[test]
+    fn an_imported_editor_graph_keeps_the_pair_titles() {
+        let ui = json!({
+            "nodes": [
+                { "id": 8, "type": "PrimitiveStringMultiline", "title": "Style prompt", "inputs": [], "outputs": [{ "name": "STRING", "type": "STRING", "links": [1] }], "widgets_values": ["by mel"] },
+                { "id": 9, "type": "PrimitiveStringMultiline", "title": "Your prompt", "inputs": [], "outputs": [{ "name": "STRING", "type": "STRING", "links": [2] }], "widgets_values": ["1girl, solo"] },
+                { "id": 10, "type": "StringConcatenate", "inputs": [
+                    { "name": "string_a", "type": "STRING", "link": 1 },
+                    { "name": "string_b", "type": "STRING", "link": 2 }
+                ], "outputs": [{ "name": "STRING", "type": "STRING", "links": [] }], "widgets_values": [", "] }
+            ],
+            "links": [[1, 8, 0, 10, 0, "STRING"], [2, 9, 0, 10, 1, "STRING"]]
+        });
+        let mut defs = NodeDefinitions::new();
+        let def = |input: Value| -> crate::types::NodeDefinition {
+            serde_json::from_value(json!({ "input": input })).unwrap()
+        };
+        defs.insert("PrimitiveStringMultiline".into(), def(json!({ "required": { "value": ["STRING", { "multiline": true }] } })));
+        defs.insert("StringConcatenate".into(), def(json!({ "required": {
+            "string_a": ["STRING", {}], "string_b": ["STRING", {}], "delimiter": ["STRING", {}]
+        } })));
+        let (prompt, _) = ui_to_prompt(&ui, &defs).expect("editor graph converts");
+        let split = split_prompt(&prompt).expect("pair survives import");
+        assert_eq!((split.style.as_str(), split.yours.as_str()), ("by mel", "1girl, solo"));
+    }
+
     #[test]
     fn a_variation_reuses_the_graph_that_made_the_picture() {
         let w = anime_lora_workflow();

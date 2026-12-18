@@ -151,6 +151,9 @@ pub struct AppSettings {
     /// Workflows picked lately, most recent first; they fill the quick switcher's free slots.
     #[serde(default)]
     pub quick_recent: Vec<String>,
+    /// The person's own part of a two-part prompt, kept across workflows and launches.
+    #[serde(default)]
+    pub your_prompt: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -192,6 +195,7 @@ impl Default for AppSettings {
             panel_controls_open: false,
             quick_pins: Vec::new(),
             quick_recent: Vec::new(),
+            your_prompt: None,
         }
     }
 }
