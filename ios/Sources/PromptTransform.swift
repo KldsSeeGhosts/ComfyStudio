@@ -19,7 +19,7 @@ enum PromptTransform {
         for (id, node) in prompt {
             var inputs = node.inputs
             for (key, value) in node.inputs {
-                guard let number = value.numberValue, seedPattern.firstMatch(in: key, options: [], range: NSRange(key.startIndex..., in: key)) != nil else { continue }
+                guard value.numberValue != nil, isSeedKey(key) else { continue }
                 switch seedMode {
                 case .random:
                     var bytes = UInt64()
@@ -45,11 +45,14 @@ enum PromptTransform {
         case random, fixed, increment
     }
 
-    private static let seedPattern = try! NSRegularExpression(pattern: "^(seed|noise_seed)$")
-
     static func isSeedKey(_ key: String) -> Bool {
-        seedPattern.firstMatch(in: key, options: [], range: NSRange(key.startIndex..., in: key)) != nil
+        key == "seed" || key == "noise_seed"
     }
+
+    private static let samplingKeyTokens: [String] = [
+        "seed", "steps", "cfg", "sampler", "scheduler", "denoise", "strength",
+        "ckpt_name", "unet_name", "clip_name", "vae_name", "lora_name", "model_name", "guidance",
+    ]
 
     /// Whether this numeric seed cannot be replayed or incremented exactly. Seeds at or
     /// above 2^53 stored as Double have already lost low bits, and a fractional seed has
@@ -227,7 +230,7 @@ enum PromptTransform {
                     else { label = node.title ?? Self.humanize(key) }
                 } else if ["width", "height", "batch_size", "length", "frames", "frame_rate"].contains(key) {
                     group = .image
-                } else if key.range(of: "seed|steps|cfg|sampler|scheduler|denoise|strength|ckpt_name|unet_name|clip_name|vae_name|lora_name|model_name|guidance", options: .regularExpression) != nil {
+                } else if Self.samplingKeyTokens.contains(where: { key.contains($0) }) {
                     group = .sampling
                 }
                 controls.append(Control(

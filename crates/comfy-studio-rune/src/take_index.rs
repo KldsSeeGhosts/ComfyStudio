@@ -73,7 +73,7 @@ impl StudioApp {
             }
         }
         let indices: Rc<[usize]> = self
-            .project_indices(&self.active_project.clone(), favorites_only)
+            .project_indices(&self.active_project, favorites_only)
             .iter()
             .copied()
             .collect();
@@ -109,7 +109,13 @@ impl StudioApp {
         {
             return indices.clone();
         }
-        let needle = query.to_ascii_lowercase();
+        let needle = query.as_bytes();
+        let contains_icase = |haystack: &str| {
+            let h = haystack.as_bytes();
+            !needle.is_empty()
+                && h.len() >= needle.len()
+                && h.windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle))
+        };
         let indices: Rc<[usize]> = self
             .results
             .iter()
@@ -122,9 +128,9 @@ impl StudioApp {
                     GalleryFilter::Temp => r.asset.kind == "temp",
                 };
                 keep && (needle.is_empty()
-                    || [&r.title, &r.workflow, &r.asset.filename]
-                        .iter()
-                        .any(|v| v.to_ascii_lowercase().contains(&needle)))
+                    || contains_icase(&r.title)
+                    || contains_icase(&r.workflow)
+                    || contains_icase(&r.asset.filename))
             })
             .map(|(i, _)| i)
             .collect();

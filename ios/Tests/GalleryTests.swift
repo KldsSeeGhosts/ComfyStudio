@@ -186,4 +186,13 @@ final class GalleryTests: XCTestCase {
         XCTAssertEqual(ViewerPaging.scoped(images, to: ["4", "2"]).map(\.id), ["2", "4"])
         XCTAssertEqual(ViewerPaging.scoped(images, to: []).map(\.id), [])
     }
+
+    func testGalleryGroupingHandles661TakesAcrossDays() {
+        let items: [ResultItem] = (0..<661).map { i in
+            take("take-\(i)", hoursAgo: Double(i % 96))
+        }
+        let sections = GalleryGrouping.byDay(items, calendar: calendar, now: now)
+        XCTAssertEqual(sections.flatMap(\.items).count, 661)
+        XCTAssertEqual(sections.first?.title, "Today")
+    }
 }

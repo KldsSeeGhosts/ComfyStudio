@@ -34,6 +34,11 @@ final class ComfySocket: NSObject, URLSessionWebSocketDelegate, @unchecked Senda
     private(set) var state: ConnectionState = .reconnecting
     /// The foreground ping still waiting for its pong.
     private var pingToken: UUID?
+    /// Periodic keepalive timer while connected, mirroring desktop's 15 s ping / 45 s silence limit.
+    private var heartbeatTimer: DispatchSourceTimer?
+    private var lastHeard = Date()
+    private static let pingInterval: TimeInterval = 15
+    private static let silenceLimit: TimeInterval = 45
     private let queue = DispatchQueue(label: "com.kidsseeghosts.comfy-studio.socket", qos: .userInitiated)
 
     var onEvent: ((ComfyEvent) -> Void)?
@@ -43,12 +48,16 @@ final class ComfySocket: NSObject, URLSessionWebSocketDelegate, @unchecked Senda
     init(server: URL, clientId: String) {
         self.server = server
         self.clientId = clientId
-        var components = URLComponents(url: server, resolvingAgainstBaseURL: false)!
-        if components.scheme == "https" { components.scheme = "wss" }
-        else { components.scheme = "ws" }
-        components.path += "/ws"
-        components.queryItems = [URLQueryItem(name: "clientId", value: clientId)]
-        self.socketURL = components.url!
+        let builtURL: URL = {
+            guard var components = URLComponents(url: server, resolvingAgainstBaseURL: false) else {
+                return server.appendingPathComponent("ws")
+            }
+            components.scheme = components.scheme == "https" ? "wss" : "ws"
+            components.path += "/ws"
+            components.queryItems = [URLQueryItem(name: "clientId", value: clientId)]
+            return components.url ?? server.appendingPathComponent("ws")
+        }()
+        self.socketURL = builtURL
         super.init()
         // The delegate reports the handshake result; the real ComfyUI server sends no
         // `connection` event of its own (the desktop's Rust bridge synthesizes one).
@@ -73,6 +82,7 @@ final class ComfySocket: NSObject, URLSessionWebSocketDelegate, @unchecked Senda
         lock.lock()
         stopped = true
         generation += 1
+        stopHeartbeatLocked()
         let task = self.task
         self.task = nil
         lock.unlock()
@@ -112,6 +122,7 @@ final class ComfySocket: NSObject, URLSessionWebSocketDelegate, @unchecked Senda
     private func scheduleReconnect(from failed: URLSessionWebSocketTask, after override: TimeInterval? = nil) {
         lock.lock()
         guard !stopped, failed === task else { lock.unlock(); return }
+        stopHeartbeatLocked()
         task = nil
         state = .reconnecting
         generation += 1
@@ -150,6 +161,7 @@ final class ComfySocket: NSObject, URLSessionWebSocketDelegate, @unchecked Senda
                     }
                 case .success(let message):
                     guard self.isLive(task) else { return }
+                    self.markHeard()
                     switch message {
                     case .string(let text):
                         if let event = Self.parseEvent(text) {
@@ -187,9 +199,54 @@ final class ComfySocket: NSObject, URLSessionWebSocketDelegate, @unchecked Senda
         lock.lock()
         guard !stopped, task === self.task else { lock.unlock(); return }
         stopped = true
+        stopHeartbeatLocked()
         state = .denied
         lock.unlock()
         onState?(.denied)
+    }
+
+    private func markHeard() {
+        lock.lock()
+        lastHeard = Date()
+        lock.unlock()
+    }
+
+    private func stopHeartbeatLocked() {
+        heartbeatTimer?.cancel()
+        heartbeatTimer = nil
+    }
+
+    private func startHeartbeatLocked(for liveTask: URLSessionWebSocketTask) {
+        stopHeartbeatLocked()
+        lastHeard = Date()
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(
+            deadline: .now() + Self.pingInterval,
+            repeating: Self.pingInterval,
+            leeway: .seconds(2)
+        )
+        timer.setEventHandler { [weak self, weak liveTask] in
+            guard let self, let liveTask else { return }
+            self.lock.lock()
+            let active = !self.stopped && self.task === liveTask
+            let silentFor = Date().timeIntervalSince(self.lastHeard)
+            self.lock.unlock()
+            guard active else { return }
+            if silentFor >= Self.silenceLimit {
+                self.scheduleReconnect(from: liveTask)
+                return
+            }
+            liveTask.sendPing { [weak self] error in
+                guard let self else { return }
+                if error != nil {
+                    self.scheduleReconnect(from: liveTask)
+                } else {
+                    self.markHeard()
+                }
+            }
+        }
+        heartbeatTimer = timer
+        timer.resume()
     }
 
     private func handle(_ event: ComfyEvent, from task: URLSessionWebSocketTask) {
@@ -265,6 +322,7 @@ extension ComfySocket {
         guard !stopped, webSocketTask === task else { lock.unlock(); return }
         delay = 1
         state = .connected
+        startHeartbeatLocked(for: webSocketTask)
         lock.unlock()
         // Arm the receive loop only now that the handshake completed. Arming it
         // before open left task state where the first receive could stall with
@@ -277,6 +335,19 @@ extension ComfySocket {
         NSLog("ComfySocket: closed with code %d", closeCode.rawValue)
         // A refused handshake never reaches didOpen, so it never arms a receive
         // loop to report the failure: check the handshake status here instead.
+        let status = (webSocketTask.response as? HTTPURLResponse)?.statusCode
+        if status == 401 || status == 403 {
+            deny(webSocketTask)
+        } else {
+            scheduleReconnect(from: webSocketTask)
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        // Transport failures during the initial handshake (connection refused, DNS, TLS,
+        // timeout, or non-101 HTTP response) never reach didOpen and may skip didCloseWith.
+        // Without this delegate hook, `self.task` stays non-nil and reconnects stall forever.
+        guard let webSocketTask = task as? URLSessionWebSocketTask else { return }
         let status = (webSocketTask.response as? HTTPURLResponse)?.statusCode
         if status == 401 || status == 403 {
             deny(webSocketTask)

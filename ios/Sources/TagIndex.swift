@@ -100,24 +100,26 @@ enum TagIndex {
         var groups = Array(repeating: [TagSuggestion](), count: 4)
         for tag in tags {
             if Task.isCancelled { return [] }
+            let need1 = max(0, limit - groups[0].count)
+            let need2 = max(0, need1 - groups[1].count)
+            let need3 = max(0, need2 - groups[2].count)
             var alias: String?
             let group: Int
             if tag.nameKey.hasPrefix(needle) {
                 group = 0
-            } else if tag.nameKey.contains(wordNeedle) {
+            } else if groups[1].count < need1, tag.nameKey.contains(wordNeedle) {
                 group = 1
-            } else if let index = tag.aliasKeys.firstIndex(where: { $0.hasPrefix(needle) }) {
+            } else if groups[2].count < need2,
+                      let index = tag.aliasKeys.firstIndex(where: { $0.hasPrefix(needle) }) {
                 group = 2
                 alias = tag.aliases[index]
-            } else if matchSubstring, tag.nameKey.contains(needle) {
+            } else if matchSubstring, groups[3].count < need3, tag.nameKey.contains(needle) {
                 group = 3
             } else {
                 continue
             }
-            if groups[group].count < limit {
-                groups[group].append(TagSuggestion(tag: tag, matchedAlias: alias))
-            }
-            if groups[0].count == limit { break }
+            groups[group].append(TagSuggestion(tag: tag, matchedAlias: alias))
+            if group == 0 && groups[0].count >= limit { break }
         }
         return Array(groups.joined().prefix(limit))
     }

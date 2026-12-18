@@ -49,19 +49,40 @@ pub fn category_name(category: u8) -> &'static str {
 }
 
 pub fn search_key(text: &str) -> String {
-    let stripped: String = text.to_lowercase().chars().filter(|c| *c != '\\').collect();
-    let trimmed = stripped.trim();
+    let trimmed = text.trim_matches(|c: char| c == '\\' || c.is_whitespace());
     let mut out = String::with_capacity(trimmed.len());
     let mut in_sep = false;
-    for ch in trimmed.chars() {
-        if ch.is_whitespace() || ch == '_' {
-            if !in_sep {
-                out.push('_');
-                in_sep = true;
+    if trimmed.is_ascii() {
+        for &b in trimmed.as_bytes() {
+            if b == b'\\' {
+                continue;
             }
-        } else {
-            out.push(ch);
-            in_sep = false;
+            if b.is_ascii_whitespace() || b == b'_' {
+                if !in_sep {
+                    out.push('_');
+                    in_sep = true;
+                }
+            } else {
+                out.push(b.to_ascii_lowercase() as char);
+                in_sep = false;
+            }
+        }
+        return out;
+    }
+    for raw in trimmed.chars() {
+        if raw == '\\' {
+            continue;
+        }
+        for ch in raw.to_lowercase() {
+            if ch.is_whitespace() || ch == '_' {
+                if !in_sep {
+                    out.push('_');
+                    in_sep = true;
+                }
+            } else {
+                out.push(ch);
+                in_sep = false;
+            }
         }
     }
     out
@@ -101,19 +122,37 @@ pub fn parse_tag_csv(text: &str) -> Vec<Tag> {
         if line.is_empty() {
             continue;
         }
-        let cols = split_csv_line(line);
-        let Some(name) = cols.first().filter(|s| !s.is_empty()) else {
-            continue;
-        };
-        let Some(count) = cols.get(2).and_then(|s| s.parse::<u64>().ok()) else {
-            continue;
-        };
-        let category = cols
-            .get(1)
-            .and_then(|s| s.parse::<u8>().ok())
-            .unwrap_or(0);
-        let aliases: Vec<String> = cols
-            .get(3)
+        let (name, category, count, aliases_raw): (String, u8, u64, Option<String>) =
+            if !line.contains('"') {
+                let mut cols = line.split(',');
+                let Some(name) = cols.next().filter(|s| !s.is_empty()) else {
+                    continue;
+                };
+                let category = cols
+                    .next()
+                    .and_then(|s| s.parse::<u8>().ok())
+                    .unwrap_or(0);
+                let Some(count) = cols.next().and_then(|s| s.parse::<u64>().ok()) else {
+                    continue;
+                };
+                let aliases_raw = cols.next().map(ToOwned::to_owned);
+                (name.to_owned(), category, count, aliases_raw)
+            } else {
+                let cols = split_csv_line(line);
+                let Some(name) = cols.first().filter(|s| !s.is_empty()) else {
+                    continue;
+                };
+                let Some(count) = cols.get(2).and_then(|s| s.parse::<u64>().ok()) else {
+                    continue;
+                };
+                let category = cols
+                    .get(1)
+                    .and_then(|s| s.parse::<u8>().ok())
+                    .unwrap_or(0);
+                (name.clone(), category, count, cols.get(3).cloned())
+            };
+        let aliases: Vec<String> = aliases_raw
+            .as_deref()
             .map(|raw| {
                 raw.split(',')
                     .map(str::trim)
@@ -124,7 +163,7 @@ pub fn parse_tag_csv(text: &str) -> Vec<Tag> {
             .unwrap_or_default();
         let alias_keys = aliases.iter().map(|a| search_key(a)).collect();
         tags.push(Tag {
-            name: name.clone(),
+            name,
             category,
             count,
             aliases,
@@ -136,6 +175,9 @@ pub fn parse_tag_csv(text: &str) -> Vec<Tag> {
 }
 
 pub fn search_tags(tags: &[Tag], query: &str, limit: usize, used: &HashSet<String>) -> Vec<Suggestion> {
+    if limit == 0 {
+        return Vec::new();
+    }
     let key = search_key(query);
     if key.chars().filter(|c| *c != '_').count() < MIN_QUERY {
         return Vec::new();
@@ -149,29 +191,51 @@ pub fn search_tags(tags: &[Tag], query: &str, limit: usize, used: &HashSet<Strin
     let substring = needle.chars().take(3).count() >= 3;
     let mut groups: [Vec<Suggestion>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
     for tag in tags {
+        let need1 = limit.saturating_sub(groups[0].len());
+        let need2 = need1.saturating_sub(groups[1].len());
+        let need3 = need2.saturating_sub(groups[2].len());
         let mut group: Option<usize> = None;
         let mut alias = None;
         let mut start = 0usize;
         if tag.name.starts_with(&needle) {
             group = Some(0);
-        } else if let Some(pos) = tag.name.find(&word_needle) {
-            group = Some(1);
-            start = pos + 1;
-        } else if let Some(idx) = tag.alias_keys.iter().position(|item| item.starts_with(&needle)) {
-            group = Some(2);
-            alias = Some(&tag.aliases[idx]);
-        } else if substring {
-            if let Some(pos) = tag.name.find(&needle) {
+        } else if groups[1].len() < need1 {
+            if let Some(pos) = tag.name.find(&word_needle) {
+                group = Some(1);
+                start = pos + 1;
+            } else if groups[2].len() < need2
+                && let Some(idx) = tag.alias_keys.iter().position(|item| item.starts_with(&needle))
+            {
+                group = Some(2);
+                alias = Some(&tag.aliases[idx]);
+            } else if substring
+                && groups[3].len() < need3
+                && let Some(pos) = tag.name.find(&needle)
+            {
                 group = Some(3);
                 start = pos;
             }
+        } else if groups[2].len() < need2 {
+            if let Some(idx) = tag.alias_keys.iter().position(|item| item.starts_with(&needle)) {
+                group = Some(2);
+                alias = Some(&tag.aliases[idx]);
+            } else if substring
+                && groups[3].len() < need3
+                && let Some(pos) = tag.name.find(&needle)
+            {
+                group = Some(3);
+                start = pos;
+            }
+        } else if substring
+            && groups[3].len() < need3
+            && let Some(pos) = tag.name.find(&needle)
+        {
+            group = Some(3);
+            start = pos;
         }
         let Some(g) = group else {
             continue;
         };
-        if groups[g].len() >= limit {
-            continue;
-        }
         groups[g].push(Suggestion {
             tag: tag.clone(),
             alias: alias.cloned(),
@@ -385,7 +449,9 @@ pub fn adjust_prompt_weight(text: &str, cursor_byte: usize, delta: f32) -> (Stri
     let mut depth = 0i32;
     let mut i = 0usize;
     while i < caret {
-        let ch = text[i..].chars().next().unwrap();
+        let Some(ch) = text[i..].chars().next() else {
+            break;
+        };
         let len = ch.len_utf8();
         if ch == '(' && !is_escaped(i) {
             depth += 1;
@@ -399,7 +465,9 @@ pub fn adjust_prompt_weight(text: &str, cursor_byte: usize, delta: f32) -> (Stri
     let mut end = caret;
     let mut end_depth = depth;
     while end < text.len() {
-        let ch = text[end..].chars().next().unwrap();
+        let Some(ch) = text[end..].chars().next() else {
+            break;
+        };
         let len = ch.len_utf8();
         if ch == '(' && !is_escaped(end) {
             end_depth += 1;
@@ -569,5 +637,30 @@ mod tests {
         assert_eq!(out, "1girl, (red, blue:1.3), sky");
         let (out, _) = adjust_prompt_weight("1girl, (red, blue:1.1), sky", 17, -0.1);
         assert_eq!(out, "1girl, red, blue, sky");
+    }
+
+    #[test]
+    fn search_key_and_search_tags_edge_cases() {
+        assert_eq!(search_key("  \\  Foo__Bar  \\ "), "foo_bar");
+        assert_eq!(search_key(" _foo_ "), "_foo_");
+        assert_eq!(search_key("foo\\ "), "foo");
+        assert_eq!(search_key("foo_ "), "foo_");
+        assert_eq!(search_key("   \\   "), "");
+        assert_eq!(search_key("Étoile  Noire"), "étoile_noire");
+
+        let csv = "\
+            alpha_one,0,500,alt_alpha\n\
+            beta_alpha,0,400,\n\
+            gamma,0,300,\"alpha_alias,other\"\n\
+            xxalphaxx,0,200,\n\
+            alpha_two,0,100,\n";
+        let tags = parse_tag_csv(csv);
+        assert!(search_tags(&tags, "alpha", 0, &HashSet::new()).is_empty());
+        let top2 = search_tags(&tags, "alpha", 2, &HashSet::new());
+        let names2: Vec<&str> = top2.iter().map(|s| s.tag.name.as_str()).collect();
+        assert_eq!(names2, vec!["alpha_one", "alpha_two"]);
+        let top4 = search_tags(&tags, "alpha", 4, &HashSet::new());
+        let names4: Vec<&str> = top4.iter().map(|s| s.tag.name.as_str()).collect();
+        assert_eq!(names4, vec!["alpha_one", "alpha_two", "beta_alpha", "gamma"]);
     }
 }

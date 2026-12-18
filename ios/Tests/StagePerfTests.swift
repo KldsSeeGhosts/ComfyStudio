@@ -257,4 +257,124 @@ final class StagePerfTests: XCTestCase {
         ResultImageCache.shared.remove(prefix: id)
         XCTAssertNil(ResultImageCache.shared.image(for: "\(id)@320"))
     }
+
+    func testResultImageCacheRemovesAllSizesAndAtSignFilenames() {
+        let id = "http://srv|run|9|image@2x-\(UUID().uuidString).png"
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4))
+        let img = renderer.image { _ in }
+        let sizes = [120, 240, 300, 320, 420, 480, 1600, 2048, 4096]
+        for size in sizes {
+            ResultImageCache.shared.store(img, for: "\(id)@\(size)")
+            XCTAssertNotNil(ResultImageCache.shared.image(for: "\(id)@\(size)"))
+        }
+        ResultImageCache.shared.store(Data([1, 2, 3]), for: id)
+        ResultImageCache.shared.remove(prefix: id)
+        XCTAssertNil(ResultImageCache.shared.data(for: id))
+        for size in sizes {
+            XCTAssertNil(ResultImageCache.shared.image(for: "\(id)@\(size)"), "size \(size) must be evicted")
+        }
+    }
+
+    func testEditorGraphHandlesDuplicateNodeIdsAndNumericObjectLinks() throws {
+        let dupGraph: JSONValue = .object([
+            "nodes": .array([
+                .object(["id": .number(1), "type": .string("CLIPTextEncode"), "inputs": .array([]), "widgets_values": .array([.string("first")])]),
+                .object(["id": .number(1), "type": .string("CLIPTextEncode"), "inputs": .array([]), "widgets_values": .array([.string("second")])]),
+            ]),
+            "links": .array([]),
+        ])
+        let parsedDup = try XCTUnwrap(EditorGraphConverter.isEditorGraph(dupGraph))
+        let convertedDup = EditorGraphConverter.convert(parsedDup, definitions: [:])
+        XCTAssertTrue(convertedDup.issues.contains { $0.contains("duplicate node ids") })
+
+        let objLinkGraph: JSONValue = .object([
+            "nodes": .array([
+                .object(["id": .number(1), "type": .string("CheckpointLoaderSimple"), "inputs": .array([]), "widgets_values": .array([.string("model.safetensors")])]),
+                .object([
+                    "id": .number(2),
+                    "type": .string("CLIPTextEncode"),
+                    "inputs": .array([
+                        .object(["name": .string("clip"), "link": .number(7)]),
+                    ]),
+                    "widgets_values": .array([.string("a cat")]),
+                ]),
+            ]),
+            "links": .array([
+                .object([
+                    "id": .number(7),
+                    "origin_id": .number(1),
+                    "origin_slot": .number(1),
+                    "target_id": .number(2),
+                    "target_slot": .number(0),
+                ]),
+            ]),
+        ])
+        let parsedLinks = try XCTUnwrap(EditorGraphConverter.isEditorGraph(objLinkGraph))
+        let convertedLinks = EditorGraphConverter.convert(parsedLinks, definitions: [:])
+        XCTAssertEqual(convertedLinks.prompt["2"]?.inputs["clip"], .array([.string("1"), .number(1)]))
+
+        // Overflowing numeric node IDs must be rejected cleanly rather than trapping Int(_:).
+        let hugeIdGraph: JSONValue = .object([
+            "nodes": .array([
+                .object(["id": .number(1e30), "type": .string("CLIPTextEncode"), "inputs": .array([])]),
+            ]),
+            "links": .array([]),
+        ])
+        XCTAssertNil(EditorGraphConverter.isEditorGraph(hugeIdGraph))
+    }
+
+    func testComfySocketRecoversWhenInitialHandshakeFails() {
+        let expectation = expectation(description: "reconnecting state emitted on failed handshake")
+        let socket = ComfySocket(server: URL(string: "http://127.0.0.1:1")!, clientId: "test-handshake")
+        var states: [ComfySocket.ConnectionState] = []
+        socket.onState = { state in
+            states.append(state)
+            if state == .reconnecting && states.count == 1 {
+                expectation.fulfill()
+            }
+        }
+        socket.connect()
+        wait(for: [expectation], timeout: 5.0)
+        socket.stop()
+        XCTAssertEqual(states.first, .reconnecting)
+    }
+
+    @MainActor
+    func testSetValueInPlaceMatchesFullControlsRebuild() throws {
+        let model = StudioModel()
+        let prompt = fixturePrompt(text: "cat", negative: "blurry", model: "a.safetensors", seed: 7)
+        model.workflow = Workflow(
+            id: "w", name: "Test", prompt: prompt, pinned: [], bypassed: [], updated: Date(), serverFile: nil
+        )
+        model.controls = PromptTransform.controlsFor(prompt, definitions: [:])
+        let promptControl = try XCTUnwrap(model.controls.first { $0.label == "Prompt" })
+        let stepsControl = try XCTUnwrap(model.controls.first { $0.key == "steps" })
+
+        model.setValue(control: promptControl, value: .string("cat in moonlight"))
+        XCTAssertEqual(
+            model.controls,
+            PromptTransform.controlsFor(model.workflow!.prompt, definitions: [:])
+        )
+        model.setValue(control: stepsControl, value: .number(28))
+        XCTAssertEqual(
+            model.controls,
+            PromptTransform.controlsFor(model.workflow!.prompt, definitions: [:])
+        )
+    }
+
+    func testTagIndexSearchPrunesLowerPriorityBucketsWithoutChangingOrder() {
+        let csv = """
+        alpha_one,0,500,alt_alpha
+        beta_alpha,0,400,
+        gamma,0,300,"alpha_alias,other"
+        xxalphaxx,0,200,
+        alpha_two,0,100,
+        """
+        let tags = TagIndex.parse(csv: csv)
+        XCTAssertEqual(TagIndex.search(tags, query: "alpha", limit: 2).map(\.tag.name), ["alpha_one", "alpha_two"])
+        XCTAssertEqual(
+            TagIndex.search(tags, query: "alpha", limit: 4).map(\.tag.name),
+            ["alpha_one", "alpha_two", "beta_alpha", "gamma"]
+        )
+    }
 }
