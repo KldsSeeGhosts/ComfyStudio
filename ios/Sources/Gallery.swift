@@ -69,22 +69,29 @@ enum GalleryGrouping {
         var order: [String] = []
         var buckets: [String: (title: String, items: [ResultItem])] = [:]
         let undated = Date(timeIntervalSince1970: 946_684_800) // 2000-01-01
+        let today = calendar.startOfDay(for: now)
+        let yesterday = calendar.date(byAdding: .day, value: -1, to: today)
+        let currentYear = calendar.component(.year, from: now)
         for item in items {
             let key: String
-            let title: String
+            let day: Date?
             if item.created < undated {
                 key = "earlier"
-                title = "Earlier"
+                day = nil
             } else {
-                let day = calendar.startOfDay(for: item.created)
-                key = "\(Int(day.timeIntervalSince1970))"
-                title = Self.title(for: day, calendar: calendar, now: now)
+                let d = calendar.startOfDay(for: item.created)
+                key = "\(Int(d.timeIntervalSince1970))"
+                day = d
             }
             if buckets[key] == nil {
                 order.append(key)
-                buckets[key] = (title, [])
+                let title = day.map {
+                    Self.title(for: $0, calendar: calendar, today: today, yesterday: yesterday, currentYear: currentYear)
+                } ?? "Earlier"
+                buckets[key] = (title, [item])
+            } else {
+                buckets[key]?.items.append(item)
             }
-            buckets[key]?.items.append(item)
         }
         // "Earlier" always trails, whatever order the takes arrived in.
         if let index = order.firstIndex(of: "earlier") {
@@ -96,14 +103,21 @@ enum GalleryGrouping {
     }
 
     static func title(for day: Date, calendar: Calendar, now: Date) -> String {
-        if calendar.isDate(day, inSameDayAs: now) { return "Today" }
-        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
-           calendar.isDate(day, inSameDayAs: yesterday) { return "Yesterday" }
         let today = calendar.startOfDay(for: now)
+        let yesterday = calendar.date(byAdding: .day, value: -1, to: today)
+        let currentYear = calendar.component(.year, from: now)
+        return title(for: day, calendar: calendar, today: today, yesterday: yesterday, currentYear: currentYear)
+    }
+
+    private static func title(
+        for day: Date, calendar: Calendar, today: Date, yesterday: Date?, currentYear: Int
+    ) -> String {
+        if calendar.isDate(day, inSameDayAs: today) { return "Today" }
+        if let yesterday, calendar.isDate(day, inSameDayAs: yesterday) { return "Yesterday" }
         if let days = calendar.dateComponents([.day], from: day, to: today).day, days < 7, days > 0 {
             return day.formatted(.dateTime.weekday(.wide))
         }
-        if calendar.component(.year, from: day) == calendar.component(.year, from: now) {
+        if calendar.component(.year, from: day) == currentYear {
             return day.formatted(.dateTime.month(.wide).day())
         }
         return day.formatted(.dateTime.month(.wide).day().year())
@@ -161,9 +175,19 @@ struct GalleryView: View {
     @State private var query = GalleryQuery()
     @State private var path: [GalleryRoute] = []
     @State private var filterChanges = 0
+    @State private var cachedFiltered: [ResultItem] = []
+    @State private var cachedSections: [GallerySection] = []
+    @State private var cachedWorkflowNames: [String] = []
+    @State private var cacheReady = false
     @ScaledMetric(relativeTo: .body) private var minTile: CGFloat = 104
 
-    private var filtered: [ResultItem] { query.apply(model.results, favorites: model.favoriteIds) }
+    private func rebuildCache() {
+        let items = query.apply(model.results, favorites: model.favoriteIds)
+        cachedFiltered = items
+        cachedSections = GalleryGrouping.byDay(items)
+        cachedWorkflowNames = GalleryQuery.workflows(in: model.results)
+        cacheReady = true
+    }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -181,6 +205,10 @@ struct GalleryView: View {
                     ViewerView(model: model, resultId: route.id, zoom: zoom, scope: route.scope)
                 }
                 .sensoryFeedback(.selection, trigger: filterChanges)
+                .onAppear { rebuildCache() }
+                .onChange(of: model.results) { _, _ in rebuildCache() }
+                .onChange(of: model.favoriteIds) { _, _ in rebuildCache() }
+                .onChange(of: query) { _, _ in rebuildCache() }
         }
     }
 
@@ -189,6 +217,8 @@ struct GalleryView: View {
         if model.results.isEmpty && model.queueEntries.isEmpty {
             emptyState
         } else {
+            let items = cacheReady ? cachedFiltered : query.apply(model.results, favorites: model.favoriteIds)
+            let sections = cacheReady ? cachedSections : GalleryGrouping.byDay(items)
             GeometryReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 20) {
@@ -201,12 +231,11 @@ struct GalleryView: View {
                             }
                             .transition(.opacity)
                         }
-                        let items = filtered
                         if items.isEmpty {
                             noMatches
                         } else {
                             let columns = columns(for: proxy.size.width)
-                            ForEach(GalleryGrouping.byDay(items)) { section in
+                            ForEach(sections) { section in
                                 VStack(alignment: .leading, spacing: 8) {
                                     SectionLabel(text: section.title, count: "\(section.items.count)")
                                         .padding(.leading, 4)
@@ -285,7 +314,7 @@ struct GalleryView: View {
     }
 
     private var workflowMenu: some View {
-        let names = GalleryQuery.workflows(in: model.results)
+        let names = cacheReady ? cachedWorkflowNames : GalleryQuery.workflows(in: model.results)
         return Menu {
             Button {
                 setWorkflow(nil)

@@ -338,4 +338,43 @@ final class StagePerfTests: XCTestCase {
         socket.stop()
         XCTAssertEqual(states.first, .reconnecting)
     }
+
+    @MainActor
+    func testSetValueInPlaceMatchesFullControlsRebuild() throws {
+        let model = StudioModel()
+        let prompt = fixturePrompt(text: "cat", negative: "blurry", model: "a.safetensors", seed: 7)
+        model.workflow = Workflow(
+            id: "w", name: "Test", prompt: prompt, pinned: [], bypassed: [], updated: Date(), serverFile: nil
+        )
+        model.controls = PromptTransform.controlsFor(prompt, definitions: [:])
+        let promptControl = try XCTUnwrap(model.controls.first { $0.label == "Prompt" })
+        let stepsControl = try XCTUnwrap(model.controls.first { $0.key == "steps" })
+
+        model.setValue(control: promptControl, value: .string("cat in moonlight"))
+        XCTAssertEqual(
+            model.controls,
+            PromptTransform.controlsFor(model.workflow!.prompt, definitions: [:])
+        )
+        model.setValue(control: stepsControl, value: .number(28))
+        XCTAssertEqual(
+            model.controls,
+            PromptTransform.controlsFor(model.workflow!.prompt, definitions: [:])
+        )
+    }
+
+    func testTagIndexSearchPrunesLowerPriorityBucketsWithoutChangingOrder() {
+        let csv = """
+        alpha_one,0,500,alt_alpha
+        beta_alpha,0,400,
+        gamma,0,300,"alpha_alias,other"
+        xxalphaxx,0,200,
+        alpha_two,0,100,
+        """
+        let tags = TagIndex.parse(csv: csv)
+        XCTAssertEqual(TagIndex.search(tags, query: "alpha", limit: 2).map(\.tag.name), ["alpha_one", "alpha_two"])
+        XCTAssertEqual(
+            TagIndex.search(tags, query: "alpha", limit: 4).map(\.tag.name),
+            ["alpha_one", "alpha_two", "beta_alpha", "gamma"]
+        )
+    }
 }

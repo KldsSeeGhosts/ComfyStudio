@@ -356,7 +356,7 @@ final class StudioModel {
                 )
                 try Task.checkCancellation()
                 guard queueRevision == revision else { continue }
-                self.queue = queue
+                if self.queue != queue { self.queue = queue }
                 updateResults(history, client: client)
                 refreshClock = Date()
                 connection = .connected
@@ -816,7 +816,7 @@ final class StudioModel {
             guard !Task.isCancelled, self.client === client, connection == .connected,
                   refreshClock == now else { return false }
         }
-        if let queue { self.queue = queue }
+        if let queue, self.queue != queue { self.queue = queue }
         if let history { updateResults(history, client: client) }
         return queue != nil
     }
@@ -824,6 +824,7 @@ final class StudioModel {
     private func updateResults(_ history: [String: HistoryEntry], client: ComfyClient) {
         let results = PromptTransform.resultsFromHistory(history, server: client.server.absoluteString)
             .filter { !removedResultIds.contains($0.id) }
+        guard self.results != results else { return }
         withAnimation(Motion.snappy) {
             self.results = results
         }
@@ -1233,7 +1234,9 @@ final class StudioModel {
             do {
                 let data = try await client.fetchAsset(asset)
                 ResultImageCache.shared.store(data, for: resultId)
-                if self.client === client { self.assetFailures[resultId] = nil }
+                if self.client === client, self.assetFailures[resultId] != nil {
+                    self.assetFailures[resultId] = nil
+                }
                 return data
             } catch {
                 // The shared fetch itself is never cancelled by a waiter leaving, so
@@ -1266,7 +1269,7 @@ final class StudioModel {
     /// "File missing" results offer this because the file is already gone on the server.
     func removeFromHistory(_ resultId: String) {
         removedResultIds.insert(resultId)
-        assetFailures[resultId] = nil
+        if assetFailures[resultId] != nil { assetFailures[resultId] = nil }
         ResultImageCache.shared.remove(prefix: resultId)
         withAnimation(Motion.snappy) {
             results.removeAll { $0.id == resultId }
@@ -1437,8 +1440,11 @@ final class StudioModel {
     }
 
     private func runMissedEventRecovery(client: ComfyClient) async {
+        var consecutiveQueueFailures = 0
         while !Task.isCancelled {
-            try? await Task.sleep(for: .seconds(max(missedEventPollInterval, 0.05)))
+            let base = max(missedEventPollInterval, 0.05)
+            let wait = min(base * Double(1 << min(consecutiveQueueFailures, 2)), base * 4)
+            try? await Task.sleep(for: .seconds(wait))
             guard !Task.isCancelled, self.client === client, connection == .connected else { break }
             let outstanding = missedEventOutstandingIds()
             guard !outstanding.isEmpty else { break }
@@ -1446,7 +1452,12 @@ final class StudioModel {
             let revision = queueRevision
             let queueNow = try? await client.queue()
             guard !Task.isCancelled, self.client === client else { continue }
-            if let queueNow, queueRevision == revision { self.queue = queueNow }
+            if let queueNow {
+                consecutiveQueueFailures = 0
+                if queueRevision == revision, self.queue != queueNow { self.queue = queueNow }
+            } else {
+                consecutiveQueueFailures = min(consecutiveQueueFailures + 1, 2)
+            }
             let runningIds = Set(queueNow?.queueRunning.map(\.promptId) ?? [])
             let pendingIds = Set(queueNow?.queuePending.map(\.promptId) ?? [])
             for promptId in outstanding.sorted() {
@@ -1633,7 +1644,12 @@ final class StudioModel {
         // scheduler and CFG stay as they are; recommendations are opt-in below.
         let prompt = PromptTransform.withInput(workflow.prompt, nodeId: control.nodeId, key: control.key, value: value)
         self.workflow?.prompt = prompt
-        controls = PromptTransform.controlsFor(prompt, definitions: definitions)
+        if let index = controls.firstIndex(where: { $0.id == control.id }),
+           controls[index].value.jsType == value.jsType {
+            controls[index].value = value
+        } else {
+            controls = PromptTransform.controlsFor(prompt, definitions: definitions)
+        }
         draftRevision += 1
         if control.group == .prompt { lastPromptEditAt = Date() }
     }
