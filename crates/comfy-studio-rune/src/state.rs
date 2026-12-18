@@ -10363,6 +10363,107 @@ mod tests {
         assert_eq!(app.action, ActionKind::Vary);
     }
 
+    /// The saved 01-turbo-pinup recipe as a server workflow, beside a selected
+    /// take from the server's history whose own graph is an unrelated mask job
+    /// with a short character prompt.
+    fn recipe_and_mask_take(recipe: Prompt) -> StudioApp {
+        let mut app = StudioApp::init();
+        app.definitions.clear();
+        let mut w = app.workflows.iter().find(|w| w.id == "starter-anima").unwrap().clone();
+        w.id = "srv-pinup".into();
+        w.name = "StudioArt/01-turbo-pinup".into();
+        w.source = WorkflowSource::Server;
+        w.server = Some(app.project_server().into());
+        w.server_file = Some("workflows/StudioArt/01-turbo-pinup.json".into());
+        w.prompt = recipe;
+        w.bypassed.clear();
+        app.workflows.push(w.clone());
+        app.capture_baseline(&w);
+        app.prompt_templates.insert(w.id.clone(), PromptTemplate::of(&w.prompt));
+        app.graph_revision += 1;
+        let mut take = app.results[0].as_ref().clone();
+        take.id = "mask-take".into();
+        take.animated = false;
+        take.media = MediaKind::Image;
+        take.action = ActionKind::Create;
+        take.server = app.project_server().to_owned();
+        take.asset.filename = "alive-batch-makima-idle-s1_00125_.png".into();
+        take.asset.subfolder = "masks".into();
+        take.asset.kind = "output".into();
+        take.input_ref = None;
+        take.prompt = serde_json::from_value(json!({
+            "1": {"class_type": "CLIPTextEncode", "inputs": {"text": "makima \\(chainsaw man\\), "}}
+        }))
+        .unwrap();
+        app.results.insert(0, Arc::new(take));
+        app.invalidate_takes();
+        app.select_result("mask-take");
+        app
+    }
+
+    fn pinup() -> Prompt {
+        serde_json::from_str(include_str!("../../comfy-core/testdata/turbo_pinup_api.json")).unwrap()
+    }
+
+    /// Every saved value of the recipe the bug report names, as the next run sends it.
+    fn assert_runs_as_saved(app: &StudioApp, saved: &Prompt, guide: &str) {
+        let run = app.draft_prompt().expect("a runnable draft").prompt;
+        let input = |id: &str, key: &str| run[id].inputs[key].clone();
+        assert_eq!(input("4", "text"), saved["4"].inputs["text"], "full positive prompt");
+        assert_eq!(app.prompt_edit.text, saved["4"].inputs["text"].as_str().unwrap());
+        assert_eq!(input("10", "image"), json!(guide), "line guide");
+        assert_eq!(input("13", "text"), saved["13"].inputs["text"], "LoRA tag");
+        for key in ["steps", "cfg", "sampler_name", "scheduler", "denoise"] {
+            assert_eq!(input("7", key), saved["7"].inputs[key], "sampler {key}");
+        }
+        for key in ["width", "height", "batch_size"] {
+            assert_eq!(input("6", key), saved["6"].inputs[key], "size {key}");
+        }
+    }
+
+    /// Bug report: picking the recipe with a mask take selected bound the mask to
+    /// the line guide and replaced the prompt with the mask's "makima" prompt.
+    #[test]
+    fn a_guide_recipe_keeps_its_prompt_guide_and_settings_with_a_take_selected() {
+        let saved = pinup();
+        let mut app = recipe_and_mask_take(saved.clone());
+        assert_eq!(app.selected_result_id.as_deref(), Some("mask-take"));
+        app.pick_workflow("srv-pinup");
+        assert_eq!(app.active_workflow_id, "srv-pinup");
+        assert_eq!(app.action, ActionKind::Create);
+        assert!(app.source.is_none(), "no take was picked as a source");
+        let guide = "mado_cache_stand_neutral-pad_f7b0b67e16d8976e.png";
+        assert_runs_as_saved(&app, &saved, guide);
+
+        // Vary on that take never routes through the guide recipe.
+        app.arm_action(ActionKind::Vary, "mask-take", false);
+        assert_ne!(app.active_workflow_id, "srv-pinup");
+        // Back on Create, the recipe is as saved.
+        app.arm_action(ActionKind::Create, "mask-take", false);
+        app.pick_workflow("srv-pinup");
+        assert_runs_as_saved(&app, &saved, guide);
+    }
+
+    /// Bug report: arming a source action on a saved workflow replaced its own
+    /// prompt with the take's. An explicitly picked take still fills the source.
+    #[test]
+    fn vary_on_a_saved_workflow_keeps_its_prompt_and_binds_only_the_picked_take() {
+        let mut saved = pinup();
+        // The img2img form of the recipe: the loader is also the starting latent.
+        saved.insert(
+            "20".into(),
+            serde_json::from_value(json!({"class_type": "VAEEncode", "inputs": {"pixels": ["10", 0], "vae": ["3", 0]}}))
+                .unwrap(),
+        );
+        saved.get_mut("7").unwrap().inputs.insert("latent_image".into(), json!(["20", 0]));
+        let mut app = recipe_and_mask_take(saved.clone());
+        app.arm_action(ActionKind::Vary, "mask-take", false);
+        assert_eq!(app.active_workflow_id, "srv-pinup");
+        assert_eq!(app.action, ActionKind::Vary);
+        assert_eq!(app.source.as_deref(), Some("mask-take"));
+        assert_runs_as_saved(&app, &saved, "masks/alive-batch-makima-idle-s1_00125_.png [output]");
+    }
+
     #[test]
     fn pickers_name_built_in_workflows_by_their_model() {
         let app = StudioApp::init();
