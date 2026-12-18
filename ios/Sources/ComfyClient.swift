@@ -101,19 +101,19 @@ final class ComfyClient: Sendable {
     }
 
     func queue() async throws -> ComfyQueue {
-        let value = try await request("/queue")
-        return try JSONDecoder().decode(ComfyQueue.self, from: Data(try CanonicalJSON.serialize(value).utf8))
+        let data = try await rawRequest("/queue", method: "GET", body: nil)
+        return try JSONDecoder().decode(ComfyQueue.self, from: data)
     }
 
     func history(maxItems: Int? = nil) async throws -> [String: HistoryEntry] {
-        let value = try await request(maxItems.map { "/history?max_items=\($0)" } ?? "/history")
-        return try JSONDecoder().decode([String: HistoryEntry].self, from: Data(try CanonicalJSON.serialize(value).utf8))
+        let path = maxItems.map { "/history?max_items=\($0)" } ?? "/history"
+        let data = try await rawRequest(path, method: "GET", body: nil)
+        return try JSONDecoder().decode([String: HistoryEntry].self, from: data)
     }
 
     func historyEntry(_ promptId: String) async throws -> HistoryEntry? {
-        let value = try await request("/history/\(promptId)")
-        guard let object = value.objectValue, let raw = object[promptId] else { return nil }
-        return try JSONDecoder().decode(HistoryEntry.self, from: Data(try CanonicalJSON.serialize(raw).utf8))
+        let data = try await rawRequest("/history/\(promptId)", method: "GET", body: nil)
+        return try JSONDecoder().decode([String: HistoryEntry].self, from: data)[promptId]
     }
 
     struct Submission: Decodable {
@@ -135,13 +135,13 @@ final class ComfyClient: Sendable {
     }
 
     /// Returns the server's raw reply for endpoints that need their own decoding.
-    func rawRequest(_ path: String, method: String, body: Data?) async throws -> Data {
+    func rawRequest(_ path: String, method: String, body: Data?, timeout: TimeInterval = 65) async throws -> Data {
         guard let url = URL(string: path, relativeTo: server)?.absoluteURL else {
             throw ComfyError.transport("Invalid request path: \(path)")
         }
         var request = URLRequest(url: url)
         request.httpMethod = method
-        request.timeoutInterval = 65
+        request.timeoutInterval = timeout
         if let body {
             request.httpBody = body
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -150,6 +150,9 @@ final class ComfyClient: Sendable {
         guard let http = response as? HTTPURLResponse else {
             throw ComfyError.transport("The server did not answer with HTTP.")
         }
+        if http.statusCode == 401 || http.statusCode == 403 {
+            throw ComfyError.server(status: http.statusCode, message: "Authentication denied.", code: nil)
+        }
         guard (200..<300).contains(http.statusCode) else {
             let value = (try? JSONDecoder().decode(JSONValue.self, from: data))
             let object = value?.objectValue ?? [:]
@@ -157,6 +160,7 @@ final class ComfyClient: Sendable {
                 ?? object["error"]?.stringValue
                 ?? String(data: data, encoding: .utf8)
                 ?? "ComfyUI returned \(http.statusCode)."
+            if http.statusCode == 409 { throw ComfyError.fileExists(path) }
             throw ComfyError.server(status: http.statusCode, message: message, code: object["code"]?.stringValue)
         }
         return data
@@ -173,8 +177,8 @@ final class ComfyClient: Sendable {
     /// The first call to a server. A short timeout, so a wrong address or a sleeping server
     /// fails in seconds instead of after the 65 second request ceiling.
     func systemStats(timeout: TimeInterval = 10) async throws -> ServerStats {
-        let value = try await request("/system_stats", timeout: timeout)
-        return try JSONDecoder().decode(ServerStats.self, from: Data(try CanonicalJSON.serialize(value).utf8))
+        let data = try await rawRequest("/system_stats", method: "GET", body: nil, timeout: timeout)
+        return try JSONDecoder().decode(ServerStats.self, from: data)
     }
 
     // MARK: Assets
@@ -323,15 +327,19 @@ final class ComfyClient: Sendable {
         return "comfy-studio/backups/\(Self.safeName(ComfyError.baseName(path)))-\(stamp).json"
     }
 
+    private static let reservedNameRegex = try? NSRegularExpression(
+        pattern: "^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\\.|$)",
+        options: [.caseInsensitive, .anchorsMatchLines]
+    )
+
     /// Letters, numbers, spaces and `._()-`, matching `safeName` in src/serverFiles.ts.
     static func safeName(_ value: String) -> String {
         let allowed = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ._()-")
         var stem = value.precomposedStringWithCanonicalMapping.filter { allowed.contains($0) }
         while stem.contains("  ") { stem = stem.replacingOccurrences(of: "  ", with: " ") }
         while stem.hasPrefix(".") || stem.hasPrefix(" ") { stem = String(stem.dropFirst()) }
-        let reserved = try! NSRegularExpression(pattern: "^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\\.|$)", options: [.caseInsensitive, .anchorsMatchLines])
         let range = NSRange(stem.startIndex..., in: stem)
-        if reserved.firstMatch(in: stem, options: [], range: range) != nil {
+        if Self.reservedNameRegex?.firstMatch(in: stem, options: [], range: range) != nil {
             stem = "_" + stem
         }
         var bytes = 0

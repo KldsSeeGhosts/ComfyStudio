@@ -28,6 +28,10 @@ enum EditorGraphConverter {
 
     static let uiOnly: Set<String> = ["Note", "MarkdownNote", "Reroute", "PrimitiveNode"]
     static let seedModes: Set<String> = ["randomize", "fixed", "increment", "decrement"]
+    private static let uuidSubgraphRegex = try? NSRegularExpression(
+        pattern: "^[0-9a-f]{8}-[0-9a-f-]{27}$",
+        options: [.caseInsensitive]
+    )
 
     /// Shape check mirroring `isEditorGraph` in src/workflows.ts.
     static func isEditorGraph(_ value: JSONValue) -> UiGraph? {
@@ -37,11 +41,11 @@ enum EditorGraphConverter {
 
         func validId(_ v: JSONValue) -> Bool {
             if case .string(let s) = v { return !s.isEmpty }
-            if case .number(let n) = v { return n >= 0 && n == n.rounded() && n.truncatingRemainder(dividingBy: 1) == 0 }
+            if case .number(let n) = v { return n >= 0 && Int(exactly: n) != nil }
             return false
         }
         func validSlot(_ v: JSONValue) -> Bool {
-            if case .number(let n) = v { return n >= 0 && n == n.rounded() }
+            if case .number(let n) = v { return n >= 0 && Int(exactly: n) != nil }
             return false
         }
 
@@ -100,25 +104,31 @@ enum EditorGraphConverter {
         var issues: [String] = []
         var prompt: Prompt = [:]
 
-        let nodesById = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.id, $0) })
-        var linksById: [String: (originId: String, originSlot: Int, targetId: String)] = [:]
-        for link in graph.links {
-            if let array = link.arrayValue {
-                linksById[array[0].stringValue ?? String(Int(array[0].numberValue ?? 0))] =
-                    (array[1].stringValue ?? String(Int(array[1].numberValue ?? 0)),
-                     Int(array[2].numberValue ?? 0),
-                     array[3].stringValue ?? String(Int(array[3].numberValue ?? 0)))
-            } else if let object = link.objectValue {
-                linksById[object["id"]?.stringValue ?? ""] =
-                    (object["origin_id"]?.stringValue ?? "",
-                     Int(object["origin_slot"]?.numberValue ?? 0),
-                     object["target_id"]?.stringValue ?? "")
-            }
+        let nodesById = Dictionary(graph.nodes.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        if nodesById.count != graph.nodes.count {
+            issues.append("This workflow has duplicate node ids. Export API format instead.")
         }
 
-        func linkIdString(_ value: JSONValue) -> String {
+        func linkIdString(_ value: JSONValue?) -> String {
+            guard let value else { return "" }
             if let s = value.stringValue { return s }
-            return String(Int(value.numberValue ?? -1))
+            if let n = value.numberValue, let i = Int(exactly: n) { return String(i) }
+            return ""
+        }
+
+        var linksById: [String: (originId: String, originSlot: Int, targetId: String)] = [:]
+        for link in graph.links {
+            if let array = link.arrayValue, array.count >= 4 {
+                linksById[linkIdString(array[0])] =
+                    (linkIdString(array[1]),
+                     Int(exactly: array[2].numberValue ?? 0) ?? 0,
+                     linkIdString(array[3]))
+            } else if let object = link.objectValue {
+                linksById[linkIdString(object["id"])] =
+                    (linkIdString(object["origin_id"]),
+                     Int(exactly: object["origin_slot"]?.numberValue ?? 0) ?? 0,
+                     linkIdString(object["target_id"]))
+            }
         }
 
         func resolve(_ initial: String) -> JSONValue? {
@@ -154,7 +164,8 @@ enum EditorGraphConverter {
                 issues.append("\(node.title ?? node.type) #\(node.id): bypassed nodes need API-format export.")
                 continue
             }
-            if node.type.range(of: "^[0-9a-f]{8}-[0-9a-f-]{27}$", options: [.regularExpression, .caseInsensitive]) != nil {
+            if let regex = Self.uuidSubgraphRegex,
+               regex.firstMatch(in: node.type, options: [], range: NSRange(node.type.startIndex..., in: node.type)) != nil {
                 issues.append("\(node.title ?? "Subgraph") #\(node.id): export API format to flatten this subgraph safely.")
                 continue
             }
