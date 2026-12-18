@@ -218,6 +218,9 @@ impl StudioApp {
             && source_id != id
             && self.action == ActionKind::Create
             && carry_subject
+            // A two-part workflow already holds the person's own prompt in
+            // "Your prompt"; nothing is carried into it.
+            && self.active_split().is_none()
             && let Some(own) = self.prompt_template(id)
         {
             // Selection can restore saved LoRA switches over a stashed draft.
@@ -767,6 +770,7 @@ impl StudioApp {
         let source = self.results.iter().find(|r| r.id == id).unwrap();
         let dimensions = source.dimensions;
         let source_prompt = prompt_text(&source.prompt);
+        let source_prompt_graph = source.prompt.clone();
         self.drafts
             .insert(self.action, self.prompt_edit.text.clone());
         self.action = a;
@@ -797,6 +801,17 @@ impl StudioApp {
         } else {
             source_prompt
         };
+        // A variation that starts from the source's prompt takes both parts when
+        // the source and this workflow each have the two-part pair. A workflow
+        // that keeps its own prompt keeps its own Style too.
+        if !keeps_own
+            && a != ActionKind::Edit
+            && self.active_split().is_some()
+            && let Some(style) = comfy_core::workflows::split_prompt(&source_prompt_graph)
+                .map(|s| s.style)
+        {
+            self.style_edit.replace_text(&style);
+        }
         self.prompt_edit.replace_text(&text);
         self.prompt_edit.focus = text.len();
         self.prompt_edit.anchor = if a == ActionKind::Animate {

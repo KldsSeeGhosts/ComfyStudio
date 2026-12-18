@@ -752,6 +752,13 @@ pub struct StudioApp {
 
     pub prompt_edit: TextEdit,
     pub negative_edit: TextEdit,
+    /// The Style part of a two-part prompt ("Style prompt" node), per workflow.
+    pub style_edit: TextEdit,
+    /// The person's own part of a two-part prompt ("Your prompt" node). It follows
+    /// them across two-part workflows and restarts; `None` until they type one.
+    pub your_prompt: Option<String>,
+    /// The draft revision "Your prompt" was last checked at, so idle polls skip it.
+    your_prompt_rev: u64,
     negative_baselines: HashMap<String, String>,
     pub show_negative: bool,
     /// Create shows one picture at a time instead of the feed.
@@ -938,6 +945,8 @@ pub struct StudioApp {
     /// The docked Create panel's Avoid field is expanded. Session only: the
     /// collapsed row already previews the saved text.
     pub panel_avoid_open: bool,
+    /// The Make panel's Style fold is open.
+    pub panel_style_open: bool,
     pub tune_drawer_open: bool,
     pub hovered_tune_ctrl: Option<String>,
     pub queue_popover_open: bool,
@@ -1365,6 +1374,9 @@ impl StudioApp {
             prompt_edit: TextEdit::new(initial_prompt),
             negative_baselines: HashMap::from([(active_id, initial_neg.clone())]),
             negative_edit: TextEdit::new(initial_neg),
+            style_edit: TextEdit::new(String::new()),
+            your_prompt: settings.your_prompt.clone(),
+            your_prompt_rev: 0,
             show_negative: settings.show_negative,
             single_view: settings.single_view,
             tag_style,
@@ -1494,6 +1506,7 @@ impl StudioApp {
             chip_number_edit: TextEdit::new(""),
             lora_add_open: false,
             panel_avoid_open: false,
+            panel_style_open: false,
             tune_drawer_open: false,
             hovered_tune_ctrl: None,
             queue_popover_open: false,
@@ -1964,6 +1977,7 @@ impl StudioApp {
             server_profiles: self.server_profiles.clone(),
             active_profile: self.active_profile,
             prompt_history: self.prompt_history.clone(),
+            your_prompt: self.your_prompt.clone(),
             update_last_checked: self.update_last_checked,
             panel_single: self.panel_single,
             panel_feed: self.panel_feed,
@@ -2274,6 +2288,21 @@ impl StudioApp {
             return;
         }
         let known = self.known_heads();
+        // A two-part prompt keeps style LoRA triggers in its Style part; the
+        // person's own part never holds them.
+        if self.active_split().is_some() {
+            let style = self.style_edit.text.clone();
+            let next = if was_on {
+                comfy_core::prompt_head::remove_head_tag(&style, trigger, &known)
+            } else {
+                comfy_core::prompt_head::add_head_tag(&style, trigger, &known)
+            };
+            if next != style {
+                self.style_edit.replace_text(&next);
+                self.sync_prompt_edits_to_workflow();
+            }
+            return;
+        }
         let text = self.prompt_edit.text.clone();
         let next = if was_on {
             comfy_core::prompt_head::remove_head_tag(&text, trigger, &known)
@@ -2317,6 +2346,10 @@ impl StudioApp {
         self.negative_baselines
             .entry(wf.id.clone())
             .or_insert(neg);
+        let style = comfy_core::workflows::split_prompt(&wf.prompt)
+            .map(|s| s.style)
+            .unwrap_or_default();
+        self.style_edit.replace_text(&style);
         self.save_name_edit
             .replace_text(&format!("{} recipe", wf.name));
         self.editing_control_id = None;
@@ -2364,6 +2397,7 @@ impl StudioApp {
         self.remember_template(workflow_id);
         if saved_mode {
             self.load_saved_into(workflow_id);
+            self.apply_split_on_arrival(workflow_id);
         }
         let Some(wf) = self.workflows.iter().find(|w| w.id == workflow_id).cloned() else {
             return;
@@ -2403,6 +2437,72 @@ impl StudioApp {
         self.page = Page::Studio;
     }
 
+    /// The active workflow's two-part prompt, when it has the "Style prompt" and
+    /// "Your prompt" pair.
+    pub fn active_split(&self) -> Option<comfy_core::workflows::SplitPrompt> {
+        self.active_workflow()
+            .and_then(|w| comfy_core::workflows::split_prompt(&w.prompt))
+    }
+
+    /// A workflow's saved Style text: from its saved copy when it has one, else
+    /// from the graph as it first loaded.
+    pub fn saved_style(&self, wf: &Workflow) -> Option<String> {
+        self.baseline_for(wf)
+            .and_then(|b| comfy_core::workflows::split_prompt(&b.prompt))
+            .or_else(|| comfy_core::workflows::split_prompt(&wf.prompt))
+            .map(|s| s.style)
+    }
+
+    /// True when the Style field differs from the workflow's saved Style.
+    pub fn style_changed(&self) -> bool {
+        let Some(wf) = self.active_workflow() else {
+            return false;
+        };
+        self.saved_style(wf)
+            .is_some_and(|saved| saved.trim() != self.style_edit.text.trim())
+    }
+
+    /// Put the workflow's saved Style back in the field.
+    pub fn reset_style(&mut self) {
+        let Some(saved) = self.active_workflow().and_then(|w| self.saved_style(w)) else {
+            return;
+        };
+        self.style_edit.replace_text(&saved);
+        self.sync_prompt_edits_to_workflow();
+    }
+
+    /// Arriving at a two-part workflow by an ordinary switch: its Style goes back to
+    /// the saved text, and the person's own prompt (kept across workflows and
+    /// restarts) fills "Your prompt". The first visit, before anything was typed,
+    /// keeps the workflow's own default.
+    fn apply_split_on_arrival(&mut self, workflow_id: &str) {
+        let Some(wf) = self.workflows.iter().find(|w| w.id == workflow_id) else {
+            return;
+        };
+        if comfy_core::workflows::split_prompt(&wf.prompt).is_none() {
+            return;
+        }
+        let style = self.saved_style(wf);
+        let yours = self.your_prompt.clone();
+        if let Some(slot) = self.workflows.iter_mut().find(|w| w.id == workflow_id) {
+            comfy_core::workflows::fill_split_prompt(
+                &mut slot.prompt,
+                style.as_deref(),
+                yours.as_deref(),
+            );
+        }
+        self.draft_revision = self.draft_revision.wrapping_add(1);
+    }
+
+    /// Keep "Your prompt" for every two-part workflow and the next launch. Called
+    /// when the field commits and, while typing, after a short pause.
+    fn remember_your_prompt(&mut self, text: &str) {
+        if self.your_prompt.as_deref() != Some(text) {
+            self.your_prompt = Some(text.to_string());
+            self.preferences_dirty = true;
+        }
+    }
+
     pub fn negative_changed(&self) -> bool {
         let baseline = self
             .negative_baselines
@@ -2427,6 +2527,14 @@ impl StudioApp {
             return;
         };
         let mut changed = false;
+        let split = comfy_core::workflows::split_prompt(&wf.prompt);
+        if let Some(split) = &split
+            && split.style != self.style_edit.text
+        {
+            let style = self.style_edit.text.clone();
+            comfy_core::workflows::fill_split_prompt(&mut wf.prompt, Some(&style), None);
+            changed = true;
+        }
         if let Some((nid, key, _)) = primary_prompt_target(&wf.prompt) {
             if let Some(n) = wf.prompt.get_mut(&nid) {
                 let next: Value = pos_text.clone().into();
@@ -2447,6 +2555,14 @@ impl StudioApp {
         }
         if changed {
             self.draft_revision = self.draft_revision.wrapping_add(1);
+        }
+        // An untouched default is not the person's prompt yet: the next two-part
+        // workflow should show its own default until something is typed.
+        if split.is_some()
+            && (self.your_prompt.is_some()
+                || self.prompt_template(&id).is_none_or(|t| t.positive != pos_text))
+        {
+            self.remember_your_prompt(&pos_text);
         }
     }
 
@@ -7651,6 +7767,22 @@ impl StudioApp {
             }
         }
 
+        // "Your prompt" is kept a second after typing pauses, so a restart keeps it
+        // even when nothing else committed the field.
+        if self.draft_revision != self.your_prompt_rev
+            && self.your_prompt.as_deref() != Some(self.prompt_edit.text.as_str())
+        {
+            let due = self.last_draft_edit_at + 1.0;
+            if self.last_draft_edit_at >= 0.0 && now < due {
+                tx.wake_after(Duration::from_millis(((due - now).max(0.05) * 1000.0) as u64));
+            } else {
+                self.your_prompt_rev = self.draft_revision;
+                if self.active_split().is_some() {
+                    self.sync_prompt_edits_to_workflow();
+                }
+            }
+        }
+
         // Persist settings whenever any tracked preference changed (e.g. appearance, sidebar, inspector)
         // Collection edits flag themselves at the mutation site. Compare only small
         // preferences here, since Rune can poll on every drag and playback frame.
@@ -7669,6 +7801,7 @@ impl StudioApp {
                     || old.viewer_info_open != self.viewer_info_open
                     || old.single_view != self.single_view
                     || old.finishes != self.finishes
+                    || old.your_prompt != self.your_prompt
                     || old.sidebar_open != self.sidebar.is_open()
                     || old.inspector_open != self.inspector.is_open()
                     || old.image_count != self.batch_runs
@@ -8902,6 +9035,166 @@ mod tests {
         app.sync_prompt_edits_to_workflow();
         let wf = app.workflows.iter().find(|w| w.id == id).unwrap();
         app.prompt_templates.insert(id.into(), PromptTemplate::of(&wf.prompt));
+    }
+
+    /// Two style workflows with the two-part prompt, as the workflow pack ships them.
+    fn two_part_app() -> StudioApp {
+        let mut app = StudioApp::init();
+        for (id, style) in [("mel", "@mel, masterpiece"), ("moss", "by moss, by diives")] {
+            let wf = comfy_core::workflows::split_prompt_example(id, style, "1girl, solo, full body, standing");
+            app.capture_baseline(&wf);
+            app.workflows.push(wf);
+        }
+        app
+    }
+
+    fn split_of(app: &StudioApp, id: &str) -> comfy_core::workflows::SplitPrompt {
+        let wf = app.workflows.iter().find(|w| w.id == id).unwrap();
+        comfy_core::workflows::split_prompt(&wf.prompt).unwrap()
+    }
+
+    #[test]
+    fn your_prompt_follows_style_switches_and_style_resets() {
+        let mut app = two_part_app();
+        app.pick_workflow("mel");
+        assert_eq!(app.prompt_edit.text, "1girl, solo, full body, standing", "first visit shows the default");
+        assert_eq!(app.style_edit.text, "@mel, masterpiece");
+        assert_eq!(app.your_prompt, None, "an untouched default is not kept");
+
+        app.prompt_edit.replace_text("rukia kuchiki, kimono, sitting");
+        app.style_edit.replace_text("@mel, masterpiece, lineart");
+        assert!(app.style_changed());
+        app.pick_workflow("moss");
+        assert_eq!(app.prompt_edit.text, "rukia kuchiki, kimono, sitting");
+        assert_eq!(app.style_edit.text, "by moss, by diives");
+        assert!(!app.style_changed());
+        // The app fills the two values; the graph joins them.
+        let moss = split_of(&app, "moss");
+        assert_eq!(moss.yours, "rukia kuchiki, kimono, sitting");
+        assert_eq!(moss.style, "by moss, by diives");
+
+        // Back on @mel: the unsaved Style edit is gone, the prompt stays.
+        app.pick_workflow("mel");
+        assert_eq!(app.style_edit.text, "@mel, masterpiece");
+        assert_eq!(app.prompt_edit.text, "rukia kuchiki, kimono, sitting");
+
+        // Through a one-field workflow and back: still the same prompt.
+        app.pick_workflow("starter-sdxl");
+        assert!(app.active_split().is_none());
+        assert_eq!(app.style_edit.text, "");
+        app.pick_workflow("moss");
+        assert_eq!(app.prompt_edit.text, "rukia kuchiki, kimono, sitting");
+
+        // Reset puts the saved Style back.
+        app.style_edit.replace_text("by moss");
+        app.sync_prompt_edits_to_workflow();
+        assert_eq!(split_of(&app, "moss").style, "by moss");
+        app.reset_style();
+        assert_eq!(app.style_edit.text, "by moss, by diives");
+        assert_eq!(split_of(&app, "moss").style, "by moss, by diives");
+    }
+
+    #[test]
+    fn a_saved_style_survives_the_switch() {
+        let mut app = two_part_app();
+        app.pick_workflow("mel");
+        app.style_edit.replace_text("@mel, masterpiece, flat color");
+        app.sync_prompt_edits_to_workflow();
+        // Saving makes the edited graph the workflow's saved copy.
+        let wf = app.active_workflow().unwrap().clone();
+        app.capture_baseline(&wf);
+        app.pick_workflow("moss");
+        app.pick_workflow("mel");
+        assert_eq!(app.style_edit.text, "@mel, masterpiece, flat color");
+        assert!(!app.style_changed());
+    }
+
+    #[test]
+    fn your_prompt_persists_across_restarts() {
+        let mut app = two_part_app();
+        app.pick_workflow("mel");
+        app.prompt_edit.replace_text("makima, suit, office");
+        // Typing alone commits it after a pause, with no switch or run.
+        crate::composer::tags_follow_typing_pub(&mut app);
+        app.last_draft_edit_at = 0.0;
+        let mut tx = rune::Tx::default();
+        app.poll(5.0, &mut tx);
+        assert_eq!(app.your_prompt.as_deref(), Some("makima, suit, office"));
+        let snap = app.settings_snapshot();
+        assert_eq!(snap.your_prompt.as_deref(), Some("makima, suit, office"));
+        let back: AppSettings = serde_json::from_str(&serde_json::to_string(&snap).unwrap()).unwrap();
+
+        let mut next = StudioApp::init_with_settings(back);
+        for (id, style) in [("mel", "@mel, masterpiece"), ("moss", "by moss, by diives")] {
+            let wf = comfy_core::workflows::split_prompt_example(id, style, "1girl, solo, full body, standing");
+            next.capture_baseline(&wf);
+            next.workflows.push(wf);
+        }
+        next.pick_workflow("moss");
+        assert_eq!(next.prompt_edit.text, "makima, suit, office");
+        // Older settings files without the field still load.
+        let legacy: AppSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.your_prompt, None);
+    }
+
+    #[test]
+    fn a_workflow_without_the_pair_keeps_its_one_prompt() {
+        let mut app = two_part_app();
+        app.pick_workflow("mel");
+        app.prompt_edit.replace_text("rukia kuchiki, kimono");
+        app.pick_workflow("starter-sdxl");
+        // The one-field workflow loads as it always has.
+        let sdxl = app.workflows.iter().find(|w| w.id == "starter-sdxl").unwrap();
+        assert_eq!(app.prompt_edit.text, prompt_text(&sdxl.prompt));
+        assert!(!app.style_changed());
+        // Its LoRA triggers and prompt behave as before: nothing is split.
+        app.prompt_edit.replace_text("a lighthouse");
+        app.sync_prompt_edits_to_workflow();
+        assert_eq!(prompt_text(&app.active_workflow().unwrap().prompt), "a lighthouse");
+        assert_eq!(app.your_prompt.as_deref(), Some("rukia kuchiki, kimono"), "one-field typing is not Your prompt");
+    }
+
+    #[test]
+    fn reuse_brings_back_both_parts_of_a_two_part_take() {
+        let mut app = two_part_app();
+        app.pick_workflow("mel");
+        app.prompt_edit.replace_text("makima, suit");
+        app.style_edit.replace_text("@mel, masterpiece, sketch");
+        app.sync_prompt_edits_to_workflow();
+        let mut take = app
+            .results
+            .iter()
+            .find(|r| !r.prompt.is_empty() && r.action == ActionKind::Create)
+            .map(|r| (**r).clone())
+            .unwrap();
+        take.id = "split-take".into();
+        take.prompt_id = "split-take".into();
+        take.parent = None;
+        take.workflow = "mel".into();
+        take.prompt = app.active_workflow().unwrap().prompt.clone();
+        app.results.insert(0, take.into());
+
+        app.pick_workflow("moss");
+        app.prompt_edit.replace_text("rukia, kimono");
+        app.reuse_result_all("split-take");
+        assert_eq!(app.active_workflow_id, "mel");
+        assert_eq!(app.prompt_edit.text, "makima, suit");
+        assert_eq!(app.style_edit.text, "@mel, masterpiece, sketch");
+        let mel = split_of(&app, "mel");
+        assert_eq!((mel.yours.as_str(), mel.style.as_str()), ("makima, suit", "@mel, masterpiece, sketch"));
+        // The reused prompt is the person's prompt from here on.
+        app.pick_workflow("moss");
+        assert_eq!(app.prompt_edit.text, "makima, suit");
+
+        // A take without the pair falls back to the one-field prompt.
+        let plain = app
+            .results
+            .iter()
+            .find(|r| r.id != "split-take" && !r.prompt.is_empty() && r.action == ActionKind::Create)
+            .cloned()
+            .unwrap();
+        app.reuse_result_prompt(&plain.id);
+        assert_eq!(app.prompt_edit.text, prompt_text(&plain.prompt));
     }
 
     const ANIMA_OWN: &str = "masterpiece, best quality, safe, makima, red hair, office";
