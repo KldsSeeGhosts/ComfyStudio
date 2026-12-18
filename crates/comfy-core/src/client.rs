@@ -612,7 +612,10 @@ async fn response_bytes(
     {
         return Err(too_large.into());
     }
-    let mut bytes = Vec::new();
+    let initial_cap = response
+        .content_length()
+        .map_or(0, |length| (length as usize).min(limit));
+    let mut bytes = Vec::with_capacity(initial_cap);
     while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
         if chunk.len() > limit.saturating_sub(bytes.len()) {
             return Err(too_large.into());
@@ -855,17 +858,23 @@ pub fn read_local_launcher_log_tail(
     service: &str,
     max_lines: usize,
 ) -> Result<Vec<String>, String> {
+    use std::io::BufRead;
     let Some(path) = local_launcher_log_path(service) else {
         return Err("No local ComfyUI launcher is configured.".into());
     };
-    let text = std::fs::read_to_string(&path)
+    let file = std::fs::File::open(&path)
         .map_err(|e| format!("Could not read the launcher log at {}: {e}", path.display()))?;
-    let lines: Vec<String> = text
-        .lines()
-        .map(|l| l.trim_end_matches('\r').to_string())
-        .collect();
-    let skip = lines.len().saturating_sub(max_lines.max(1));
-    Ok(lines.into_iter().skip(skip).collect())
+    let keep = max_lines.max(1);
+    let mut tail = std::collections::VecDeque::with_capacity(keep);
+    for line in std::io::BufReader::new(file).lines() {
+        let line = line
+            .map_err(|e| format!("Could not read the launcher log at {}: {e}", path.display()))?;
+        if tail.len() == keep {
+            tail.pop_front();
+        }
+        tail.push_back(line.trim_end_matches('\r').to_string());
+    }
+    Ok(tail.into_iter().collect())
 }
 
 async fn open_socket(
@@ -988,10 +997,14 @@ pub fn spawn_socket_listener(
 
     Ok(runtime.spawn(async move {
         let mut delay = 1u64;
+        let mut was_connected = false;
+        let mut reported_connecting = false;
         loop {
             match open_socket(url.as_str(), Duration::from_secs(5)).await {
                 Ok(mut stream) => {
                     delay = 1;
+                    was_connected = true;
+                    reported_connecting = false;
                     on_event(SocketEvent::Connection {
                         state: ConnectionState::Connected,
                         message: None,
@@ -1054,10 +1067,14 @@ pub fn spawn_socket_listener(
                 }
                 Err(_) => {}
             }
-            on_event(SocketEvent::Connection {
-                state: ConnectionState::Connecting,
-                message: None,
-            });
+            if was_connected || !reported_connecting {
+                was_connected = false;
+                reported_connecting = true;
+                on_event(SocketEvent::Connection {
+                    state: ConnectionState::Connecting,
+                    message: None,
+                });
+            }
             tokio::time::sleep(Duration::from_secs(delay)).await;
             delay = (delay * 2).min(15);
         }
@@ -1502,6 +1519,39 @@ mod tests {
         let (mime, payload) = decode_preview_frame(&raw).unwrap();
         assert_eq!(mime, "image/png");
         assert_eq!(payload, vec![9, 8, 7]);
+    }
+
+    #[tokio::test]
+    async fn offline_socket_backoff_emits_connecting_once() {
+        // Bind and immediately drop a port so TCP connect fails fast with connection refused.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+
+        let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = std::sync::Arc::clone(&count);
+        let handle = spawn_socket_listener(
+            &tokio::runtime::Handle::current(),
+            &format!("http://{addr}"),
+            "test-client",
+            move |ev| {
+                if matches!(
+                    ev,
+                    SocketEvent::Connection {
+                        state: ConnectionState::Connecting,
+                        ..
+                    }
+                ) {
+                    seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            },
+        )
+        .unwrap();
+
+        // Wait past the initial attempt and the 1 s retry; Connecting must still fire once.
+        tokio::time::sleep(Duration::from_millis(1400)).await;
+        handle.abort();
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }
 pub const INPUT_SUBFOLDER: &str = "comfy-studio";

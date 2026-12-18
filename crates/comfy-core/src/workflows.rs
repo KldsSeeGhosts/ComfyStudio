@@ -336,8 +336,12 @@ pub fn ui_to_prompt(
 
     let mut prompt = Prompt::new();
     for raw in raw_nodes {
-        let node = raw.as_object().unwrap();
-        let id = id_str(node.get("id").unwrap()).unwrap();
+        let Some(node) = raw.as_object() else {
+            continue;
+        };
+        let Some(id) = node.get("id").and_then(id_str) else {
+            continue;
+        };
         let node_type = node.get("type").and_then(Value::as_str).unwrap_or("");
         let mode = node.get("mode").and_then(Value::as_i64).unwrap_or(0);
         if UI_ONLY.contains(&node_type) || mode == 2 {
