@@ -262,9 +262,12 @@ struct ConnectView: View {
             .scrollContentBackground(.hidden)
             .background(Palette.ground)
             .navigationTitle(fullScreen ? "" : "Servers")
-            .navigationBarTitleDisplayMode(.large)
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if !fullScreen {
+                    ToolbarItem(placement: .principal) {
+                        Text("Servers").font(.displayM).accessibilityAddTraits(.isHeader)
+                    }
                     ToolbarItem(placement: .cancellationAction) {
                         Button("Done") { dismiss() }
                     }

@@ -69,8 +69,12 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
 
     let main_body = match s.page {
         Page::Studio => {
+            let mut pane = col().grow(1.0).min_w(0.0).h_full().min_h(0.0);
             let inner = match s.workspace_mode {
                 WorkspaceMode::App => {
+                    if !s.viewer_fullscreen {
+                        pane = with_prompt_notice(s, &t, pane);
+                    }
                     build_studio_app_mode(s, &t, cx.is_reduced_motion(), &mut layer)
                 }
                 WorkspaceMode::Graph => build_node_graph_mode(s, &t),
@@ -80,7 +84,7 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .child(col().grow(1.0).min_w(0.0).h_full().min_h(0.0).child(inner))
+                .child(pane.child(inner))
         }
         Page::Gallery => build_gallery_page(s, &t, cx.is_reduced_motion()),
         Page::Workflows => build_workflows_page(s, &t),
@@ -223,10 +227,11 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
                 .child(prompt),
         );
     }
-    if !s.toasts.is_empty() {
-        let items: Vec<ToastItem> = s
-            .toasts
-            .iter()
+    let mut floating = s.toasts.iter()
+        .filter(|n| !s.can_open_tune_drawer() || !is_prompt_notice(n))
+        .peekable();
+    if floating.peek().is_some() {
+        let items: Vec<ToastItem> = floating
             .map(|n| ToastItem {
                 id: n.id,
                 tone: match n.tone {
@@ -280,6 +285,38 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
     })
 }
 
+fn is_prompt_notice(n: &state::NoticeToast) -> bool {
+    matches!(n.action, Some((_, state::NoticeAction::UseWorkflowPrompt)))
+}
+
+/// Reserve a keyed row above the editor without remounting it when the notice expires.
+fn with_prompt_notice(s: &StudioApp, t: &StudioTheme, pane: El) -> El {
+    let Some(n) = s.toasts.iter().find(|n| is_prompt_notice(n)) else {
+        return pane;
+    };
+    let Some((label, _)) = &n.action else { return pane };
+    let id = n.id;
+    let notice = row()
+        .key(format!("toast-{id}"))
+        .w_full()
+        .h(40.0)
+        .px(12.0)
+        .gap(8.0)
+        .center()
+        .fill(t.p.accent_bg)
+        .child(text(n.message.clone()).font(Type::LABEL).color(t.p.ink))
+        .child(ui::button(
+            label, ui::ButtonVariant::Secondary, ui::ButtonSize::Sm, false, t,
+            move |s: &mut StudioApp| {
+                s.run_toast_action(state::NoticeAction::UseWorkflowPrompt);
+                s.dismiss_toast(id);
+            },
+        ).key("restore-workflow-prompt"))
+        .child(ui::icon_button(&icons::CLOSE, "Dismiss", false, false, t,
+            move |s: &mut StudioApp| s.dismiss_toast(id)));
+    pane.child(notice)
+}
+
 fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let modal_open = s.modal_open();
     if ev.key == Key::Escape {
@@ -298,10 +335,10 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if modal_open {
         return false;
     }
-    // Window full screen (brief 7): F11 anywhere, Control-Command-F on macOS. It is
+    // Window full screen: F11 on Windows/Linux, Control-Command-F on macOS. It is
     // not the viewer, and Esc never leaves it (dismissal handles the viewer first).
-    if ev.key == Key::Function(11)
-        || (platform::mac()
+    if (!cfg!(target_os = "macos") && ev.key == Key::Function(11))
+        || (cfg!(target_os = "macos")
             && ev.mods.ctrl
             && ev.is_command('f')
             && !ev.mods.shift
@@ -2794,6 +2831,38 @@ mod tests {
         assert_eq!(p["92"].inputs["sampler_name"], serde_json::json!("er_sde"));
     }
 
+    #[test]
+    fn prompt_notice_reserves_space_above_the_dock_and_takes_clicks() {
+        for viewer in [false, true] {
+            let mut rt = test_runtime();
+            let mut now = 0.1;
+            rt.set_viewport((920.0, 640.0), 2.0);
+            rt.update(|s, _| {
+                scene_create_panel(s, true, true);
+                s.viewer_fullscreen = viewer;
+                s.panel_viewer = true;
+            });
+            settle(&mut rt);
+            rt.update(|s, _| {
+                s.push_toast(
+                    state::NoticeTone::Info,
+                    "Kept your prompt",
+                    Some(("Use the workflow's prompt".into(), state::NoticeAction::UseWorkflowPrompt)),
+                );
+            });
+            // Wait for the panel's position spring before measuring its painted bounds.
+            frames(&mut rt, 30);
+            let scope = if viewer { "fullscreen-viewer/" } else { "" };
+            let notice = rect_of(&rt, "restore-workflow-prompt").unwrap();
+            let panel = rect_of(&rt, &format!("{scope}create-panel")).unwrap();
+            let generate = rect_of(&rt, &format!("{scope}generate-button")).unwrap();
+            assert!(notice[1] + notice[3] <= panel[1], "{notice:?} overlaps {panel:?}");
+            assert!(inside(generate, [0.0, 0.0, 920.0, 640.0]), "{generate:?}");
+            tap_key(&mut rt, "restore-workflow-prompt", &mut now);
+            assert!(rect_of(&rt, "restore-workflow-prompt").is_none());
+        }
+    }
+
     /// The docked footer at the minimum size, with Stop and the change chip showing:
     /// Generate wraps to its own line inside the panel, and Stop and Generate each take
     /// their own click. At 1440 x 900 the wider window shares one line on macOS. On
@@ -3139,6 +3208,29 @@ mod tests {
         assert!(rt.state.auto_queue && !rt.state.queue.is_empty());
         rt.state.stop_runs();
         assert!(!rt.state.auto_queue);
+    }
+
+    #[test]
+    fn focus_hint_lasts_three_seconds_after_an_idle_window_wakes() {
+        let mut rt = test_runtime();
+        // The window clock advances while a resting app has no reasons to poll.
+        rt.poll = None;
+        rt.frame(30.0);
+        assert!(rt.clock() - rt.state.clock > 3.0);
+        rt.key(KeyEvent { key: Key::Text("h".into()), mods: Mods::default() });
+        rt.frame(0.0);
+        assert!(rt.state.inspect);
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        let hint = rt.state.toasts.iter().find(|t| t.message.starts_with("Click for settings"))
+            .expect("the first poll after H must not discard the hint");
+        let key = format!("toast-{}", hint.id);
+        assert!(rt.find(&key).is_some());
+        assert_eq!(rt.next_wake(), Some(std::time::Duration::from_secs(3)));
+        rt.frame(2.99);
+        assert!(rt.find(&key).is_some());
+        rt.frame(0.02);
+        assert!(rt.find(&key).is_none());
     }
 
     #[test]

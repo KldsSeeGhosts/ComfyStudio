@@ -169,7 +169,12 @@ struct SettingsView: View {
             .scrollContentBackground(.hidden)
             .background(Palette.ground)
             .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(.large)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    Text("Settings").font(.displayM).accessibilityAddTraits(.isHeader)
+                }
+            }
             .sheet(isPresented: $showsServers) {
                 ConnectView(model: model, fullScreen: false)
             }

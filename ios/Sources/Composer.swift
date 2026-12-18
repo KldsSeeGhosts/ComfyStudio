@@ -177,6 +177,7 @@ struct NoPromptNotice: View {
 struct CreateSummaryRow: View {
     @Bindable var model: StudioModel
     var onLoras: () -> Void
+    @State private var overflow: Edge.Set = []
 
     var body: some View {
         let controls = model.controls
@@ -224,6 +225,27 @@ struct CreateSummaryRow: View {
                 .padding(.horizontal, 1)
             }
             .scrollIndicators(.hidden)
+            .onScrollGeometryChange(for: Edge.Set.self) { geometry in
+                var edges: Edge.Set = []
+                if geometry.visibleRect.minX > 1 { edges.insert(.leading) }
+                if geometry.visibleRect.maxX < geometry.contentSize.width - 1 { edges.insert(.trailing) }
+                return edges
+            } action: { _, edges in
+                overflow = edges
+            }
+            .mask {
+                HStack(spacing: 0) {
+                    if overflow.contains(.leading) {
+                        LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: 18)
+                    }
+                    Color.black
+                    if overflow.contains(.trailing) {
+                        LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: 18)
+                    }
+                }
+            }
             .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         }
     }

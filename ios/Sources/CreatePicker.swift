@@ -106,6 +106,9 @@ struct WorkflowPicker: View {
             .navigationTitle("Workflows")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .principal) {
+                    Text("Workflows").font(.displayM).accessibilityAddTraits(.isHeader)
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                 }

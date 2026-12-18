@@ -800,20 +800,22 @@ pub fn toggle_inspect(s: &mut StudioApp, tx: &mut Tx) {
     }
     if s.inspect && !s.inspect_toast_shown {
         s.inspect_toast_shown = true;
-        let hint = if !s.can_open_tune_drawer() {
-            "Click or press H to show controls"
-        } else if cfg!(target_os = "macos") {
-            "Click for settings · H to exit · ⌃⌘F for full screen"
+        let hint = if s.can_open_tune_drawer() {
+            "Click for settings · H to exit"
         } else {
-            "Click for settings · H to exit · F11 for full screen"
+            "Click or press H to show controls"
         };
+        let shortcut = crate::shortcuts::format_chord(crate::shortcuts::WINDOW_FULL_SCREEN);
         s.push_toast(
             crate::state::NoticeTone::Info,
-            hint,
+            format!("{hint} · {shortcut} for full screen"),
             None,
         );
         if let Some(toast) = s.toasts.last_mut() {
-            toast.expires_at = Some(s.clock + 3.0);
+            // After idle, the last poll can predate the input by much more than three seconds.
+            let lifetime = std::time::Duration::from_secs(3);
+            toast.expires_at = Some(tx.clock() + lifetime.as_secs_f64());
+            tx.wake_after(lifetime);
         }
     }
     tx.animated();
@@ -1276,13 +1278,7 @@ pub fn mount_fullscreen_viewer(
         } else {
             &icons::EXPAND
         },
-        if is_full_screen {
-            "Exit full screen"
-        } else if cfg!(target_os = "macos") {
-            "Enter full screen (⌃⌘F)"
-        } else {
-            "Full screen (F11)"
-        },
+        &crate::shortcuts::full_screen_label(if is_full_screen { "Exit" } else { "Enter" }),
         is_full_screen,
         false,
         t,
@@ -1430,12 +1426,12 @@ pub fn mount_fullscreen_viewer(
         shown_res.map(|res| build_info_column_pub(s, t, res, info_width))
     };
 
-    let mut body = row().w_full().h_full().min_h(0.0).child(stage);
+    let mut body = row().w_full().grow(1.0).min_h(0.0).child(stage);
     if panel_v {
         let pw = crate::panel::panel_width(window_width);
         let panel = crate::panel::build_create_panel(s, t, pw, layer);
-        body = body.child(if s.inspect && chrome.trailing > 0.0 && !is_full_screen {
-            // Keep the panel's exit control clear of native window buttons.
+        body = body.child(if chrome.trailing > 0.0 && !is_full_screen {
+            // Keep Details and the focus exit control clear of native window buttons.
             el().w(pw).h_full().pt(crate::theme::titlebar_height()).child(panel)
         } else {
             panel
@@ -1449,7 +1445,7 @@ pub fn mount_fullscreen_viewer(
         body = body.child(popup);
     }
 
-    let mut viewer = el()
+    let mut viewer = col()
         .key("fullscreen-viewer")
         .role("dialog")
         .label("Image detail")
@@ -1476,8 +1472,11 @@ pub fn mount_fullscreen_viewer(
         .w_full()
         .h_full()
         .fill(if s.inspect { t.p.canvas } else { t.p.canvas.alpha(0.82) })
-        .transition(Transition::opacity())
-        .child(body);
+        .transition(Transition::opacity());
+    if s.can_open_tune_drawer() {
+        viewer = crate::with_prompt_notice(s, t, viewer);
+    }
+    viewer = viewer.child(body);
 
     if !s.inspect {
         viewer = viewer.backdrop_blur(36.0);

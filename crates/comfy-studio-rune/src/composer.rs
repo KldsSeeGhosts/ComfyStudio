@@ -15,6 +15,25 @@ use rune::{
 use rune_kit::{Placement, TextInput, popover, scrim};
 use serde_json::{Value, json};
 
+/// The same explicit action in the dock and the floating settings menu.
+pub(crate) fn interrupt_button(t: &StudioTheme) -> El {
+    ui::button_icon(
+        &icons::RERUN,
+        "Interrupt and generate",
+        ui::ButtonVariant::Secondary,
+        ui::ButtonSize::Md,
+        false,
+        t,
+        |s: &mut StudioApp| {
+            s.open_chip = None;
+            s.interrupt_and_generate(scene_clock().now);
+        },
+    )
+    .key("settings-interrupt-generate")
+    .help("Stop your queued runs and generate with the current settings")
+    .w_full()
+}
+
 /// Esc while typing: close the tag suggestions if they show, else drop focus. Runs on the
 /// field before the viewer's modal sees the key, so the first Esc never closes the viewer.
 pub fn field_escape(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -2171,29 +2190,7 @@ pub(crate) fn mount_chip_popover(
                         .child(spacer())
                         .child(icon(&icons::CHEVRON_RIGHT, 12.0).color(t.p.faint)),
                 )
-                .child(
-                    row()
-                        .key("settings-interrupt-generate")
-                        .role("button")
-                        .label("Interrupt and generate")
-                        .cursor(Cursor::Pointer)
-                        .w_full()
-                        .h(30.0)
-                        .px(9.0)
-                        .center_y()
-                        .gap(6.0)
-                        .radius(10.0)
-                        .hover(t.p.ink.alpha(0.06))
-                        .on_press(|s: &mut StudioApp| {
-                            s.open_chip = None;
-                            s.interrupt_and_generate(scene_clock().now);
-                        })
-                        .child(
-                            text("Interrupt and generate")
-                                .font(Type::LABEL)
-                                .color(t.p.muted),
-                        ),
-                );
+                .child(interrupt_button(t));
 
             // The list shrinks with the card when the window is short, so it scrolls to
             // its last row instead of running off the window.

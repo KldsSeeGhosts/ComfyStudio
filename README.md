@@ -71,10 +71,10 @@ use it only with folders you control.
 
 ## Watch a run
 
-In Create or the viewer, press H or choose Focus to hide the controls. F11 toggles
-window full screen (Control-Command-F on Mac). Generate forever keeps the last finished
-image up until the next one loads. Arrow keys browse older takes. Return to the newest
-take to resume following.
+In Create or the viewer, press H or choose Focus to hide the controls. For window
+full screen, press Control-Command-F on Mac or F11 on Windows and Linux. Generate
+forever keeps the last finished image up until the next one loads. Arrow keys browse
+older takes. Return to the newest take to resume following.
 
 Click the picture in Create to show or hide the settings panel, or press `/` to edit
 the prompt. Press H outside a text field to return to the previous layout. On iPhone,
