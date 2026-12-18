@@ -726,6 +726,8 @@ pub struct StudioApp {
     pub workflows_setup_open: bool,
     /// The built-in group the Workflows page shows, by index; `None` shows them all.
     pub workflows_group: Option<usize>,
+    /// Workflows page only. Other pickers carry edited subjects automatically.
+    pub workflows_keep_subject: bool,
     pub inspector: PaneState,
 
     pub demo_mode: bool,
@@ -802,6 +804,8 @@ pub struct StudioApp {
     pub viewer_panel: Option<ViewerPanel>,
     /// Unobstructed inspection (brief 3.5): picture only, toggled by H, not persisted.
     pub inspect: bool,
+    /// Temporary dock for picture-only mode. Never changes the regular layout.
+    pub inspect_panel: bool,
     pub inspect_toast_shown: bool,
     /// Create panel visibility per host and tab (brief 3.3). Persisted in settings.
     pub panel_single: bool,
@@ -1377,6 +1381,7 @@ impl StudioApp {
             preset_art: std::cell::RefCell::new(HashMap::new()),
             workflows_setup_open: false,
             workflows_group: None,
+            workflows_keep_subject: true,
 
             run_phase: ActiveRunPhase::Idle,
             queue: Vec::new(),
@@ -1401,6 +1406,7 @@ impl StudioApp {
             viewer_fullscreen: false,
             viewer_panel: None,
             inspect: false,
+            inspect_panel: false,
             inspect_toast_shown: false,
             panel_single: settings.panel_single,
             panel_feed: settings.panel_feed,
@@ -4370,6 +4376,9 @@ impl StudioApp {
             return true;
         }
         if self.inspect {
+            if std::mem::take(&mut self.inspect_panel) {
+                return true;
+            }
             self.inspect = false;
             return true;
         }
@@ -4383,11 +4392,9 @@ impl StudioApp {
         self.gallery_detail_id.take().is_some()
     }
 
-    /// Inspection showing in the Single host (brief 3.5): the shell hides its rail,
-    /// sidebar and title-strip contents, keeping only the drag region.
-    pub fn inspecting_single(&self) -> bool {
+    /// Both Create layouts temporarily show a single picture without changing the layout switch.
+    pub fn inspecting_create(&self) -> bool {
         self.inspect
-            && self.single_view
             && self.page == Page::Studio
             && self.workspace_mode == WorkspaceMode::App
             && !self.viewer_fullscreen
@@ -4415,6 +4422,7 @@ impl StudioApp {
         }
         self.viewer_fullscreen = false;
         self.inspect = false;
+        self.inspect_panel = false;
         self.restore_viewer_draft();
         self.stop_playback();
     }
@@ -5111,7 +5119,7 @@ impl StudioApp {
         if workflow_id == self.active_workflow_id {
             return;
         }
-        self.pick_workflow_inner(workflow_id);
+        self.pick_workflow_inner(workflow_id, None);
     }
 
     /// The order workflows take in the quick switcher and its overflow list: yours first,

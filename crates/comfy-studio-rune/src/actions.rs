@@ -150,10 +150,12 @@ impl StudioApp {
     /// loads the destination as it stands, Avoid never travels between workflows,
     /// and picking the open workflow again keeps its edits.
     pub fn pick_workflow(&mut self, id: &str) {
-        self.pick_workflow_inner(id);
+        self.pick_workflow_inner(id, None);
     }
 
-    pub(crate) fn pick_workflow_inner(&mut self, id: &str) {
+    /// Only the Workflows page explicitly offers to carry even an unedited
+    /// subject. Other entry points keep the automatic edited-subject policy.
+    pub(crate) fn pick_workflow_inner(&mut self, id: &str, keep_subject: Option<bool>) {
         let Some(w) = self.workflows.iter().find(|w| w.id == id) else {
             return;
         };
@@ -167,9 +169,11 @@ impl StudioApp {
         let pos = self.prompt_edit.text.clone();
         let known = self.known_heads();
         let (_, subject) = split_head_known(&pos, &known);
-        let edited_subject = self
-            .prompt_template(&source_id)
-            .is_some_and(|tpl| subject != split_head_known(&tpl.positive, &known).1);
+        let carry_subject = match keep_subject {
+            Some(keep) => keep && !subject.is_empty(),
+            None => self.prompt_template(&source_id)
+                .is_some_and(|tpl| subject != split_head_known(&tpl.positive, &known).1),
+        };
         let mut armed = false;
         if actions.contains(&self.action) {
             self.action_workflows.insert(self.action, id.into());
@@ -213,7 +217,7 @@ impl StudioApp {
             && self.active_workflow_id == id
             && source_id != id
             && self.action == ActionKind::Create
-            && edited_subject
+            && carry_subject
             && let Some(own) = self.prompt_template(id)
         {
             // Selection can restore saved LoRA switches over a stashed draft.

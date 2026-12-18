@@ -1314,6 +1314,7 @@ fn view_controls(s: &StudioApp, t: &StudioTheme, count: usize, width: f32, side_
         .center_y()
         .child(lead)
         .child(spacer())
+        .child(crate::viewer::focus_button(t, labelled).key("compare-focus"))
         .child(panel)
 }
 

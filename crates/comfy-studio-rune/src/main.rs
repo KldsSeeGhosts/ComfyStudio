@@ -151,13 +151,13 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
         if !platform::translucent() {
             base = base.fill(p.canvas);
         }
-        if !s.mac_sidebar_hidden && !s.inspecting_single() {
+        if !s.mac_sidebar_hidden && !s.inspecting_create() {
             base = base.child(build_mac_sidebar(s, &t));
         }
         base.child(content)
     } else {
         let mut workspace = row().w_full().grow(1.0).min_h(0.0);
-        if !s.inspecting_single() {
+        if !s.inspecting_create() {
             workspace = workspace.child(build_rail(s, &t));
         }
         let workspace = workspace.child(main_with_banner);
@@ -204,7 +204,7 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
         cx.is_full_screen(),
         &mut layer,
     );
-    if !s.viewer_fullscreen
+    if !s.viewer_fullscreen && !s.inspecting_create()
         && matches!(s.page, Page::Gallery | Page::Studio)
         && let Some(tray) = compare::tray(s, &t)
     {
@@ -216,7 +216,7 @@ fn view(s: &StudioApp, cx: &mut Cx<StudioApp>) -> El {
     mount_dialogs(s, &t, &mut layer);
 
     // A ready update waits top right, under the title strip, clear of the composer.
-    if let Some(prompt) = dialogs::update_prompt(s, &t) {
+    if !s.inspect && let Some(prompt) = dialogs::update_prompt(s, &t) {
         layer.push(
             rune::el()
                 .pin(None, Some(theme::titlebar_height() + 8.0), Some(16.0), None)
@@ -321,7 +321,9 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
             || (matches!(&ev.key, Key::Text(t) if t == ".")
                 && (ev.mods.ctrl || ev.mods.cmd)))
     {
-        if s.viewer_fullscreen {
+        if s.inspect && s.can_open_tune_drawer() {
+            viewer::toggle_focus_panel(s, tx);
+        } else if s.viewer_fullscreen {
             if s.can_open_tune_drawer() {
                 let opening = !crate::panel::panel_open(s, viewer::Host::Viewer);
                 crate::panel::toggle_panel(s, viewer::Host::Viewer);
@@ -367,7 +369,11 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
             if s.can_open_tune_drawer() {
                 // I opens the docked panel on Details when it is closed.
                 if !crate::panel::panel_open(s, viewer::Host::Viewer) {
-                    s.panel_viewer = true;
+                    if s.inspect {
+                        s.inspect_panel = true;
+                    } else {
+                        s.panel_viewer = true;
+                    }
                     s.panel_details = true;
                 } else {
                     s.panel_details = !s.panel_details;
@@ -407,7 +413,9 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
         && matches!(&ev.key, Key::Text(k) if k == "/")
         && s.can_open_tune_drawer()
     {
-        if s.single_view {
+        if s.inspect {
+            s.inspect_panel = true;
+        } else if s.single_view {
             s.panel_single = true;
         } else {
             s.panel_feed = true;
@@ -535,11 +543,12 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
     {
         return true;
     }
-    // H toggles inspection in the Single host (brief 3.5).
-    if s.single_view
-        && s.page == Page::Studio
+    // Focus follows a single picture from either Create layout.
+    if s.page == Page::Studio
         && s.workspace_mode == WorkspaceMode::App
         && !s.viewer_fullscreen
+        && (s.inspect || !s.shown_indices().is_empty() || !s.queue.is_empty()
+            || matches!(s.run_phase, ActiveRunPhase::Running { .. }))
         && matches!(&ev.key, Key::Text(k) if k.eq_ignore_ascii_case("h"))
         && plain
         && !typing
@@ -1650,6 +1659,12 @@ const SCENES: &[(&str, fn(&mut StudioApp))] = &[
     ("server", scene_server),
     // Matched before and after fixtures, the same on every build (see qa_fixtures.rs).
     ("qa-create-compare", qa_fixtures::create_compare),
+    ("qa-focus", scene_focus),
+    ("qa-focus-panel", |s| {
+        scene_focus(s);
+        s.inspect_panel = true;
+        s.panel_avoid_open = true;
+    }),
     ("qa-create-compare-light", |s| {
         qa_fixtures::create_compare(s);
         s.appearance = AppearanceMode::Light
@@ -1703,6 +1718,14 @@ fn topbar_server_state(s: &mut StudioApp, scene: &str) {
     s.demo_mode = false;
     s.last_demo_mode = false;
     s.connection = connection;
+}
+
+fn scene_focus(s: &mut StudioApp) {
+    qa_fixtures::create_compare(s);
+    scene_topbar_running(s);
+    s.follow_latest = true;
+    s.auto_queue = true;
+    s.inspect = true;
 }
 
 /// A run at step 16 of 24 with two more queued, for the title strip's progress.
@@ -3119,6 +3142,58 @@ mod tests {
     }
 
     #[test]
+    fn focus_watches_forever_without_replacing_the_create_draft_or_layout() {
+        let mut rt = test_runtime();
+        let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+        let first = rt.state.feed_results().find(|r| !r.animated).unwrap().id.clone();
+        rt.update(|s, _| {
+            s.single_view = false;
+            s.panel_feed = true;
+            s.panel_avoid_open = true;
+            s.auto_queue = true;
+            s.follow_latest = false;
+            s.cache_image(first.clone(), cache.rgba(4, 4, vec![128; 64]));
+            s.prompt_edit.replace_text("a harbour at night");
+            s.negative_edit.replace_text("fog");
+            s.run_phase = ActiveRunPhase::Running {
+                prompt_id: "watch".into(), step: 3, max_steps: 12,
+                node_id: None, started_at: 0.0,
+            };
+        });
+        settle(&mut rt);
+        tap(&mut rt, "compare-focus");
+        assert!(rt.state.inspect && rt.state.follow_latest);
+        for key in ["create-panel", "single-controls", "inspect-live-line", "sbs-controls", "filmstrip"] {
+            assert!(rt.find(key).is_none(), "unexpected {key} in Focus");
+        }
+        assert!(rt.find(&format!("single-pic-{first}")).is_some());
+        tap(&mut rt, "stage-generating");
+        assert!(rt.find("create-panel").is_some());
+        hit(&mut rt, Key::Text("/".into()));
+        assert!(rt.state.prompt_edit.focused);
+        for n in 1..=2 {
+            let mut next = rt.state.take(&first).unwrap().clone();
+            next.id = format!("watch-{n}");
+            next.created += n;
+            let id = next.id.clone();
+            rt.update(move |s, _| s.push_new_result(next));
+            settle(&mut rt);
+            assert!(viewer::shown(&rt.state).img.is_some(), "keep the old image while loading");
+            rt.update(|s, _| s.cache_image(id.clone(), cache.rgba(4, 4, vec![80; 64])));
+            settle(&mut rt);
+            assert!(rt.find(&format!("single-pic-{id}")).is_some());
+            assert!(rt.state.prompt_edit.focused && rt.state.auto_queue);
+            assert_eq!(rt.state.prompt_edit.text, "a harbour at night");
+            assert_eq!(rt.state.negative_edit.text, "fog");
+        }
+        tap(&mut rt, "stage-generating");
+        assert!(rt.state.inspect && !rt.state.inspect_panel);
+        hit(&mut rt, Key::Escape);
+        assert!(!rt.state.inspect && !rt.state.single_view && rt.state.panel_feed);
+        assert!(rt.find("sbs-controls").is_some());
+    }
+
+    #[test]
     fn full_screen_follows_finished_pictures_while_generating_forever() {
         let mut rt = test_runtime();
         let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
@@ -4383,6 +4458,41 @@ mod tests {
     }
 
     #[test]
+    fn workflow_cards_load_the_destination_style_with_or_without_the_current_subject() {
+        for keep in [true, false] {
+            let mut rt = workflows_runtime((1440.0, 900.0), scene_workflows_library);
+            rt.update(|s, _| {
+                s.prompt_edit.replace_text("masterpiece, a lighthouse at dusk");
+                s.negative_edit.replace_text("source only");
+                s.sync_prompt_edits_to_workflow();
+                // Even an untouched saved subject can be carried explicitly.
+                s.prompt_templates.remove(&s.active_workflow_id);
+            });
+            settle(&mut rt);
+            if !keep {
+                tap(&mut rt, "wf-keep-subject");
+            }
+            let id = "starter-anima";
+            let own = rt.state.prompt_template(id).unwrap();
+            let head = rt.state.effective_head(id);
+            let target = rt.state.workflows.iter().find(|w| w.id == id).unwrap();
+            let loras = rt.state.workflow_loras(target);
+            assert!(!loras.is_empty());
+            tap(&mut rt, "wf-row-starter-anima");
+            assert_eq!(rt.state.page, Page::Studio);
+            assert_eq!(rt.state.active_workflow_id, id);
+            assert_eq!(rt.state.workflow_loras(rt.state.active_workflow().unwrap()), loras);
+            assert_eq!(rt.state.negative_edit.text, own.negative);
+            let expected = if keep {
+                comfy_core::prompt_head::join_head(&head, "a lighthouse at dusk")
+            } else {
+                own.positive
+            };
+            assert_eq!(rt.state.prompt_edit.text, expected);
+        }
+    }
+
+    #[test]
     fn workflows_page_pins_and_actions() {
         let mut rt = workflows_runtime((1440.0, 900.0), scene_workflows_library);
         press(&mut rt, "wf-pin-scene-wf-krea");
@@ -4444,11 +4554,11 @@ mod tests {
     fn workflows_page_group_filters_built_ins() {
         let mut rt = workflows_runtime((1440.0, 900.0), scene_workflows_library);
         assert!(rt.find("preset-tile-starter-sdxl").is_some());
-        press(&mut rt, "wf-group-upscale");
+        tap(&mut rt, "wf-group-upscale");
         assert_eq!(rt.state.workflows_group, Some(3));
         assert!(rt.find("preset-tile-starter-sdxl").is_none());
         assert!(rt.find("preset-tile-starter-upscale").is_some());
-        press(&mut rt, "wf-group-all");
+        tap(&mut rt, "wf-group-all");
         assert_eq!(rt.state.workflows_group, None);
     }
 

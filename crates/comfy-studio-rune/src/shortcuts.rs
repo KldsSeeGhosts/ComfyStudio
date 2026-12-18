@@ -176,7 +176,7 @@ pub fn all_shortcuts() -> &'static [ShortcutDef] {
         },
         ShortcutDef {
             id: "inspect",
-            label: "Inspection, picture only",
+            label: "Focus on the picture",
             chord: "h",
             group: "Studio",
         },

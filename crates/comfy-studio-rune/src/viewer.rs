@@ -52,7 +52,11 @@ pub fn open_fullscreen_viewer(s: &mut StudioApp, tx: &mut Tx) {
 /// the panel and never bring back the old floating prompt pill over the picture.
 pub fn show_prompt_panel(s: &mut StudioApp, tx: &mut Tx) {
     if s.can_open_tune_drawer() {
-        s.panel_viewer = true;
+        if s.inspect {
+            s.inspect_panel = true;
+        } else {
+            s.panel_viewer = true;
+        }
         s.panel_details = false;
         s.save_settings();
         s.focus_composer = true;
@@ -396,6 +400,7 @@ fn build_stage_picture_with(
     let label = stage_a11y_label(s, state, &sh);
     let reduced = s.reduced_motion.get();
 
+    let radius = if s.inspect { 0.0 } else { StudioTheme::R_MD };
     let picture = |img: &rune::Image, id_key: String, dimmed: bool, live_step: Option<(u32, u32)>| {
         let mut frame = el();
         if !sh.live && !dimmed {
@@ -420,11 +425,13 @@ fn build_stage_picture_with(
         frame = frame
             .key(art_key)
             .aspect_fit(aspect)
-            .radius(StudioTheme::R_MD)
-            .clip_rounded(StudioTheme::R_MD)
+            .radius(radius)
+            .clip_rounded(radius)
             .fill(t.p.well)
-            .box_shadow(t.large_shadow())
             .child(pic);
+        if !s.inspect {
+            frame = frame.box_shadow(t.large_shadow());
+        }
         if let Some((step, max)) = live_step {
             let frac = if max > 0 {
                 (step as f32 / max as f32).clamp(0.0, 1.0)
@@ -477,8 +484,8 @@ fn build_stage_picture_with(
                     .matched(format!("art-{}", r.id))
                     .key(art_key)
                     .aspect_fit(aspect)
-                    .radius(StudioTheme::R_MD)
-                    .clip_rounded(StudioTheme::R_MD)
+                    .radius(radius)
+                    .clip_rounded(radius)
             } else if let Some(img) = sh.img {
                 let id_key = if sh.live {
                     format!("{pic_prefix}-live")
@@ -753,21 +760,56 @@ fn build_stage_picture_with(
         .h_full()
         .center()
         .child(inner);
-    if host == Host::Single {
+    if s.inspect && (host == Host::Viewer || !s.viewer_fullscreen) {
+        wrap = wrap.on_press(toggle_focus_panel);
+    } else if host == Host::Single {
         // Double-clicking the stage picture opens the viewer, as on a feed tile.
         wrap = wrap.on_double_press(open_fullscreen_viewer);
     }
     wrap
 }
 
-/// Toggle unobstructed inspection (brief 3.5). First time per session, say how to leave.
+pub fn focus_button(t: &StudioTheme, labelled: bool) -> El {
+    let help = "Focus on the picture (H). Click the picture to toggle the panel.";
+    if labelled {
+        ui::button_icon(&icons::FOCUS, "Focus", ui::ButtonVariant::Ghost,
+            ui::ButtonSize::Sm, false, t, toggle_inspect).help(help)
+    } else {
+        ui::icon_button(&icons::FOCUS, help, false, false, t, toggle_inspect)
+    }
+}
+
+pub fn toggle_focus_panel(s: &mut StudioApp, tx: &mut Tx) {
+    if !s.can_open_tune_drawer() {
+        toggle_inspect(s, tx);
+        return;
+    }
+    crate::panel::toggle_panel(s, if s.viewer_fullscreen { Host::Viewer } else { Host::Single });
+    tx.blur();
+    tx.animated();
+}
+
+/// Use the current draft directly in Create. Do not reuse an old take's workflow
+/// just to watch the next result arrive.
 pub fn toggle_inspect(s: &mut StudioApp, tx: &mut Tx) {
     s.inspect = !s.inspect;
+    s.inspect_panel = false;
+    tx.blur();
+    if s.inspect && s.auto_queue && s.can_open_tune_drawer() {
+        show_latest(s);
+    }
     if s.inspect && !s.inspect_toast_shown {
         s.inspect_toast_shown = true;
+        let hint = if !s.can_open_tune_drawer() {
+            "Click or press H to show controls"
+        } else if cfg!(target_os = "macos") {
+            "Click for settings · H to exit · ⌃⌘F for full screen"
+        } else {
+            "Click for settings · H to exit · F11 for full screen"
+        };
         s.push_toast(
             crate::state::NoticeTone::Info,
-            "Press H to show the controls",
+            hint,
             None,
         );
         if let Some(toast) = s.toasts.last_mut() {
@@ -793,11 +835,13 @@ pub fn build_single_stage(s: &StudioApp, t: &StudioTheme) -> El {
     let content_w =
         memo::window_layout_with("studio-app-mode", |[_, _, w, _]| w).unwrap_or(1440.0);
     let (pad_top, pad_bottom) = if s.inspect {
-        (16.0, 16.0)
+        (0.0, 0.0)
     } else {
         (56.0, 0.0)
     };
-    let side_pad = if !s.inspect && content_w >= 760.0 {
+    let side_pad = if s.inspect {
+        0.0
+    } else if content_w >= 760.0 {
         56.0
     } else {
         16.0
@@ -973,7 +1017,7 @@ pub fn build_single_stage(s: &StudioApp, t: &StudioTheme) -> El {
     // is a take or a run, even while the shown picture is still loading (brief 7).
     let can_open_viewer =
         total > 0 || matches!(s.run_phase, ActiveRunPhase::Running { .. });
-    capsule = capsule.child(
+    capsule = capsule.child(focus_button(t, false).key("single-focus")).child(
         ui::icon_button(
             &icons::EXPAND,
             "Open viewer (F)",
@@ -985,8 +1029,6 @@ pub fn build_single_stage(s: &StudioApp, t: &StudioTheme) -> El {
         .key("single-fullscreen"),
     );
     if s.inspect {
-        // Inspection: the capsule goes too; the run shows only as the picture's own
-        // live line in the Viewer, and not at all here (brief 3.5).
         stage
     } else {
         stage.child(
@@ -1194,7 +1236,7 @@ pub fn mount_fullscreen_viewer(
     // The docked panel is the only prompt home in the viewer (brief 3.3); the
     // old drawer and info column stay only for the panel-closed and Gallery cases.
     let prompt_open = panel_v;
-    let tune_open = s.tune_drawer_open && !panel_v;
+    let tune_open = s.tune_drawer_open && !panel_v && !s.inspect;
     let mut tools = row().gap(4.0).center_y();
     if !panel_v {
         tools = tools.child(
@@ -1247,7 +1289,7 @@ pub fn mount_fullscreen_viewer(
         rune::TxHandler::any(|tx| tx.toggle_full_screen()),
     )
     .key("viewer-window-full-screen");
-    tools = tools.child(window_fs);
+    tools = tools.child(focus_button(t, false).key("viewer-focus")).child(window_fs);
     let top_bar = row()
         .key("fullscreen-topbar")
         .w_full()
@@ -1323,10 +1365,9 @@ pub fn mount_fullscreen_viewer(
 
     // The stage is what the modal focuses when it opens or loses its focused control, so
     // focus never falls into the prompt field and single-letter shortcuts keep working.
-    // Inspection (brief 3.5) drops the top bar and chevrons: picture only, with a run
-    // showing as a 2 px line along the bottom edge.
+    // No progress line or gutters over a focused image.
     let mut stage = if s.inspect {
-        let mut st = col()
+        col()
             .key("fullscreen-stage")
             .focusable(true)
             .autofocus()
@@ -1335,32 +1376,7 @@ pub fn mount_fullscreen_viewer(
             .min_w(0.0)
             .h_full()
             .min_h(0.0)
-            .padding(16.0)
-            .child(
-                el().grow(1.0)
-                    .min_h(0.0)
-                    .w_full()
-                    .center()
-                    .child(build_stage_picture(s, t, Host::Viewer)),
-            );
-        if let Some((_, step, max_steps, _)) = &live_run {
-            let frac = if *max_steps > 0 {
-                (*step as f32 / *max_steps as f32).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            st = st.child(
-                row()
-                    .key("inspect-live-line")
-                    .w_full()
-                    .h(2.0)
-                    .mt(8.0)
-                    .fill(t.p.shadow.alpha(0.4))
-                    .child(el().grow(frac.max(0.001)).h_full().fill(t.p.live))
-                    .child(spacer().grow((1.0 - frac).max(0.001))),
-            );
-        }
-        st
+            .child(build_stage_picture(s, t, Host::Viewer))
     } else {
         col()
             .key("fullscreen-stage")
@@ -1417,7 +1433,13 @@ pub fn mount_fullscreen_viewer(
     let mut body = row().w_full().h_full().min_h(0.0).child(stage);
     if panel_v {
         let pw = crate::panel::panel_width(window_width);
-        body = body.child(crate::panel::build_create_panel(s, t, pw, layer));
+        let panel = crate::panel::build_create_panel(s, t, pw, layer);
+        body = body.child(if s.inspect && chrome.trailing > 0.0 && !is_full_screen {
+            // Keep the panel's exit control clear of native window buttons.
+            el().w(pw).h_full().pt(crate::theme::titlebar_height()).child(panel)
+        } else {
+            panel
+        });
     } else if tune_open {
         body = body.pr(crate::controls::TUNE_DRAWER_WIDTH);
     } else if let Some(info) = info {
@@ -1453,11 +1475,13 @@ pub fn mount_fullscreen_viewer(
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
-        .backdrop_blur(36.0)
-        .fill(t.p.canvas.alpha(0.82))
+        .fill(if s.inspect { t.p.canvas } else { t.p.canvas.alpha(0.82) })
         .transition(Transition::opacity())
         .child(body);
 
+    if !s.inspect {
+        viewer = viewer.backdrop_blur(36.0);
+    }
     if !reduced_motion {
         viewer = viewer.token_motion(k.motion.overlay);
     }

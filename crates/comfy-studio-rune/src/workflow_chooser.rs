@@ -15,7 +15,11 @@ use rune::{Color, Cursor, El, ScrollSpec, col, el, icon, row, spacer, text};
 use rune_kit::TextInput;
 use std::collections::HashMap;
 
-pub(crate) type Latest<'a> = HashMap<&'a str, &'a GenerationResult>;
+#[derive(Default)]
+pub(crate) struct Latest<'a> {
+    pub takes: HashMap<&'a str, &'a GenerationResult>,
+    pub favorites: HashMap<&'a str, &'a GenerationResult>,
+}
 
 /// Width of the chooser's body by the docked panel: with the card padding, its 340.
 pub const BODY_W: f32 = 312.0;
@@ -75,6 +79,12 @@ pub(crate) fn matches(s: &StudioApp, w: &Workflow, query: &str) -> bool {
         || s.preset_name(w).to_lowercase().contains(query)
         || w.name.to_lowercase().contains(query)
         || model_file(w).is_some_and(|m| m.to_lowercase().contains(query))
+        || w.prompt.values().any(|node| {
+            node.inputs.get("lora_name").and_then(|v| v.as_str()).is_some_and(|file| {
+                file.to_lowercase().contains(query)
+                    || crate::composer::lora_label(file).to_lowercase().contains(query)
+            })
+        })
 }
 
 /// The first workflow the search shows, for Enter in the search field.
@@ -112,14 +122,20 @@ fn pick(s: &mut StudioApp, id: &str) {
 /// The newest still take of each workflow, by workflow name, in one pass. Demo takes are
 /// stand-ins and never cover a workflow.
 pub(crate) fn latest_takes(s: &StudioApp) -> Latest<'_> {
-    let mut map = Latest::new();
+    let mut map = Latest::default();
     for r in s.results.iter() {
-        if !preset_art::is_cover_take(r) {
+        if !preset_art::is_cover_take(r) || s.missing_files.contains(&r.id) {
             continue;
         }
-        let slot = map.entry(r.workflow.as_str()).or_insert(r);
+        let slot = map.takes.entry(r.workflow.as_str()).or_insert(r);
         if r.created > slot.created {
             *slot = r;
+        }
+        if s.favorites.contains(&r.id) {
+            let slot = map.favorites.entry(r.workflow.as_str()).or_insert(r);
+            if r.created > slot.created {
+                *slot = r;
+            }
         }
     }
     map
@@ -132,11 +148,12 @@ pub(crate) fn cover_of<'a>(
     w: &Workflow,
     latest: &Latest<'a>,
 ) -> Option<Cover<'a>> {
-    let newest = latest.get(w.name.as_str()).copied();
+    let newest = latest.takes.get(w.name.as_str()).copied();
+    let favorite = latest.favorites.get(w.name.as_str()).copied();
     let picked = match s.workflow_covers.get(&w.id).map(String::as_str) {
         Some(preset_art::BUNDLED) => return Some(Cover::Drawn(preset_art::art_for(&w.id))),
         Some(preset_art::LATEST) => newest,
-        Some(id) => s.take(id).filter(|r| preset_art::is_cover_take(r)),
+        Some(id) => s.take(id).filter(|r| preset_art::is_cover_take(r) && !s.missing_files.contains(id)),
         None => None,
     };
     if let Some(take) = picked {
@@ -145,7 +162,7 @@ pub(crate) fn cover_of<'a>(
     if let Some(pixels) = s.comparison_covers.get(s.project_server(), w) {
         return Some(Cover::Comparison(pixels));
     }
-    if let Some(take) = newest {
+    if let Some(take) = favorite.or(newest) {
         return Some(Cover::Take(take));
     }
     (w.source == WorkflowSource::Starter).then(|| Cover::Drawn(preset_art::art_for(&w.id)))
@@ -159,12 +176,12 @@ fn thumb(s: &StudioApp, t: &StudioTheme, w: &Workflow, latest: &Latest<'_>) -> E
         .fill(t.p.well)
         .a11y_hidden();
     match cover_of(s, w, latest) {
-        Some(Cover::Comparison(pixels)) => frame.pixels_fit(pixels, rune::SurfaceFit::Fill),
+        Some(Cover::Comparison(pixels)) => frame.pixels_fit(pixels, rune::SurfaceFit::Fit),
         Some(Cover::Take(r)) => {
             let rid = r.id.clone();
             let holder = format!("wf-chooser-{}", w.id);
             frame.child(
-                crate::compare::media(s, r, t, rune::SurfaceFit::Fill)
+                crate::compare::media(s, r, t, rune::SurfaceFit::Fit)
                     .w_full()
                     .h_full()
                     .on_visible(move |s: &mut StudioApp, on, _| {

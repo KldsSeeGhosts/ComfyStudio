@@ -28,7 +28,7 @@ const PAD: f32 = 24.0;
 /// Space between cards.
 const GAP: f32 = 12.0;
 /// Narrowest card of the person's own workflows.
-const OWN_MIN_W: f32 = 248.0;
+const OWN_MIN_W: f32 = 282.0;
 /// Narrowest built-in card.
 const BUILT_IN_MIN_W: f32 = 176.0;
 
@@ -97,10 +97,13 @@ fn shows(s: &StudioApp, w: &Workflow, query: &str) -> bool {
 
 /// Switch to a workflow through Create's one policy and open Create.
 fn use_workflow(s: &mut StudioApp, id: &str) {
-    s.pick_workflow(id);
+    s.pick_workflow_inner(id, Some(s.workflows_keep_subject));
     s.leave_graph_mode();
     s.workspace_mode = WorkspaceMode::App;
     s.page = Page::Studio;
+    s.panel_details = false;
+    s.inspect = false;
+    s.inspect_panel = false;
 }
 
 /// A card's picture: the cover filling the frame, a pin in the top right corner and, for
@@ -114,23 +117,12 @@ fn picture(
     holder: String,
     glyph: &'static rune::Icon,
 ) -> El {
-    let fallback = || {
-        let initial = s
-            .preset_name(w)
-            .chars()
-            .find(|c| c.is_alphanumeric())
-            .map(|c| c.to_uppercase().to_string())
-            .unwrap_or_default();
-        el().fill(t.p.raised)
-            .center()
-            .child(text(initial).font(Type::TITLE).color(t.p.faint))
-    };
     let art = match cover {
-        Some(Cover::Comparison(pixels)) => el().pixels_fit(pixels, rune::SurfaceFit::Fill),
+        Some(Cover::Comparison(pixels)) => el().pixels_fit(pixels, rune::SurfaceFit::Fit),
         Some(Cover::Take(r)) => {
             let rid = r.id.clone();
             let key = format!("{holder}-{}", r.id);
-            crate::compare::media(s, r, t, rune::SurfaceFit::Fill)
+            crate::compare::media(s, r, t, rune::SurfaceFit::Fit)
                 .key(key)
                 .on_visible(move |s: &mut StudioApp, on, _| {
                     s.set_image_visible(&rid, &holder, on);
@@ -146,7 +138,9 @@ fn picture(
             Some(img) => el().fill(t.p.well).pixels_fit(img.pixels(), rune::SurfaceFit::Fill),
             None => el().fill(t.p.well).center().child(icon(glyph, 22.0).color(t.p.faint)),
         },
-        None => fallback(),
+        None => col().center().gap(8.0).fill(t.p.accent_bg)
+            .child(icon(glyph, 28.0).color(t.p.accent_text))
+            .child(text("No preview yet").font(Type::SMALL).color(t.p.muted)),
     };
     let pinned = s.quick_pins.iter().any(|p| p == &w.id);
     let name = s.preset_name(w);
@@ -187,14 +181,16 @@ fn picture(
                 .h(22.0)
                 .px(8.0)
                 .radius(11.0)
-                .fill(t.p.glass)
+                .fill(t.p.accent)
+                .gap(4.0)
                 .center_y()
-                .child(text("Active").font(Type::SMALL).color(t.p.glass_ink)),
+                .child(icon(&icons::CHECK, 13.0).color(t.p.on_accent))
+                .child(text("In Create").font(Type::SECTION).color(t.p.on_accent)),
         );
     }
     // The partial graph can still have a model and a Create action even when
     // conversion issues prevent Run as saved. Keep the model line visible.
-    if let Some(issue) = w.issues.first() {
+    if w.source == WorkflowSource::Starter && let Some(issue) = w.issues.first() {
         frame = frame.child(
             row()
                 .key(format!("wf-export-{}", w.id))
@@ -213,7 +209,7 @@ fn picture(
 
 /// The pressable top of a card, picture and words: pressing it or Return uses the
 /// workflow, P pins it, Alt+Up and Alt+Down move a pin, a right-click picks its cover.
-fn card_face(s: &StudioApp, t: &StudioTheme, w: &Workflow, key: String, picture: El, lines: El) -> El {
+fn card_face(s: &StudioApp, t: &StudioTheme, w: &Workflow, key: String) -> El {
     let (id_use, id_key, id_menu) = (w.id.clone(), w.id.clone(), w.id.clone());
     col()
         .key(key)
@@ -231,8 +227,6 @@ fn card_face(s: &StudioApp, t: &StudioTheme, w: &Workflow, key: String, picture:
         .on_secondary_press(move |s: &mut StudioApp, at: rune::PointerPress, tx: &mut rune::Tx| {
             open_cover_menu(s, &id_menu, at, tx)
         })
-        .child(picture)
-        .child(lines)
 }
 
 /// The detail under a card's name: model, file, recipe or imported, unsaved edits. Most
@@ -264,41 +258,45 @@ fn own_card(s: &StudioApp, t: &StudioTheme, w: &Workflow, width: f32, latest: &L
     let uses_open = s.workflow_uses_open.as_deref() == Some(w.id.as_str());
     let name = s.preset_name(w);
 
-    let lines = col()
-        .w_full()
-        .px(4.0)
-        .pt(8.0)
-        .gap(2.0)
-        .child(
-            text(name.clone())
-                .font(Type::LABEL)
-                .color(t.p.ink)
-                .max_lines(2)
-                .min_h(36.0)
-                .key(format!("wf-name-{}", w.id)),
-        )
-        .child(
-            text(blocker.clone().unwrap_or_else(|| own_detail(s, w)))
-                .font(Type::SMALL)
-                .color(if blocker.is_some() { t.p.warn } else { t.p.muted })
-                .truncate(),
-        );
-    let face = card_face(
-        s,
-        t,
-        w,
-        format!("wf-row-{}", w.id),
-        picture(
-            s,
-            t,
-            w,
-            cover_of(s, w, latest),
-            3.0 / 2.0,
-            format!("wf-cover-{}", w.id),
-            &icons::WORKFLOWS,
-        ),
-        lines,
+    let cover = cover_of(s, w, latest);
+    let aspect = match &cover {
+        Some(Cover::Comparison(pixels)) => {
+            let (width, height) = pixels.size();
+            width as f32 / height as f32
+        }
+        Some(Cover::Take(take)) => crate::stage::tile_aspect(take),
+        _ => 1.5,
+    };
+    let art = picture(
+        s, t, w, cover, aspect.clamp(0.9, 1.6),
+        format!("wf-cover-{}", w.id), GROUPS[preset_group(&caps.actions)].1,
     );
+    let detail = own_detail(s, w);
+    let mut lines = col().w_full().px(4.0).pt(8.0).gap(3.0).min_h(78.0)
+        .child(
+            text(name.clone()).font(Type::HEADING).color(t.p.ink).max_lines(2)
+                .help(name).key(format!("wf-name-{}", w.id)),
+        )
+        .child(text(detail.clone()).font(Type::SMALL).color(t.p.muted).truncate().help(detail));
+    let loras: Vec<_> = s.workflow_loras(w).into_iter()
+        .filter(|(_, _, _, on)| *on)
+        .map(|(_, file, weight, _)| format!("{} × {weight:.2}", crate::composer::lora_label(&file)))
+        .collect();
+    if let Some(first) = loras.first() {
+        let more = if loras.len() > 1 { format!(" +{}", loras.len() - 1) } else { String::new() };
+        lines = lines.child(
+            text(format!("LoRA · {first}{more}")).key(format!("wf-lora-{}", w.id))
+                .font(Type::SMALL).color(t.p.accent_text).truncate().help(loras.join("\n")),
+        );
+    }
+    if let Some(issue) = w.issues.first() {
+        lines = lines.child(
+            text("Needs API export").key(format!("wf-export-{}", w.id))
+                .font(Type::SMALL).color(t.p.warn).help(format!("Run as saved needs an API export. {issue}")),
+        );
+    } else if let Some(why) = &blocker {
+        lines = lines.child(text(why.clone()).font(Type::SMALL).color(t.p.warn).truncate().help(why.clone()));
+    }
 
     let uses = if supported.is_empty() {
         "Not used".to_string()
@@ -321,28 +319,16 @@ fn own_card(s: &StudioApp, t: &StudioTheme, w: &Workflow, width: f32, latest: &L
     let (id_app, id_graph, id_dup, id_ren, id_uses) =
         (w.id.clone(), w.id.clone(), w.id.clone(), w.id.clone(), w.id.clone());
     let name_ren = w.name.clone();
-    let tools = row()
-        .w_full()
-        .px(2.0)
-        .pt(8.0)
-        .gap(2.0)
-        .center_y()
-        .child(
-            ui::button(
-                "Use",
-                if active || blocker.is_some() {
-                    ui::ButtonVariant::Secondary
-                } else {
-                    ui::ButtonVariant::Primary
-                },
-                ui::ButtonSize::Sm,
-                false,
-                t,
-                move |s: &mut StudioApp| use_workflow(s, &id_app),
-            )
-            .key(format!("wf-use-{}", w.id)),
-        )
-        .child(el().w(4.0))
+    let open = ui::button(
+        if width < 310.0 { "Open" } else { "Open in Create" },
+        if active { ui::ButtonVariant::Primary } else { ui::ButtonVariant::Secondary },
+        ui::ButtonSize::Sm, false, t,
+        move |s: &mut StudioApp| use_workflow(s, &id_app),
+    )
+    .help("Open this workflow with its model, LoRAs and sampling settings.")
+    .key(format!("wf-use-{}", w.id));
+    let tools = row().w_full().center_y().pt(6.0)
+        .child(open)
         .child(
             ghost_text_button(t, &uses, &uses_help, uses_open, move |s: &mut StudioApp| {
                 s.workflow_uses_open =
@@ -374,14 +360,17 @@ fn own_card(s: &StudioApp, t: &StudioTheme, w: &Workflow, width: f32, latest: &L
             .key(format!("wf-ren-{}", w.id)),
         );
 
+    let face = card_face(s, t, w, format!("wf-row-{}", w.id))
+        .child(art)
+        .child(lines);
     let mut card = col()
         .key(format!("wf-card-{}", w.id))
         .w(width)
-        .padding(6.0)
-        .pb(8.0)
+        .padding(8.0)
         .radius(StudioTheme::R_LG)
-        .fill(if active { t.p.accent_bg } else { Color::TRANSPARENT })
-        .hover(if active { t.p.accent_bg } else { t.p.hover })
+        .fill(if active { t.p.raised.mix(t.p.accent, 0.04) } else { t.p.raised })
+        .border(1.5, if active { t.p.accent } else { t.p.line })
+        .hover(t.p.raised.mix(t.p.accent, 0.08))
         .child(face)
         .child(tools);
     if uses_open {
@@ -434,12 +423,8 @@ fn built_in_card(s: &StudioApp, t: &StudioTheme, w: &Workflow, width: f32, lates
         .gap(1.0)
         .child(text(s.preset_name(w)).font(Type::LABEL).color(t.p.ink).truncate())
         .child(text(preset_blurb(&w.id, profile)).font(Type::SMALL).color(t.p.muted).truncate());
-    let face = card_face(
-        s,
-        t,
-        w,
-        format!("preset-tile-{}", w.id),
-        picture(
+    let face = card_face(s, t, w, format!("preset-tile-{}", w.id))
+        .child(picture(
             s,
             t,
             w,
@@ -447,9 +432,8 @@ fn built_in_card(s: &StudioApp, t: &StudioTheme, w: &Workflow, width: f32, lates
             16.0 / 10.0,
             format!("preset-cover-{}", w.id),
             GROUPS[group].1,
-        ),
-        lines,
-    );
+        ))
+        .child(lines);
     let active = w.id == s.active_workflow_id;
     col()
         .key(format!("preset-card-{}", w.id))
@@ -472,10 +456,12 @@ fn open_cover_menu(s: &mut StudioApp, id: &str, at: rune::PointerPress, tx: &mut
     };
     let latest = latest_takes(s);
     let current = s.workflow_covers.get(id).map(String::as_str);
+    let favorite = latest.favorites.get(w.name.as_str());
     let checked = match cover_of(s, w, &latest) {
         _ if current == Some(preset_art::LATEST) => Some("latest"),
         Some(Cover::Comparison(_)) => Some("comparison"),
         Some(Cover::Drawn(_)) => Some("drawn"),
+        Some(Cover::Take(r)) if favorite.is_some_and(|f| f.id == r.id) => Some("favorite"),
         Some(Cover::Take(r)) if current != Some(&r.id) => Some("latest"),
         _ => None,
     };
@@ -488,8 +474,13 @@ fn open_cover_menu(s: &mut StudioApp, id: &str, at: rune::PointerPress, tx: &mut
     }
     let menu = menu
         .item(
+            rune::PopupItem::new("favorite", "Use most recent favorite")
+                .enabled(favorite.is_some())
+                .checked(checked == Some("favorite")),
+        )
+        .item(
             rune::PopupItem::new("latest", "Show latest picture")
-                .enabled(latest.contains_key(w.name.as_str()))
+                .enabled(latest.takes.contains_key(w.name.as_str()))
                 .checked(checked == Some("latest")),
         )
         .item(
@@ -504,6 +495,11 @@ fn open_cover_menu(s: &mut StudioApp, id: &str, at: rune::PointerPress, tx: &mut
 
 fn choose_cover(s: &mut StudioApp, id: String, picked: Option<&str>) {
     match picked {
+        Some("favorite") => {
+            let Some(w) = s.workflows.iter().find(|w| w.id == id) else { return };
+            let Some(take) = latest_takes(s).favorites.get(w.name.as_str()).copied() else { return };
+            s.workflow_covers.insert(id, take.id.clone());
+        }
         Some("comparison") => {
             s.workflow_covers.remove(&id);
         }
@@ -679,11 +675,19 @@ pub fn build_workflows_page(s: &StudioApp, t: &StudioTheme) -> El {
         .gap(12.0)
         .center_y()
         .child(text("Workflows").font(Type::TITLE).color(t.p.ink))
+        .child(
+            row().gap(8.0).center_y().pl(8.0)
+                .child(ui::switch(s.workflows_keep_subject, false, t, |s: &mut StudioApp| {
+                    s.workflows_keep_subject = !s.workflows_keep_subject;
+                }).key("wf-keep-subject").label("Keep subject"))
+                .child(text("Keep subject").font(Type::LABEL).color(t.p.muted))
+                .help("Put your current subject after the new workflow's style tags. Turn off to use its own prompt. Avoid always stays with the workflow."),
+        )
         .child(spacer())
         .child(
             TextInput::new(&s.workflow_search)
                 .leading_icon(&icons::SEARCH)
-                .placeholder("Search workflows")
+                .placeholder("Workflow, model or LoRA")
                 .width(Some(if page_w < 1000.0 { 200.0 } else { 260.0 }))
                 .on_edit(|s: &mut StudioApp| &mut s.workflow_search)
                 .on_submit(|s: &mut StudioApp, _| {
@@ -853,6 +857,22 @@ mod tests {
 
     fn selected<'a>(s: &'a StudioApp, w: &Workflow) -> Option<Cover<'a>> {
         cover_of(s, w, &latest_takes(s))
+    }
+
+    #[test]
+    fn favorite_is_the_fallback_cover_without_overriding_explicit_choices() {
+        let (mut s, w) = comparison_fixture();
+        s.comparison_covers = Default::default();
+        add_take(&mut s, &w, "best", 1);
+        add_take(&mut s, &w, "new", 2);
+        s.favorites.insert("best".into());
+        assert!(matches!(selected(&s, &w), Some(Cover::Take(r)) if r.id == "best"));
+        choose_cover(&mut s, w.id.clone(), Some("latest"));
+        assert!(matches!(selected(&s, &w), Some(Cover::Take(r)) if r.id == "new"));
+        choose_cover(&mut s, w.id.clone(), Some("favorite"));
+        assert_eq!(s.workflow_covers[&w.id], "best");
+        s.missing_files.insert("best".into());
+        assert!(matches!(selected(&s, &w), Some(Cover::Take(r)) if r.id == "new"));
     }
 
     #[test]

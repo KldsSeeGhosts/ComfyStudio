@@ -25,7 +25,7 @@ pub fn build_studio_app_mode(
     } else {
         crate::viewer::Host::Feed
     };
-    let panel_here = has_feed
+    let panel_here = (has_feed || s.inspecting_create())
         && !s.viewer_fullscreen
         && crate::panel::panel_open(s, panel_host);
     // The root rect is the content width itself (inside the rail or Mac
@@ -36,7 +36,7 @@ pub fn build_studio_app_mode(
     let panel_w = crate::panel::panel_width(content_w);
     // While the prompt bar floats over the full screen viewer, the page keeps an empty
     // slot, so the bar flies up into the viewer and back down when it closes.
-    let composer_card = if crate::viewer::prompt_in_viewer(s) || panel_here || s.inspecting_single() {
+    let composer_card = if crate::viewer::prompt_in_viewer(s) || panel_here || s.inspecting_create() {
         el().key("prompt-composer-lent").w_full().h(0.0)
     } else {
         let (card, overlay) = composer::build_composer(s, t);
@@ -70,7 +70,7 @@ pub fn build_studio_app_mode(
     };
     let root_pr = if panel_here { 0.0 } else { inset };
 
-    if !has_feed {
+    if !has_feed && !s.inspecting_create() {
         return with_image_drop(
             s,
             t,
@@ -134,35 +134,12 @@ pub fn build_studio_app_mode(
         );
     }
 
-    // Inspection (brief 3.5): a run shows only as a 2 px line at the window bottom.
-    let inspect_line = if s.inspecting_single()
-        && let crate::state::ActiveRunPhase::Running {
-            step, max_steps, ..
-        } = &s.run_phase
-    {
-        let frac = if *max_steps > 0 {
-            (*step as f32 / *max_steps as f32).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        row()
-            .key("inspect-live-line")
-            .pin(Some(0.0), None, Some(0.0), Some(0.0))
-            .w_full()
-            .h(2.0)
-            .fill(t.p.shadow.alpha(0.4))
-            .child(el().grow(frac.max(0.001)).h_full().fill(t.p.live))
-            .child(rune::spacer().grow((1.0 - frac).max(0.001)))
-    } else {
-        el()
-    };
-
     // Create is a place to make pictures, not a second Gallery: the stage (one picture
     // by default, or each workflow's newest take side by side when comparing), the take
     // bar under it, and the prompt bar at the foot of the page. Nothing scrolls
     // under the prompt bar, so nothing hides behind it.
     let main_w = content_w - if panel_here { panel_w } else { inset };
-    let stage = if s.single_view {
+    let stage = if s.single_view || s.inspecting_create() {
         crate::viewer::build_single_stage(s, t)
     } else {
         crate::create_view::side_by_side(s, t)
@@ -174,7 +151,7 @@ pub fn build_studio_app_mode(
         .h_full()
         .min_h(0.0)
         .child(el().key("create-stage-host").w_full().grow(1.0).min_h(0.0).child(stage));
-    if !s.inspecting_single() {
+    if !s.inspecting_create() {
         if let Some(notice) = crate::create_view::settled_notice(s, t) {
             main = main.child(notice);
         }
@@ -189,7 +166,7 @@ pub fn build_studio_app_mode(
             main = main.child(crate::create_view::strip(s, t, main_w));
         }
     }
-    let composer_here = !(crate::viewer::prompt_in_viewer(s) || panel_here || s.inspecting_single());
+    let composer_here = !(crate::viewer::prompt_in_viewer(s) || panel_here || s.inspecting_create());
     main = main.child(if composer_here {
         el().key("create-composer-host").w_full()
             .px(20.0)
@@ -216,7 +193,7 @@ pub fn build_studio_app_mode(
             .grow(1.0)
             .min_h(0.0)
             .fill(t.p.canvas)
-            .child(if s.inspecting_single() || s.viewer_fullscreen {
+            .child(if s.inspecting_create() || s.viewer_fullscreen {
                 el().absolute(0.0, 0.0)
             } else {
                 crate::dither::canvas(t)
@@ -230,8 +207,7 @@ pub fn build_studio_app_mode(
                     .child(crate::panel::build_create_panel(s, t, panel_w, layer))
             } else {
                 row().w_full().grow(1.0).min_h(0.0).child(main)
-            })
-            .child(inspect_line),
+            }),
     )
 }
 

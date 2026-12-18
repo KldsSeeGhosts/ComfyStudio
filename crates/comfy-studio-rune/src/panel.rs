@@ -27,8 +27,8 @@ pub fn panel_width(content_width: f32) -> f32 {
 }
 
 pub fn panel_open(s: &StudioApp, host: Host) -> bool {
-    if s.inspect {
-        return false;
+    if s.inspect && s.can_open_tune_drawer() {
+        return s.inspect_panel && (host == Host::Viewer) == s.viewer_fullscreen;
     }
     match host {
         Host::Single => s.panel_single,
@@ -38,6 +38,13 @@ pub fn panel_open(s: &StudioApp, host: Host) -> bool {
 }
 
 pub fn toggle_panel(s: &mut StudioApp, host: Host) {
+    if s.inspect {
+        s.inspect_panel = !s.inspect_panel;
+        if s.inspect_panel {
+            s.panel_details = false;
+        }
+        return;
+    }
     match host {
         Host::Single => s.panel_single = !s.panel_single,
         Host::Feed => s.panel_feed = !s.panel_feed,
@@ -126,6 +133,7 @@ fn panel_version(s: &StudioApp, width: f32, t: &StudioTheme) -> u64 {
     s.draft_revision.hash(&mut h);
     s.graph_revision.hash(&mut h);
     s.panel_details.hash(&mut h);
+    s.inspect.hash(&mut h);
     s.panel_controls_open.hash(&mut h);
     s.panel_avoid_open.hash(&mut h);
     s.lora_add_open.hash(&mut h);
@@ -388,7 +396,19 @@ fn build_panel_body(s: &StudioApp, t: &StudioTheme, width: f32) -> El {
         |s: &mut StudioApp, idx: usize| s.panel_details = idx == 1,
     )
     .key("panel-segmented");
-    panel = panel.child(el().w_full().padding(16.0).child(segmented));
+    let mut header = row().w_full().padding(16.0).center_y().gap(6.0)
+        .child(el().grow(1.0).min_w(0.0).child(segmented));
+    if s.inspect {
+        header = header.child(
+            ui::icon_button(&icons::EXPAND, "Toggle full screen", false, false, t,
+                rune::TxHandler::any(|tx| tx.toggle_full_screen()))
+                .key("focus-fullscreen"),
+        ).child(
+            ui::icon_button(&icons::MINIMIZE, "Exit focus (H)", false, false, t, crate::viewer::toggle_inspect)
+                .key("exit-focus"),
+        );
+    }
+    panel = panel.child(header);
 
     if s.panel_details {
         // Not memoised: the info column's root key is looked up by callers,

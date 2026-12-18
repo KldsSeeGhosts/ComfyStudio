@@ -135,6 +135,11 @@ struct ViewerView: View {
         ViewerPaging.scoped(model.results.filter { $0.media == "image" }, to: scope)
     }
     private var isLivePage: Bool { currentId == StudioModel.livePageId }
+    // Auto starts another preview immediately. In picture-only mode, keep the
+    // finished take visible until the next one lands instead of flashing past it.
+    private var showsLivePage: Bool {
+        model.isRunning && scope == nil && (chrome || !model.auto || pages.isEmpty)
+    }
     private var current: ResultItem? {
         if isLivePage { return nil }
         return pages.first { $0.id == currentId } ?? pages.first
@@ -152,11 +157,13 @@ struct ViewerView: View {
         .overlay(alignment: .top) {
             VStack(spacing: 8) {
                 bannerView
-                newestPill
+                if chrome { newestPill }
             }
             .animation(Motion.snappy, value: showsNewestPill)
         }
         .navigationBarTitleDisplayMode(.inline)
+        .statusBarHidden(!chrome && !editing)
+        .persistentSystemOverlays(chrome || editing ? .automatic : .hidden)
         .toolbarVisibility(chrome ? .visible : .hidden, for: .navigationBar)
         .toolbarVisibility(editing || !chrome ? .hidden : .visible, for: .bottomBar)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { note in
@@ -233,7 +240,7 @@ struct ViewerView: View {
     /// Selection repair for page-list changes (see the pagingIds onChange).
     private func repairPaging(_ ids: [String]) {
         let repaired = ViewerPaging.repairedSelection(
-            selectedId: currentId, ids: ids, isRunning: model.isRunning && scope == nil,
+            selectedId: currentId, ids: ids, isRunning: showsLivePage,
             following: following, liveId: StudioModel.livePageId)
         guard repaired != currentId else { return }
         if currentId != nil, ids.contains(currentId ?? "") {
@@ -252,7 +259,7 @@ struct ViewerView: View {
     // MARK: Pager
 
     private var pagingIds: [String] {
-        ViewerPaging.visibleIds(isRunning: model.isRunning && scope == nil, pageIds: pages.map(\.id), liveId: StudioModel.livePageId)
+        ViewerPaging.visibleIds(isRunning: showsLivePage, pageIds: pages.map(\.id), liveId: StudioModel.livePageId)
     }
 
     /// Offset paging by whole pages, with only the selected page and its immediate
@@ -296,7 +303,7 @@ struct ViewerView: View {
     @ViewBuilder
     private func pageView(pageId: String) -> some View {
         if pageId == StudioModel.livePageId {
-            LivePageView(model: model, onToggleChrome: toggleChrome)
+            LivePageView(model: model, chrome: chrome, onToggleChrome: toggleChrome)
         } else if let result = pages.first(where: { $0.id == pageId }) {
             ViewerPage(
                 model: model,
@@ -510,7 +517,7 @@ struct ViewerView: View {
     }
 
     private func toggleChrome() {
-        withAnimation(Motion.linear) { chrome.toggle() }
+        withAnimation(reduceMotion ? nil : Motion.linear) { chrome.toggle() }
     }
 
     // MARK: Actions
@@ -717,6 +724,7 @@ private struct PagePlateButtonStyle: ButtonStyle {
 /// developing dither when there is none.
 private struct LivePageView: View {
     @Bindable var model: StudioModel
+    var chrome: Bool
     var onToggleChrome: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -738,9 +746,9 @@ private struct LivePageView: View {
             }
         }
         .overlay(alignment: .topLeading) {
-            LiveBadge(model: model).padding(12)
+            if chrome { LiveBadge(model: model).padding(12) }
         }
-        .overlay(alignment: .bottom) { progressLine }
+        .overlay(alignment: .bottom) { if chrome { progressLine } }
         .contentShape(.rect)
         .onTapGesture { onToggleChrome() }
         .accessibilityElement(children: .combine)

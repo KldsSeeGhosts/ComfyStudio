@@ -50,13 +50,13 @@ pub fn build_topbar(
     let compact = memo::layout_with("topbar", move |[_, _, w, _]| w < wide_min).unwrap_or(false);
     // Inspection (brief 3.5): only the drag strip remains; window buttons are Rune
     // chrome in the reserved insets, so they stay reachable untouched.
-    if s.inspecting_single() {
+    if s.inspecting_create() {
         return row()
             .key("topbar")
             .instant_changes()
             .window_drag()
             .w_full()
-            .h(titlebar_height())
+            .h(if is_full_screen { 0.0 } else { titlebar_height() })
             .center_y();
     }
 

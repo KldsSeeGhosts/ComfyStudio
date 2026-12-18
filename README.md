@@ -69,11 +69,26 @@ signing and rollback. To test a build before it is published, put a release fold
 app. That folder feed checks the manifest's size and SHA-256 but has no signature, so
 use it only with folders you control.
 
-## Design
+## Watch a run
 
-`design/pixel-voyage-studio.md` is the current spec: a night harbour drawn in flat pixel
-art, a full stage, a floating prompt composer, inline setting chips and a slide-over
-Tune drawer. The app uses one Rune component kit with matching light and dark themes.
+In Create or the viewer, press H or choose Focus to hide the controls. F11 toggles
+window full screen (Control-Command-F on Mac). Generate forever keeps the last finished
+image up until the next one loads. Arrow keys browse older takes. Return to the newest
+take to resume following.
+
+Click the picture in Create to show or hide the settings panel, or press `/` to edit
+the prompt. Press H outside a text field to return to the previous layout. On iPhone,
+tap the viewer image to hide or show controls.
+
+## Choose a workflow
+
+Click a picture in Workflows to open it in Create. Keep subject puts the current subject
+after the new workflow's style tags. Turn it off to load the destination prompt instead.
+The workflow supplies its own negative prompt, model, LoRAs and sampling settings.
+
+Right-click a take in Gallery and choose Use as workflow cover to set its preview.
+Without a custom cover, Studio prefers the server comparison picture, then the latest
+favorite, then the latest still. Right-click a workflow to change the cover source.
 
 ## Connect
 
