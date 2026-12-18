@@ -1,0 +1,16 @@
+{
+  "1": {"inputs":{"unet_name":"qwen_image_2.1_turbo_int8_convrot.safetensors","weight_dtype":"default"},"class_type":"UNETLoader","_meta":{"title":"Load Diffusion Model"}},
+  "2": {"inputs":{"clip_name":"qwen3vl_8b_int8_convrot.safetensors","type":"qwen_image","device":"default"},"class_type":"CLIPLoader","_meta":{"title":"Load CLIP"}},
+  "3": {"inputs":{"vae_name":"qwen_image_2.1_vae_bf16.safetensors"},"class_type":"VAELoader","_meta":{"title":"Load VAE"}},
+  "4": {"inputs":{"device":"auto","dtype":"default","model":["1",0]},"class_type":"QwenImage21Cache","_meta":{"title":"Qwen Image 2.1 Cache"}},
+  "5": {"inputs":{"prompt":"Change time of the day to evening, warm low peach sunset light with long soft shadows. Preserve the scene, viewpoint, framing, composition, architecture and objects.","negative_prompt":"","resolution":1024,"clip":["2",0],"images.image_1":["13",0],"vae":["3",0]},"class_type":"TextEncodeQwenImage21","_meta":{"title":"Prompt"}},
+  "6": {"inputs":{"width":1536,"height":864,"batch_size":1},"class_type":"EmptyLatentImage","_meta":{"title":"Canvas size"}},
+  "7": {"inputs":{"sigmas":"1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0"},"class_type":"ManualSigmas","_meta":{"title":"ManualSigmas"}},
+  "8": {"inputs":{"sampler_name":"euler"},"class_type":"KSamplerSelect","_meta":{"title":"KSamplerSelect"}},
+  "9": {"inputs":{"noise_seed":71},"class_type":"RandomNoise","_meta":{"title":"Fixed seed"}},
+  "10": {"inputs":{"cfg":1,"model":["4",0],"positive":["5",0],"negative":["5",1]},"class_type":"CFGGuider","_meta":{"title":"CFG Guider"}},
+  "11": {"inputs":{"noise":["9",0],"guider":["10",0],"sampler":["8",0],"sigmas":["7",0],"latent_image":["6",0]},"class_type":"SamplerCustomAdvanced","_meta":{"title":"SamplerCustomAdvanced"}},
+  "12": {"inputs":{"samples":["11",0],"vae":["3",0]},"class_type":"VAEDecode","_meta":{"title":"VAE Decode"}},
+  "13": {"inputs":{"image":"studio-art/day.png"},"class_type":"LoadImage","_meta":{"title":"Original day plate"}},
+  "14": {"inputs":{"filename_prefix":"StudioRecipes/09b-dusk","images":["12",0]},"class_type":"SaveImage","_meta":{"title":"Save PNG"}}
+}

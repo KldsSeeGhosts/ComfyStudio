@@ -1,0 +1,14 @@
+{
+  "1": {"inputs":{"unet_name":"moss_image_sft_int8_convrot.safetensors","weight_dtype":"default"},"class_type":"UNETLoader","_meta":{"title":"Load Diffusion Model"}},
+  "2": {"inputs":{"clip_name":"qwen3.5_9b_int8_convrot.safetensors","type":"moss_image","device":"default"},"class_type":"CLIPLoader","_meta":{"title":"Load CLIP"}},
+  "3": {"inputs":{"vae_name":"flux2-vae.safetensors"},"class_type":"VAELoader","_meta":{"title":"Load VAE"}},
+  "4": {"inputs":{"double_layers":"","single_layers":"22","start_percent":0,"end_percent":0.5,"model":["1",0]},"class_type":"SkipLayerGuidanceDiTSimple","_meta":{"title":"SkipLayerGuidanceDiTSimple"}},
+  "5": {"inputs":{"text":"masterpiece, best quality, amazing quality, highres, red-haired woman, braided ponytail, white collared shirt, black necktie, black pants, full body, standing, light smile, looking at viewer, simple background, white background","clip":["2",0]},"class_type":"CLIPTextEncode","_meta":{"title":"Positive prompt"}},
+  "6": {"inputs":{"text":"worst quality, low quality, blurry, bad anatomy, bad hands, 3d, realistic, photo, watermark, text, signature","clip":["2",0]},"class_type":"CLIPTextEncode","_meta":{"title":"Negative prompt"}},
+  "7": {"inputs":{"seed":7,"steps":20,"cfg":3,"sampler_name":"euler","scheduler":"sgm_uniform","denoise":0.45,"model":["4",0],"positive":["5",0],"negative":["6",0],"latent_image":["12",0]},"class_type":"KSampler","_meta":{"title":"Seed and sampling"}},
+  "8": {"inputs":{"samples":["7",0],"vae":["3",0]},"class_type":"VAEDecode","_meta":{"title":"VAE Decode"}},
+  "9": {"inputs":{"filename_prefix":"StudioRecipes/06b-moss-redraw","images":["8",0]},"class_type":"SaveImage","_meta":{"title":"Save PNG"}},
+  "10": {"inputs":{"image":"studio-art/redraw.png"},"class_type":"LoadImage","_meta":{"title":"Original artwork"}},
+  "11": {"inputs":{"upscale_method":"lanczos","megapixels":1.9,"resolution_steps":16,"image":["10",0]},"class_type":"ImageScaleToTotalPixels","_meta":{"title":"Scale Image to Total Pixels"}},
+  "12": {"inputs":{"pixels":["11",0],"vae":["3",0]},"class_type":"VAEEncode","_meta":{"title":"VAE Encode"}}
+}

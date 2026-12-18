@@ -824,11 +824,18 @@ pub fn tune_open_menu(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) -> bo
     let Some(ctrl) = controls.iter().find(|c| c.id == ctrl_id).cloned() else {
         return false;
     };
-    if ctrl.kind != ControlKind::Select || !tune_ctrl_visible(s, &ctrl) {
+    if !uses_tune_select(&ctrl) || !tune_ctrl_visible(s, &ctrl) {
         return false;
     }
     let _ = tune_select(s, &ctrl).build(&t.kit, layer);
     true
+}
+
+// The feed supplies the primary image. Additional references, such as a
+// Role-Ref pose guide, use the server's existing LoadImage file list.
+fn uses_tune_select(ctrl: &Control) -> bool {
+    ctrl.kind == ControlKind::Select
+        || (ctrl.kind == ControlKind::Image && !ctrl.options.is_empty())
 }
 
 fn render_tune_row(
@@ -845,7 +852,7 @@ fn render_tune_row(
     let key_name = ctrl.key.clone();
 
     let widget = match ctrl.kind {
-        ControlKind::Select => {
+        _ if uses_tune_select(ctrl) => {
             let select = tune_select(s, ctrl);
             if inline_menus {
                 select.build(k, layer)

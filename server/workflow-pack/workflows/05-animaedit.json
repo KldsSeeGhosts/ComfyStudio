@@ -1,0 +1,13 @@
+{
+  "1": {"inputs":{"unet_name":"anima-turbo-v1.2b.safetensors","weight_dtype":"default"},"class_type":"UNETLoader","_meta":{"title":"Load Diffusion Model"}},
+  "2": {"inputs":{"clip_name":"qwen_3_06b_base.safetensors","type":"stable_diffusion","device":"default"},"class_type":"CLIPLoader","_meta":{"title":"Load CLIP"}},
+  "3": {"inputs":{"vae_name":"qwen_image_vae.safetensors"},"class_type":"VAELoader","_meta":{"title":"Load VAE"}},
+  "4": {"inputs":{"text":"Redraw Image 1 with crisp clean line art and rich anime colors. Preserve the exact pose, identity, clothing, lighting, framing and background.","clip":["2",0]},"class_type":"CLIPTextEncode","_meta":{"title":"Positive prompt"}},
+  "5": {"inputs":{"text":"lowres, bad anatomy, bad hands, text, error, worst quality, low quality, signature, watermark, multiple views, split screen","clip":["2",0]},"class_type":"CLIPTextEncode","_meta":{"title":"Negative prompt"}},
+  "6": {"inputs":{"width":1152,"height":1680,"batch_size":1},"class_type":"EmptyLatentImage","_meta":{"title":"Canvas size"}},
+  "7": {"inputs":{"seed":7,"steps":12,"cfg":1,"sampler_name":"euler","scheduler":"simple","denoise":1,"model":["11",0],"positive":["4",0],"negative":["5",0],"latent_image":["6",0]},"class_type":"KSampler","_meta":{"title":"Seed and sampling"}},
+  "8": {"inputs":{"samples":["7",0],"vae":["3",0]},"class_type":"VAEDecode","_meta":{"title":"VAE Decode"}},
+  "9": {"inputs":{"filename_prefix":"StudioRecipes/05-animaedit","images":["8",0]},"class_type":"SaveImage","_meta":{"title":"Save PNG"}},
+  "10": {"inputs":{"image":"studio-art/restyle.png"},"class_type":"LoadImage","_meta":{"title":"Single character source"}},
+  "11": {"inputs":{"adapter":"snapref\\AnimaEdit_v4_pre.safetensors","mode":"cs","ref_in_uncond":false,"ref_megapixels":1,"strength":0,"ref_caption":"","ref_guidance_on":false,"ref_guidance":4.5,"correction":"apg","ref_end":1,"use_batch":false,"multi_layout":"separate","weight_1":1,"weight_2":1,"weight_3":1,"fidelity":1,"two_characters":false,"model":["1",0],"clip":["2",0],"vae":["3",0],"image":["10",0]},"class_type":"SnapRef","_meta":{"title":"AnimaEdit v4"}}
+}
