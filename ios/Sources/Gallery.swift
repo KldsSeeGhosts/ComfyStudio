@@ -241,7 +241,6 @@ struct GalleryView: View {
     private func tile(_ result: ResultItem, scope: [ResultItem]) -> some View {
         if result.media == "image" {
             GalleryTile(model: model, result: result, zoom: zoom, maxPixel: 420, cornerRadius: 12)
-                .aspectRatio(0.8, contentMode: .fit)
                 .onTapGesture {
                     let ids = scope.lazy.filter { $0.media == "image" }.map(\.id)
                     path.append(GalleryRoute(id: result.id, scope: Array(ids)))
@@ -339,11 +338,12 @@ struct GalleryView: View {
     @ViewBuilder
     private var noMatches: some View {
         if query.scope == .favorites && query.workflow == nil && query.search.isEmpty {
-            QuietEmpty(
-                icon: "heart",
+            DitherEmptyState(
+                look: .band,
                 title: "No favorites yet",
                 message: "Tap the heart in the viewer, or touch and hold a take."
-            )
+            ) { EmptyView() }
+            .frame(minHeight: 320)
         } else {
             QuietEmpty(icon: "magnifyingglass", title: "No matches", message: "Try another filter or search.") {
                 Button("Show all") {

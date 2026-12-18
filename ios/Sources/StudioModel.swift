@@ -134,6 +134,7 @@ final class StudioModel {
     }
     /// Local notifications for runs that finish while the app is in the background.
     let notifier = RunNotifier()
+    private var checkedNotificationPermission = false
     /// Prompt ids this device submitted, so notifications only cover its own runs.
     private(set) var submittedPromptIds: Set<String> = []
     /// Prompt ids confirmed cancelled or interrupted; excluded from history backfill.
@@ -1064,8 +1065,6 @@ final class StudioModel {
         }
         submitting = true
         defer { submitting = false }
-        // The permission prompt comes with the first Generate, where its purpose is clear.
-        if settings.notifyWhenDone { Task { await notifier.requestAuthorization() } }
         batchCancelled = false
         // Snapshot slots: an idle Generate claims the active slot now. A Generate queued
         // behind a running job only registers its snapshot, promoted when that job starts,
@@ -1580,8 +1579,15 @@ final class StudioModel {
     }
 
     private func notifyFinished(promptId: String) async {
-        // In the foreground the result is on screen; skip the extra image fetch.
-        guard settings.notifyWhenDone, UIApplication.shared.applicationState != .active else { return }
+        guard settings.notifyWhenDone else { return }
+        if UIApplication.shared.applicationState == .active {
+            // Ask after the first completed run from this phone, without holding up Auto.
+            if !checkedNotificationPermission {
+                checkedNotificationPermission = true
+                Task { await notifier.requestAuthorization() }
+            }
+            return
+        }
         // Count what the run actually produced: a batch makes several images, and a run can
         // also end with no image at all (a video, a text output, or nothing saved).
         let outputs = results.filter { $0.promptId == promptId }

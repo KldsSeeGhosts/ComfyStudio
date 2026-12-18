@@ -400,7 +400,7 @@ fn build_panel_body(s: &StudioApp, t: &StudioTheme, width: f32) -> El {
         .child(el().grow(1.0).min_w(0.0).child(segmented));
     if s.inspect {
         header = header.child(
-            ui::icon_button(&icons::EXPAND, "Toggle full screen", false, false, t,
+            ui::icon_button(&icons::EXPAND, &crate::shortcuts::full_screen_label("Toggle"), false, false, t,
                 rune::TxHandler::any(|tx| tx.toggle_full_screen()))
                 .key("focus-fullscreen"),
         ).child(
@@ -1774,27 +1774,7 @@ fn build_all_controls(s: &StudioApp, t: &StudioTheme) -> El {
         let mut no_menus: Vec<El> = Vec::new();
         section = section.child(crate::controls::tune_sections(s, t, &mut no_menus, false));
     }
-    section = section.child(
-        row()
-            .key("settings-interrupt-generate")
-            .role("button")
-            .label("Interrupt and generate")
-            .cursor(Cursor::Pointer)
-            .w_full()
-            .h(32.0)
-            .px(10.0)
-            .center_y()
-            .radius(8.0)
-            .hover(t.p.ink.alpha(0.06))
-            .focus_ring(2.0, 2.0, t.p.accent_text)
-            .on_press(|s: &mut StudioApp| s.interrupt_and_generate(scene_clock().now))
-            .child(
-                text("Interrupt and generate")
-                    .font(Type::SMALL)
-                    .color(t.p.muted),
-            ),
-    );
-    section
+    section.child(composer::interrupt_button(t))
 }
 
 fn build_footer(s: &StudioApp, t: &StudioTheme) -> El {
@@ -1873,6 +1853,12 @@ fn build_footer(s: &StudioApp, t: &StudioTheme) -> El {
     let reason = s.run_disabled();
     let enabled = reason.is_none();
     let cta = s.action.cta();
+    // In the 328 pt saved footer, Stop and Saved leave 126 pt for Generate
+    // with the Mac key glyphs. Longer labels keep their intrinsic wrap width.
+    let compact = cfg!(target_os = "macos")
+        && s.action == ActionKind::Create
+        && summary.pristine
+        && !s.queue.is_empty();
     let mut btn = row()
         .key("generate-button")
         .role("button")
@@ -1882,9 +1868,9 @@ fn build_footer(s: &StudioApp, t: &StudioTheme) -> El {
         }))
         .h(36.0)
         .grow(1.0)
-        .px(16.0)
+        .px(if compact { 8.0 } else { 16.0 })
         .center()
-        .gap(8.0)
+        .gap(if compact { 4.0 } else { 8.0 })
         .radius(18.0)
         .fill(if enabled { t.p.accent } else { t.p.ink.alpha(0.12) })
         .hover(if enabled { t.p.accent_hover } else { t.p.ink.alpha(0.12) })
@@ -1903,6 +1889,9 @@ fn build_footer(s: &StudioApp, t: &StudioTheme) -> El {
                     t.p.faint
                 }),
         );
+    if compact {
+        btn = btn.min_w(120.0);
+    }
     if enabled {
         btn = btn
             .cursor(Cursor::Pointer)

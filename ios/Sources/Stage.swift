@@ -225,7 +225,6 @@ struct HistorySheet: View {
                         let selected = result.id == selectedId
                         GalleryTile(model: model, result: result, zoom: zoom, maxPixel: 240,
                                     cornerRadius: 10, onCompare: onCompare(result))
-                            .aspectRatio(1, contentMode: .fit)
                             .overlay {
                                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                                     .strokeBorder(Palette.accentText, lineWidth: selected ? 2 : 0)
@@ -927,8 +926,7 @@ struct LiveDot: View {
 
 // MARK: - Tiles
 
-/// A fixed-size thumbnail of one result. New images slide in at the front, so the grid never
-/// reshuffles while Auto or a batch is running.
+/// Size the well and its hit target to the whole thumbnail, including in the history sheet.
 struct GalleryTile: View {
     @Bindable var model: StudioModel
     let result: ResultItem
@@ -943,8 +941,14 @@ struct GalleryTile: View {
     @State private var reused = 0
     @State private var favorited = 0
 
+    private var aspect: CGFloat {
+        guard let size = image?.size, size.width > 0, size.height > 0 else { return 2.0 / 3.0 }
+        return size.width / size.height
+    }
+
     var body: some View {
         Palette.well
+            .aspectRatio(aspect, contentMode: .fit)
             .overlay {
                 if let image {
                     Image(uiImage: image)

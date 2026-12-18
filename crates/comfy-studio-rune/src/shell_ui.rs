@@ -298,7 +298,7 @@ pub fn build_topbar(
         trailing_content = trailing_content.child(
             ui::icon_button(
                 &icons::MINIMIZE,
-                "Exit full screen",
+                &crate::shortcuts::full_screen_label("Exit"),
                 false,
                 false,
                 t,

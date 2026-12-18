@@ -15,6 +15,16 @@ pub struct ShortcutDef {
     pub group: &'static str,
 }
 
+pub const WINDOW_FULL_SCREEN: &str = if cfg!(target_os = "macos") {
+    "ctrl+mod+f"
+} else {
+    "f11"
+};
+
+pub fn full_screen_label(action: &str) -> String {
+    format!("{action} full screen ({})", format_chord(WINDOW_FULL_SCREEN))
+}
+
 /// Every shortcut the app registers, in sheet order.
 pub fn all_shortcuts() -> &'static [ShortcutDef] {
     const LIST: &[ShortcutDef] = &[
@@ -183,11 +193,7 @@ pub fn all_shortcuts() -> &'static [ShortcutDef] {
         ShortcutDef {
             id: "window-full-screen",
             label: "Window full screen",
-            chord: if cfg!(target_os = "macos") {
-                "ctrl+mod+f"
-            } else {
-                "f11"
-            },
+            chord: WINDOW_FULL_SCREEN,
             group: "Studio",
         },
         ShortcutDef {
