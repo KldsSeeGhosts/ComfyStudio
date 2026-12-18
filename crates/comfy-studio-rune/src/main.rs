@@ -3211,6 +3211,29 @@ mod tests {
     }
 
     #[test]
+    fn focus_hint_lasts_three_seconds_after_an_idle_window_wakes() {
+        let mut rt = test_runtime();
+        // The window clock advances while a resting app has no reasons to poll.
+        rt.poll = None;
+        rt.frame(30.0);
+        assert!(rt.clock() - rt.state.clock > 3.0);
+        rt.key(KeyEvent { key: Key::Text("h".into()), mods: Mods::default() });
+        rt.frame(0.0);
+        assert!(rt.state.inspect);
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        let hint = rt.state.toasts.iter().find(|t| t.message.starts_with("Click for settings"))
+            .expect("the first poll after H must not discard the hint");
+        let key = format!("toast-{}", hint.id);
+        assert!(rt.find(&key).is_some());
+        assert_eq!(rt.next_wake(), Some(std::time::Duration::from_secs(3)));
+        rt.frame(2.99);
+        assert!(rt.find(&key).is_some());
+        rt.frame(0.02);
+        assert!(rt.find(&key).is_none());
+    }
+
+    #[test]
     fn focus_watches_forever_without_replacing_the_create_draft_or_layout() {
         let mut rt = test_runtime();
         let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));

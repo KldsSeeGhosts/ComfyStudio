@@ -812,7 +812,10 @@ pub fn toggle_inspect(s: &mut StudioApp, tx: &mut Tx) {
             None,
         );
         if let Some(toast) = s.toasts.last_mut() {
-            toast.expires_at = Some(s.clock + 3.0);
+            // After idle, the last poll can predate the input by much more than three seconds.
+            let lifetime = std::time::Duration::from_secs(3);
+            toast.expires_at = Some(tx.clock() + lifetime.as_secs_f64());
+            tx.wake_after(lifetime);
         }
     }
     tx.animated();
