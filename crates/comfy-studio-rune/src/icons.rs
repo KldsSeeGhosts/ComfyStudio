@@ -39,7 +39,7 @@ pub fn sheet(t: &crate::theme::StudioTheme, s: &crate::state::StudioApp) -> rune
     let mut marks = row()
         .items_center()
         .gap(12.)
-        .child(icon(&crate::brand::MARK_DARK, 22.).color(t.p.ink));
+        .child(icon(&crate::brand::MARK, 32.).color(t.p.accent));
     for size in [16, 32, 64, 128] {
         if let Some(cache) = &s.image_cache {
             marks = marks.child(
@@ -61,7 +61,7 @@ macro_rules! line_icon {
             name: stringify!($name),
             view: 24.0,
             body: concat!(
-                r#"<g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">"#,
+                r#"<g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">"#,
                 $body,
                 "</g>"
             ),
@@ -90,7 +90,7 @@ line_icon!(
 );
 line_icon!(
     CREATE,
-    r#"<path d="M12.5 4H7a3 3 0 0 0-3 3v10a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-5.5"/><path d="M18 3v6M15 6h6"/>"#
+    r#"<path d="M12 4H7a3 3 0 0 0-3 3v10a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-5M4 16l4-4q1-1 2 0l7 8"/><path d="M17 3Q17 7 13 7Q17 7 17 11Q17 7 21 7Q17 7 17 3Z" fill="currentColor"/>"#
 );
 line_icon!(
     GALLERY,
@@ -154,11 +154,11 @@ line_icon!(
 );
 line_icon!(
     STAR,
-    r#"<polygon points="12.00,3.90 14.17,9.51 20.18,9.84 15.52,13.64 17.05,19.46 12.00,16.20 6.95,19.46 8.48,13.64 3.82,9.84 9.83,9.51" fill="currentColor"/>"#
+    r#"<path d="M12 7C8 1 1 6 4.5 12Q6 15 12 20Q18 15 19.5 12C23 6 16 1 12 7Z" fill="currentColor"/>"#
 );
 line_icon!(
     STAR_OFF,
-    r#"<polygon points="12.00,3.90 14.17,9.51 20.18,9.84 15.52,13.64 17.05,19.46 12.00,16.20 6.95,19.46 8.48,13.64 3.82,9.84 9.83,9.51"/>"#
+    r#"<path d="M12 7C8 1 1 6 4.5 12Q6 15 12 20Q18 15 19.5 12C23 6 16 1 12 7Z"/>"#
 );
 line_icon!(
     COMPARE,
@@ -231,7 +231,7 @@ line_icon!(
 );
 line_icon!(
     EYE,
-    r#"<path d="M2.75 12S6 5.75 12 5.75 21.25 12 21.25 12 18 18.25 12 18.25 2.75 12 2.75 12z"/><circle cx="12" cy="12" r="2.75"/>"#
+    r#"<path d="M3 12S6 5.75 12 5.75 21 12 21 12 18 18.25 12 18.25 3 12 3 12z"/><circle cx="12" cy="12" r="2.75"/>"#
 );
 line_icon!(
     PIN,

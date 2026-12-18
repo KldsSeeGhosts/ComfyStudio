@@ -751,7 +751,7 @@ pub const GRID_CAPTION_H: f32 = 52.0;
 /// Widest an empty slot gets beside pictures on one row.
 pub const GRID_SLOT_W: f32 = 220.0;
 /// Tallest an empty slot gets when it has a row to itself.
-pub const GRID_SLOT_ROW_H: f32 = 140.0;
+pub const GRID_SLOT_ROW_H: f32 = 80.0;
 /// A layout whose pictures would be shorter than this is not considered.
 const GRID_MIN_FRAME_H: f32 = 72.0;
 
@@ -1024,6 +1024,17 @@ fn cell_media(
         (None, None) => {
             // The slot the next run fills: as quiet and as small as it can be while
             // still saying what goes there.
+            if frame_w < 94.0 {
+                return el()
+                    .key(format!("sbs-empty-{i}"))
+                    .label(format!("{label}: nothing yet"))
+                    .help(crate::shortcuts::format_chord("mod+enter"))
+                    .w_full()
+                    .h_full()
+                    .center()
+                    .fill(t.p.accent_bg)
+                    .child(icon(&icons::CREATE, 24.0).color(t.p.accent_text));
+            }
             let roomy = frame_w >= 200.0;
             let mut slot = col()
                 .key(format!("sbs-empty-{i}"))
@@ -1134,7 +1145,7 @@ pub fn side_by_side(s: &StudioApp, t: &StudioTheme) -> El {
                         .w_full()
                         .h_full()
                         .radius(StudioTheme::R_LG)
-                        .border(2.0, t.p.accent_text)
+                        .border(2.0, t.p.accent)
                         .a11y_hidden(),
                 );
             }
@@ -1182,7 +1193,7 @@ pub fn side_by_side(s: &StudioApp, t: &StudioTheme) -> El {
         }
         name = name.child(
             text(label.clone())
-                .font(Type::LABEL)
+                .font(if gc.cell_w >= 240.0 { Type::HEADING } else { Type::LABEL })
                 .color(if is_active {
                     t.p.accent_text
                 } else if is_selected {
@@ -1265,8 +1276,8 @@ fn view_controls(s: &StudioApp, t: &StudioTheme, count: usize, width: f32, side_
             1 => "1 workflow".to_string(),
             n => format!("{n} workflows"),
         })
-        .font(Type::NUM)
-        .color(t.p.muted),
+        .font(Type::HEADING)
+        .color(t.p.ink),
     );
     if matches!(s.run_phase, ActiveRunPhase::Running { .. }) {
         lead = lead.child(

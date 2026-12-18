@@ -48,7 +48,7 @@ struct Composer: View {
     /// The editor stops growing on a whole line, so a long prompt never shows half a line
     /// at rest; while it scrolls, the last few points fade instead of cutting a line.
     private var promptLimit: CGFloat {
-        let pitch = UIFont.preferredFont(forTextStyle: .body).lineHeight + 2
+        let pitch = UIFont.studioPrompt(negative: false).lineHeight + 2
         let lines = max(1, ((promptMaxHeight + 2) / pitch).rounded(.down))
         return lines * pitch - 2
     }
@@ -127,7 +127,7 @@ struct Composer: View {
 
     private func chipLabel<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         HStack(spacing: 5) { content() }
-            .font(.subheadline.weight(.medium))
+            .font(.studio(.subheadline, strong: true))
             .foregroundStyle(Palette.text2)
             .lineLimit(1)
             .padding(.horizontal, 10)
@@ -156,11 +156,11 @@ struct NoPromptNotice: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(hasWorkflow ? "No editable prompt" : "Choose a workflow to start")
-                    .font(.body)
+                    .font(.studio(.body))
                     .foregroundStyle(Palette.text2)
                 if hasWorkflow {
                     Text("This workflow has no prompt field Studio can edit. Generate runs it with its own text.")
-                        .font(.footnote)
+                        .font(.studio(.footnote))
                         .foregroundStyle(Palette.text3)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -231,7 +231,7 @@ struct CreateSummaryRow: View {
     private func chip(icon: String, text: String, value: String? = nil, maxWidth: CGFloat = 140, accent: Bool = false) -> some View {
         HStack(spacing: 5) {
             Image(systemName: icon)
-                .font(.caption.weight(.semibold))
+                .font(.studio(.caption, strong: true))
                 .foregroundStyle(accent ? Palette.accentText : Palette.text3)
             Text(text)
                 .lineLimit(1)
@@ -241,7 +241,7 @@ struct CreateSummaryRow: View {
                 Text(value).monospacedDigit().foregroundStyle(Palette.text2)
             }
         }
-        .font(.footnote.weight(.medium))
+        .font(.studio(.footnote, strong: true))
         .foregroundStyle(Palette.text1)
         .padding(.horizontal, 10)
         .frame(minHeight: 32)
@@ -308,7 +308,7 @@ struct LoraSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Switches apply to the next run. Runs already queued keep theirs.")
-                        .font(.footnote)
+                        .font(.studio(.footnote))
                         .foregroundStyle(Palette.text3)
                     ForEach(ControlGrouping.loras(model.controls)) { lora in
                         LoraCard(model: model, nameControl: lora.name)
@@ -345,7 +345,7 @@ struct RunCountMenu: View {
         } label: {
             Text("×\(model.runCount)")
                 .monospacedDigit()
-                .font(.subheadline.weight(.medium))
+                .font(.studio(.subheadline, strong: true))
                 .foregroundStyle(Palette.text1)
                 .lineLimit(1)
                 .padding(.horizontal, 10)
@@ -397,7 +397,7 @@ struct StopButtonView: View {
                 .frame(width: 8, height: 8)
             if showsText {
                 Text("Stop")
-                    .font(.subheadline.weight(.medium))
+                    .font(.studio(.subheadline, strong: true))
                     .foregroundStyle(Palette.fault)
                     .lineLimit(1)
                     .fixedSize()
@@ -490,7 +490,7 @@ struct GenerateButtonView: View {
         HStack(spacing: 6) {
             if showsText {
                 Text("Generate")
-                    .font(.subheadline.weight(.semibold))
+                    .font(.studio(.subheadline, strong: true))
                     .lineLimit(1)
                     .fixedSize()
             }

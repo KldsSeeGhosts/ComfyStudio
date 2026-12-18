@@ -92,10 +92,10 @@ private struct DevelopingAccessory: View {
                 thumbnail
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Generating")
-                        .font(.footnote.weight(.medium))
+                        .font(.studio(.footnote, strong: true))
                         .foregroundStyle(Palette.text1)
                     Text(stepText)
-                        .font(.footnote.monospacedDigit())
+                        .font(.studio(.footnote).monospacedDigit())
                         .foregroundStyle(Palette.text3)
                 }
                 Spacer(minLength: 0)
@@ -182,7 +182,7 @@ struct ConnectView: View {
                                 .font(.displayL)
                                 .foregroundStyle(Palette.text1)
                             Text("Enter the address of your ComfyUI server. Over Tailscale it looks like 100.x.y.z:8188.")
-                                .font(.body)
+                                .font(.studio(.body))
                                 .foregroundStyle(Palette.text2)
                         }
                         .padding(.bottom, 8)
@@ -207,7 +207,7 @@ struct ConnectView: View {
                                 }
                             }
                             TextField("Name", text: $name, prompt: Text(hostPlaceholder).foregroundStyle(Palette.text3))
-                                .font(.body)
+                                .font(.studio(.body))
                         }
                     }
                     Button {
@@ -216,7 +216,7 @@ struct ConnectView: View {
                         HStack {
                             Spacer()
                             Text(testing ? "Cancel" : "Connect")
-                                .font(.headline)
+                                .font(.studio(.headline))
                                 .foregroundStyle(testing ? Palette.text1 : (canConnect ? Palette.onAccent : Palette.text3))
                             Spacer()
                         }
@@ -393,14 +393,14 @@ struct ConnectView: View {
             }
             .frame(width: 28)
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.body).foregroundStyle(Palette.text1)
+                Text(title).font(.studio(.body)).foregroundStyle(Palette.text1)
                 switch checks[index] {
                 case .ok(let result):
-                    Text(result).font(.footnote).foregroundStyle(Palette.text3)
+                    Text(result).font(.studio(.footnote)).foregroundStyle(Palette.text3)
                 case .failed(let cause):
-                    Text(cause).font(.footnote).foregroundStyle(Palette.fault)
+                    Text(cause).font(.studio(.footnote)).foregroundStyle(Palette.fault)
                 default:
-                    Text(detail).font(.footnote).foregroundStyle(Palette.text3)
+                    Text(detail).font(.studio(.footnote)).foregroundStyle(Palette.text3)
                 }
             }
             Spacer()

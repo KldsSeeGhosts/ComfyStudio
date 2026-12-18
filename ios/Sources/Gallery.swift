@@ -170,7 +170,12 @@ struct GalleryView: View {
             content
                 .background(Palette.ground)
                 .navigationTitle("Gallery")
-                .navigationBarTitleDisplayMode(.large)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .principal) {
+                        Text("Gallery").font(.displayM).accessibilityAddTraits(.isHeader)
+                    }
+                }
                 .searchable(text: $query.search, prompt: "Search prompts")
                 .navigationDestination(for: GalleryRoute.self) { route in
                     ViewerView(model: model, resultId: route.id, zoom: zoom, scope: route.scope)
@@ -205,7 +210,7 @@ struct GalleryView: View {
                                 VStack(alignment: .leading, spacing: 8) {
                                     SectionLabel(text: section.title, count: "\(section.items.count)")
                                         .padding(.leading, 4)
-                                    LazyVGrid(columns: columns, spacing: 4) {
+                                    LazyVGrid(columns: columns, spacing: 8) {
                                         ForEach(section.items) { result in
                                             tile(result, scope: items)
                                         }
@@ -228,28 +233,28 @@ struct GalleryView: View {
 
     private func columns(for width: CGFloat) -> [GridItem] {
         let usable = max(width - 32, minTile)
-        let count = max(3, Int((usable + 4) / (minTile + 4)))
-        return Array(repeating: GridItem(.flexible(), spacing: 4), count: count)
+        let count = max(3, Int((usable + 8) / (minTile + 8)))
+        return Array(repeating: GridItem(.flexible(), spacing: 8), count: count)
     }
 
     @ViewBuilder
     private func tile(_ result: ResultItem, scope: [ResultItem]) -> some View {
         if result.media == "image" {
-            GalleryTile(model: model, result: result, zoom: zoom, maxPixel: 360, cornerRadius: 8)
-                .aspectRatio(1, contentMode: .fit)
+            GalleryTile(model: model, result: result, zoom: zoom, maxPixel: 420, cornerRadius: 12)
+                .aspectRatio(0.8, contentMode: .fit)
                 .onTapGesture {
                     let ids = scope.lazy.filter { $0.media == "image" }.map(\.id)
                     path.append(GalleryRoute(id: result.id, scope: Array(ids)))
                 }
         } else {
             Palette.well
-                .aspectRatio(1, contentMode: .fit)
+                .aspectRatio(0.8, contentMode: .fit)
                 .overlay {
                     Image(systemName: result.media == "video" ? "film" : "waveform")
                         .font(.title3)
                         .foregroundStyle(Palette.text3)
                 }
-                .clipShape(.rect(cornerRadius: 8, style: .continuous))
+                .clipShape(.rect(cornerRadius: 12, style: .continuous))
                 .accessibilityElement()
                 .accessibilityLabel("\(result.media == "video" ? "Video" : "Audio"), \(result.title)")
         }
@@ -345,7 +350,7 @@ struct GalleryView: View {
                     query = GalleryQuery()
                     filterChanges += 1
                 }
-                .font(.subheadline.weight(.semibold))
+                .font(.studio(.subheadline, strong: true))
                 .foregroundStyle(Palette.accentText)
                 .frame(minHeight: 44)
             }
@@ -377,7 +382,7 @@ struct GalleryView: View {
 
 // MARK: - Shared pieces
 
-/// A filter chip: a quiet capsule, cobalt wash when selected, 44 pt tall to the touch.
+/// A filter chip: a capsule, pink when selected, 44 pt tall to the touch.
 struct FilterChip: View {
     let title: String
     var systemImage: String?
@@ -403,18 +408,18 @@ struct FilterChipLabel: View {
         HStack(spacing: 5) {
             if let systemImage {
                 Image(systemName: selected ? "\(systemImage).fill" : systemImage)
-                    .font(.footnote.weight(.semibold))
+                    .font(.studio(.footnote, strong: true))
             }
             Text(title).lineLimit(1)
             if let trailingImage {
-                Image(systemName: trailingImage).font(.caption2.weight(.bold))
+                Image(systemName: trailingImage).font(.studio(.caption2, strong: true))
             }
         }
-        .font(.subheadline.weight(.medium))
-        .foregroundStyle(selected ? Palette.accentText : Palette.text2)
+        .font(.studio(.subheadline, strong: true))
+        .foregroundStyle(selected ? Palette.onAccent : Palette.text2)
         .padding(.horizontal, 14)
         .frame(height: 34)
-        .background(selected ? Palette.accentWash : Palette.fill2, in: .capsule)
+        .background(selected ? Palette.accent : Palette.fill2, in: .capsule)
         .frame(minHeight: 44)
         .contentShape(.rect)
     }
@@ -430,14 +435,14 @@ struct DitherEmptyState<Actions: View>: View {
     var body: some View {
         VStack(spacing: 10) {
             StudioMark()
-                .frame(width: 40, height: 40)
+                .frame(width: 54, height: 54)
             Text(title)
                 .font(.displayM)
                 .foregroundStyle(Palette.text1)
                 .multilineTextAlignment(.center)
             if let message {
                 Text(message)
-                    .font(.subheadline)
+                    .font(.studio(.subheadline))
                     .foregroundStyle(Palette.text2)
                     .multilineTextAlignment(.center)
             }
@@ -474,10 +479,10 @@ struct QuietEmpty<Actions: View>: View {
                 .font(.title2)
                 .foregroundStyle(Palette.text3)
             Text(title)
-                .font(.headline)
+                .font(.studio(.headline))
                 .foregroundStyle(Palette.text1)
             Text(message)
-                .font(.subheadline)
+                .font(.studio(.subheadline))
                 .foregroundStyle(Palette.text2)
                 .multilineTextAlignment(.center)
             actions
@@ -488,11 +493,11 @@ struct QuietEmpty<Actions: View>: View {
     }
 }
 
-/// The one filled action on an empty page: a cobalt capsule, 44 pt tall.
+/// The one filled action on an empty page: a pink capsule, 44 pt tall.
 struct AccentCapsuleButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.subheadline.weight(.semibold))
+            .font(.studio(.subheadline, strong: true))
             .foregroundStyle(Palette.onAccent)
             .padding(.horizontal, 20)
             .frame(minHeight: 44)
@@ -522,9 +527,9 @@ struct QueueRow: View {
                 }
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(running ? "Running" : "Waiting").font(.subheadline.weight(.medium))
+                Text(running ? "Running" : "Waiting").font(.studio(.subheadline, strong: true))
                 Text(subtitle)
-                    .font(.footnote.monospacedDigit())
+                    .font(.studio(.footnote).monospacedDigit())
                     .foregroundStyle(running ? Palette.accentText : Palette.text3)
             }
             Spacer()
@@ -557,7 +562,7 @@ struct QueueRow: View {
                 .rotationEffect(.degrees(-90))
                 .animation(Motion.linear, value: model.progress)
             Text("\(Int((model.progress * 100).rounded()))%")
-                .font(.caption2.monospacedDigit())
+                .font(.studio(.caption2).monospacedDigit())
                 .foregroundStyle(Palette.text2)
         }
         .frame(width: 40, height: 40)

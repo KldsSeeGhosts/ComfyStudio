@@ -237,7 +237,7 @@ struct HistorySheet: View {
                 }
                 .padding(16)
                 Text("Touch and hold a take to compare it with the one on Create, reuse its prompt or settings, or Vary it.")
-                    .font(.footnote)
+                    .font(.studio(.footnote))
                     .foregroundStyle(Palette.text3)
                     .padding(.horizontal, 20)
                     .padding(.bottom, 20)
@@ -273,15 +273,15 @@ struct OfflineNotice: View {
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: model.denied ? "lock.slash" : "wifi.slash")
-                .font(.subheadline.weight(.medium))
+                .font(.studio(.subheadline, strong: true))
                 .foregroundStyle(Palette.fault)
                 .padding(.top, 2)
             VStack(alignment: .leading, spacing: 3) {
                 Text(model.denied ? "Access needs your attention" : "Can't reach \(model.serverName)")
-                    .font(.subheadline.weight(.medium))
+                    .font(.studio(.subheadline, strong: true))
                     .foregroundStyle(Palette.warnInk)
                 Text(model.errorText ?? "Check that the server is running and this iPhone is on Tailscale.")
-                    .font(.footnote)
+                    .font(.studio(.footnote))
                     .foregroundStyle(Palette.warnInk.opacity(0.85))
                     .lineLimit(4)
                     .fixedSize(horizontal: false, vertical: true)
@@ -291,7 +291,7 @@ struct OfflineNotice: View {
                 Task { await model.connect() }
             } label: {
                 Text("Connect")
-                    .font(.subheadline.weight(.semibold))
+                    .font(.studio(.subheadline, strong: true))
                     .foregroundStyle(Palette.onAccent)
                     .padding(.horizontal, 16)
                     .frame(minWidth: 44, minHeight: 44)
@@ -336,7 +336,7 @@ struct StageHeader: View {
                     .transition(.opacity)
             } else if imageCount > 0 {
                 Text("\(imageCount) image\(imageCount == 1 ? "" : "s")")
-                    .font(.footnote.monospacedDigit())
+                    .font(.studio(.footnote).monospacedDigit())
                     .foregroundStyle(Palette.text3)
             }
         }
@@ -372,14 +372,14 @@ struct StageHeader: View {
             }
             if model.auto {
                 Text("Auto")
-                    .font(.caption.weight(.medium))
+                    .font(.studio(.caption, strong: true))
                     .foregroundStyle(Palette.accentText)
                     .padding(.horizontal, 7)
                     .frame(height: 20)
                     .background(Palette.accentWash, in: .rect(cornerRadius: 6, style: .continuous))
             }
         }
-        .font(.footnote.weight(.medium))
+        .font(.studio(.footnote, strong: true))
         .accessibilityElement(children: .combine)
     }
 
@@ -411,7 +411,7 @@ struct StageHeader: View {
                 Image(systemName: "list.bullet")
                 Text("\(model.queue.queuePending.count) waiting").monospacedDigit()
             }
-            .font(.footnote.weight(.medium))
+            .font(.studio(.footnote, strong: true))
             .foregroundStyle(Palette.text2)
             .padding(.horizontal, 10)
             .frame(height: compact ? 26 : 32)
@@ -447,7 +447,7 @@ private struct QueuePopover: View {
                 }
             } label: {
                 Text("Stop and clear queue")
-                    .font(.subheadline.weight(.medium))
+                    .font(.studio(.subheadline, strong: true))
                     .foregroundStyle(Palette.fault)
                     .frame(maxWidth: .infinity, minHeight: 40)
                     .background(Palette.faultWash, in: .rect(cornerRadius: 10, style: .continuous))
@@ -560,13 +560,13 @@ struct HeroTile: View {
                 VStack(spacing: 10) {
                     ProgressView().tint(Palette.text3)
                     Text("Connecting to \(model.serverName)")
-                        .font(.headline).foregroundStyle(Palette.text1)
+                        .font(.studio(.headline)).foregroundStyle(Palette.text1)
                 }
                 .padding(20)
             case .loading:
                 VStack(spacing: 10) {
                     Image(systemName: "photo").font(.title3).foregroundStyle(Palette.text3)
-                    Text("Loading picture").font(.headline).foregroundStyle(Palette.text1)
+                    Text("Loading picture").font(.studio(.headline)).foregroundStyle(Palette.text1)
                 }
                 .padding(20)
             case .offline:
@@ -619,7 +619,7 @@ struct HeroTile: View {
         .overlay(alignment: .bottomLeading) {
             if let caption, !model.isRunning || picked != nil {
                 Text(caption)
-                    .font(.caption.weight(.medium))
+                    .font(.studio(.caption, strong: true))
                     .foregroundStyle(Palette.glassInk)
                     .lineLimit(1)
                     // A label on the picture: it grows a little, never over the take.
@@ -636,11 +636,11 @@ struct HeroTile: View {
             if picked != nil {
                 Button(action: onBackToNewest) {
                     HStack(spacing: 5) {
-                        if model.isRunning { LiveDot(color: Color(uiColor: UIColor(hex: "#93A5FF")!)) }
+                        if model.isRunning { LiveDot(color: Palette.mediaLive) }
                         Text(model.isRunning ? "Live" : "Newest")
                     }
                     .dynamicTypeSize(...DynamicTypeSize.xLarge)
-                    .font(.caption.weight(.semibold))
+                    .font(.studio(.caption, strong: true))
                     .foregroundStyle(Palette.glassInk)
                     .padding(.horizontal, 10)
                     .frame(height: 28)
@@ -728,11 +728,11 @@ struct HeroTile: View {
     private func statePlate<Content: View>(icon: String, title: String, sub: String?,
                                            @ViewBuilder action: () -> Content) -> some View {
         VStack(spacing: 8) {
-            Image(systemName: icon).font(.headline).foregroundStyle(Palette.text3)
-            Text(title).font(.headline).foregroundStyle(Palette.text1)
+            Image(systemName: icon).font(.studio(.headline)).foregroundStyle(Palette.text3)
+            Text(title).font(.studio(.headline)).foregroundStyle(Palette.text1)
                 .multilineTextAlignment(.center)
             if let sub {
-                Text(sub).font(.footnote).foregroundStyle(Palette.text3)
+                Text(sub).font(.studio(.footnote)).foregroundStyle(Palette.text3)
                     .multilineTextAlignment(.center).lineLimit(3)
             }
             action()
@@ -746,10 +746,10 @@ struct HeroTile: View {
             switch state {
             case .runFailed(let reason):
                 Image(systemName: "exclamationmark.triangle")
-                    .font(.headline).foregroundStyle(Palette.glassMuted)
-                Text("Run failed").font(.headline).foregroundStyle(Palette.glassInk)
+                    .font(.studio(.headline)).foregroundStyle(Palette.glassMuted)
+                Text("Run failed").font(.studio(.headline)).foregroundStyle(Palette.glassInk)
                 if let reason {
-                    Text(reason).font(.footnote).foregroundStyle(Palette.glassMuted)
+                    Text(reason).font(.studio(.footnote)).foregroundStyle(Palette.glassMuted)
                         .multilineTextAlignment(.center).lineLimit(3)
                 }
                 Button("Try again") {
@@ -841,13 +841,13 @@ struct HeroTile: View {
     private var placeholder: some View {
         VStack(spacing: 8) {
             StudioMark()
-                .frame(width: 36, height: 36)
-                .opacity(0.9)
+                .frame(width: 44, height: 44)
             Text(placeholderTitle)
-                .font(.headline)
+                .font(.displayM)
+                .multilineTextAlignment(.center)
                 .foregroundStyle(Palette.text1)
             Text(subtitle)
-                .font(.footnote.monospacedDigit())
+                .font(.studio(.footnote).monospacedDigit())
                 .foregroundStyle(Palette.text3)
                 .multilineTextAlignment(.center)
         }
@@ -874,7 +874,7 @@ struct HeroTile: View {
 private struct HeroPlateButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.footnote.weight(.semibold))
+            .font(.studio(.footnote, strong: true))
             .foregroundStyle(Palette.mediaButtonInk)
             .padding(.horizontal, 14)
             .frame(minHeight: 44)
@@ -890,9 +890,9 @@ struct LiveBadge: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            LiveDot(color: Color(uiColor: UIColor(hex: "#93A5FF")!))
+            LiveDot(color: Palette.mediaLive)
             Text(text)
-                .font(.caption.weight(.semibold).monospacedDigit())
+                .font(.studio(.caption, strong: true).monospacedDigit())
                 .foregroundStyle(Palette.glassInk)
                 .contentTransition(.numericText())
         }
@@ -927,7 +927,7 @@ struct LiveDot: View {
 
 // MARK: - Tiles
 
-/// A square thumbnail of one result. New images slide in at the front, so the grid never
+/// A fixed-size thumbnail of one result. New images slide in at the front, so the grid never
 /// reshuffles while Auto or a batch is running.
 struct GalleryTile: View {
     @Bindable var model: StudioModel
@@ -944,21 +944,21 @@ struct GalleryTile: View {
     @State private var favorited = 0
 
     var body: some View {
-        Color.clear
+        Palette.well
             .overlay {
                 if let image {
                     Image(uiImage: image)
                         .resizable()
-                        .aspectRatio(contentMode: .fill)
+                        .scaledToFit()
                         .transition(.opacity)
                 } else if let failure = model.assetFailure(for: result.id), model.connection == .connected {
                     Palette.well
                         .overlay {
                             VStack(spacing: 4) {
                                 Image(systemName: failure == .missing ? "photo.badge.exclamationmark" : "photo.slash")
-                                    .font(.subheadline).foregroundStyle(Palette.text3)
+                                    .font(.studio(.subheadline)).foregroundStyle(Palette.text3)
                                 Text(failure == .missing ? "Missing" : "Couldn't load")
-                                    .font(.caption2).foregroundStyle(Palette.text3)
+                                    .font(.studio(.caption2)).foregroundStyle(Palette.text3)
                                     .lineLimit(1)
                             }
                         }
@@ -970,9 +970,10 @@ struct GalleryTile: View {
                 if model.isFavorite(result) {
                     Image(systemName: "heart.fill")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Palette.glassInk)
-                        .shadow(color: .black.opacity(0.5), radius: 2)
-                        .padding(6)
+                        .foregroundStyle(Palette.mediaFavorite)
+                        .padding(5)
+                        .background(Palette.glass, in: .circle)
+                        .padding(5)
                         .transition(.scale.combined(with: .opacity))
                         .accessibilityHidden(true)
                 }

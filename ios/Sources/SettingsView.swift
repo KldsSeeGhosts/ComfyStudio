@@ -20,7 +20,7 @@ struct SettingsView: View {
                                 .foregroundStyle(Palette.text3)
                                 .frame(width: 24)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(model.serverName).font(.body).foregroundStyle(Palette.text1)
+                                Text(model.serverName).font(.studio(.body)).foregroundStyle(Palette.text1)
                                 Text(model.serverURL)
                                     .font(.footnote.monospaced())
                                     .foregroundStyle(Palette.text3)
@@ -34,7 +34,7 @@ struct SettingsView: View {
                             case .offline: Image(systemName: "wifi.slash").foregroundStyle(Palette.fault)
                             }
                             Image(systemName: "chevron.right")
-                                .font(.footnote.weight(.semibold))
+                                .font(.studio(.footnote, strong: true))
                                 .foregroundStyle(Palette.text4)
                         }
                         .contentShape(.rect)
@@ -53,11 +53,11 @@ struct SettingsView: View {
                         valueRow("Server file helper") {
                             if model.helperInstalled {
                                 Label("Installed", systemImage: "checkmark.seal.fill")
-                                    .font(.footnote)
+                                    .font(.studio(.footnote))
                                     .foregroundStyle(Palette.ok)
                             } else {
                                 Label("Not installed", systemImage: "minus.circle")
-                                    .font(.footnote)
+                                    .font(.studio(.footnote))
                                     .foregroundStyle(Palette.text3)
                             }
                         }
@@ -115,7 +115,7 @@ struct SettingsView: View {
                     SectionLabel(text: "Notifications")
                 } footer: {
                     Text("Works for runs that finish shortly after you leave the app, while iOS still lets it run. Later ones show up when you come back.")
-                        .font(.footnote)
+                        .font(.studio(.footnote))
                         .foregroundStyle(Palette.text3)
                 }
                 .textCase(nil)
@@ -142,14 +142,14 @@ struct SettingsView: View {
                         switch model.tagAvailability {
                         case .loading:
                             Text("Loading Danbooru tags…")
-                                .font(.footnote)
+                                .font(.studio(.footnote))
                                 .foregroundStyle(Palette.text3)
                         case .unavailable, .failed:
                             VStack(alignment: .leading, spacing: 8) {
                                 Text(model.tagAvailability == .unavailable
                                      ? "This server doesn't provide Danbooru tags."
                                      : "Couldn't load Danbooru tags.")
-                                    .font(.footnote)
+                                    .font(.studio(.footnote))
                                     .foregroundStyle(Palette.text2)
                                 Button("Retry tags") { Task { await model.loadTags() } }
                                     .tint(Palette.accentText)

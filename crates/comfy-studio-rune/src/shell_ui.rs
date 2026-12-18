@@ -1,7 +1,4 @@
-//! The app shell: a nearly empty title strip over one continuous canvas, a 56 px icon rail
-//! on the leading edge, and the workflow switcher as a floating panel anchored to the
-//! strip. No tabs, no toggle row, no hard frames; the rail and strip share the canvas
-//! colour so nothing reads as chrome until the pointer asks for it.
+//! Project and workspace navigation, status and the workflow switcher.
 
 use crate::brand;
 use crate::icons;
@@ -18,7 +15,7 @@ pub const RAIL_WIDTH: f32 = 72.0;
 /// Width of the floating workflow switcher.
 const SWITCHER_WIDTH: f32 = 340.0;
 
-/// The title strip, in three groups on the canvas with no border or fill:
+/// The title strip, in three groups:
 /// - leading: where you are. On Windows the app mark sits over the rail's column, then the
 ///   project and, off Create, the workflow as one path ("Main / Workflow").
 /// - centre: Create or Graph, as two quiet tabs.
@@ -49,7 +46,7 @@ pub fn build_topbar(
     let creating = s.page == Page::Studio && s.workspace_mode == WorkspaceMode::App;
     // Create omits the workflow path. Budget its labels against usable strip width,
     // including room for the longest project name and the Start ComfyUI action.
-    let wide_min = if creating { lead_pad + 920.0 + trail_pad } else { 1180.0 };
+    let wide_min = if creating { lead_pad + 1020.0 + trail_pad } else { 1180.0 };
     let compact = memo::layout_with("topbar", move |[_, _, w, _]| w < wide_min).unwrap_or(false);
     // Inspection (brief 3.5): only the drag strip remains; window buttons are Rune
     // chrome in the reserved insets, so they stay reachable untouched.
@@ -63,26 +60,24 @@ pub fn build_topbar(
             .center_y();
     }
 
-    let mut leading_content = row().h_full().center_y().pl(lead_pad);
+    let mut leading_content = row().key("topbar-path").h_full().center_y().pl(lead_pad);
     if mac {
         // A Mac window names the app in the menu bar, not in its toolbar.
         if !mac_sidebar {
             leading_content = leading_content.child(mac_sidebar_toggle(s, t)).child(el().w(6.0));
         }
     } else {
-        // The mark alone, centred over the rail's icons so the two read as one column.
-        // Where the window reserves a leading inset (the rail preview on a Mac), it
-        // follows the inset instead.
-        leading_content = leading_content.child(
-            row()
-                .w(if chrome.leading > 0.0 { 36.0 } else { RAIL_WIDTH })
-                .h_full()
+        // Keep the full wordmark out of the way of long names and window controls.
+        let logo = if compact || chrome.leading > 0.0 {
+            row().w(if chrome.leading > 0.0 { 36.0 } else { RAIL_WIDTH })
                 .center()
-                .child(
-                    icon(if t.dark { &brand::MARK_DARK } else { &brand::MARK_LIGHT }, 18.0)
-                        .color(p.ink),
-                ),
-        );
+                .child(icon(&brand::MARK, 34.0).color(p.accent))
+        } else {
+            row().pl(18.0).pr(14.0).center_y()
+                .child(text("Comfy").font(Type::LOGO).color(p.accent))
+                .child(icon(&brand::MARK, 23.0).color(p.accent).mb(9.0))
+        };
+        leading_content = leading_content.child(logo.a11y_hidden());
     }
     // In Create the composer's workflow chip already names and switches the workflow,
     // so the path carries it only on the other pages and in the graph.
@@ -315,6 +310,7 @@ pub fn build_topbar(
     }
 
     let mut leading = row()
+        .key("topbar-leading")
         .grow(1.0)
         .min_w(0.0)
         .h_full()
@@ -327,8 +323,8 @@ pub fn build_topbar(
     }
     // Equal flex shares centre the tabs until the tools and caption inset need more
     // room. Keep the trailing row's intrinsic minimum so it pushes the tabs left.
-    let mut trailing = row().h_full().center_y().justify_end().child(trailing_content);
-    let mut centre = el();
+    let mut trailing = row().key("topbar-trailing").h_full().center_y().justify_end().child(trailing_content);
+    let mut centre = el().key("topbar-centre");
     if let Some(tabs) = mode_switch {
         if compact {
             leading = leading.child(el().w(12.0)).child(tabs);
@@ -347,6 +343,8 @@ pub fn build_topbar(
         .w_full()
         .h(titlebar_height())
         .center_y()
+        .fill(p.chrome)
+        .border_sides([0., 0., 1., 0.], p.line)
         .child(leading)
         .child(centre)
         .child(trailing)
@@ -376,10 +374,10 @@ fn build_view_switch(s: &StudioApp, t: &StudioTheme, compact: bool) -> El {
         let shadow = if on { t.small_shadow() } else { Default::default() };
         let mut segment = row().key(key).role("radio").label(tip).h(24.).gap(6.);
         segment = if compact { segment.w(30.) } else { segment.px(10.) };
-        let mut face = row().child(icon(glyph, 14.).color(if on { p.ink } else { p.muted }));
+        let mut face = row().child(icon(glyph, 14.).color(if on { p.accent_text } else { p.muted }));
         if !compact {
             face = face.gap(6.).center_y().child(
-                text(name).font(Type::LABEL).color(if on { p.ink } else { p.muted }),
+                text(name).font(Type::LABEL).color(if on { p.accent_text } else { p.muted }),
             );
         }
         well = well.child(
@@ -388,9 +386,9 @@ fn build_view_switch(s: &StudioApp, t: &StudioTheme, compact: bool) -> El {
                 .help(format!("{tip}  {keys}"))
                 .center()
                 .radius(6.)
-                .fill(if on { p.floating } else { Color::TRANSPARENT })
+                .fill(if on { p.accent_bg } else { Color::TRANSPARENT })
                 .box_shadow(shadow)
-                .hover(if on { p.floating } else { p.hover })
+                .hover(if on { p.accent_bg } else { p.hover })
                 .cursor(Cursor::Pointer)
                 .focus_ring(2., 2., p.accent_text)
                 .on_press(move |s: &mut StudioApp| s.single_view = single)
@@ -402,7 +400,7 @@ fn build_view_switch(s: &StudioApp, t: &StudioTheme, compact: bool) -> El {
 
 /// Create or Graph, Studio page only: two quiet tabs rather than a second segmented well,
 /// so the Compare and Single switch stays the strip's one control of that shape. The
-/// current tab sits on a soft fill in ink; the other is muted until hovered.
+/// current tab has an accent underline.
 fn build_mode_switch(s: &StudioApp, t: &StudioTheme) -> El {
     let p = &t.p;
     let graph = s.workspace_mode == WorkspaceMode::Graph;
@@ -410,7 +408,7 @@ fn build_mode_switch(s: &StudioApp, t: &StudioTheme) -> El {
         .key("workspace-mode-switch")
         .role("segmented")
         .label("Workspace")
-        .h(28.)
+        .h(titlebar_height())
         .gap(2.)
         .center_y();
     for (i, label, glyph, help) in [
@@ -418,7 +416,7 @@ fn build_mode_switch(s: &StudioApp, t: &StudioTheme) -> El {
         (1, "Graph", &icons::GRAPH, "Graph, the workflow's nodes"),
     ] {
         let on = usize::from(graph) == i;
-        let fg = if on { p.ink } else { p.muted };
+        let fg = if on { p.accent_text } else { p.muted };
         tabs = tabs.child(
             row()
                 .key(format!("segment-{label}"))
@@ -427,12 +425,11 @@ fn build_mode_switch(s: &StudioApp, t: &StudioTheme) -> El {
                 .help(help)
                 .checked(on)
                 .focus_selected(on)
-                .h(28.)
+                .h(titlebar_height())
                 .px(12.)
                 .gap(6.)
                 .center()
-                .radius(8.)
-                .fill(if on { p.hover } else { Color::TRANSPARENT })
+                .border_sides([0., 0., 3., 0.], if on { p.accent } else { Color::TRANSPARENT })
                 .hover(p.hover)
                 .cursor(Cursor::Pointer)
                 .focus_ring(2., 2., p.accent_text)
@@ -443,15 +440,14 @@ fn build_mode_switch(s: &StudioApp, t: &StudioTheme) -> El {
                         s.enter_graph_mode();
                     }
                 })
-                .child(icon(glyph, 14.).color(fg))
-                .child(text(label).font(Type::LABEL).color(fg)),
+                .child(icon(glyph, 16.).color(fg))
+                .child(text(label).font(Type::BODY).color(fg)),
         );
     }
     tabs
 }
 
-/// The left rail. At rest it is a slim column of icons; hovering it opens a glass
-/// panel over the page with each page's name. The active page sits on an accent pill
+/// The labelled rail. The active page sits on an accent pill
 /// that glides to whichever page you pick, with a lit bar on its leading edge.
 pub fn build_rail(s: &StudioApp, t: &StudioTheme) -> El {
     let pages: [(Page, &str, &rune::Icon); 5] = [
@@ -506,6 +502,7 @@ pub fn build_rail(s: &StudioApp, t: &StudioTheme) -> El {
 
     el().key("rail")
         .w(RAIL_WIDTH)
+        .fill(t.p.chrome)
         .h_full()
         .min_h(0.0)
         .child(items.key("rail-panel").w_full().h_full().min_h(0.0))
@@ -569,7 +566,7 @@ fn rail_button(
                     .matched("rail-active-bar"),
             );
     }
-    item = item.child(icon(glyph, 18.0).color(fg));
+    item = item.child(icon(glyph, 21.0).color(fg));
     if named {
         item = item.child(
             text(label)
@@ -1335,9 +1332,12 @@ pub fn build_mac_sidebar(s: &StudioApp, t: &StudioTheme) -> El {
         .w(MAC_SIDEBAR_WIDTH)
         .h_full()
         .min_h(0.0)
-        .fill(p.canvas)
+        .fill(p.chrome)
         .border_sides([0.0, 1.0, 0.0, 0.0], p.line)
         .child(header)
+        .child(row().px(18.0).pb(14.0).center_y()
+            .child(text("Comfy").font(Type::LOGO).color(p.accent))
+            .child(icon(&brand::MARK, 23.0).color(p.accent).mb(9.0)))
         .child(list)
         .child(spacer())
         .child(footer);

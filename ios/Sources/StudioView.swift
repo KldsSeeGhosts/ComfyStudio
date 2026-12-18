@@ -202,7 +202,8 @@ struct CreateHeader: View {
         .padding(.trailing, 6)
         .padding(.top, 2)
         .padding(.bottom, 4)
-        .background(Palette.ground)
+        .background(Palette.chrome)
+        .overlay(alignment: .bottom) { Divider() }
         .dynamicTypeSize(...DynamicTypeSize.accessibility2)
     }
 }

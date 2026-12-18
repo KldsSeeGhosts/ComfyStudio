@@ -31,7 +31,7 @@ pub fn take_count(shown: usize, total: usize, filtered: bool) -> String {
     }
 }
 
-/// One Gallery filter tab, in the Studio's neutral Secondary and Ghost button styles.
+/// The selected gallery filter uses the same accent as the current page.
 fn gallery_tab(
     t: &StudioTheme,
     label: &str,
@@ -42,7 +42,7 @@ fn gallery_tab(
     ui::button(
         label,
         if active == filter {
-            ui::ButtonVariant::Secondary
+            ui::ButtonVariant::Primary
         } else {
             ui::ButtonVariant::Ghost
         },
@@ -54,6 +54,8 @@ fn gallery_tab(
             s.gallery_favorites_only = filter == GalleryFilter::Favorites;
         },
     )
+    .radius(14.0)
+    .checked(active == filter)
     .key(key.to_string())
 }
 
@@ -67,16 +69,16 @@ pub fn build_gallery_page(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) 
     let page_header = col()
         .key("gallery-filters")
         .w_full()
-        .px(24.0)
-        .pt(20.0)
+        .px(stage::SIDE_PAD)
+        .pt(16.0)
         .pb(14.0)
-        .gap(14.0)
+        .gap(10.0)
         .child(
             row()
                 .w_full()
                 .center_y()
                 .gap(12.0)
-                .child(text("Gallery").font(Type::TITLE).color(t.p.ink))
+                .child(text("Gallery").font(Type::HERO).color(t.p.ink))
                 .child(
                     text(take_count(
                         filtered.len(),
@@ -84,8 +86,8 @@ pub fn build_gallery_page(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) 
                         active_filter != GalleryFilter::All
                             || !s.gallery_search.text.trim().is_empty(),
                     ))
-                    .font(Type::SMALL)
-                    .color(t.p.muted),
+                    .font(Type::LABEL)
+                    .color(t.p.accent_text),
                 )
                 .child(spacer())
                 .child(if compare_ready {
@@ -157,7 +159,7 @@ pub fn build_gallery_page(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) 
             .gap(10.0)
             .center()
             .child(crate::dither::empty_mark(t, glyph))
-            .child(text(title.to_string()).font(Type::HEADING).color(t.p.ink).pt(4.0));
+            .child(text(title.to_string()).font(Type::TITLE).color(t.p.ink).pt(4.0));
         if let Some(note) = note {
             stack = stack.child(
                 text(note.to_string())
@@ -178,7 +180,7 @@ pub fn build_gallery_page(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) 
     let body = if s.results.is_empty() {
         empty_state(
             "gallery-empty",
-            &icons::IMAGE,
+            &crate::brand::MARK,
             "No images yet",
             None,
             ui::button(
@@ -217,7 +219,7 @@ pub fn build_gallery_page(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) 
     } else {
         let width = memo::layout_with("gallery-page", |[_, _, w, _]| w).unwrap_or(1440.0);
         let columns = stage::column_count(width);
-        let mut page_body = col().w_full().gap(14.0).pt(16.0);
+        let mut page_body = col().w_full().gap(14.0);
 
         let available = s.available_actions();
         let tiles: Vec<(El, f32)> = filtered
@@ -263,6 +265,7 @@ pub fn build_gallery_page(s: &StudioApp, t: &StudioTheme, reduced_motion: bool) 
         .h_full()
         .min_h(0.0)
         .fill(t.p.canvas)
+        .child(crate::dither::canvas(t))
         .child(page_header)
         .child(body)
 }

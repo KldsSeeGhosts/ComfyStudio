@@ -39,7 +39,7 @@ struct PromptEditor: View {
             )
             if text.isEmpty {
                 Text(placeholder ?? (negative ? "What to avoid" : "Describe the image"))
-                    .font(negative ? .subheadline : .body)
+                    .font(.studio(negative ? .subheadline : .body))
                     .foregroundStyle(Palette.text3)
                     .allowsHitTesting(false)
             }
@@ -244,7 +244,7 @@ final class PromptEditorCoordinator: NSObject, UITextViewDelegate {
         let key = "\(negative)-\(view.traitCollection.preferredContentSizeCategory.rawValue)"
         guard key != appliedStyleKey else { return }
         appliedStyleKey = key
-        let font = UIFont.preferredFont(forTextStyle: negative ? .subheadline : .body)
+        let font = UIFont.studioPrompt(negative: negative)
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = 2
         let color = UIColor(negative ? Palette.text2 : Palette.text1)

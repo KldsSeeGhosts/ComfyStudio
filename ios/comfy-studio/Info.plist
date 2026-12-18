@@ -31,6 +31,12 @@
 	<string>Comfy Studio connects to ComfyUI servers on your network.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Comfy Studio saves images you choose to your photo library.</string>
+	<key>UIAppFonts</key>
+	<array>
+		<string>FugazOne-Regular.ttf</string>
+		<string>Outfit-Regular.ttf</string>
+		<string>Outfit-SemiBold.ttf</string>
+	</array>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations</key>

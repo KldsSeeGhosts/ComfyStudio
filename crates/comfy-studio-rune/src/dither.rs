@@ -8,6 +8,7 @@
 //! the edge of its element.
 //!
 //! Looks:
+//! - `Canvas`: a faint, static repeat of the heart and glint behind Create and Gallery.
 //! - `Band`: a soft band that waves and drifts, behind the first screen and the server banner.
 //! - `Developing`: the generating tile with no preview yet. A wave sweeps across and the field
 //!   fills in as the steps go by.
@@ -34,6 +35,7 @@ pub enum Look {
     Loading,
     Still,
     Pool,
+    Canvas,
 }
 
 impl Look {
@@ -43,6 +45,7 @@ impl Look {
             Look::Developing(_) => 1.0,
             Look::Loading => 2.0,
             Look::Still | Look::Pool => 3.0,
+            Look::Canvas => 4.0,
         }
     }
     fn progress(self) -> f32 {
@@ -115,6 +118,21 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let cell = max(rune_param(4u), 2.0);
     let size = max(u_rune.size, vec2<f32>(1.0));
     let pt = in.uv * size;
+    let colour = vec4<f32>(rune_param(0u), rune_param(1u), rune_param(2u), rune_param(3u));
+    let look = rune_param(5u);
+    if (look > 3.5) {
+        // Repeat the mark in points, independent of the window size and DPI.
+        let tile = fract(pt / 120.0) * 120.0;
+        let p = tile - vec2<f32>(32.0, 40.0);
+        let lobes = length(vec2<f32>(abs(p.x) - 2.5, p.y)) - 3.1;
+        let tip = max(-p.y, abs(p.x) + p.y - 6.9);
+        let heart = min(lobes, tip);
+        let q = abs(tile - vec2<f32>(92.0, 94.0));
+        let glint = max(q.x, q.y) + 2.0 * min(q.x, q.y) - 4.8;
+        let cover = clamp(0.5 - min(heart, glint) * u_rune.scale, 0.0, 1.0);
+        let glow = 0.07 * max(0.0, 1.0 - length((pt - vec2<f32>(140.0, 0.0)) / vec2<f32>(740.0, 320.0)));
+        return rune_from_srgb(vec4<f32>(rune_linear_to_srgb(colour.rgb), glow + cover * colour.a));
+    }
     let ci = floor(pt / cell);
     let centre_pt = (ci + vec2<f32>(0.5)) * cell;
     let dist = length(pt - centre_pt);
@@ -123,8 +141,6 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     if ((max_radius - dist) * u_rune.scale + 0.5 <= 0.0) {
         return vec4<f32>(0.0);
     }
-    let colour = vec4<f32>(rune_param(0u), rune_param(1u), rune_param(2u), rune_param(3u));
-    let look = rune_param(5u);
     let progress = rune_param(6u);
     let centre = rune_param(7u);
     let u = centre_pt / size;
@@ -159,6 +175,7 @@ static SPEC: LazyLock<ShaderSpec> = LazyLock::new(|| ShaderSpec::new(WGSL));
 /// The dot colour and peak opacity for a look, from the theme.
 fn ink(t: &StudioTheme, look: Look) -> Color {
     match (look, t.dark) {
+        (Look::Canvas, _) => t.p.accent.alpha(0.04),
         (Look::Still, true) => t.p.muted.alpha(0.30),
         (Look::Still, false) => t.p.muted.alpha(0.28),
         (_, true) => t.p.accent_text.alpha(0.38),
@@ -189,6 +206,11 @@ fn layer_with(t: &StudioTheme, look: Look, animate: bool, centre: f32, clearing:
         .shader(shader)
 }
 
+/// Decorative, never animated. Leave the inspection and fullscreen viewers plain.
+pub fn canvas(t: &StudioTheme) -> El {
+    layer_with(t, Look::Canvas, false, 0.0, None, 0.0)
+}
+
 /// The band behind the first screen, full width and `HEIGHT` tall, with a clearing where
 /// the question sits.
 pub fn field(s: &StudioApp, t: &StudioTheme) -> El {
@@ -201,7 +223,7 @@ pub fn field(s: &StudioApp, t: &StudioTheme) -> El {
             Look::Band,
             s.background_animations_active(),
             0.56,
-            Some(([0.5, 0.41], [250.0, 50.0])),
+            Some(([0.5, 0.41], [300.0, 125.0])),
             0.2,
         ))
 }
@@ -216,7 +238,7 @@ pub fn empty_mark(t: &StudioTheme, glyph: &'static rune::Icon) -> El {
     el().size(160.0, 112.0)
         .center()
         .child(layer_with(t, Look::Pool, false, 0.5, Some(([0.5, 0.5], [26.0, 24.0])), 0.2))
-        .child(rune::icon(glyph, 24.0).color(t.p.accent_text))
+        .child(rune::icon(glyph, 48.0).color(t.p.accent))
 }
 
 /// The same for a tile in the feed, with a one line label in its middle.

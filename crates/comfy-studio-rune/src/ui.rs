@@ -141,7 +141,7 @@ fn button_content<M>(
         .h(h)
         .px(px)
         .center()
-        .radius(8.0)
+        .radius(10.0)
         .press(if variant == ButtonVariant::Primary {
             p.accent_press
         } else {
@@ -294,7 +294,7 @@ pub fn switch<S: 'static>(
 ) -> El {
     let p = &t.p;
     let track_fill = if on { p.accent } else { p.line_strong };
-    let thumb_fill = p.on_accent;
+    let thumb_fill = p.glass_ink;
 
     let track = row()
         .w(32.0)
@@ -324,7 +324,7 @@ pub fn switch<S: 'static>(
 
 // Labels, keycaps, cards ----------------------------------------------------
 
-/// A quiet section heading in `faint`, sentence case Inter.
+/// A quiet section heading in `faint`, sentence case Outfit.
 pub fn section_label(label: &str, t: &StudioTheme) -> El {
     text(label.to_string()).font(Type::SECTION).color(t.p.faint)
 }
@@ -458,12 +458,12 @@ pub fn slider<S: 'static>(
             }
         })
         .on_step(move |s: &mut S, delta, _| change(s, snap(value + delta as f64 * step)))
-        .child(el().h(4.).grow(f).radius(2.).fill(t.p.ink))
+        .child(el().h(4.).grow(f).radius(2.).fill(t.p.accent))
         .child(
             el().size(14., 14.)
                 .radius(7.)
-                .fill(t.p.on_accent)
-                .border(1., t.p.line_strong),
+                .fill(t.p.glass_ink)
+                .border(1., t.p.accent),
         )
         .child(el().h(4.).grow(1. - f).radius(2.).fill(t.p.line_strong))
 }
@@ -493,7 +493,7 @@ pub fn segmented_options<S: 'static>(
     for (i, label) in labels.iter().enumerate() {
         let cb = pick.clone();
         let active = i == selected;
-        let fg = if active { t.p.ink } else { t.p.muted };
+        let fg = if active { t.p.accent_text } else { t.p.muted };
         let mut seg = row()
             .key(format!("segment-{label}"))
             .role("segment")
@@ -520,7 +520,7 @@ pub fn segmented_options<S: 'static>(
                 .on_press(move |s: &mut S| cb(s, i))
         };
         if active {
-            seg = seg.fill(t.p.floating).box_shadow(t.small_shadow())
+            seg = seg.fill(t.p.accent_bg).box_shadow(t.small_shadow())
         }
         r = r.child(seg)
     }

@@ -127,7 +127,7 @@ struct EditSections: View {
                         Spacer(minLength: 8)
                         if model.workflowPromptDiffersFromDefault {
                             Button("Use workflow's prompt") { model.restoreWorkflowDefaultPrompt() }
-                                .font(.footnote.weight(.medium))
+                                .font(.studio(.footnote, strong: true))
                                 .foregroundStyle(Palette.accentText)
                                 .frame(minHeight: 44)
                                 .accessibilityHint("Replaces the draft prompt and avoid with this workflow's own text")
@@ -189,14 +189,14 @@ struct RunRow: View {
                 HStack(spacing: 6) {
                     LiveDot(color: Palette.accentSoft)
                     Text(model.isRunning ? "Running" : "Next run")
-                        .font(.subheadline.weight(.semibold))
+                        .font(.studio(.subheadline, strong: true))
                         .foregroundStyle(Palette.text1)
                     if model.progressMax > 0 {
                         Text("\(Int(model.progressValue)) / \(Int(model.progressMax))")
-                            .font(.subheadline.monospacedDigit())
+                            .font(.studio(.subheadline).monospacedDigit())
                             .foregroundStyle(Palette.text3)
                     } else if model.runState == .queued {
-                        Text("Queued").font(.subheadline).foregroundStyle(Palette.text3)
+                        Text("Queued").font(.studio(.subheadline)).foregroundStyle(Palette.text3)
                     }
                     Spacer(minLength: 8)
                     if model.isRunning {
@@ -244,22 +244,22 @@ struct RunRow: View {
         let changes = model.nextRunChanges
         if model.autoWaitingForTyping {
             Text("Waiting for you to finish typing")
-                .font(.footnote).foregroundStyle(Palette.text3)
+                .font(.studio(.footnote)).foregroundStyle(Palette.text3)
         } else if model.auto {
             HStack(spacing: 6) {
                 Image(systemName: "infinity")
-                    .font(.caption.weight(.semibold))
+                    .font(.studio(.caption, strong: true))
                     .foregroundStyle(Palette.accentText)
                 if changes.isEmpty {
-                    Text("Auto runs next, same draft").font(.footnote).foregroundStyle(Palette.text2)
+                    Text("Auto runs next, same draft").font(.studio(.footnote)).foregroundStyle(Palette.text2)
                 } else {
-                    Text("Auto runs next with").font(.footnote).foregroundStyle(Palette.text2)
+                    Text("Auto runs next with").font(.studio(.footnote)).foregroundStyle(Palette.text2)
                     badges(changes)
                 }
             }
         } else if !changes.isEmpty {
             HStack(spacing: 6) {
-                Text("Next run").font(.footnote).foregroundStyle(Palette.text3)
+                Text("Next run").font(.studio(.footnote)).foregroundStyle(Palette.text3)
                 badges(changes)
             }
         }
@@ -269,7 +269,7 @@ struct RunRow: View {
         HStack(spacing: 4) {
             ForEach(Array(changes.prefix(4)), id: \.self) { field in
                 Text(field)
-                    .font(.caption.weight(.medium))
+                    .font(.studio(.caption, strong: true))
                     .foregroundStyle(Palette.text2)
                     .padding(.horizontal, 7)
                     .frame(height: 20)
@@ -277,7 +277,7 @@ struct RunRow: View {
             }
             if changes.count > 4 {
                 Text("+\(changes.count - 4)")
-                    .font(.caption.weight(.medium))
+                    .font(.studio(.caption, strong: true))
                     .foregroundStyle(Palette.text3)
             }
         }
@@ -336,10 +336,10 @@ struct MonitoringStrip: View {
                 HStack(spacing: 6) {
                     if model.isRunning { LiveDot(color: Palette.accentSoft) }
                     Text(model.isRunning ? "Running" : "Picture")
-                        .font(.subheadline.weight(.semibold))
+                        .font(.studio(.subheadline, strong: true))
                         .foregroundStyle(Palette.text1)
                     Text(stepText)
-                        .font(.subheadline.monospacedDigit())
+                        .font(.studio(.subheadline).monospacedDigit())
                         .foregroundStyle(Palette.text3)
                 }
                 if model.isRunning {
@@ -448,7 +448,7 @@ struct EditPanelContent: View {
                 .frame(width: 38, height: 5)
             Spacer(minLength: 8)
             Button("Done", action: onClose)
-                .font(.subheadline.weight(.semibold))
+                .font(.studio(.subheadline, strong: true))
                 .foregroundStyle(Palette.text1)
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(.rect)

@@ -75,10 +75,10 @@ struct TuneSections: View {
                 } label: {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Advanced")
-                            .font(.subheadline.weight(.semibold))
+                            .font(.studio(.subheadline, strong: true))
                             .foregroundStyle(Palette.text1)
                         Text(AdvancedSections.summary(controls, hasPresets: !presets.choices(for: model).isEmpty))
-                            .font(.footnote)
+                            .font(.studio(.footnote))
                             .foregroundStyle(Palette.text3)
                             .lineLimit(2)
                     }
@@ -122,16 +122,16 @@ struct ModelChoiceRow: View {
         ChoiceTrigger(model: model, control: control) {
             HStack(spacing: 10) {
                 Image(systemName: "cube")
-                    .font(.subheadline)
+                    .font(.studio(.subheadline))
                     .foregroundStyle(Palette.text3)
                     .frame(width: 22)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                        .font(.footnote)
+                        .font(.studio(.footnote))
                         .foregroundStyle(Palette.text3)
                     Text(fileName)
-                        .font(.body)
+                        .font(.studio(.body))
                         .foregroundStyle(Palette.text1)
                         .lineLimit(2)
                         .truncationMode(.middle)
@@ -140,11 +140,11 @@ struct ModelChoiceRow: View {
                 Spacer(minLength: 8)
                 if !control.choiceNames.isEmpty {
                     Text("\(control.choiceNames.count)")
-                        .font(.footnote.monospacedDigit())
+                        .font(.studio(.footnote).monospacedDigit())
                         .foregroundStyle(Palette.text3)
                         .accessibilityHidden(true)
                     Image(systemName: control.needsChoiceList ? "chevron.right" : "chevron.up.chevron.down")
-                        .font(.caption2)
+                        .font(.studio(.caption2))
                         .foregroundStyle(Palette.text3)
                 }
             }
@@ -400,7 +400,7 @@ struct PresetChoicesCard: View {
                     .accessibilityIdentifier("preset-\(choice.id)")
                 }
                 Text(reason ?? "Changes only that value in this draft. Reset to saved puts it back.")
-                    .font(.footnote)
+                    .font(.studio(.footnote))
                     .foregroundStyle(reason == nil ? Palette.text3 : Palette.text2)
                     .padding(.top, 4)
             }
@@ -412,25 +412,25 @@ struct PresetChoicesCard: View {
         let parts = Self.split(choice.label)
         return HStack(spacing: 10) {
             Image(systemName: choice.selected ? "checkmark.circle.fill" : "circle")
-                .font(.body)
+                .font(.studio(.body))
                 .foregroundStyle(choice.selected ? Palette.accentText : Palette.text3)
                 .frame(width: 22)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(parts.action)
-                    .font(.body)
+                    .font(.studio(.body))
                     .foregroundStyle(Palette.text1)
                     .multilineTextAlignment(.leading)
                 if let now = parts.now {
                     Text(now)
-                        .font(.footnote)
+                        .font(.studio(.footnote))
                         .foregroundStyle(Palette.text3)
                 }
             }
             Spacer(minLength: 8)
             if choice.selected {
                 Text("Current")
-                    .font(.footnote.weight(.medium))
+                    .font(.studio(.footnote, strong: true))
                     .foregroundStyle(Palette.accentText)
                     .padding(.horizontal, 8)
                     .frame(minHeight: 24)
@@ -482,7 +482,7 @@ struct MoreSection: View {
             .padding(.top, 14)
         } label: {
             Text("More")
-                .font(.subheadline.weight(.medium))
+                .font(.studio(.subheadline, strong: true))
                 .foregroundStyle(Palette.text2)
         }
         .tint(Palette.text2)
@@ -524,12 +524,12 @@ struct SliderRow: View {
         VStack(alignment: .leading, spacing: 8) {
             if typeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(label ?? control.label).font(.body).foregroundStyle(Palette.text1)
+                    Text(label ?? control.label).font(.studio(.body)).foregroundStyle(Palette.text1)
                     valueEditor
                 }
             } else {
                 HStack {
-                    Text(label ?? control.label).font(.body).foregroundStyle(Palette.text1)
+                    Text(label ?? control.label).font(.studio(.body)).foregroundStyle(Palette.text1)
                     Spacer(minLength: 8)
                     valueEditor
                 }
@@ -563,7 +563,7 @@ struct NumberFieldRow: View {
 
     var body: some View {
         HStack {
-            Text(label ?? control.label).font(.body).foregroundStyle(Palette.text1)
+            Text(label ?? control.label).font(.studio(.body)).foregroundStyle(Palette.text1)
             Spacer(minLength: 8)
             NumericValueEditor(text: ControlNumber.format(value, step: control.step)) { parsed in
                 model.setValue(control: control, value: .number(clamped(parsed)))
@@ -589,7 +589,7 @@ struct StepperRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Text(label ?? control.label).font(.body).foregroundStyle(Palette.text1)
+            Text(label ?? control.label).font(.studio(.body)).foregroundStyle(Palette.text1)
             Spacer(minLength: 8)
             NumericValueEditor(
                 text: ControlNumber.format(value, step: step),
@@ -627,7 +627,7 @@ struct BooleanRow: View {
             get: { control.value.boolValue ?? false },
             set: { model.setValue(control: control, value: .bool($0)) }
         ))
-        .font(.body)
+        .font(.studio(.body))
         .foregroundStyle(Palette.text1)
         .tint(Palette.accent)
         .frame(minHeight: 44)
@@ -697,12 +697,12 @@ struct AspectRatioRow: View {
         RatioMenu(model: model, width: width, height: height) { current in
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Aspect ratio").font(.footnote).foregroundStyle(Palette.text3)
-                    Text(current).font(.body).foregroundStyle(Palette.text1)
+                    Text("Aspect ratio").font(.studio(.footnote)).foregroundStyle(Palette.text3)
+                    Text(current).font(.studio(.body)).foregroundStyle(Palette.text1)
                 }
                 Spacer(minLength: 8)
                 Image(systemName: "chevron.up.chevron.down")
-                    .font(.caption2)
+                    .font(.studio(.caption2))
                     .foregroundStyle(Palette.text3)
             }
             .frame(minHeight: 52)

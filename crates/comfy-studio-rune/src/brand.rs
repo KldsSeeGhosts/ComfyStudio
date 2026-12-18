@@ -5,35 +5,42 @@ pub type Rgb = [u8; 3];
 const fn rgb(n: u32) -> Rgb {
     [(n >> 16) as u8, (n >> 8) as u8, n as u8]
 }
-pub const TILE_TOP: Rgb = rgb(0x2a2a2a);
-pub const TILE_BOTTOM: Rgb = rgb(0x0e0e0e);
-pub const RING: Rgb = rgb(0xf4f4f4);
-pub const TAKE: Rgb = rgb(0x5571ff);
-pub const RING_CENTER: [f32; 2] = [60., 64.];
-pub const RING_OUTER: f32 = 45.;
-pub const RING_INNER: f32 = 27.;
-pub const RING_GAP_HALF_DEG: f32 = 42.;
-pub const TAKE_RECT: [f32; 4] = [85., 49., 30., 30.];
-pub const TAKE_RADIUS: f32 = 8.5;
-pub const TILE_RADIUS: f32 = 29.;
+// Heart with a four-point glint. The SVG and the native icon share a 128 unit grid.
+const TILE_TOP: Rgb = rgb(0x39243e);
+const TILE_BOTTOM: Rgb = rgb(0x100e17);
+const HEART: Rgb = rgb(0xff488e);
+const GLINT: Rgb = rgb(0xfff8fc);
+const TILE_RADIUS: f32 = 29.;
 
-pub static MARK_DARK: Icon = Icon {
-    name: "MARK_DARK",
+pub static MARK: Icon = Icon {
+    name: "STUDIO_HEART",
     view: 128.0,
-    body: r##"<path d="M93.44 33.89A45 45 0 1 0 93.44 94.11L80.06 82.07A27 27 0 1 1 80.06 45.93Z" fill="currentColor"/><rect x="85" y="49" width="30" height="30" rx="8.5" fill="#5571ff"/>"##,
+    body: r#"<path fill="currentColor" fill-rule="evenodd" d="M64 34A25 25 0 1 0 26.32 66.68L64 104.36L101.68 66.68A25 25 0 1 0 64 34ZM64 40Q64 62 42 62Q64 62 64 84Q64 62 86 62Q64 62 64 40Z"/>"#,
 };
-pub static MARK_LIGHT: Icon = Icon {
-    name: "MARK_LIGHT",
-    view: 128.0,
-    body: r##"<path d="M93.44 33.89A45 45 0 1 0 93.44 94.11L80.06 82.07A27 27 0 1 1 80.06 45.93Z" fill="currentColor"/><rect x="85" y="49" width="30" height="30" rx="8.5" fill="#3a57e8"/>"##,
-};
+
+fn mark_color(x: f32, y: f32) -> Option<Rgb> {
+    let dx = (x - 64.).abs();
+    let dy = y - 49.;
+    // Two circular lobes joined by their 45 degree tangents.
+    if (dx - 20.).powi(2) + dy * dy > 625.
+        && !(dy >= 0. && dx <= 37.678 && dx + dy <= 55.355)
+    {
+        return None;
+    }
+    let glint = dx.sqrt() + (y - 62.).abs().sqrt() <= 22_f32.sqrt();
+    Some(if glint { GLINT } else { HEART })
+}
+
 fn rounded(x: f32, y: f32, b: f32, r: f32) -> bool {
     let (u, v) = ((x.abs() - b + r).max(0.), (y.abs() - b + r).max(0.));
     u * u + v * v <= r * r
 }
 pub fn rgba(size: u32, scale: f32) -> Vec<u8> {
+    raster(size, scale, true)
+}
+
+fn raster(size: u32, scale: f32, rounded_tile: bool) -> Vec<u8> {
     let device = 128. / size as f32 / scale;
-    let gap = RING_GAP_HALF_DEG.to_radians().tan();
     let coords: Vec<_> = (0..size * 4)
         .map(|i| (i as f32 * 0.25 + 0.125) * device + 64. - 64. / scale)
         .collect();
@@ -44,33 +51,22 @@ pub fn rgba(size: u32, scale: f32) -> Vec<u8> {
             let mut count = 0u32;
             for &y in ys {
                 for &x in xs {
-                    if !rounded(x - 64., y - 64., 64., TILE_RADIUS) {
+                    if rounded_tile && !rounded(x - 64., y - 64., 64., TILE_RADIUS) {
                         continue;
                     }
                     count += 1;
-                    let (dx, dy) = (x - RING_CENTER[0], y - RING_CENTER[1]);
-                    let d = dx * dx + dy * dy;
-                    let color = if rounded(
-                        x - TAKE_RECT[0] - 15.,
-                        y - TAKE_RECT[1] - 15.,
-                        15.,
-                        TAKE_RADIUS,
-                    ) {
-                        TAKE.map(f32::from)
-                    } else if (RING_INNER * RING_INNER..=RING_OUTER * RING_OUTER).contains(&d)
-                        && (dx < 0. || dy.abs() > dx * gap)
-                    {
-                        RING.map(f32::from)
-                    } else {
-                        let mut v = TILE_TOP[0] as f32
-                            + (TILE_BOTTOM[0] as f32 - TILE_TOP[0] as f32) * y / 128.;
-                        if !rounded(x - 64., y - 64., 62., 27.) {
-                            v = v * 0.88 + 255. * 0.12
-                        };
-                        [v; 3]
-                    };
+                    let mark = mark_color(x, y);
+                    let rim = rounded_tile && !rounded(x - 64., y - 64., 62., 27.);
                     for i in 0..3 {
-                        sum[i] += color[i]
+                        let top = TILE_TOP[i] as f32;
+                        let tile = top + (TILE_BOTTOM[i] as f32 - top) * y / 128.;
+                        sum[i] += if let Some(color) = mark {
+                            color[i] as f32
+                        } else if rim {
+                            tile * 0.88 + 255. * 0.12
+                        } else {
+                            tile
+                        };
                     }
                 }
             }
@@ -105,6 +101,11 @@ pub fn export(dir: &Path) -> io::Result<()> {
     ] {
         fs::write(dir.join(name), png(n, 1.))?
     }
+    // iOS supplies the mask. Its asset must be opaque RGB, without an alpha channel.
+    let pixels = raster(1024, 1., false);
+    let rgb: Vec<_> = pixels.chunks_exact(4).flat_map(|p| &p[..3]).copied().collect();
+    image::save_buffer(dir.join("AppIcon-1024.png"), &rgb, 1024, 1024, image::ColorType::Rgb8)
+        .map_err(io::Error::other)?;
     let mut ico = vec![0, 0, 1, 0, 9, 0];
     let mut payload = Vec::new();
     for n in [16, 20, 24, 32, 40, 48, 64, 128, 256] {
@@ -143,14 +144,13 @@ mod tests {
     fn mark_geometry_and_small_size() {
         let p = rgba(128, 1.);
         let at = |x: usize, y: usize| &p[(y * 128 + x) * 4..(y * 128 + x + 1) * 4];
-        assert_eq!(at(100, 64), [85, 113, 255, 255]);
-        assert_eq!(at(15, 64), [244, 244, 244, 255]);
-        assert_eq!(at(60, 64), [28, 28, 28, 255]);
+        assert_eq!(at(42, 52), [255, 72, 142, 255]);
+        assert_eq!(at(64, 62), [255, 248, 252, 255]);
         assert_eq!(at(2, 2), [0, 0, 0, 0]);
         assert!(
             rgba(16, 1.)
                 .chunks_exact(4)
-                .filter(|p| p[..3].iter().zip(TAKE).all(|(v, t)| v.abs_diff(t) <= 24))
+                .filter(|p| p[..3].iter().zip(HEART).all(|(v, t)| v.abs_diff(t) <= 24))
                 .count()
                 >= 6
         );

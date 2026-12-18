@@ -36,6 +36,10 @@ targets:
       properties:
         CFBundleDisplayName: Comfy Studio
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UIAppFonts:
+          - FugazOne-Regular.ttf
+          - Outfit-Regular.ttf
+          - Outfit-SemiBold.ttf
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait

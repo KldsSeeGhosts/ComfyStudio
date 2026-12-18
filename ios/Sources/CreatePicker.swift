@@ -13,14 +13,16 @@ struct WorkflowChooserButton: View {
             HStack(spacing: 6) {
                 if model.pendingWorkflowName != nil {
                     ProgressView().controlSize(.small).tint(Palette.accentText)
+                } else {
+                    StudioMark().frame(width: 22, height: 22)
                 }
                 Text(title)
-                    .font(.headline)
+                    .font(.studio(.headline))
                     .foregroundStyle(Palette.text1)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Image(systemName: "chevron.down")
-                    .font(.caption2.weight(.bold))
+                    .font(.studio(.caption2, strong: true))
                     .foregroundStyle(Palette.text3)
             }
             .frame(minHeight: 44)
@@ -63,12 +65,12 @@ struct WorkflowPicker: View {
                         HStack(spacing: 10) {
                             ProgressView().controlSize(.small)
                             Text("Loading \(pending)")
-                                .font(.subheadline)
+                                .font(.studio(.subheadline))
                                 .foregroundStyle(Palette.text2)
                                 .lineLimit(2)
                             Spacer(minLength: 8)
                             Button("Stop") { model.cancelWorkflowSwitch() }
-                                .font(.subheadline.weight(.semibold))
+                                .font(.studio(.subheadline, strong: true))
                                 .frame(minHeight: 44)
                         }
                     }
@@ -84,7 +86,7 @@ struct WorkflowPicker: View {
                     ForEach(others, id: \.self) { row($0) }
                     if pinned.isEmpty && others.isEmpty {
                         Text(model.workflowList.isEmpty ? "No workflows on the server" : "No workflow matches \"\(search)\"")
-                            .font(.subheadline)
+                            .font(.studio(.subheadline))
                             .foregroundStyle(Palette.text3)
                     }
                 } header: {
@@ -93,7 +95,7 @@ struct WorkflowPicker: View {
                     }
                 } footer: {
                     Text("A workflow brings its own graph and keeps your subject. To change only the model, use Model in Edit.")
-                        .font(.footnote)
+                        .font(.studio(.footnote))
                         .foregroundStyle(Palette.text3)
                 }
             }
@@ -142,13 +144,13 @@ struct WorkflowPicker: View {
                 WorkflowThumb(model: model, take: newest[name])
                 VStack(alignment: .leading, spacing: 2) {
                     Text(name)
-                        .font(.body.weight(current ? .semibold : .regular))
+                        .font(.studio(.body, strong: current))
                         .foregroundStyle(Palette.text1)
                         .lineLimit(2)
                         .truncationMode(.middle)
                     if let detail = detail(name, current: current) {
                         Text(detail)
-                            .font(.footnote)
+                            .font(.studio(.footnote))
                             .foregroundStyle(Palette.text3)
                             .lineLimit(1)
                             .truncationMode(.middle)
@@ -159,7 +161,7 @@ struct WorkflowPicker: View {
                     ProgressView().controlSize(.small)
                 } else if current {
                     Image(systemName: "checkmark")
-                        .font(.subheadline.weight(.semibold))
+                        .font(.studio(.subheadline, strong: true))
                         .foregroundStyle(Palette.accentText)
                 }
             }
@@ -222,7 +224,7 @@ private struct WorkflowThumb: View {
                 Image(uiImage: image).resizable().aspectRatio(contentMode: .fill)
             } else {
                 Image(systemName: "square.stack.3d.up")
-                    .font(.footnote)
+                    .font(.studio(.footnote))
                     .foregroundStyle(Palette.text3)
             }
         }

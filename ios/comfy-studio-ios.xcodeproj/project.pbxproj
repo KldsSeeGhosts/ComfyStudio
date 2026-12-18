@@ -7,6 +7,11 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		7CAB34A28A6A0C6B6729C700 /* FugazOne-Regular.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 57E08C5F2D430CAA67918100 /* FugazOne-Regular.ttf */; };
+		7CAB34A28A6A0C6B6729C701 /* Outfit-Regular.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 57E08C5F2D430CAA67918101 /* Outfit-Regular.ttf */; };
+		7CAB34A28A6A0C6B6729C702 /* Outfit-SemiBold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 57E08C5F2D430CAA67918102 /* Outfit-SemiBold.ttf */; };
+		7CAB34A28A6A0C6B6729C703 /* FugazOne-OFL.txt in Resources */ = {isa = PBXBuildFile; fileRef = 57E08C5F2D430CAA67918103 /* FugazOne-OFL.txt */; };
+		7CAB34A28A6A0C6B6729C704 /* Outfit-OFL.txt in Resources */ = {isa = PBXBuildFile; fileRef = 57E08C5F2D430CAA67918104 /* Outfit-OFL.txt */; };
 		00078B3DE6F97142FECAC249 /* ComfyTypes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71E92C41ABF20267F68CB3F7 /* ComfyTypes.swift */; };
 		173209619570C62D0F2DE4C2 /* TagIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = 85CD0D038C709ABDBB489A47 /* TagIndex.swift */; };
 		1B6A16918581CAD269A2F55E /* Gallery.swift in Sources */ = {isa = PBXBuildFile; fileRef = D31757F8D949D0F141C26B03 /* Gallery.swift */; };
@@ -60,6 +65,11 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		57E08C5F2D430CAA67918100 /* FugazOne-Regular.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "FugazOne-Regular.ttf"; sourceTree = "<group>"; };
+		57E08C5F2D430CAA67918101 /* Outfit-Regular.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "Outfit-Regular.ttf"; sourceTree = "<group>"; };
+		57E08C5F2D430CAA67918102 /* Outfit-SemiBold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "Outfit-SemiBold.ttf"; sourceTree = "<group>"; };
+		57E08C5F2D430CAA67918103 /* FugazOne-OFL.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "FugazOne-OFL.txt"; sourceTree = "<group>"; };
+		57E08C5F2D430CAA67918104 /* Outfit-OFL.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "Outfit-OFL.txt"; sourceTree = "<group>"; };
 		06E119BCD287344CBAACA034 /* ControlSeedRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ControlSeedRow.swift; sourceTree = "<group>"; };
 		116858B3706EA8D4D2EBA691 /* CreateDemo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CreateDemo.swift; sourceTree = "<group>"; };
 		1376593352442191B85BB615 /* StagePerfTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StagePerfTests.swift; sourceTree = "<group>"; };
@@ -122,6 +132,11 @@
 			isa = PBXGroup;
 			children = (
 				D84C33E03DFE8E5F1F56C300 /* Assets.xcassets */,
+				57E08C5F2D430CAA67918100 /* FugazOne-Regular.ttf */,
+				57E08C5F2D430CAA67918101 /* Outfit-Regular.ttf */,
+				57E08C5F2D430CAA67918102 /* Outfit-SemiBold.ttf */,
+				57E08C5F2D430CAA67918103 /* FugazOne-OFL.txt */,
+				57E08C5F2D430CAA67918104 /* Outfit-OFL.txt */,
 			);
 			path = Resources;
 			sourceTree = "<group>";
@@ -275,6 +290,11 @@
 			buildActionMask = 2147483647;
 			files = (
 				373E404BA965437264A12A7E /* Assets.xcassets in Resources */,
+				7CAB34A28A6A0C6B6729C700 /* FugazOne-Regular.ttf in Resources */,
+				7CAB34A28A6A0C6B6729C701 /* Outfit-Regular.ttf in Resources */,
+				7CAB34A28A6A0C6B6729C702 /* Outfit-SemiBold.ttf in Resources */,
+				7CAB34A28A6A0C6B6729C703 /* FugazOne-OFL.txt in Resources */,
+				7CAB34A28A6A0C6B6729C704 /* Outfit-OFL.txt in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

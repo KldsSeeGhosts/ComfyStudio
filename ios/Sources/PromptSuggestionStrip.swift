@@ -121,16 +121,16 @@ struct PromptSuggestionChip: View {
                 .foregroundStyle(used ? Palette.text3 : Palette.text1)
             if let alias = suggestion.matchedAlias {
                 Text(TagIndex.label(alias, style: style))
-                    .font(.caption)
+                    .font(.studio(.caption))
                     .foregroundStyle(Palette.text3)
             }
             if used {
                 Image(systemName: "checkmark")
-                    .font(.caption2.weight(.semibold))
+                    .font(.studio(.caption2, strong: true))
                     .foregroundStyle(Palette.text3)
             }
             Text(TagIndex.formatCount(suggestion.tag.count))
-                .font(.caption2.monospacedDigit())
+                .font(.studio(.caption2).monospacedDigit())
                 .foregroundStyle(Palette.text3)
         }
         .padding(.horizontal, 12)
@@ -157,9 +157,9 @@ struct PromptSuggestionChip: View {
         if !key.isEmpty, nameKey.hasPrefix(key), key.count < name.count {
             let split = name.index(name.startIndex, offsetBy: key.count)
             let prefix = Text(String(name[..<split])).fontWeight(.semibold)
-            text = Text("\(prefix)\(String(name[split...]))").font(.subheadline)
+            text = Text("\(prefix)\(String(name[split...]))").font(.studio(.subheadline))
         } else {
-            text = Text(name).font(.subheadline)
+            text = Text(name).font(.studio(.subheadline))
         }
         return text
     }

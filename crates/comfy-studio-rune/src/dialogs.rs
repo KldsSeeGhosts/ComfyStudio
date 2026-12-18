@@ -412,6 +412,29 @@ pub fn mount_dialogs(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) {
         } else {
             body
         };
+        // Include the notices in standalone builds as well as the source tree.
+        let body = body.child(
+            row()
+                .w_full()
+                .center_y()
+                .child(text("Outfit and Fugaz One").font(Type::SMALL).color(p.muted))
+                .child(spacer())
+                .child(ui::button(
+                    "Copy font licenses",
+                    ButtonVariant::Ghost,
+                    ButtonSize::Sm,
+                    false,
+                    t,
+                    |s: &mut StudioApp| {
+                        s.copy_to_clipboard(concat!(
+                            include_str!("../assets/fonts/Outfit-OFL.txt"),
+                            "\n",
+                            include_str!("../assets/fonts/FugazOne-OFL.txt"),
+                        ).into());
+                        s.push_toast(crate::state::NoticeTone::Success, "Font licenses copied", None);
+                    },
+                )),
+        );
         mount_framed_dialog(
             "settings-sheet",
             "Studio preferences",

@@ -840,10 +840,10 @@ fn panel_segments(
             .child(
                 text(l.clone())
                     .font(Type::LABEL)
-                    .color(if on { t.p.ink } else { t.p.muted }),
+                    .color(if on { t.p.accent_text } else { t.p.muted }),
             );
         if on {
-            seg = seg.fill(t.p.floating).box_shadow(t.small_shadow());
+            seg = seg.fill(t.p.accent_bg).box_shadow(t.small_shadow());
         }
         track = track.child(seg);
     }
@@ -992,7 +992,7 @@ fn build_prompt_section(s: &StudioApp, t: &StudioTheme) -> El {
                 row()
                     .w_full()
                     .center_y()
-                    .child(text("Prompt").font(Type::LABEL).color(t.p.muted))
+                    .child(text("Prompt").font(Type::HEADING).color(t.p.ink))
                     .child(spacer())
                     .child(button),
             );
@@ -1140,7 +1140,7 @@ fn group_head(t: &StudioTheme, label: &str, trailing: Option<El>) -> El {
         .min_h(28.0)
         .center_y()
         .gap(8.0)
-        .child(text(label.to_string()).font(Type::LABEL).color(t.p.muted))
+        .child(text(label.to_string()).font(Type::HEADING).color(t.p.ink))
         .child(spacer());
     if let Some(trailing) = trailing {
         head = head.child(trailing);
@@ -1374,7 +1374,7 @@ fn build_lora_section(s: &StudioApp, t: &StudioTheme) -> El {
         )
     });
     let mut head = row().w_full().min_h(28.0).center_y().gap(8.0).child(
-        text("LoRAs").font(Type::LABEL).color(t.p.muted),
+        text("LoRAs").font(Type::HEADING).color(t.p.ink),
     );
     if loras.is_empty() {
         head = head.child(text("None").font(Type::SMALL).color(t.p.faint));
@@ -1865,20 +1865,20 @@ fn build_footer(s: &StudioApp, t: &StudioTheme) -> El {
         .px(16.0)
         .center()
         .gap(8.0)
-        .radius(10.0)
+        .radius(18.0)
         .fill(if enabled { t.p.accent } else { t.p.ink.alpha(0.12) })
         .hover(if enabled { t.p.accent_hover } else { t.p.ink.alpha(0.12) })
         .focus_ring(2.0, 2.0, t.p.accent_text)
         .child(
             text(cta)
-                .font(Type::LABEL)
+                .font(Type::HEADING)
                 .color(if enabled { t.p.on_accent } else { t.p.faint }),
         )
         .child(
             text(crate::shortcuts::format_chord("mod+enter"))
                 .font(Type::SMALL)
                 .color(if enabled {
-                    t.p.on_accent.alpha(0.7)
+                    t.p.on_accent.alpha(0.88)
                 } else {
                     t.p.faint
                 }),

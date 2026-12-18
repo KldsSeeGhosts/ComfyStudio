@@ -75,13 +75,13 @@ struct LoraCard: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 4) {
                         Text(displayName)
-                            .font(.subheadline.weight(.semibold))
+                            .font(.studio(.subheadline, strong: true))
                             .foregroundStyle(isOn ? Palette.text1 : Palette.text3)
                             .lineLimit(2)
                             .truncationMode(.middle)
                         if !nameControl.choiceNames.isEmpty {
                             Image(systemName: nameControl.needsChoiceList ? "chevron.right" : "chevron.up.chevron.down")
-                                .font(.caption2)
+                                .font(.studio(.caption2))
                                 .foregroundStyle(Palette.text3)
                         }
                     }
@@ -97,7 +97,7 @@ struct LoraCard: View {
             }
             .accessibilityHint("Choose another LoRA file")
             Text(isOn ? strengthSummary : "Off")
-                .font(.subheadline.monospacedDigit())
+                .font(.studio(.subheadline).monospacedDigit())
                 .foregroundStyle(isOn ? Palette.text2 : Palette.text3)
                 .accessibilityHidden(true)
         }
@@ -145,7 +145,7 @@ private struct LoraStrengthRow: View {
             : AnyLayout(HStackLayout(spacing: 10))
         layout {
             Text(title)
-                .font(.footnote)
+                .font(.studio(.footnote))
                 .foregroundStyle(Palette.text3)
                 .frame(minWidth: typeSize.isAccessibilitySize ? nil : 84, alignment: .leading)
             Slider(value: binding, in: range, step: Self.step)

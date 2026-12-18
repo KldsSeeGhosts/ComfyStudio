@@ -17,11 +17,11 @@ struct SeedRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Text(control.label).font(.body).foregroundStyle(Palette.text1)
+                Text(control.label).font(.studio(.body)).foregroundStyle(Palette.text1)
                 Spacer(minLength: 8)
                 if locked {
                     Image(systemName: "lock.fill")
-                        .font(.caption)
+                        .font(.studio(.caption))
                         .foregroundStyle(Palette.text3)
                 }
                 if editing {
@@ -63,7 +63,7 @@ struct SeedRow: View {
                 Text("+1 each run").tag(PromptTransform.SeedMode.increment)
             }
             .pickerStyle(.segmented)
-            Text(footer).font(.footnote).foregroundStyle(Palette.text3)
+            Text(footer).font(.studio(.footnote)).foregroundStyle(Palette.text3)
         }
     }
 

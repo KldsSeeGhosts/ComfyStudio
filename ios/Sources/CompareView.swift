@@ -131,7 +131,7 @@ struct CompareView: View {
                         .frame(width: 32, height: 32)
                         .overlay {
                             Image(systemName: "arrow.left.and.right")
-                                .font(.caption.weight(.bold))
+                                .font(.studio(.caption, strong: true))
                                 .foregroundStyle(Palette.glassInk)
                         }
                 }
@@ -176,7 +176,7 @@ struct CompareView: View {
                 .frame(maxWidth: 150, alignment: .leading)
                 .fixedSize()
         }
-        .font(.caption.weight(.medium))
+        .font(.studio(.caption, strong: true))
         .foregroundStyle(Palette.glassInk)
         .padding(.horizontal, 9)
         .frame(height: 24)

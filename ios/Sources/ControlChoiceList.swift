@@ -41,10 +41,10 @@ struct ChoiceRow: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(label ?? control.label)
-                        .font(.footnote)
+                        .font(.studio(.footnote))
                         .foregroundStyle(Palette.text3)
                     Text(displayValue)
-                        .font(.body)
+                        .font(.studio(.body))
                         .foregroundStyle(Palette.text1)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -52,7 +52,7 @@ struct ChoiceRow: View {
                 Spacer(minLength: 8)
                 if !control.choiceNames.isEmpty {
                     Image(systemName: control.needsChoiceList ? "chevron.right" : "chevron.up.chevron.down")
-                        .font(.caption2)
+                        .font(.studio(.caption2))
                         .foregroundStyle(Palette.text3)
                 }
             }
@@ -195,14 +195,14 @@ struct ChoiceListSheet: View {
             } label: {
                 HStack(spacing: 8) {
                     Text(ChoiceNames.base(name))
-                        .font(.body)
+                        .font(.studio(.body))
                         .foregroundStyle(Palette.text1)
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Spacer(minLength: 8)
                     if name == current {
                         Image(systemName: "checkmark")
-                            .font(.body.weight(.semibold))
+                            .font(.studio(.body, strong: true))
                             .foregroundStyle(Palette.text1)
                     }
                 }

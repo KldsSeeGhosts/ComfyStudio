@@ -12,10 +12,10 @@ use rune::{
 /// Narrowest feed tile. The column count follows the pane width, so a 920 px pane
 /// gets three columns, 1440 gets five and 2560 tops out at eight.
 const MIN_TILE: f32 = 236.0;
-const GAP: f32 = 8.0;
-const SIDE_PAD: f32 = 12.0;
+const GAP: f32 = 12.0;
+pub const SIDE_PAD: f32 = 24.0;
 const MAX_COLUMNS: usize = 8;
-const TILE_RADIUS: f32 = 10.0;
+const TILE_RADIUS: f32 = 14.0;
 
 /// New tiles rise a few points and fade in, the way a print settles on a table.
 pub fn tile_entrance() -> rune::Transition {
@@ -35,8 +35,8 @@ pub fn art_reveal() -> rune::Transition {
 const DEFAULT_PANE: f32 = 1440.0;
 
 /// Lay `items` (newest first) in rows that read left to right and then down. Each row
-/// keeps its pictures' shapes at one shared height and fills the pane's width; the last
-/// row stays at the usual height and keeps to the left. `width` is the pane's width,
+/// keeps its pictures' shapes at one shared height and fills the pane's width; a short
+/// last row stays left aligned. `width` is the pane's width,
 /// `columns` how many square tiles a row holds, and the aspects are width over height.
 pub fn justified_rows(
     key: &str,
@@ -53,7 +53,7 @@ pub fn justified_rows(
         .w_full()
         .gap(GAP)
         .px(SIDE_PAD)
-        .pt(SIDE_PAD)
+        .pt(4.0)
         .pb(bottom_pad);
     let mut items = items.into_iter();
     for (n, height) in rows {
@@ -67,8 +67,8 @@ pub fn justified_rows(
 }
 
 /// How many items each row takes, and its height. A row closes once its items, at the
-/// height that fills `inner`, are no taller than a square tile; that height is used. The
-/// last row, still short of the width, keeps the square tile's height.
+/// height that fills `inner`, are no taller than a square tile; that height is used. A nearly full
+/// last row can grow by up to a quarter to reach the trailing edge.
 pub fn row_breaks(aspects: &[f32], inner: f32, columns: usize) -> Vec<(usize, f32)> {
     let columns = columns.clamp(1, MAX_COLUMNS);
     let target = (inner - GAP * (columns - 1) as f32) / columns as f32;
@@ -84,7 +84,9 @@ pub fn row_breaks(aspects: &[f32], inner: f32, columns: usize) -> Vec<(usize, f3
         }
     }
     if n > 0 {
-        rows.push((n, target));
+        // Finish a nearly full row without enlarging a lone portrait into a poster.
+        let fit = (inner - GAP * (n - 1) as f32) / sum;
+        rows.push((n, if fit <= target * 1.25 { fit } else { target }));
     }
     rows
 }
@@ -546,7 +548,7 @@ mod tests {
 
     #[test]
     fn rows_fill_the_width_in_order_and_the_last_keeps_the_tile_height() {
-        // 1000 points, four squares a row: a square tile is 244 tall.
+        // 1000 points, four squares a row.
         let inner = 1000.0;
         let target = (inner - GAP * 3.0) / 4.0;
         let rows = row_breaks(&[0.75, 0.75, 0.75, 0.75, 0.75, 0.75, 1.0, 1.0], inner, 4);
@@ -557,6 +559,13 @@ mod tests {
         assert!(h <= target);
         assert!((0.75 * h * n as f32 + GAP * (n - 1) as f32 - inner).abs() < 0.01);
         assert_eq!(rows[1].1, target);
+    }
+
+    #[test]
+    fn a_nearly_full_last_row_uses_the_whole_width() {
+        let rows = row_breaks(&[0.7; 6], 1320.0, 5);
+        assert_eq!(rows.len(), 1);
+        assert!((rows[0].1 * 4.2 + GAP * 5.0 - 1320.0).abs() < 0.01);
     }
 
     #[test]

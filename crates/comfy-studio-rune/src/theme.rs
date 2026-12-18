@@ -19,8 +19,11 @@ impl AppearanceMode {
     }
 }
 
-pub const FONT_FAMILY: &str = "Inter Variable";
-pub const FONTS: &[&[u8]] = &[include_bytes!("../assets/fonts/InterVariable.ttf")];
+pub const FONT_FAMILY: &str = "Outfit";
+pub const FONTS: &[&[u8]] = &[
+    include_bytes!("../assets/fonts/Outfit-Variable.ttf"),
+    include_bytes!("../assets/fonts/FugazOne-Regular.ttf"),
+];
 
 /// The band the window's own controls sit in: 52 points on a Mac, where it is the toolbar
 /// beside the sidebar and the traffic lights sit in its middle, 44 elsewhere.
@@ -30,13 +33,23 @@ pub fn titlebar_height() -> f32 {
 
 pub struct Type;
 impl Type {
-    pub const TITLE: TextStyle = TextStyle::new(22.0, 600.0).lh(28.0).tracking(-0.30);
-    pub const HEADING: TextStyle = TextStyle::new(15.0, 600.0).lh(22.0).tracking(-0.10);
-    pub const PROMPT: TextStyle = TextStyle::new(16.0, 400.0).lh(24.0).tracking(-0.12);
-    pub const BODY: TextStyle = TextStyle::new(14.0, 400.0).lh(21.0).tracking(-0.10);
-    pub const LABEL: TextStyle = TextStyle::new(13.0, 500.0).lh(18.0).tracking(-0.08);
-    pub const SMALL: TextStyle = TextStyle::new(12.0, 450.0).lh(16.0).tracking(0.0);
-    pub const SECTION: TextStyle = TextStyle::new(12.0, 500.0).lh(16.0).tracking(0.10);
+    pub const HERO: TextStyle = Self::display(36.0, 46.0);
+    pub const TITLE: TextStyle = Self::display(24.0, 30.0);
+    pub const LOGO: TextStyle = Self::display(23.0, 30.0).tracking(-1.0);
+    pub const HEADING: TextStyle = TextStyle::new(16.0, 650.0).lh(22.0);
+    pub const PROMPT: TextStyle = TextStyle::new(16.0, 420.0).lh(24.0);
+    pub const BODY: TextStyle = TextStyle::new(14.0, 440.0).lh(21.0);
+    pub const LABEL: TextStyle = TextStyle::new(13.0, 560.0).lh(18.0);
+    pub const SMALL: TextStyle = TextStyle::new(12.0, 470.0).lh(16.0);
+    pub const SECTION: TextStyle = TextStyle::new(12.0, 650.0).lh(16.0).tracking(0.10);
+
+    const fn display(size: f32, height: f32) -> TextStyle {
+        TextStyle::new(size, 400.0)
+            .family(rune::Family::Named("Fugaz One"))
+            .lh(height)
+            .tracking(-0.4)
+    }
+
     pub const NUM: TextStyle = TextStyle::new(12.0, 500.0)
         .lh(16.0)
         .tracking(0.0)
@@ -54,6 +67,7 @@ impl Type {
 pub struct Palette {
     pub glass_hover_ink: Color,
     pub canvas: Color,
+    pub chrome: Color,
     pub raised: Color,
     pub floating: Color,
     pub well: Color,
@@ -95,82 +109,84 @@ fn h(s: &str) -> Color {
 impl Palette {
     pub fn dark() -> Self {
         Self {
-            glass_hover_ink: h("#101010"),
-            canvas: h("#101010"),
-            raised: h("#181818"),
-            floating: h("#1f1f1f"),
-            well: h("#080808"),
-            ink: h("#f2f2f2"),
-            muted: h("#a8a8a8"),
-            faint: h("#8a8a8a"),
-            line: h("#ffffff14"),
-            line_strong: h("#ffffff26"),
-            hover: h("#ffffff0f"),
-            press: h("#ffffff1a"),
-            accent: h("#4762f0"),
-            accent_hover: h("#3d56d9"),
-            accent_press: h("#344bc2"),
-            accent_text: h("#93a5ff"),
-            accent_bg: h("#4762f029"),
-            on_accent: h("#ffffff"),
-            live: h("#93a5ff"),
-            ok: h("#4cc38a"),
-            warn: h("#e5a13a"),
-            favorite: h("#f2c94c"),
-            danger: h("#ff7b72"),
-            danger_bg: h("#3a1b19"),
-            tint_vary: h("#7fb6f5"),
-            tint_edit: h("#b79cf2"),
-            tint_upscale: h("#5fc9b8"),
-            tint_animate: h("#f08fb4"),
+            glass_hover_ink: h("#211525"),
+            canvas: h("#100e17"),
+            chrome: h("#15121c"),
+            raised: h("#1d1927"),
+            floating: h("#292436"),
+            well: h("#0c0a11"),
+            ink: h("#faf7ff"),
+            muted: h("#c9c2d6"),
+            faint: h("#aaa3bb"),
+            line: h("#353041"),
+            line_strong: h("#51465e"),
+            hover: h("#ffe0f512"),
+            press: h("#ffb3cf24"),
+            accent: h("#ff488e"),
+            accent_hover: h("#ff78b0"),
+            accent_press: h("#f13d80"),
+            accent_text: h("#ff78b0"),
+            accent_bg: h("#ff488e24"),
+            on_accent: h("#210c1b"),
+            live: h("#69d4ff"),
+            ok: h("#4de4ac"),
+            warn: h("#ffbc46"),
+            favorite: h("#ff488e"),
+            danger: h("#ff718b"),
+            danger_bg: h("#411e2b"),
+            tint_vary: h("#69d4ff"),
+            tint_edit: h("#c5a4ff"),
+            tint_upscale: h("#4de4ac"),
+            tint_animate: h("#ff9cc4"),
             shadow: h("#000000"),
-            glass: h("#0000009e"),
+            glass: h("#100b19bf"),
             glass_ink: h("#ffffff"),
-            glass_muted: h("#e0e0e0"),
+            glass_muted: h("#eee6f8"),
             glass_hover: h("#ffffff"),
-            media_favorite: h("#f2c94c"),
+            media_favorite: h("#ff78b0"),
             media_progress: h("#ffffff"),
-            scrim_bottom: h("#000000b8"),
+            scrim_bottom: h("#100b19c9"),
         }
     }
     pub fn light() -> Self {
         Self {
-            glass_hover_ink: h("#101010"),
-            canvas: h("#f3f3f3"),
+            glass_hover_ink: h("#211525"),
+            canvas: h("#fcf6fb"),
+            chrome: h("#fffaff"),
             raised: h("#ffffff"),
             floating: h("#ffffff"),
-            well: h("#e8e8e8"),
-            ink: h("#141414"),
-            muted: h("#595959"),
-            faint: h("#616161"),
-            line: h("#00000014"),
-            line_strong: h("#00000026"),
-            hover: h("#0000000d"),
-            press: h("#00000017"),
-            accent: h("#3a57e8"),
-            accent_hover: h("#2f49cf"),
-            accent_press: h("#2840b8"),
-            accent_text: h("#2f49cf"),
-            accent_bg: h("#3a57e81a"),
+            well: h("#f2e9f2"),
+            ink: h("#27172c"),
+            muted: h("#5c4b66"),
+            faint: h("#73617b"),
+            line: h("#e9dbe7"),
+            line_strong: h("#ccb9cd"),
+            hover: h("#6e23500d"),
+            press: h("#6e23501c"),
+            accent: h("#c3125c"),
+            accent_hover: h("#ad0c50"),
+            accent_press: h("#920b43"),
+            accent_text: h("#b20f54"),
+            accent_bg: h("#ed277914"),
             on_accent: h("#ffffff"),
-            live: h("#2f49cf"),
+            live: h("#12688b"),
             ok: h("#176b42"),
             warn: h("#7a4f00"),
-            favorite: h("#7a5600"),
-            danger: h("#b42a23"),
-            danger_bg: h("#fbe6e3"),
+            favorite: h("#c3125c"),
+            danger: h("#b42437"),
+            danger_bg: h("#ffebee"),
             tint_vary: h("#175f9e"),
             tint_edit: h("#5e3bb5"),
             tint_upscale: h("#0b6b5e"),
             tint_animate: h("#a62a5c"),
             shadow: h("#000000"),
-            glass: h("#0000009e"),
+            glass: h("#100b19bf"),
             glass_ink: h("#ffffff"),
-            glass_muted: h("#e0e0e0"),
+            glass_muted: h("#eee6f8"),
             glass_hover: h("#ffffff"),
-            media_favorite: h("#f2c94c"),
+            media_favorite: h("#ff78b0"),
             media_progress: h("#ffffff"),
-            scrim_bottom: h("#000000b8"),
+            scrim_bottom: h("#100b19c9"),
         }
     }
 }
@@ -262,7 +278,7 @@ impl StudioTheme {
     }
 
     /// The edge of a surface without a hairline. Dark: a faint lit top edge drawn inside
-    /// the surface. Light: a tight ambient shadow that lets white sit on the grey canvas.
+    /// the surface. Light: a tight ambient shadow under white panels.
     pub fn edge(&self, el: El) -> El {
         if self.dark {
             el.box_shadow(Shadow {

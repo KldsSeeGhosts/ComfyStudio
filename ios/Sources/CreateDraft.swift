@@ -33,7 +33,7 @@ struct DraftStatusChip: View {
                             }
                         }
                     }
-                    .font(.footnote.weight(.medium))
+                    .font(.studio(.footnote, strong: true))
                     .foregroundStyle(fields.isEmpty ? Palette.text2 : Palette.accentText)
                     .padding(.horizontal, 10)
                     .frame(height: 28)
@@ -83,7 +83,7 @@ struct DraftDetailsSheet: View {
                     let fields = model.editedFieldsVsSaved
                     if fields.isEmpty {
                         Text(model.hasSavedBaseline ? "Matches the saved workflow." : "No saved copy to compare with.")
-                            .font(.subheadline)
+                            .font(.studio(.subheadline))
                             .foregroundStyle(Palette.text2)
                     } else {
                         FlowChips(items: fields)
@@ -121,7 +121,7 @@ struct DraftDetailsSheet: View {
                     SectionLabel(text: "Draft")
                 } footer: {
                     Text("Edits stay in this draft until you change them or reset to saved. Nothing here writes to the server.")
-                        .font(.footnote)
+                        .font(.studio(.footnote))
                         .foregroundStyle(Palette.text3)
                 }
 
@@ -132,7 +132,7 @@ struct DraftDetailsSheet: View {
                         nextRows(next)
                     } else {
                         Label(nextError ?? "The next run could not be prepared.", systemImage: "exclamationmark.triangle")
-                            .font(.subheadline)
+                            .font(.studio(.subheadline))
                             .foregroundStyle(Palette.fault)
                     }
                 } header: {
@@ -184,9 +184,9 @@ struct DraftDetailsSheet: View {
 
     private func detailRow(_ title: String, _ value: String, lines: Int = 2) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.footnote).foregroundStyle(Palette.text3)
+            Text(title).font(.studio(.footnote)).foregroundStyle(Palette.text3)
             Text(value)
-                .font(.subheadline)
+                .font(.studio(.subheadline))
                 .foregroundStyle(Palette.text1)
                 .lineLimit(lines)
                 .textSelection(.enabled)
@@ -220,7 +220,7 @@ struct FlowChips: View {
         FlowLayout(spacing: 6) {
             ForEach(items, id: \.self) { item in
                 Text(item)
-                    .font(.footnote.weight(.medium))
+                    .font(.studio(.footnote, strong: true))
                     .foregroundStyle(Palette.text1)
                     .padding(.horizontal, 9)
                     .frame(minHeight: 26)
@@ -299,7 +299,7 @@ struct RunAsSavedButton: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Label("Run once as saved", systemImage: "doc.badge.clock")
                         Text(reason ?? "One run of the saved workflow. Your draft stays as it is.")
-                            .font(.footnote)
+                            .font(.studio(.footnote))
                             .foregroundStyle(Palette.text3)
                             .padding(.leading, 30)
                     }

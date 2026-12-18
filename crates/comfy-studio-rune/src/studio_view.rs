@@ -91,6 +91,7 @@ pub fn build_studio_app_mode(
                         (1.0, Color::TRANSPARENT),
                     ],
                 )
+                .child(crate::dither::canvas(t))
                 // A band of dithered accent dots drifts behind the question.
                 .child(
                     el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
@@ -108,8 +109,13 @@ pub fn build_studio_app_mode(
                         .px(24.0)
                         .gap(10.0)
                         .child(
+                            rune::icon(&crate::brand::MARK, 76.0)
+                                .color(t.p.accent)
+                                .a11y_hidden(),
+                        )
+                        .child(
                             text("What should we make?")
-                                .font(Type::TITLE)
+                                .font(Type::HERO)
                                 .color(t.p.ink)
                                 .transition(crate::stage::tile_entrance()),
                         )
@@ -119,7 +125,6 @@ pub fn build_studio_app_mode(
                                 .pt(4.)
                                 .gap(6.)
                                 .center_y()
-                                .opacity(0.8)
                                 .child(crate::ui::keycap("mod+enter", t))
                                 .child(text("to make it").font(Type::SMALL).color(t.p.faint)),
                         )
@@ -168,7 +173,7 @@ pub fn build_studio_app_mode(
         .min_w(0.0)
         .h_full()
         .min_h(0.0)
-        .child(el().w_full().grow(1.0).min_h(0.0).child(stage));
+        .child(el().key("create-stage-host").w_full().grow(1.0).min_h(0.0).child(stage));
     if !s.inspecting_single() {
         if let Some(notice) = crate::create_view::settled_notice(s, t) {
             main = main.child(notice);
@@ -186,7 +191,7 @@ pub fn build_studio_app_mode(
     }
     let composer_here = !(crate::viewer::prompt_in_viewer(s) || panel_here || s.inspecting_single());
     main = main.child(if composer_here {
-        el().w_full()
+        el().key("create-composer-host").w_full()
             .px(20.0)
             .pt(4.0)
             .pb(20.0)
@@ -211,6 +216,11 @@ pub fn build_studio_app_mode(
             .grow(1.0)
             .min_h(0.0)
             .fill(t.p.canvas)
+            .child(if s.inspecting_single() || s.viewer_fullscreen {
+                el().absolute(0.0, 0.0)
+            } else {
+                crate::dither::canvas(t)
+            })
             .child(if panel_here {
                 row()
                     .w_full()

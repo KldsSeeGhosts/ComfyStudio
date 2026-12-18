@@ -337,7 +337,7 @@ struct ViewerView: View {
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
         ToolbarItem(placement: .principal) {
-            Text(title).font(.footnote)
+            Text(title).font(.studio(.footnote))
         }
         ToolbarItemGroup(placement: .bottomBar) {
             Button {
@@ -368,6 +368,7 @@ struct ViewerView: View {
                     favorites += 1
                 } label: {
                     Image(systemName: favorite ? "heart.fill" : "heart")
+                        .foregroundStyle(favorite ? Palette.mediaFavorite : Palette.glassInk)
                         .contentTransition(.symbolEffect(.replace))
                 }
                 .accessibilityLabel(favorite ? "Remove from favorites" : "Favorite")
@@ -463,7 +464,7 @@ struct ViewerView: View {
                 withAnimation(pageAnimation) { currentId = pages.first?.id }
             } label: {
                 Label(unseen == 1 ? "1 new image" : "\(unseen) new images", systemImage: "arrow.left.to.line")
-                    .font(.footnote.weight(.medium).monospacedDigit())
+                    .font(.studio(.footnote, strong: true).monospacedDigit())
                     .foregroundStyle(Palette.glassInk)
                     .padding(.horizontal, 12)
                     .frame(height: 32)
@@ -480,7 +481,7 @@ struct ViewerView: View {
     private var bannerView: some View {
         if let text = banner {
             Text(text)
-                .font(.footnote)
+                .font(.studio(.footnote))
                 .foregroundStyle(Palette.fault)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
@@ -603,7 +604,7 @@ private struct ViewerPage: View {
             VStack(spacing: 10) {
                 ProgressView().tint(Palette.glassMuted)
                 Text("Connecting to \(model.serverName)")
-                    .font(.footnote).foregroundStyle(Palette.glassMuted)
+                    .font(.studio(.footnote)).foregroundStyle(Palette.glassMuted)
             }
         } else if let failure = model.assetFailure(for: result.id) {
             switch failure {
@@ -620,7 +621,7 @@ private struct ViewerPage: View {
         } else {
             VStack(spacing: 10) {
                 ProgressView().tint(Palette.glassMuted)
-                Text("Loading picture").font(.footnote).foregroundStyle(Palette.glassMuted)
+                Text("Loading picture").font(.studio(.footnote)).foregroundStyle(Palette.glassMuted)
             }
         }
     }
@@ -636,10 +637,10 @@ private struct ViewerPage: View {
                                       @ViewBuilder action: () -> Content) -> some View {
         VStack(spacing: 10) {
             Image(systemName: icon).font(.title3).foregroundStyle(Palette.glassMuted)
-            Text(title).font(.headline).foregroundStyle(Palette.glassInk)
+            Text(title).font(.studio(.headline)).foregroundStyle(Palette.glassInk)
                 .multilineTextAlignment(.center)
             if let sub {
-                Text(sub).font(.footnote).foregroundStyle(Palette.glassMuted)
+                Text(sub).font(.studio(.footnote)).foregroundStyle(Palette.glassMuted)
                     .multilineTextAlignment(.center)
             }
             action()
@@ -699,7 +700,7 @@ private struct ViewerPage: View {
 private struct PagePlateButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.subheadline.weight(.semibold))
+            .font(.studio(.subheadline, strong: true))
             .foregroundStyle(Palette.mediaButtonInk)
             .padding(.horizontal, 16)
             .frame(minHeight: 44)
