@@ -367,6 +367,10 @@ struct QueueWatch {
     confirmed: HashSet<String>,
     missing: HashSet<String>,
     fetching: HashSet<String>,
+    /// Consecutive `/queue` HTTP failures, driving exponential backoff (4, 8, 15 s).
+    failures: u32,
+    /// Last clock time a live WebSocket job event moved one of our runs.
+    last_ws_event: Option<f64>,
 }
 
 fn history_terminal(id: &str, entry: &Value) -> Option<SocketEvent> {
@@ -3881,7 +3885,11 @@ impl StudioApp {
             );
             let (defs, node_list_problem) = match object_info_res {
                 Ok(v) => {
-                    let (defs, skipped) = comfy_core::types::parse_node_definitions(v);
+                    let (defs, skipped) = tokio::task::spawn_blocking(move || {
+                        comfy_core::types::parse_node_definitions(v)
+                    })
+                    .await
+                    .unwrap_or_default();
                     let problem = if defs.is_empty() {
                         Some("ComfyUI sent an empty node list".to_string())
                     } else {
@@ -3897,17 +3905,23 @@ impl StudioApp {
                 ),
             };
             let history = history_res.unwrap_or_else(|_| json!({}));
-            let results = results_from_history(&history, &server);
+            let history_server = server.clone();
+            let results = tokio::task::spawn_blocking(move || {
+                results_from_history(&history, &history_server)
+            })
+            .await
+            .unwrap_or_default();
             let helper_installed = helper_res
                 .ok()
                 .and_then(|v| v.get("delete").and_then(Value::as_bool))
                 .unwrap_or(false);
 
+            let defs = Arc::new(defs);
             let _ = tx.send(WorkerMessage::Scoped(
                 epoch,
                 Box::new(WorkerMessage::Connected {
                     stats,
-                    definitions: defs.clone(),
+                    definitions: (*defs).clone(),
                     node_list_problem,
                     results,
                     helper_installed,
@@ -3919,7 +3933,9 @@ impl StudioApp {
             // slow endpoints do not stall the others.
             let tags_fut = async {
                 if let Ok(Some(csv)) = client.fetch_text(&server, TAG_CSV_ROUTE).await {
-                    let parsed = parse_tag_csv(&csv);
+                    let parsed = tokio::task::spawn_blocking(move || parse_tag_csv(&csv))
+                        .await
+                        .unwrap_or_default();
                     if !parsed.is_empty() {
                         let _ = tx.send(WorkerMessage::Scoped(
                             epoch,
@@ -5947,6 +5963,9 @@ impl StudioApp {
         self.image_recency.push_back(id.clone());
         self.result_images.insert(id, image);
         let mut bytes: u64 = self.result_images.values().map(footprint).sum();
+        if self.result_images.len() <= LIMIT && bytes <= TARGET_BYTES {
+            return;
+        }
         // Neighbours of the selected take stay pinned too (brief H4): they are the
         // next step's picture, prefetched on purpose.
         let neighbours: Vec<String> = {
@@ -6719,6 +6738,8 @@ impl StudioApp {
             )
         {
             watch.next_check = None;
+            watch.failures = 0;
+            watch.last_ws_event = None;
             return;
         }
         if watch.snapshot_pending
@@ -7107,30 +7128,51 @@ impl StudioApp {
                 }
                 WorkerMessage::QueueSnapshot(ids, result) => {
                     self.queue_watch.snapshot_pending = false;
-                    self.queue_watch.next_check = Some(now + 2.0);
                     msg_changed = false;
-                    if let Ok(server) = result {
-                        for id in ids {
-                            let Some(job) = self.queue.iter().find(|j| j.prompt_id == id) else {
-                                continue;
-                            };
-                            let missing = self.queue_watch.missing.remove(&id);
-                            if server.running.contains(&id) {
-                                self.queue_watch.confirmed.insert(id.clone());
-                                if !job.running() {
-                                    msg_changed |= self.route_job_event(
-                                        SocketEvent::ExecutionStart { prompt_id: id },
-                                        now,
-                                    );
+                    match result {
+                        Ok(server) => {
+                            self.queue_watch.failures = 0;
+                            for id in ids {
+                                let Some(job) = self.queue.iter().find(|j| j.prompt_id == id) else {
+                                    continue;
+                                };
+                                let missing = self.queue_watch.missing.remove(&id);
+                                if server.running.contains(&id) {
+                                    self.queue_watch.confirmed.insert(id.clone());
+                                    if !job.running() {
+                                        msg_changed |= self.route_job_event(
+                                            SocketEvent::ExecutionStart { prompt_id: id },
+                                            now,
+                                        );
+                                    }
+                                } else if server.pending.contains(&id) {
+                                    self.queue_watch.confirmed.insert(id);
+                                } else if missing {
+                                    self.job_lost(&id);
+                                    msg_changed = true;
+                                } else {
+                                    self.fetch_prompt_history(id);
                                 }
-                            } else if server.pending.contains(&id) {
-                                self.queue_watch.confirmed.insert(id);
-                            } else if missing {
-                                self.job_lost(&id);
-                                msg_changed = true;
-                            } else {
-                                self.fetch_prompt_history(id);
                             }
+                            let ws_healthy = self.connection == ConnectionState::Connected
+                                && self.queue_watch.missing.is_empty()
+                                && self
+                                    .queue
+                                    .iter()
+                                    .all(|j| self.queue_watch.confirmed.contains(&j.prompt_id))
+                                && self
+                                    .queue_watch
+                                    .last_ws_event
+                                    .is_some_and(|at| now - at <= 6.0);
+                            let interval = if ws_healthy { 6.0 } else { 2.0 };
+                            self.queue_watch.next_check = Some(now + interval);
+                        }
+                        Err(_) => {
+                            self.queue_watch.failures =
+                                self.queue_watch.failures.saturating_add(1);
+                            let backoff =
+                                f64::from((2u32 << self.queue_watch.failures.min(3)).min(15));
+                            self.queue_watch.next_check = Some(now + backoff);
                         }
                     }
                 }
@@ -7204,6 +7246,7 @@ impl StudioApp {
                                 self.reconnect_at = None;
                                 self.status_banner = None;
                                 if was != ConnectionState::Connected {
+                                    self.queue_watch.failures = 0;
                                     self.queue_watch.next_check = Some(now);
                                 }
                             }
@@ -7231,8 +7274,11 @@ impl StudioApp {
                                 | SocketEvent::ExecutionInterrupted { .. }
                         );
                         msg_changed = self.route_job_event(ev, now);
-                        if msg_changed && terminal {
-                            latest_preview = None;
+                        if msg_changed {
+                            self.queue_watch.last_ws_event = Some(now);
+                            if terminal {
+                                latest_preview = None;
+                            }
                         }
                     }
                     SocketEvent::StatusChanged => {
@@ -7677,7 +7723,7 @@ pub(crate) fn import_server_workflow(
 }
 
 async fn fetch_server_workflows(
-    client: &ComfyClient,
+    client: &Arc<ComfyClient>,
     server: &str,
     defs: &NodeDefinitions,
     previous: ComparisonCovers,
@@ -7701,29 +7747,38 @@ async fn fetch_server_workflows(
 }
 
 async fn fetch_workflow_files(
-    client: &ComfyClient,
+    client: &Arc<ComfyClient>,
     server: &str,
     defs: &NodeDefinitions,
 ) -> ServerWorkflowSync {
-    let mut sync = ServerWorkflowSync::default();
-    for dir in [WORKFLOW_DIR, RECIPE_DIR] {
+    let list_dir = |dir: &'static str| {
         let route = format!(
             "/userdata?dir={}&recurse=true",
             comfy_core::server_files::percent_encode_component(dir),
         );
-        let files = match client.request_json(server, &route, "GET", None).await {
-            Ok(Value::Array(files)) => files,
-            Err(error)
-                if serde_json::from_str::<Value>(&error)
-                    .ok()
-                    .is_some_and(|v| v["status"] == 404) =>
-            {
-                Vec::new()
-            }
-            _ => {
-                sync.incomplete = true;
-                continue;
-            }
+        async move {
+            let res = match client.request_json(server, &route, "GET", None).await {
+                Ok(Value::Array(files)) => Ok(files),
+                Err(error)
+                    if serde_json::from_str::<Value>(&error)
+                        .ok()
+                        .is_some_and(|v| v["status"] == 404) =>
+                {
+                    Ok(Vec::new())
+                }
+                _ => Err(()),
+            };
+            (dir, res)
+        }
+    };
+    let (wf_list, recipe_list) = tokio::join!(list_dir(WORKFLOW_DIR), list_dir(RECIPE_DIR));
+
+    let mut sync = ServerWorkflowSync::default();
+    let mut to_fetch: Vec<(usize, &'static str, String, String, String)> = Vec::new();
+    for (dir, listing) in [wf_list, recipe_list] {
+        let Ok(files) = listing else {
+            sync.incomplete = true;
+            continue;
         };
         let prefix = format!("{dir}/");
         let mut complete = true;
@@ -7746,23 +7801,51 @@ async fn fetch_workflow_files(
                 continue;
             }
             let route = userdata_route(&path, None);
-            let Ok(raw) = client.request_json(server, &route, "GET", None).await else {
-                sync.incomplete = true;
-                continue;
-            };
-            if dir == RECIPE_DIR {
-                // This directory may also hold JSON files that are not recipes.
-                if let Some(wf) = workflow_from_recipe(&raw, &path, server) {
-                    sync.workflows.push(wf);
-                }
-            } else if let Ok(wf) = import_server_workflow(&raw, relative, defs, server) {
-                sync.workflows.push(wf);
-            } else {
-                sync.incomplete = true;
-            }
+            let order = to_fetch.len();
+            to_fetch.push((order, dir, relative.to_owned(), path, route));
         }
         if complete {
             sync.complete_dirs.insert(dir);
+        } else {
+            sync.incomplete = true;
+        }
+    }
+
+    let sem = Arc::new(tokio::sync::Semaphore::new(6));
+    let mut set = tokio::task::JoinSet::new();
+    for (order, dir, relative, path, route) in to_fetch {
+        let sem = Arc::clone(&sem);
+        let client = Arc::clone(client);
+        let server = server.to_owned();
+        set.spawn(async move {
+            let _permit = sem.acquire_owned().await;
+            let raw = client.request_json(&server, &route, "GET", None).await.ok();
+            (order, dir, relative, path, raw)
+        });
+    }
+
+    let mut fetched = Vec::new();
+    while let Some(res) = set.join_next().await {
+        if let Ok(item) = res {
+            fetched.push(item);
+        } else {
+            sync.incomplete = true;
+        }
+    }
+    fetched.sort_unstable_by_key(|(order, _, _, _, _)| *order);
+
+    for (_, dir, relative, path, raw) in fetched {
+        let Some(raw) = raw else {
+            sync.incomplete = true;
+            continue;
+        };
+        if dir == RECIPE_DIR {
+            // This directory may also hold JSON files that are not recipes.
+            if let Some(wf) = workflow_from_recipe(&raw, &path, server) {
+                sync.workflows.push(wf);
+            }
+        } else if let Ok(wf) = import_server_workflow(&raw, &relative, defs, server) {
+            sync.workflows.push(wf);
         } else {
             sync.incomplete = true;
         }
@@ -8248,6 +8331,67 @@ mod tests {
         assert_eq!(app.queue[0].state.progress(), Some(0.75));
         assert_eq!(app.queue[1].state, JobState::Queued);
         assert!(app.queue_watch.missing.is_empty());
+    }
+
+    #[test]
+    fn queue_watch_backs_off_on_errors_and_relaxes_when_ws_is_healthy() {
+        let mut app = live_app_with(&["running"]);
+        app.connection = ConnectionState::Connected;
+        let (sender, receiver) = mpsc::channel();
+        app.rx = Some(receiver);
+
+        // Consecutive /queue failures back off exponentially (4, 8, 15 s).
+        sender
+            .send(WorkerMessage::QueueSnapshot(
+                vec!["running".into()],
+                Err("timeout".into()),
+            ))
+            .unwrap();
+        app.poll(10.0, &mut rune::Tx::default());
+        assert_eq!(app.queue_watch.failures, 1);
+        assert_eq!(app.queue_watch.next_check, Some(14.0));
+
+        sender
+            .send(WorkerMessage::QueueSnapshot(
+                vec!["running".into()],
+                Err("timeout".into()),
+            ))
+            .unwrap();
+        app.poll(14.0, &mut rune::Tx::default());
+        assert_eq!(app.queue_watch.failures, 2);
+        assert_eq!(app.queue_watch.next_check, Some(22.0));
+
+        sender
+            .send(WorkerMessage::QueueSnapshot(
+                vec!["running".into()],
+                Err("timeout".into()),
+            ))
+            .unwrap();
+        app.poll(22.0, &mut rune::Tx::default());
+        assert_eq!(app.queue_watch.failures, 3);
+        assert_eq!(app.queue_watch.next_check, Some(37.0));
+
+        // A live WS progress event + healthy snapshot resets failures and relaxes to 6 s.
+        sender
+            .send(WorkerMessage::Socket(SocketEvent::Progress {
+                prompt_id: Some("running".into()),
+                value: 2,
+                max: 8,
+                node_id: None,
+            }))
+            .unwrap();
+        sender
+            .send(WorkerMessage::QueueSnapshot(
+                vec!["running".into()],
+                Ok(ServerQueue {
+                    running: vec!["running".into()],
+                    pending: vec![],
+                }),
+            ))
+            .unwrap();
+        app.poll(40.0, &mut rune::Tx::default());
+        assert_eq!(app.queue_watch.failures, 0);
+        assert_eq!(app.queue_watch.next_check, Some(46.0));
     }
 
     #[test]
@@ -11046,7 +11190,7 @@ mod tests {
             }
         });
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        let client = ComfyClient::new().unwrap();
+        let client = Arc::new(ComfyClient::new().unwrap());
         let sync = runtime.block_on(fetch_server_workflows(
             &client, &server, &sdxl_defs(), ComparisonCovers::default(),
         ));

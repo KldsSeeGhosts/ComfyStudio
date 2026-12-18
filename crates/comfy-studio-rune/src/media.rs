@@ -190,7 +190,12 @@ fn store_with_limit_checked(
     } else {
         state.pending_stills.remove(path);
     }
-    let dir = path.parent().unwrap();
+    let dir = path.parent().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Cache path has no parent directory",
+        )
+    })?;
     fs::create_dir_all(dir)?;
     let old_len = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
@@ -616,24 +621,110 @@ fn image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     image_reader(bytes)?.into_dimensions().ok()
 }
 
+/// Separable fixed-point bilinear (Triangle) downscaler for RGBA8 buffers.
+/// Keeps only two horizontally-resampled scratch rows in L1 cache (~23 KiB at 2896 px)
+/// instead of allocating a full-height intermediate image, and uses 8-bit fixed-point
+/// weights so LLVM auto-vectorizes the vertical blend cleanly.
+fn downscale_rgba_bilinear(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
+    if sw == 0 || sh == 0 || dw == 0 || dh == 0 {
+        return Vec::new();
+    }
+    let sw_u = sw as usize;
+    let sh_u = sh as usize;
+    let dw_u = dw as usize;
+    let dh_u = dh as usize;
+    let stride = sw_u * 4;
+    let out_stride = dw_u * 4;
+
+    let x_scale = sw as f64 / dw as f64;
+    let max_x = (sw_u - 1) as f64;
+    let x_lut: Vec<(usize, usize, u32, u32)> = (0..dw_u)
+        .map(|x| {
+            let fx = ((x as f64 + 0.5) * x_scale - 0.5).clamp(0.0, max_x);
+            let x0 = fx.floor() as usize;
+            let x1 = (x0 + 1).min(sw_u - 1);
+            let w1 = ((fx - x0 as f64) * 256.0 + 0.5) as u32;
+            let w0 = 256 - w1;
+            (x0 * 4, x1 * 4, w0, w1)
+        })
+        .collect();
+
+    let resample_row = |sy: usize, dst: &mut [u16]| {
+        let row = &src[sy * stride..(sy + 1) * stride];
+        for (dst_px, &(i0, i1, w0, w1)) in dst.chunks_exact_mut(4).zip(&x_lut) {
+            dst_px[0] = (u32::from(row[i0]) * w0 + u32::from(row[i1]) * w1) as u16;
+            dst_px[1] = (u32::from(row[i0 + 1]) * w0 + u32::from(row[i1 + 1]) * w1) as u16;
+            dst_px[2] = (u32::from(row[i0 + 2]) * w0 + u32::from(row[i1 + 2]) * w1) as u16;
+            dst_px[3] = (u32::from(row[i0 + 3]) * w0 + u32::from(row[i1 + 3]) * w1) as u16;
+        }
+    };
+
+    let mut out = vec![0u8; dh_u * out_stride];
+    let mut cache_a = vec![0u16; out_stride];
+    let mut cache_b = vec![0u16; out_stride];
+    let mut cached_ya: Option<usize> = None;
+    let mut cached_yb: Option<usize> = None;
+
+    let y_scale = sh as f64 / dh as f64;
+    let max_y = (sh_u - 1) as f64;
+    for y in 0..dh_u {
+        let fy = ((y as f64 + 0.5) * y_scale - 0.5).clamp(0.0, max_y);
+        let y0 = fy.floor() as usize;
+        let y1 = (y0 + 1).min(sh_u - 1);
+        let wy1 = ((fy - y0 as f64) * 256.0 + 0.5) as u32;
+        let wy0 = 256 - wy1;
+
+        if cached_ya != Some(y0) {
+            if cached_yb == Some(y0) {
+                std::mem::swap(&mut cache_a, &mut cache_b);
+                std::mem::swap(&mut cached_ya, &mut cached_yb);
+            } else {
+                resample_row(y0, &mut cache_a);
+                cached_ya = Some(y0);
+            }
+        }
+        let dst_row = &mut out[y * out_stride..(y + 1) * out_stride];
+        if y0 == y1 || wy1 == 0 {
+            for (d, &a) in dst_row.iter_mut().zip(&cache_a) {
+                *d = ((u32::from(a) + 128) >> 8) as u8;
+            }
+        } else {
+            if cached_yb != Some(y1) {
+                resample_row(y1, &mut cache_b);
+                cached_yb = Some(y1);
+            }
+            for ((d, &a), &b) in dst_row.iter_mut().zip(&cache_a).zip(&cache_b) {
+                *d = ((u32::from(a) * wy0 + u32::from(b) * wy1 + 32_768) >> 16) as u8;
+            }
+        }
+    }
+    out
+}
+
 /// Decode a picture to the RGBA copy shown on screen: over `SHOWN_PIXELS` it is
 /// scaled down first. Width, height, RGBA and the picture's own size.
-fn decode_display_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>, [u32; 2])> {
-    let (w, h) = image_dimensions(bytes)?;
+fn decode_display_rgba_with_size(
+    bytes: &[u8],
+    dims: Option<(u32, u32)>,
+) -> Option<(u32, u32, Vec<u8>, [u32; 2])> {
+    let reader = image_reader(bytes)?;
+    let (w, h) = match dims {
+        Some(d) => d,
+        None => reader.into_dimensions().ok()?,
+    };
     let picture = image_reader(bytes)?.decode().ok()?.into_rgba8();
     let full = [w, h];
     match shown_size(w, h) {
         Some((nw, nh)) => {
-            let small = image::imageops::resize(
-                &picture,
-                nw,
-                nh,
-                image::imageops::FilterType::Triangle,
-            );
-            Some((nw, nh, small.into_raw(), full))
+            let small = downscale_rgba_bilinear(picture.as_raw(), picture.width(), picture.height(), nw, nh);
+            Some((nw, nh, small, full))
         }
         None => Some((w, h, picture.into_raw(), full)),
     }
+}
+
+fn decode_display_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>, [u32; 2])> {
+    decode_display_rgba_with_size(bytes, None)
 }
 
 /// The smaller copy of a picture over `SHOWN_PIXELS`, as width, height, RGBA and its
@@ -642,7 +733,7 @@ fn decode_display_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>, [u32; 2])> {
 fn shrink(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>, [u32; 2])> {
     let (w, h) = image_dimensions(bytes)?;
     shown_size(w, h)?;
-    decode_display_rgba(bytes)
+    decode_display_rgba_with_size(bytes, Some((w, h)))
 }
 
 fn encode_display_png(w: u32, h: u32, rgba: &[u8]) -> Option<Vec<u8>> {
@@ -683,9 +774,9 @@ pub fn load_for_screen(
             image.wait().map_err(|e| e.0.clone())?;
             Ok((image, Some([w, h]), DiskCopy::Encoded(shared)))
         }
-        Some(_) => {
-            let (w, h, rgba, full) =
-                decode_display_rgba(&bytes).ok_or_else(|| "Not a picture".to_string())?;
+        Some((w, h)) => {
+            let (w, h, rgba, full) = decode_display_rgba_with_size(&bytes, Some((w, h)))
+                .ok_or_else(|| "Not a picture".to_string())?;
             let shared: Arc<[u8]> = rgba.into();
             let image = cache.rgba(w, h, shared.clone());
             image.wait().map_err(|e| e.0.clone())?;
@@ -746,8 +837,8 @@ pub fn load_cached_display(
         image.wait().map_err(|e| e.0.clone())?;
         Ok((image, Some([w, h])))
     } else {
-        let (nw, nh, rgba, full) =
-            decode_display_rgba(&bytes).ok_or_else(|| "Not a picture".to_string())?;
+        let (nw, nh, rgba, full) = decode_display_rgba_with_size(&bytes, Some((w, h)))
+            .ok_or_else(|| "Not a picture".to_string())?;
         let image = cache.rgba(nw, nh, rgba);
         image.wait().map_err(|e| e.0.clone())?;
         Ok((image, Some(full)))
@@ -923,5 +1014,21 @@ mod still_tests {
             },
         );
         assert!(file.exists(), "active pending write persists the display copy");
+    }
+
+    #[test]
+    fn downscale_rgba_bilinear_preserves_uniform_colors_and_handles_empty() {
+        assert!(downscale_rgba_bilinear(&[], 0, 0, 4, 4).is_empty());
+        assert!(downscale_rgba_bilinear(&[0; 16], 2, 2, 0, 2).is_empty());
+
+        let src = vec![42u8, 128, 210, 255].repeat(16 * 16);
+        let dst = downscale_rgba_bilinear(&src, 16, 16, 7, 5);
+        assert_eq!(dst.len(), 7 * 5 * 4);
+        for px in dst.chunks_exact(4) {
+            assert_eq!(px, [42, 128, 210, 255]);
+        }
+
+        // Parentless paths return an error instead of panicking.
+        assert!(store_with_limit(Path::new("/"), b"abc", 16).is_err());
     }
 }
