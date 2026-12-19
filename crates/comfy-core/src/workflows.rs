@@ -2043,6 +2043,34 @@ pub fn apply_output_mode_owned(
     prompt
 }
 
+/// Check every node, not just declared outputs. A custom processing node can
+/// write files too. Both clients ship the same list of supported classes.
+pub fn temporary_prompt(prompt: Prompt, definitions: &NodeDefinitions) -> Result<Prompt, String> {
+    const ALLOWED: &str = include_str!("../../../ios/Resources/temporary-nodes.txt");
+    let prompt = apply_output_mode_owned(prompt, OutputMode::Preview, "");
+    let mut preview = false;
+    for node in prompt.values() {
+        let class = node.class_type.as_str();
+        if class == "PreviewImage" {
+            preview = true;
+        } else if !ALLOWED.lines().any(|name| name == class)
+            || definitions.get(class).is_some_and(|d| d.output_node)
+        {
+            return Err(format!("Temporary images only. This workflow uses unsupported node {class}."));
+        }
+        if class.starts_with("LoadImage") {
+            let path = node.inputs.get("image").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+            if path.is_empty() || path.contains("mado") || path.contains("suki") {
+                return Err("Choose a separate source image for this workflow.".into());
+            }
+        }
+    }
+    if !preview {
+        return Err("This workflow has no temporary image output.".into());
+    }
+    Ok(prompt)
+}
+
 pub fn results_from_history(history: &Value, server: &str) -> Vec<GenerationResult> {
     let Some(entries) = history.as_object() else {
         return Vec::new();
@@ -3168,6 +3196,27 @@ mod tests {
         assert!(with_second.contains_key(&new_id));
         let removed = remove_lora(&with_second, &new_id, &defs).unwrap();
         assert!(!removed.contains_key(&new_id));
+    }
+
+    #[test]
+    fn temporary_runs_reject_mixed_outputs_and_game_inputs() {
+        let defs = NodeDefinitions::default();
+        let mut prompt = starter_workflow().prompt;
+        let preview = temporary_prompt(prompt.clone(), &defs).unwrap();
+        assert_eq!(preview["7"].class_type, "PreviewImage");
+        assert!(!preview["7"].inputs.contains_key("filename_prefix"));
+        for class in ["SaveVideo", "SukiWriter", "MadoKrea2EditControl", "CustomProcessor"] {
+            let mut extra = prompt["7"].clone();
+            extra.class_type = class.into();
+            prompt.insert("extra".into(), extra);
+            assert!(temporary_prompt(prompt.clone(), &defs).is_err());
+        }
+        for path in ["mado_cache_guide.png", "SUKI/guide.png"] {
+            let extra = prompt.get_mut("extra").unwrap();
+            extra.class_type = "LoadImage".into();
+            extra.inputs.insert("image".into(), json!(path));
+            assert!(temporary_prompt(prompt.clone(), &defs).is_err());
+        }
     }
 
     #[test]

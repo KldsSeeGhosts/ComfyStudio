@@ -10,7 +10,7 @@ final class ComfyClient: Sendable {
     /// Shared no-cache session: ComfyUI responses are dynamic; a warmed URL cache must never
     /// delay or deadlock `URLSession.data(for:)` on the main actor.
     static let sharedSession: URLSession = {
-        let configuration = URLSessionConfiguration.default
+        let configuration = URLSessionConfiguration.ephemeral
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.urlCache = nil
         return URLSession(configuration: configuration)

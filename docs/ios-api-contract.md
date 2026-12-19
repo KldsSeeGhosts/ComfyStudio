@@ -68,7 +68,7 @@ Reconnect with backoff 1s doubling to 15s; reset on successful connect.
 
 1. `runPrompt(prompt, seedMode, iteration)`: for every input matching `^(seed|noise_seed)$` with a number value: random → `64-bit from two Uint32` (range [0, 2^64)), increment → `value + iteration`. Fixed: untouched.
 2. `bypassNodes(prompt, bypassed, definitions)`: drop bypassed node ids; consumers of a bypassed output read the bypassed node's own matching input (declared type match when known, else the nth linked input). Cycle or ambiguity = error.
-3. `applyOutputMode(prompt, mode, workflowName)`: `save` rewrites `PreviewImage` → `SaveImage` with `filename_prefix = "ComfyStudio/<safe workflow name>"`; `preview` rewrites `SaveImage` → `PreviewImage`, deleting `filename_prefix`; `workflow` leaves it. Only the submitted prompt is changed, never the stored workflow.
+3. `temporaryPrompt` enforces temporary images for drafts and saved runs. It rewrites `SaveImage` to `PreviewImage`, removes `filename_prefix`, and rejects unsupported nodes before submission. The stored workflow stays unchanged. The gallery only displays results marked `studio_workflow`.
 4. Submit with the payload above; push `prompt_id` onto the session list.
 
 ## Controls model (`controlsFor`)

@@ -112,6 +112,15 @@ On iPhone, **Windows host control** uses a separately enrolled HTTPS broker. See
 
 ## Saving and deleting
 
+Desktop and iPhone submit temporary images only, including Run as saved.
+Both check the node list in `ios/Resources/temporary-nodes.txt`. Unknown nodes
+and persistent outputs such as `SaveVideo` block the run. ComfyUI writes
+previews to its temp directory and controls cleanup. Anyone with access to
+the same server may still see its files and history. Use a separate ComfyUI
+instance with separate storage if other software monitors that server.
+The clients can retain prompts and project metadata. Explicit exports and
+user-selected input uploads are separate from generation.
+
 Save offers three modes:
 
 - Update a workflow loaded from the server. Values are written back into its editor

@@ -25,7 +25,7 @@ use comfy_core::types::{
 };
 use comfy_core::types::{MediaKind, Project, Prompt};
 use comfy_core::workflows::{
-    add_lora, anime_lora_workflow, apply_output_mode_owned, bypass_nodes, has_unsaved_edits,
+    add_lora, anime_lora_workflow, temporary_prompt, bypass_nodes, has_unsaved_edits,
     hash_workflow_state, import_workflow, negative_prompt_text, patch_editor_graph,
     primary_prompt_target, prompt_text, remove_lora, results_from_history, run_prompt,
     starter_workflow, with_input,
@@ -1385,7 +1385,7 @@ impl StudioApp {
             tags_dismissed: false,
 
             seed_mode: settings.seed_mode,
-            output_mode: settings.output_mode,
+            output_mode: OutputMode::Preview,
             preview_method: settings.preview_method,
             live_preview: settings.live_preview,
             auto_queue: false,
@@ -2810,10 +2810,7 @@ impl StudioApp {
         true
     }
 
-    /// Run the active workflow exactly as saved: the saved graph with its seeds,
-    /// output nodes, LoRAs, sampling, sizes and branches unchanged, one run at a
-    /// fixed seed. The draft and every preference stay as they are. Fails without
-    /// queueing anything when the saved graph cannot be replayed exactly.
+    /// Replay saved settings once, with temporary output. Leave the draft untouched.
     pub fn run_as_saved(&mut self, now: f64) -> Result<(), String> {
         let Some(wf) = self.active_workflow().cloned() else {
             return Err("No workflow is open.".into());
@@ -2852,7 +2849,6 @@ impl StudioApp {
             comfy_core::models::Quality::Final,
             comfy_core::finish::Finish::Off,
             None,
-            true,
         );
         Ok(())
     }
@@ -3507,7 +3503,6 @@ impl StudioApp {
             comfy_core::models::Quality::Final,
             comfy_core::finish::Finish::Off,
             project,
-            false,
         );
     }
 
@@ -3581,7 +3576,7 @@ impl StudioApp {
             wf.prompt = prompt;
         }
         let quality = self.next_run_quality(&wf);
-        self.submit_job(wf, action, parent, seed_mode, count, now, quality, finish, None, false)
+        self.submit_job(wf, action, parent, seed_mode, count, now, quality, finish, None)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3596,7 +3591,6 @@ impl StudioApp {
         quality: comfy_core::models::Quality,
         finish: comfy_core::finish::Finish,
         project: Option<String>,
-        exact: bool,
     ) {
         let family = self.capabilities(&wf).family;
         let project = project.unwrap_or_else(|| self.active_project.clone());
@@ -3634,12 +3628,18 @@ impl StudioApp {
                     return;
                 }
             };
-            // An exact saved run keeps its output nodes as saved; the visible output
-            // control only rewrites ordinary runs.
-            let final_prompt = if exact {
+            // Demo animation simulates a clip in memory and never submits a graph.
+            let final_prompt = if self.demo_mode && action == ActionKind::Animate {
                 unbypassed
             } else {
-                apply_output_mode_owned(unbypassed, self.output_mode, &wf.name)
+                match temporary_prompt(unbypassed, &self.definitions) {
+                    Ok(prompt) => prompt,
+                    Err(reason) => {
+                        self.auto_queue = false;
+                        self.status_banner = Some(reason);
+                        return;
+                    }
+                }
             };
             let prompt_id = Uuid::new_v4().to_string();
             let summary = prompt_text(&final_prompt);
@@ -4024,6 +4024,9 @@ impl StudioApp {
             let history_server = server.clone();
             let results = tokio::task::spawn_blocking(move || {
                 results_from_history(&history, &history_server)
+                    .into_iter()
+                    .filter(|r| r.by_studio)
+                    .collect::<Vec<_>>()
             })
             .await
             .unwrap_or_default();
@@ -5638,7 +5641,6 @@ impl StudioApp {
             job.quality,
             job.finish,
             Some(job.project.clone()),
-            false,
         );
     }
 
@@ -5795,6 +5797,9 @@ impl StudioApp {
         // start, so a cached still shows instead of the Offline well. The read
         // and decode run off the UI thread like the online path.
         if self.connection != ConnectionState::Connected {
+            if res.asset.kind == "temp" {
+                return;
+            }
             if self.spawn_still_disk_load(&res) {
                 return;
             }
@@ -6500,6 +6505,13 @@ impl StudioApp {
                 }
                 let result = async {
                     let cache = cache.ok_or("Image cache is unavailable.")?;
+                    if asset.kind == "temp" {
+                        let bytes = c.fetch_asset(&s, &asset, &tid).await?;
+                        let (image, full, _) = tokio::task::spawn_blocking(move || {
+                            crate::media::load_for_screen(&cache, bytes)
+                        }).await.map_err(|e| e.to_string())??;
+                        return Ok((image, full, crate::media::DiskCopy::None, None));
+                    }
                     // Disk first (brief 7): a still cached on a previous run or while
                     // online loads without a fetch; a fresh fetch refills the cache
                     // with a bounded, re-encoded display copy. A cached copy that
@@ -6613,7 +6625,8 @@ impl StudioApp {
                             if let Some(entries) = history.as_object_mut() {
                                 entries.retain(|key, _| key == &id);
                             }
-                            let results = results_from_history(&history, &server);
+                            let results = results_from_history(&history, &server)
+                                .into_iter().filter(|r| r.by_studio).collect();
                             reply = WorkerMessage::HistoryResults(id, event, results);
                             break;
                         }
@@ -8311,6 +8324,9 @@ mod tests {
                         payload = serde_json::from_slice(&body).unwrap();
                         assert_eq!(payload["prompt_id"], requested);
                         assert_eq!(payload["client_id"], client_id);
+                        let nodes = payload["prompt"].as_object().unwrap();
+                        assert!(nodes.values().any(|n| n["class_type"] == "PreviewImage"));
+                        assert!(nodes.values().all(|n| n["class_type"] != "SaveImage"));
                         json!({"prompt_id": id})
                     }
                     "/queue" => {
@@ -9588,7 +9604,7 @@ mod tests {
 
         app.run_as_saved(0.0).expect("saved graph runs");
         let job = app.queue.last().expect("one run queued");
-        assert_eq!(job.prompt, saved, "the exact saved graph, nothing rewritten");
+        assert_eq!(job.prompt, temporary_prompt(saved, &app.definitions).unwrap());
         assert_eq!(job.quality, comfy_core::models::Quality::Final);
         assert_eq!(job.finish, comfy_core::finish::Finish::Off);
         assert_eq!(
@@ -10220,7 +10236,7 @@ mod tests {
         app.run_as_saved(20.0).expect("saved graph runs");
         assert_eq!(app.queue.len(), 1, "only the exact replay is queued");
         let job = app.queue.last().unwrap().clone();
-        assert_eq!(job.prompt, saved);
+        assert_eq!(job.prompt, temporary_prompt(saved, &app.definitions).unwrap());
         assert_eq!(job.quality, comfy_core::models::Quality::Final);
         assert_eq!(job.finish, comfy_core::finish::Finish::Off);
         assert!(!app.auto_queue, "Auto must not follow with a generic draft run");

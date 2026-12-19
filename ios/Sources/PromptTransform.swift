@@ -145,6 +145,31 @@ enum PromptTransform {
         }
     }
 
+    private static let temporaryNodes: Set<String> = {
+        guard let url = Bundle.main.url(forResource: "temporary-nodes", withExtension: "txt"),
+              let names = try? String(contentsOf: url, encoding: .utf8) else { return [] }
+        return Set(names.split(whereSeparator: \.isNewline).map(String.init))
+    }()
+
+    static func temporaryPrompt(_ prompt: Prompt, definitions: NodeDefinitions) throws -> Prompt {
+        let result = applyOutputMode(prompt, mode: .preview, workflowName: "")
+        guard result.values.contains(where: { $0.classType == "PreviewImage" }) else {
+            throw ComfyError.workflow("This workflow has no temporary image output.")
+        }
+        for node in result.values where node.classType != "PreviewImage" {
+            guard temporaryNodes.contains(node.classType), definitions[node.classType]?.outputNode != true else {
+                throw ComfyError.workflow("Temporary images only. Unsupported node: \(node.classType).")
+            }
+            if node.classType.hasPrefix("LoadImage") {
+                guard let path = node.inputs["image"]?.stringValue?.lowercased(),
+                      !path.isEmpty, !path.contains("mado"), !path.contains("suki") else {
+                    throw ComfyError.workflow("Choose a separate source image for this workflow.")
+                }
+            }
+        }
+        return result
+    }
+
     /// Rewrites output nodes for the run only: save rewrites PreviewImage into SaveImage,
     /// preview rewrites SaveImage into PreviewImage. The stored workflow never changes.
     static func applyOutputMode(_ prompt: Prompt, mode: OutputMode, workflowName: String) -> Prompt {

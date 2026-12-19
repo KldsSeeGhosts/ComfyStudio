@@ -2,7 +2,7 @@ use crate::icons;
 use crate::state::StudioApp;
 use crate::theme::{StudioTheme, Type};
 use crate::ui;
-use comfy_core::types::{Control, ControlGroup, ControlKind, OutputMode, SeedMode};
+use comfy_core::types::{Control, ControlGroup, ControlKind, SeedMode};
 use comfy_core::workflows::{is_lora_class, lora_choices};
 use rune::{Cursor, El, Key, col, el, icon, row, spacer, text};
 use rune_kit::{Select, SelectAppearance};
@@ -489,27 +489,8 @@ pub fn tune_sections(
 
     // OUTPUT
     body = body.child(drawer_section_label(t, "Output"));
-    let out_idx = match s.output_mode {
-        OutputMode::Workflow => 0,
-        OutputMode::Save => 1,
-        OutputMode::Preview => 2,
-    };
     body = body
-        .child(
-            ui::segmented(
-                &["Workflow", "Save", "Temp"],
-                out_idx,
-                t,
-                |s: &mut StudioApp, idx| {
-                    s.output_mode = match idx {
-                        0 => OutputMode::Workflow,
-                        1 => OutputMode::Save,
-                        _ => OutputMode::Preview,
-                    };
-                },
-            )
-            .label("Image output mode"),
-        )
+        .child(text("Temporary images only").font(Type::SMALL).color(t.p.ink))
         .child(
             row()
                 .w_full()

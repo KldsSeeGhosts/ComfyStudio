@@ -378,8 +378,8 @@ pub fn changes_body(s: &StudioApp, t: &StudioTheme) -> El {
     );
     body.child(
         text(saved_blocker.unwrap_or_else(|| {
-            "Run as saved queues one run of the saved graph at its saved seed. That run \
-             may make more than one picture. Your draft stays."
+            "Run as saved uses the saved seed and settings once. Images are temporary. \
+             Your draft stays."
                 .into()
         }))
         .key("run-as-saved-note")

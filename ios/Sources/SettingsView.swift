@@ -83,14 +83,7 @@ struct SettingsView: View {
                         Text("Sharp (TAESD)").tag(PreviewMethod.taesd)
                         Text("Off").tag(PreviewMethod.none)
                     }
-                    pickerRow("Image outputs", value: outputLabel, selection: Binding(
-                        get: { model.settings.outputMode },
-                        set: { model.settings.outputMode = $0 }
-                    )) {
-                        Text("Follow the workflow").tag(OutputMode.workflow)
-                        Text("Always save").tag(OutputMode.save)
-                        Text("Preview only").tag(OutputMode.preview)
-                    }
+                    Text("Temporary images only")
                     Toggle("Live preview while running", isOn: Binding(
                         get: { model.settings.livePreview },
                         set: { model.settings.livePreview = $0 }
@@ -187,14 +180,6 @@ struct SettingsView: View {
         case .latent2rgb: "Fast color"
         case .taesd: "Sharp (TAESD)"
         case .none: "Off"
-        }
-    }
-
-    private var outputLabel: String {
-        switch model.settings.outputMode {
-        case .workflow: "Follow the workflow"
-        case .save: "Always save"
-        case .preview: "Preview only"
         }
     }
 

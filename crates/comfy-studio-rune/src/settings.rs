@@ -169,7 +169,7 @@ impl Default for AppSettings {
             // A Mac app follows the system's light or dark setting until told otherwise.
             appearance: if cfg!(target_os = "macos") { AppearanceMode::System } else { AppearanceMode::Dark },
             seed_mode: SeedMode::Random,
-            output_mode: OutputMode::Workflow,
+            output_mode: OutputMode::Preview,
             preview_method: PreviewMethod::Auto,
             live_preview: true,
             favorites: BTreeSet::new(),
