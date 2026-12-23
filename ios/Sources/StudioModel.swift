@@ -823,7 +823,7 @@ final class StudioModel {
 
     private func updateResults(_ history: [String: HistoryEntry], client: ComfyClient) {
         let results = PromptTransform.resultsFromHistory(history, server: client.server.absoluteString)
-            .filter { !removedResultIds.contains($0.id) }
+            .filter { $0.byStudio && !removedResultIds.contains($0.id) }
         guard self.results != results else { return }
         withAnimation(Motion.snappy) {
             self.results = results
@@ -1035,18 +1035,18 @@ final class StudioModel {
                 }
                 count = max(1, runCount)
                 prepared = try (0..<count).map { iteration in
-                    try PromptTransform.prepareDraftRun(
+                    let draft = try PromptTransform.prepareDraftRun(
                         workflow.prompt, bypassed: workflow.bypassed, seedMode: seedMode,
-                        iteration: iteration, outputMode: settings.outputMode,
+                        iteration: iteration, outputMode: .preview,
                         workflowName: workflow.name, definitions: definitions)
+                    return try PromptTransform.temporaryPrompt(draft, definitions: definitions)
                 }
             case .saved:
                 count = 1
                 if let reason = savedGraphUnavailableReason {
                     throw ComfyError.workflow(reason)
                 }
-                // The baseline graph itself, byte for byte as values: no rewrites at all.
-                prepared = [savedBaseline!.prompt]
+                prepared = [try PromptTransform.temporaryPrompt(savedBaseline!.prompt, definitions: definitions)]
             }
         } catch {
             // Nothing was claimed or submitted: no queued flag to unwind, and Auto
@@ -1148,15 +1148,23 @@ final class StudioModel {
         }
     }
 
+    /// The shared queue also contains jobs submitted outside Studio.
+    private func isStudioRun(_ id: String) -> Bool {
+        submittedPromptIds.contains(id) || pendingSnapshots[id] != nil || activeSnapshotPromptId == id
+            || (queue.queueRunning + queue.queuePending).contains {
+                $0.promptId == id && $0.extra["studio_workflow"]?.stringValue != nil
+            }
+    }
+
     /// Stops the current run. Auto goes off too: Stop means stop, not skip to the next one.
     func stop() async {
         guard let client else { return }
         auto = false
-        if runState == .running, let id = progressPromptId {
+        if runState == .running, let id = progressPromptId, isStudioRun(id) {
             if (try? await client.interrupt(promptId: id)) != nil, self.client === client {
                 dropCancelledPrompt(id)
             }
-        } else if let id = queue.queuePending.first?.promptId {
+        } else if let id = queue.queuePending.first(where: { isStudioRun($0.promptId) })?.promptId {
             if (try? await client.deleteQueued(promptId: id)) != nil, self.client === client {
                 dropCancelledPrompt(id)
             }
@@ -1165,7 +1173,7 @@ final class StudioModel {
 
     /// Cancels one queue entry: interrupts it when running, removes it when waiting.
     func cancel(promptId: String) async {
-        guard let client else { return }
+        guard let client, isStudioRun(promptId) else { return }
         if queue.queueRunning.contains(where: { $0.promptId == promptId }) {
             if (try? await client.interrupt(promptId: promptId)) != nil, self.client === client {
                 dropCancelledPrompt(promptId)
@@ -1179,17 +1187,18 @@ final class StudioModel {
         await refresh()
     }
 
-    /// Stops the running run and removes everything waiting.
+    /// Stop Studio runs only, leaving other clients' jobs alone.
     func stopAll() async {
         guard let client else { return }
         batchCancelled = true
         auto = false
-        for run in queue.queuePending {
+        for run in queue.queuePending where isStudioRun(run.promptId) {
+            guard self.client === client else { return }
             if (try? await client.deleteQueued(promptId: run.promptId)) != nil, self.client === client {
                 dropCancelledPrompt(run.promptId)
             }
         }
-        if let id = queue.queueRunning.first?.promptId ?? progressPromptId {
+        if self.client === client, let id = queue.queueRunning.first?.promptId ?? progressPromptId, isStudioRun(id) {
             if (try? await client.interrupt(promptId: id)) != nil, self.client === client {
                 dropCancelledPrompt(id)
             }
@@ -1604,7 +1613,9 @@ final class StudioModel {
         let outputs = results.filter { $0.promptId == promptId }
         let images = outputs.filter { $0.media == "image" }
         var image: UIImage?
-        if let first = images.first { image = await self.thumbnail(for: first, maxPixel: 480) }
+        if let first = images.first, first.asset.type != "temp" {
+            image = await self.thumbnail(for: first, maxPixel: 480)
+        }
         let remaining = queue.queueRunning.count + queue.queuePending.count
         await notifier.runFinished(
             workflow: workflow?.name ?? workflowName,

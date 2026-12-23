@@ -95,7 +95,7 @@ struct Settings: Equatable, Codable, Sendable {
     static let `default` = Settings(
         profiles: [ServerProfile(id: "ios", name: "My server", url: "", ssh: nil, service: nil)],
         activeProfile: "ios", cacheMb: 256, previewMethod: .auto, livePreview: true,
-        outputMode: .workflow, tagSuggestions: true, tagStyle: .spaces, notifyWhenDone: true
+        outputMode: .preview, tagSuggestions: true, tagStyle: .spaces, notifyWhenDone: true
     )
 
     init(profiles: [ServerProfile], activeProfile: String, cacheMb: Int, previewMethod: PreviewMethod,
@@ -123,7 +123,7 @@ struct Settings: Equatable, Codable, Sendable {
         cacheMb = (try? container.decode(Int.self, forKey: .cacheMb)) ?? fallback.cacheMb
         previewMethod = (try? container.decode(PreviewMethod.self, forKey: .previewMethod)) ?? fallback.previewMethod
         livePreview = (try? container.decode(Bool.self, forKey: .livePreview)) ?? fallback.livePreview
-        outputMode = (try? container.decode(OutputMode.self, forKey: .outputMode)) ?? fallback.outputMode
+        outputMode = .preview
         tagSuggestions = (try? container.decode(Bool.self, forKey: .tagSuggestions)) ?? fallback.tagSuggestions
         tagStyle = (try? container.decode(TagStyle.self, forKey: .tagStyle)) ?? fallback.tagStyle
         notifyWhenDone = (try? container.decode(Bool.self, forKey: .notifyWhenDone)) ?? fallback.notifyWhenDone

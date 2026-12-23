@@ -898,7 +898,7 @@ final class PromptHeadTests: XCTestCase {
         model.connection = .connected
         model.queue = ComfyQueue(
             queueRunning: [],
-            queuePending: [QueueItem(number: 1, promptId: "cancelled-run-1", prompt: [:], extra: [:])]
+            queuePending: [QueueItem(number: 1, promptId: "cancelled-run-1", prompt: [:], extra: ["studio_workflow": .string("Studio")])]
         )
 
         // Confirmed cancellation drops the prompt before refresh so /history/{id} is never queried.
@@ -1854,7 +1854,7 @@ final class SavedGraphStateTests: XCTestCase {
         await model.runAsSaved()
 
         XCTAssertEqual(SavedGraphStubStore.shared.submittedBodies.count, 1, "exactly one saved run")
-        XCTAssertEqual(try submittedPrompt(), alphaPrompt(), "saved graph submitted unchanged")
+        XCTAssertEqual(try submittedPrompt(), PromptTransform.applyOutputMode(alphaPrompt(), mode: .preview, workflowName: ""))
         XCTAssertEqual(model.workflow?.prompt, draftBefore, "draft preserved")
         XCTAssertEqual(model.workflow?.bypassed, bypassBefore, "draft bypass preserved")
         XCTAssertEqual(model.workflow?.prompt["5"]?.inputs["seed"], .number(42), "draft seed untouched")
@@ -2113,11 +2113,11 @@ final class SavedGraphStateTests: XCTestCase {
 
         await model.runAsSaved()
         let saved = try submittedPrompt()
-        XCTAssertEqual(saved, gammaPrompt(), "saved Krea graph submitted unchanged")
+        XCTAssertEqual(saved, PromptTransform.applyOutputMode(gammaPrompt(), mode: .preview, workflowName: ""))
         XCTAssertEqual(saved["8"]?.inputs["strength_model"], .number(0.55))
         XCTAssertEqual(saved["11"]?.classType, "ImageUpscaleWithModel")
         XCTAssertEqual(saved["12"]?.inputs["scale_by"], .number(0.375))
-        XCTAssertEqual(saved["13"]?.classType, "SaveImage", "output nodes are not rewritten")
+        XCTAssertEqual(saved["13"]?.classType, "PreviewImage")
 
         SavedGraphStubStore.shared.clearSubmissions()
         await model.generate()
@@ -2202,7 +2202,7 @@ final class SavedGraphStateTests: XCTestCase {
         // Exact replay submits the saved graph and cannot trigger Auto.
         model.auto = true
         await model.runAsSaved()
-        XCTAssertEqual(try submittedPrompt(), turboLeadPrompt(), "the saved graph, preset included nowhere")
+        XCTAssertEqual(try submittedPrompt(), PromptTransform.applyOutputMode(turboLeadPrompt(), mode: .preview, workflowName: ""))
         XCTAssertFalse(model.auto, "exact replay turns Auto off")
         XCTAssertEqual(model.workflow?.prompt["76"]?.inputs["sampler_name"], .string("er_sde"), "the draft keeps its choice")
     }

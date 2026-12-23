@@ -342,7 +342,7 @@ struct RunAsSavedConfirmation: ViewModifier {
                 }
                 .disabled(RunAsSavedButton.blockedReason(model) != nil)
             } message: {
-                Text("Queues exactly one run of the workflow as it is saved on the server. Your edits, LoRA switches, seed mode, run count and output setting are not used, and your draft stays as it is.")
+                Text("Uses the saved seed and settings once. Images are temporary. Your draft stays as it is.")
             }
     }
 }

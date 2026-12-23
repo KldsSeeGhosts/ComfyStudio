@@ -61,6 +61,9 @@ async fn upload(
     id: &str,
     asset: Asset,
 ) -> Result<String, String> {
+    if asset.kind == "temp" {
+        return Err("Temporary images cannot be copied to server inputs. Use a standard LoadImage node.".into());
+    }
     source_value(&asset).ok_or("Invalid source filename.")?;
     let (name, mime) = filename(id, &asset)?;
     let bytes = client
@@ -456,7 +459,7 @@ mod tests {
     #[test]
     fn noncore_prepare_retry_autorun_and_reuse() {
         let (mut s, rx) = fixture(
-            "CustomLoadImage",
+            "LoadImageOutput",
             vec![
                 (503, "busy"),
                 (200, "pixels"),
