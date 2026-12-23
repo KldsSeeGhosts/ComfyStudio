@@ -1,3 +1,4 @@
+AnimaLLLiteApply
 AnimaLoRARemapTagLoader
 AnimaRoleRefKVApply
 BasicGuider
@@ -9,6 +10,7 @@ CLIPLoader
 CLIPSetLastLayer
 CLIPTextEncode
 CLIPTextEncodeFlux
+Canny
 CheckpointLoaderSimple
 ColorMatch
 ComfyMathExpression
@@ -32,6 +34,7 @@ GetImageSize
 GrowMask
 ImageCompositeMasked
 ImageCrop
+ImageInvert
 ImageScale
 ImageScaleBy
 ImageScaleToTotalPixels
@@ -66,6 +69,7 @@ ManualSigmas
 MaskComposite
 MiniMaxH3ImageConditioning
 MiniMaxH3ImageToVideo
+ModelPatchLoader
 ModelSamplingAuraFlow
 ModelSamplingDiscrete
 ModelSamplingFlux
@@ -90,6 +94,7 @@ SkipLayerGuidanceDiTSimple
 SnapRef
 SolidMask
 StringConcatenate
+TextEncodeMOSSImageEdit
 TextEncodeQwenImage21
 TextEncodeQwenImageEditPlus
 ThresholdMask
