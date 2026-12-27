@@ -1,8 +1,9 @@
 namespace studio
 
 fn Studio.clear_takes(mut s: Studio, mut win: ui.Window) needs { ui.WindowHost } {
-    for take in s.takes { win.release_image(take.id) }
+    for take in s.takes { if !take.id.is_none() { win.release_image(take.id) } }
     s.takes.clear()
+    s.play_started = 0
     s.at = 0
     s.compare = false
     s.history.clear()
@@ -12,13 +13,17 @@ fn Studio.add_take(mut s: Studio, mut win: ui.Window, move picture: image.Image,
     let id = win.upload_image(picture.pixels.view_of(), picture.w.to_u64(), picture.h.to_u64())
     if id.is_none() { s.fail_job("Could not display the image."); return }
     if !png.is_empty() { picture.pixels = [] }
-    let take = Take { id, png, w: picture.w.to_f32(), h: picture.h.to_f32(), title: title.clone(), source: source.clone(), fields: fields.clone(), pixels: picture }
+    let take = Take { id, encoded:png, w: picture.w.to_f32(), h: picture.h.to_f32(), title: title.clone(), source: source.clone(), fields: fields.clone(), pixels: picture }
+    s.keep_take(mut win,move take)
+}
+
+fn Studio.keep_take(mut s: Studio, mut win: ui.Window, move take: Take) needs { ui.WindowHost } {
     // Keep an upper bound on decoded memory even for large canvas sizes.
-    let bytes = (take.w*take.h).to_u64()*4 + take.png.len()
+    let bytes = (take.w*take.h).to_u64()*4 + take.encoded.len()
     let keep = 0u64
     for i in 0..s.takes.len() {
         let prev = s.takes[s.takes.len()-1-i]
-        bytes += (prev.w*prev.h).to_u64()*4 + prev.png.len()
+        bytes += (prev.w*prev.h).to_u64()*4 + prev.encoded.len()
         if bytes > 50331648 || keep >= 7 { break }
         keep += 1
     }
@@ -26,7 +31,7 @@ fn Studio.add_take(mut s: Studio, mut win: ui.Window, move picture: image.Image,
         let saved: Vec<Take> = []
         let drop = s.takes.len() - keep
         for i in 0..s.takes.len() {
-            if i < drop { win.release_image(s.takes[i].id) }
+            if i < drop && !s.takes[i].id.is_none() { win.release_image(s.takes[i].id) }
         }
         for _ in 0..keep {
             if (try s.takes.pop()) is .Ok(t) { saved.push(t) }
@@ -36,17 +41,18 @@ fn Studio.add_take(mut s: Studio, mut win: ui.Window, move picture: image.Image,
             if (try saved.pop()) is .Ok(t) { s.takes.push(t) }
         }
     }
+    s.play_started = 0
     s.revision += 1
     s.takes.push(take)
     s.at = s.takes.len()-1
-    if s.takes.len() < 2 { s.compare = false }
+    if !s.can_compare() { s.compare = false }
 }
 
 fn Studio.done(mut s: Studio) {
     s.running = false
     s.stopping = false
     s.serial += 1
-    s.status = "Take ${s.serial} ready"
+    s.status = if s.video { "Clip ${s.serial} ready" } else { "Take ${s.serial} ready" }
     if s.left > 0 { s.left -= 1 }
     if s.looping && s.left == 0 { s.left = 1 }
     if s.left == 0 { s.cue = .Ready }
@@ -71,6 +77,9 @@ fn Studio.workflow(mut s: Studio, move r: Reply, op: str) {
     s.has_negative = r.has_negative
     s.upscalers = r.upscalers
     s.source_slot = r.source_slot
+    if s.video != r.video { s.looping = false; s.count = 1 }
+    s.video = r.video
+    s.play_started = 0
     s.editor = r.editor
     s.replace = r.replace
     if op == "add" || op == "remove" { s.page = .Tune; return }
@@ -79,7 +88,7 @@ fn Studio.workflow(mut s: Studio, move r: Reply, op: str) {
         s.page = .Compose
         return
     }
-    if s.server != "" && op == "open" && r.positive == "" && r.fields.is_empty() {
+    if op == "open" && r.positive == "" && r.fields.is_empty() {
         if r.negative != "" { s.lines[NEGATIVE].edit.set(r.negative) }
         s.page = if s.has_positive { Panel.Compose } else { Panel.Tune }
         return
@@ -110,6 +119,7 @@ fn Studio.accept(mut s: Studio, mut win: ui.Window, move r: Reply, move data: Ve
                 s.clear_takes(mut win)
                 s.server = ""
                 s.inputs.clear()
+                s.guides.clear()
                 s.workflows.clear()
                 s.name = "Choose a server"
                 s.page = .Server
@@ -123,6 +133,7 @@ fn Studio.accept(mut s: Studio, mut win: ui.Window, move r: Reply, move data: Ve
                 s.address = s.server.clone()
                 s.last_server = s.server.clone()
             }
+            s.guides = r.guides
             s.workflows = r.items
             s.ready = false
             s.name = "Choose a workflow"
@@ -136,9 +147,15 @@ fn Studio.accept(mut s: Studio, mut win: ui.Window, move r: Reply, move data: Ve
                 s.status = r.name
             }
         }
-        "workflow" => s.workflow(move r, op)
+        "workflow" => {
+            s.workflow(move r, op)
+            if op == "open" && s.from_take && s.video && s.source_slot && s.at < s.takes.len() {
+                s.attach()
+            }
+            s.from_take = false
+        }
         "tags" => {
-            if s.lines[s.tag_line].edit.value == r.value && s.page == .Compose && s.tag_due == 0 && s.work == "" {
+            if s.lines[s.tag_line].edit.value == r.value && (s.page == .Compose || s.page == .Fields) && s.tag_due == 0 && s.work == "" {
                 s.tags = r.items
                 s.replacements = r.fields
             }
@@ -159,7 +176,7 @@ fn Studio.accept(mut s: Studio, mut win: ui.Window, move r: Reply, move data: Ve
         }
         "source" => {
             let i = std.num.parse_u64(r.name) ?? s.inputs.len()
-            if i < s.inputs.len() { s.inputs[i].value = r.value; s.page = .Tune; s.status = "Reference attached" }
+            if i < s.inputs.len() { s.inputs[i].value = r.value; s.page = if s.video { .Compose } else { .Tune }; s.status = "Reference attached" }
         }
         "queued" => {
             s.running = true
@@ -181,21 +198,27 @@ fn Studio.accept(mut s: Studio, mut win: ui.Window, move r: Reply, move data: Ve
             s.stopping = false
             s.status = "Loading result"
         }
-        "image" => {
+        "image" | "clip" => {
             let current = s.queued.len() > 0
             let fields: Vec<str> = if current { s.pending.clone() } else { r.fields }
-            if (try image.decode(data.view_of(), image.Caps { max_pixels: 25165824 })) is .Ok(p) {
+            if r.op == "clip" {
+                let empty = image.Image { w:0,h:0,pixels:[] }
+                let clip = Take { id:ui.ImageId.none(),w:0.0,h:0.0,clip:clip_type(r.name),title:r.name,
+                    source:r.value,fields,pixels:empty,encoded:data }
+                s.keep_take(mut win,move clip)
+            } else if (try image.decode(data.view_of(), image.Caps { max_pixels: 25165824 })) is .Ok(p) {
                 if data.len() < 8 || data[0] != 137u8 || data[1] != 80u8 { data.clear() }
                 let before = s.revision
                 s.add_take(mut win, move p, r.name, r.value, fields, move data)
                 if before == s.revision { return }
-                if current {
-                    if (try s.queued.pop()) is .Err(_) { s.fail_job("Missing queued result."); return }
-                    if s.queued.is_empty() { s.done() }
-                } else { s.page = .Compose; s.status = "" }
             } else {
                 s.fail_job("Cannot decode this image. Try a PNG or JPEG under 25 megapixels.")
+                return
             }
+            if current {
+                if (try s.queued.pop()) is .Err(_) { s.fail_job("Missing queued result."); return }
+                if s.queued.is_empty() { s.done() }
+            } else { s.page = .Compose; s.status = "" }
         }
         "history" => { s.history = r.items; s.browse(.Gallery, r.fields) }
         "saved" => {
@@ -213,7 +236,7 @@ fn Studio.submit(mut s: Studio, commands:std.sync.Channel<Request>, op: str, arg
     else { s.fail_job("The workflow engine is unavailable.") }
 }
 
-fn Studio.local(mut s: Studio, mut win: ui.Window, commands:std.sync.Channel<Request>, op: str, arg: str) needs { ui.WindowHost, std.sys.Fs } {
+fn Studio.local(mut s: Studio, mut win: ui.Window, commands:std.sync.Channel<Request>, op: str, arg: str) needs { ui.WindowHost, std.sys.Fs, std.sys.Env, Player, Speaker } {
     match op {
         "up" | "down" => {
             let i = std.num.parse_u64(arg) ?? s.lines.len()
@@ -222,6 +245,7 @@ fn Studio.local(mut s: Studio, mut win: ui.Window, commands:std.sync.Channel<Req
             s.tags.clear()
             s.dirty = true
         }
+        "play" => s.play_clip()
         "copy" => {
             let ok = win.clipboard_write(compose(values(s.lines)))
             s.status = if ok { "Prompt copied" } else { "Clipboard unavailable" }
@@ -233,7 +257,7 @@ fn Studio.local(mut s: Studio, mut win: ui.Window, commands:std.sync.Channel<Req
     }
 }
 
-fn Studio.tick(mut s: Studio, mut win: ui.Window, now: u64, commands: std.sync.Channel<Request>, results: std.sync.Channel<Answer>) -> bool needs { ui.WindowHost, std.sys.Fs } {
+fn Studio.tick(mut s: Studio, mut win: ui.Window, now: u64, commands: std.sync.Channel<Request>, results: std.sync.Channel<Answer>) -> bool needs { ui.WindowHost, std.sys.Fs, std.sys.Env, Player, Speaker } {
     s.clock = now
     if s.waiting != "" {
         let .Ok(out) = results.try_recv() else { return false }
@@ -254,9 +278,20 @@ fn Studio.tick(mut s: Studio, mut win: ui.Window, now: u64, commands: std.sync.C
     if s.running && s.clock >= s.due {
         if s.server == "" {
             let variant = if s.random { s.seed + s.serial } else { s.seed }
-            let proof = postcard(variant)
+            let proof = s.demo_frame(variant)
             s.add_take(mut win, move proof, "Study ${s.serial+1}", "", s.pending.clone(), [])
-            if s.running { s.done() }
+            if s.running {
+                if s.video {
+                    let t = timing(s.inputs)
+                    let duration = if t.fps==0 || t.frames==0 || t.frames>100000 { 5000u64 } else { t.frames*1000/t.fps }
+                    s.takes[s.at].duration_ms = duration
+                    s.takes[s.at].clip = "demo"
+                    s.takes[s.at].title = "Motion study ${s.serial+1}"
+                    s.play_demo()
+                    s.compare = false
+                }
+                s.done()
+            }
         } else { s.submit(commands,"poll","") }
         return true
     }
@@ -266,7 +301,7 @@ fn Studio.tick(mut s: Studio, mut win: ui.Window, now: u64, commands: std.sync.C
         if s.server == "" {
             s.running = true
             s.due = now + 740
-            s.status = "Drawing study"
+            s.status = if s.video { "Simulating camera motion" } else { "Drawing study" }
         } else {
             s.status = "Submitting"
             s.submit(commands,"run","")

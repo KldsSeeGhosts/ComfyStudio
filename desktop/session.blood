@@ -14,6 +14,7 @@ struct Request {
 }
 
 struct Input {
+    kind: str = ""
     node: str
     label: str
     key: str
@@ -36,6 +37,8 @@ struct Reply {
     replace: bool = false
     upscalers: Vec<str> = []
     source_slot: bool = false
+    video: bool = false
+    guides: Map<str,Guide> = Map.new<str,Guide>()
     items: Vec<str> = []
     fields: Vec<str> = []
     inputs: Vec<Input> = []
@@ -105,17 +108,25 @@ fn Session.connect(mut s:Session,address_text:str) -> Reply needs {http.Client,s
         ("h3_create","MiniMax H3 Image"),("h3_edit","MiniMax H3 Image edit"),
         ("h3_create_gguf","MiniMax H3 Image (GGUF)"),("h3_edit_gguf","MiniMax H3 Image edit (GGUF)"),
         ("flux3_klein","Flux 3 Klein"),("flux3_klein_edit","Flux 3 Klein edit"),
-        ("qwen_edit_2511","Qwen Image edit"),("z_image_turbo","Z Image Turbo"),("seedvr2_upscale","SeedVR2 upscale")] {
+        ("qwen_edit_2511","Qwen Image edit"),("z_image_turbo","Z Image Turbo"),("seedvr2_upscale","SeedVR2 upscale"),
+        ("animate","Wan 2.2 · 5B"),("wan22_animate","Wan 2.2 · 14B"),
+        ("ltx25_animate","LTX 2.5"),("h3_animate","MiniMax H3 Video")] {
         let raw=std.sys.Fs.read_text("${s.root}/starters/$key.json") ?? ""
         let graph=decode_graph(raw)
         if !valid(graph) {continue}
+        let video = video_graph(graph)
         let nodes=graph.values_view_mut()
         for n in mut nodes {
-            for input_key in ["ckpt_name","unet_name","model_name","vae_name","clip_name"] {
+            for input_key in ["ckpt_name","unet_name","model_name","vae_name","clip_name","clip_name1","clip_name2","lora_name"] {
                 let .Some(current)=input(n,input_key).as_str() else {continue}
                 let names=options(s.defs,n.class_type,input_key)
                 if names.contains(current) {continue}
                 for candidate in names {
+                    if candidate.replace("\\","/").ends_with("/$current") {
+                        n.inputs.insert(input_key.clone(),string(candidate))
+                        break
+                    }
+                    if video || input_key == "lora_name" { continue }
                     if (family(current)!="" && family(current)==family(candidate)) || n.class_type=="UpscaleModelLoader" {
                         n.inputs.insert(input_key.clone(),string(candidate))
                         break
@@ -123,9 +134,15 @@ fn Session.connect(mut s:Session,address_text:str) -> Reply needs {http.Client,s
                 }
             }
         }
+        if key == "animate" {
+            let text = graph.clone()
+            let _ = text.remove("10")
+            let _ = text.modify("12") { mut latent => let _ = latent.inputs.remove("start_image") }
+            s.starters.insert("Built in/Wan 2.2 · 5B from text",text)
+        }
         s.starters.insert("Built in/$name",graph)
     }
-    Reply {op:"connected",value:s.server.clone(),items:s.starters.keys_view().to_vec()}
+    s.workflow_list()
 }
 
 fn Session.dispatch(mut s:Session,r:Request) -> Reply needs {http.Client,std.sys.Fs,std.sys.Random,std.sys.Clock} fails {Problem} {

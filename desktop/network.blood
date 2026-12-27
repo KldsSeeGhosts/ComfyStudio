@@ -142,8 +142,10 @@ fn Session.fetch(s:Session, target:Endpoint, body:str="", move upload:Vec<u8> = 
         }
         _=>{}
     }
-    req.max_response_bytes=match target { .Definitions=>134217728, .Image {..}=>67108864, _=>33554432 }
-    req.timeout=if target is .Tags {
+    req.max_response_bytes=match target { .Definitions=>134217728, .Image {file,..}=>if clip_type(file)!="" { 268435456 } else { 67108864 }, _=>33554432 }
+    req.timeout=if req.max_response_bytes == 268435456 {
+        http.ClientTimeout {connect_ms:5000,headers_ms:30000,total_ms:180000}
+    } else if target is .Tags {
         http.ClientTimeout {connect_ms:2000,headers_ms:3000,total_ms:5000}
     } else if target is .Definitions {
         http.ClientTimeout {connect_ms:5000,headers_ms:180000,total_ms:180000}

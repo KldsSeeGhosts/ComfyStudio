@@ -9,9 +9,9 @@ Package {
     ]
     ffi: Ffi {
         symbols: ["CFURLCreateFromFileSystemRepresentation", "CFRelease", "AudioServicesCreateSystemSoundID",
-                  "AudioServicesDisposeSystemSoundID", "AudioServicesPlaySystemSound", "PlaySoundW"]
-        macos: Link { frameworks: ["AudioToolbox", "CoreFoundation"] }
-        windows: Link { libs: ["winmm"] }
+                  "AudioServicesDisposeSystemSoundID", "AudioServicesPlaySystemSound", "PlaySoundW", "LSOpenCFURLRef", "ShellExecuteW"]
+        macos: Link { frameworks: ["AudioToolbox", "CoreFoundation", "CoreServices"] }
+        windows: Link { libs: ["winmm", "shell32"] }
     }
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }

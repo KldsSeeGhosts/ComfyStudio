@@ -35,6 +35,7 @@ fn composer(s: Studio, mut v: ui.View<Action>, p: Palette, w: f32) {
         return
     }
     v.scroll("lines",ui.Box { h:.Fill,gap:5.0 }) { v =>
+        if s.source_slot && !s.video { source_controls(s,mut v,p) }
         for i in 0..s.lines.len() {
             if i == NEGATIVE && !s.has_negative { continue }
             if i == 0 || i == 5 || i == BASE {
@@ -56,22 +57,42 @@ fn composer(s: Studio, mut v: ui.View<Action>, p: Palette, w: f32) {
     }
 }
 
+fn essential(input: Input) -> bool {
+    if input.image || input.lora { return true }
+    match input.key {
+        "ckpt_name" | "unet_name" | "width" | "height" | "steps" | "cfg" | "denoise"
+        | "seed" | "noise_seed" | "strength_model" | "strength_clip" | "scale_by"
+        | "resolution" | "megapixels" | "length" | "fps" | "model_name" | "strength" => true
+        _ => !input.options.is_empty() && !input.options.contains(input.value)
+    }
+}
+
 fn tune(s: Studio, mut v: ui.View<Action>, p: Palette) {
     v.row("tune",ui.Box { h:fixed(34.0),align:.Center }) { v =>
-        title(mut v,"title","Workflow inputs",p.ink)
-        button(mut v,p,"add","+ LoRA",fixed(90.0),32.0,.Active,.Panel {page:.Loras})
+        title(mut v,"title",if s.advanced { "All inputs" } else { "Essentials" },p.ink)
+        button(mut v,p,"advanced",if s.advanced { "Essentials" } else { "All inputs" },fixed(96.0),32.0,.Neutral,.Advanced)
+        if s.has_positive {
+            v.spacer("gap",fixed(5.0),.Fill)
+            button(mut v,p,"add","+ LoRA",fixed(82.0),32.0,.Active,.Panel {page:.Loras})
+        }
     }
-    v.scroll("controls",ui.Box { h:.Fill,gap:6.0 }) { v =>
+    let mode = if s.advanced { "all" } else { "essential" }
+    let transition = reveal(mut v,5.0)
+    v.scroll("controls$mode",ui.Box { h:.Fill,gap:6.0,style:transition }) { v =>
+        let previous = ""
+        let has_essentials = for input in s.inputs { if essential(input) { break true } } else { false }
         let krea = false
         for input in s.inputs {
             if input.key == "type" && input.value == "krea2" { krea = true }
         }
         for i in 0..s.inputs.len() {
             let input = s.inputs[i]
-            if i==0 || input.node != s.inputs[i-1].node {
+            if !s.advanced && has_essentials && !essential(input) { continue }
+            if input.node != previous {
+                previous = input.node.clone()
                 words(mut v,"group$i",input.group,17.0,ui.FACE_USER,p.rose,.Fill)
             }
-            if input.key=="width" {
+            if input.key=="width" && !s.video {
                 for other in s.inputs {
                     if other.node != input.node || other.key != "height" { continue }
                     let side = if krea { "1376" } else { "1024" }
@@ -125,6 +146,7 @@ fn browser(s: Studio, mut v: ui.View<Action>, p: Palette) {
             button(mut v,p,"import","Import JSON / PNG",fixed(144.0),32.0,.Active,.Task {op:"import"})
         }
     }
+    if s.page == .Workflows { workflow_tabs(s,mut v,p) }
     if s.page == .Workflows && s.server != "" {
         button(mut v,p,"files","Load server workflows and recipes",.Fill,34.0,.Neutral,.Task {op:"files"})
     }
@@ -141,16 +163,18 @@ fn browser(s: Studio, mut v: ui.View<Action>, p: Palette) {
         let hint = if list.query!="" { "No matches. Try a shorter search." }
             else if s.page==.Loras { "No matches. Check All LoRAs." }
             else if s.page==.Assets { "Load a JSON library in Settings." }
+            else if s.page==.Workflows { "No matching workflows. Try another category." }
             else { "No images yet." }
         words(mut v,"hint",hint,14.0,ui.FACE_REGULAR,p.muted,.Fill)
     }
-    v.scroll("results${list.offset}",ui.Box {h:.Fill,gap:5.0}) { v =>
+    let section = if s.page == .Workflows { s.group.clone() } else { "" }
+    v.scroll("results$section${list.offset}",ui.Box {h:.Fill,gap:5.0}) { v =>
         let end = std.num.min(list.hits.len(),list.offset+PAGE)
         for n in list.offset..end {
             let i = list.hits[n]
             let text = list.labels[i]
             let detail = if s.page==.Assets { s.lines[s.selected].choices[i].tags.clone() }
-                else if s.page==.Workflows { if text.starts_with("Installed/") { "Installed model" } else if text.starts_with("Built in/") { "Built in" } else if text.starts_with("comfy-studio/") { "Recipe" } else { "ComfyUI" } }
+                else if s.page==.Workflows { s.description(text) }
                 else { "" }
             let title = if s.page==.Workflows {
                 text.replace("Installed/","").replace("Built in/","").replace("workflows/","").replace("comfy-studio/recipes/","").replace(".json","")
@@ -210,7 +234,7 @@ fn edit_panel(s: Studio, mut v: ui.View<Action>, p: Palette, w: f32) {
         if s.page==.Compose || s.page==.Tune {
             v.row("workflow",ui.Box {h:fixed(38.0),align:.Center,gap:4.0}) { v =>
                 button(mut v,p,"switch","${s.name}   ⌄",.Fill,38.0,.Highlight,.Panel {page:.Workflows})
-                button(mut v,p,"fields","Fields",fixed(64.0),38.0,if s.page==.Compose { .Active } else { .Quiet },.Panel {page:.Compose})
+                button(mut v,p,"fields",if s.video { "Motion" } else { "Fields" },fixed(68.0),38.0,if s.page==.Compose { .Active } else { .Quiet },.Panel {page:.Compose})
                 button(mut v,p,"tune","Tune",fixed(56.0),38.0,if s.page==.Tune { .Active } else { .Quiet },.Panel {page:.Tune})
             }
         } else {
@@ -225,7 +249,8 @@ fn edit_panel(s: Studio, mut v: ui.View<Action>, p: Palette, w: f32) {
 
 fn content(s: Studio, mut v: ui.View<Action>, p: Palette, w: f32) {
     match s.page {
-        .Compose => composer(s,mut v,p,w-34.0)
+        .Compose if s.video => video_controls(s,mut v,p)
+        .Compose | .Fields => composer(s,mut v,p,w-34.0)
         .Tune => tune(s,mut v,p)
         .Server => settings(s,mut v,p)
         .Files => file_panel(s,mut v,p)

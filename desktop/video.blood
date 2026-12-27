@@ -1,0 +1,309 @@
+namespace studio
+
+fn clip_type(name: str) -> str {
+    let lower = std.text.lower(name)
+    for ext in ["mp4","mov","webm","mkv"] {
+        if lower.ends_with(".$ext") { return ext.clone() }
+    }
+    ""
+}
+
+fn clip_header(ext: str, data: [u8]) -> bool {
+    if data.len() < 12 { return false }
+    if ext == "mp4" || ext == "mov" {
+        let box = std.text.from_utf8_slice(data[4..8]) ?? ""
+        return box == "ftyp" || box == "moov" || box == "mdat"
+    }
+    (ext == "webm" || ext == "mkv") && data[0]==26u8 && data[1]==69u8 && data[2]==223u8 && data[3]==163u8
+}
+
+fn Studio.attach(mut s: Studio) {
+    if s.at >= s.takes.len() || s.takes[s.at].clip != "" { return }
+    if s.server != "" {
+        s.task("source",s.takes[s.at].source.clone())
+    } else {
+        for i in 0..s.inputs.len() {
+            if s.inputs[i].image { s.inputs[i].value = s.takes[s.at].title.clone() }
+        }
+    }
+}
+
+@derive(Copy) struct Timing {
+    frames: u64 = 0
+    fps: u64 = 0
+    stride: u64 = 0
+    tail: u64 = 1
+}
+
+fn timing(inputs: Vec<Input>) -> Timing {
+    let t = Timing {}
+    for c in inputs {
+        if c.key == "fps" || (c.key == "frame_rate" && t.fps == 0) {
+            t.fps = (std.num.parse_f64(c.value) ?? 0.0).to_u64()
+        }
+        if c.key == "length" {
+            t.frames = std.num.parse_u64(c.value) ?? 0
+            t.stride = match c.kind {
+                "WanImageToVideo" | "Wan22ImageToVideoLatent" => 4
+                "EmptyLTXVLatentVideo" => 8
+                "MiniMaxH3ImageToVideo" => { t.tail = 4; 8 }
+                _ => 0
+            }
+        }
+    }
+    t
+}
+
+fn Timing.count(t: Timing, seconds: u64) -> u64 {
+    if t.fps == 0 || t.fps > 240 || t.stride == 0 { return 0 }
+    seconds * t.fps / t.stride * t.stride + t.tail
+}
+
+fn Studio.set_input(mut s: Studio, i: u64, text: str) {
+    if i >= s.inputs.len() { return }
+    s.inputs[i].value = text.clone()
+    if !s.video || timing(s.inputs).stride == 0 { return }
+    let key = s.inputs[i].key.clone()
+    if key != "length" && key != "fps" { return }
+    for j in 0..s.inputs.len() {
+        let target = s.inputs[j]
+        if (key=="length" && target.kind=="LTXVEmptyLatentAudio" && target.key=="frames_number")
+            || (key=="fps" && target.kind.starts_with("LTXV") && target.key=="frame_rate") {
+            s.inputs[j].value = text.clone()
+        }
+    }
+}
+
+fn Studio.duration(mut s: Studio, seconds: u64) {
+    let frames = timing(s.inputs).count(seconds)
+    if frames == 0 { return }
+    for i in 0..s.inputs.len() {
+        if s.inputs[i].key == "length" { s.set_input(i,"$frames"); return }
+    }
+}
+
+fn source_controls(s: Studio, mut v: ui.View<Action>, p: Palette) {
+    for i in 0..s.inputs.len() {
+        if !s.inputs[i].image { continue }
+        let ref = s.inputs[i].value
+        v.row("source$i",ui.Box {h:fixed(35.0),gap:6.0,align:.Center}) { v =>
+            if s.video {
+                words(mut v,"heading","First frame",18.0,ui.FACE_USER,p.rose,fixed(94.0))
+            }
+            if s.server!="" {
+                button(mut v,p,"upload",if ref=="" { "Upload image…" } else { ref.clone() },.Fill,35.0,.Neutral,.Task {op:"upload",arg:"$i"})
+            } else {
+                for take in s.takes {
+                    if ref == take.title && take.clip=="" { photo(mut v,take,"source",42.0,32.0); break }
+                }
+                words(mut v,"file",if ref=="" { "Demo image" } else { ref.clone() },14.0,ui.FACE_SEMIBOLD,p.muted,.Fill)
+            }
+            if s.source_slot && s.at < s.takes.len() && s.takes[s.at].clip == "" {
+                button(mut v,p,"use","Use take",fixed(83.0),35.0,.Highlight,.Attach)
+            }
+        }
+    }
+}
+
+fn video_controls(s: Studio, mut v: ui.View<Action>, p: Palette) {
+    v.scroll("shot",ui.Box {h:.Fill,gap:if v.height()<700.0 { 5.0 } else { 9.0 }}) { v =>
+        if s.source_slot {
+            source_controls(s,mut v,p)
+        }
+        if s.has_positive {
+            words(mut v,"motion","Direct the shot",20.0,ui.FACE_USER,p.rose,.Fill)
+            editor_line(s,mut v,p,5)
+            editor_line(s,mut v,p,9)
+            v.row("camera",ui.Box {h:fixed(34.0),gap:5.0}) { v =>
+                for (key,name,text) in [("still","Locked","locked camera, static framing"),
+                                        ("push","Push in","slow camera push in"),
+                                        ("pan","Pan right","smooth camera pan to the right")] {
+                    button(mut v,p,key,name,.Fill,34.0,if s.lines[9].edit.value == text { .Active } else { .Neutral },.Set {i:9,text:text.clone()})
+                }
+            }
+            editor_line(s,mut v,p,8)
+            editor_line(s,mut v,p,BASE)
+            if s.has_negative { editor_line(s,mut v,p,NEGATIVE) }
+        }
+        let t = timing(s.inputs)
+        if t.frames>0 && t.fps>0 {
+            v.row("time",ui.Box {h:fixed(32.0),align:.Center}) { v =>
+                words(mut v,"label","Timing",20.0,ui.FACE_USER,p.rose,.Fill)
+                label(mut v,"summary","${t.frames} frames  ·  ${t.fps} fps",p.muted)
+            }
+            if t.count(3)>0 {
+                v.row("duration",ui.Box {h:fixed(36.0),gap:5.0}) { v =>
+                    for seconds in [2u64,3u64,5u64] {
+                        button(mut v,p,"t$seconds","$seconds sec",.Fill,36.0,if t.frames==t.count(seconds) { .Active } else { .Neutral },.Duration {seconds})
+                    }
+                }
+            }
+        }
+        if s.server != "" {
+            words(mut v,"output",if s.temporary { "Switch to workflow output settings in Tune." } else { "Clips save on the ComfyUI server." },13.0,ui.FACE_REGULAR,p.muted,.Fill)
+        }
+    }
+    v.row("tools",ui.Box {h:fixed(34.0),gap:5.0}) { v =>
+        if s.has_positive { button(mut v,p,"all","All prompt fields",.Fill,34.0,.Highlight,.Panel {page:.Fields}) }
+        button(mut v,p,"save","Save recipe",.Fill,34.0,.Neutral,.Panel {page:.Recipe})
+    }
+}
+
+fn Studio.can_compare(s: Studio) -> bool {
+    if s.takes.len() < 2 || s.at >= s.takes.len() { return false }
+    let other = if s.at==0 { 1u64 } else { s.at-1 }
+    s.takes[s.at].clip=="" && s.takes[other].clip==""
+}
+
+fn Studio.play_demo(mut s: Studio) {
+    s.play_started = if s.play_started==0 { s.clock } else { 0 }
+}
+
+fn Studio.playhead(s: Studio) -> f32 {
+    if s.play_started==0 || s.at>=s.takes.len() { return 0.0 }
+    let duration = s.takes[s.at].duration_ms
+    std.num.min(1.0,(s.clock-s.play_started).to_f32()/std.num.max(1u64,duration).to_f32())
+}
+
+extern service Player {
+    fn launch(url: u64, result: u64) -> i32 = "LSOpenCFURLRef"
+    fn open(hwnd: u64, operation: u64, @ptr file: [u16], args: u64, dir: u64, show: i32) -> i64 = "ShellExecuteW"
+}
+
+// Pass only locally named, verified media to the system player on an explicit click.
+fn open_clip(path: str) -> bool needs { Player, Speaker } {
+    if std.os.target() is .MacOs {
+        let url = Speaker.url(0,std.bytes.of_str(path),0u8)
+        if url == 0 { return false }
+        defer Speaker.release(url)
+        return Player.launch(url,0) == 0i32
+    }
+    let file = std.utf16.utf8_to_utf16(path)
+    file.push(0u16)
+    Player.open(0,0,file.view_of(),0,0,1i32) > 32
+}
+
+fn Studio.play_clip(mut s: Studio) needs { std.sys.Fs,std.sys.Env,Player,Speaker } {
+    if s.at>=s.takes.len() { return }
+    let take = s.takes[s.at]
+    if !clip_header(take.clip,take.encoded.view_of()) { s.status = "Cannot play this clip."; return }
+    let path = std.path.join(std.sys.temp_dir(),"studio-${take.source}.${take.clip}")
+    if !s.preview_files.contains(path) {
+        if (try std.sys.Fs.write_atomic(path,take.encoded.view_of())).is_err() {
+            s.status = "Cannot prepare the clip. Save a copy instead."
+            return
+        }
+        s.preview_files.push(path.clone())
+    }
+    if !open_clip(path) { s.status = "Could not open a video player. Save a copy instead." }
+}
+
+fn clip_stage(s: Studio, mut v: ui.View<Action>, p: Palette) {
+    let take = s.takes[s.at]
+    v.col("movie",ui.Box { h:.Fill,align:.Center,justify:.Center,gap:14.0 }) { v =>
+        bloom(mut v,p,0.0)
+        words(mut v,"type","${std.text.upper(take.clip)}  ·  ${take.encoded.len()/1024} KB",14.0,ui.FACE_SEMIBOLD,p.muted,.Hug)
+        button(mut v,p,"play","Play in video player",fixed(215.0),46.0,.Primary,.Play)
+        words(mut v,"file",take.title,13.0,ui.FACE_REGULAR,p.muted,.Hug)
+    }
+}
+
+fn Studio.demo_frame(s: Studio, variant: u64) -> image.Image {
+    if s.video && s.source_slot {
+        for input in s.inputs {
+            if !input.image { continue }
+            for take in s.takes {
+                if take.title == input.value && take.clip == "" { return take.pixels.clone() }
+            }
+        }
+    }
+    postcard(variant)
+}
+
+test "starter video prompts, first frames and linked timing follow the chosen model" {
+    provide { http.Client.Stub(.empty()),std.sys.Host } {
+        let session = Session { root:"../crates/comfy-core" }
+        let list = session.connect("")?
+        let count = 0u64
+        for path in list.items {
+            let .Some(item) = list.guides.get_view(path) else { assert false; return }
+            if item.group!="Video" { continue }
+            count += 1
+            let opened = session.open(path)?
+            assert opened.video && opened.has_positive
+            assert opened.source_slot == !path.ends_with("from text")
+            let s = Studio { lines:sheet() }
+            s.workflow(move opened,"open")
+            s.lines[5].edit.set("wind in the pines")
+            s.lines[NEGATIVE].edit.set("blur")
+            s.duration(3)
+            let t = timing(s.inputs)
+            assert t.frames == t.count(3) && t.frames>=49
+            for i in 0..s.inputs.len() {
+                if s.inputs[i].image { s.set_input(i,"study.png [output]") }
+                if s.inputs[i].key=="frames_number" { assert s.inputs[i].value == "${t.frames}" }
+            }
+            let request = s.request("run","")
+            let w = session.edited(request)?
+            prepare_run(mut w.graph,request)?
+            assert valid(w.graph)
+            let pos = prompt_slot(w.graph,false)
+            let neg = prompt_slot(w.graph,true)
+            assert value(w.graph,pos.id,pos.key) == string("wind in the pines")
+            if s.has_negative { assert value(w.graph,neg.id,neg.key) == string("blur") }
+            if path.contains("14B") { assert value(w.graph,"14","noise_seed").as_u64()==.Some(0) }
+            if path.contains("LTX") {
+                for i in 0..s.inputs.len() { if s.inputs[i].key=="fps" { s.set_input(i,"16") } }
+                for c in s.inputs { if c.key=="frame_rate" { assert c.value=="16" } }
+            }
+            request.temporary = true
+            assert (try prepare_run(mut w.graph,request)).is_err()
+        }
+        assert count==5
+    }
+}
+
+test "only verified clip results reach playback and original export bytes" {
+    provide { http.Client.Stub(.empty()),std.sys.Host } {
+        let s = Session {root:".",server:"http://127.0.0.1:8188",job:"test",token:"ticket"}
+        let graph = std.json.encode(base_graph(true))
+        let asset = r#"{"type":"output","filename":"take.mp4","subfolder":"studio"}"#
+        let response = "{\"test\":{\"prompt\":[0,\"test\",$graph,{\"studio_ticket\":\"ticket\"}],\"outputs\":{\"7\":{\"images\":[$asset],\"videos\":[$asset],\"gifs\":[$asset]}}}}"
+        assert (try s.complete(parse(response.replace("ticket","other")))).is_err()
+        assert s.renders.is_empty()
+        s.job="test"
+        let done = s.complete(parse(response))?
+        assert done.items.len()==1
+        let request = Request {op:"image",arg:done.items[0].clone()}
+        http.ClientStubCtrl.on_get("/view",200,"0000ftypisom")
+        let result = s.take_action(request)?
+        assert result.op=="clip" && result.name=="take.mp4"
+        assert s.frame.len()==12
+        assert !clip_header("mp4",std.bytes.of_str("invalid bytes"))
+        assert !clip_header("exe",s.frame.view_of())
+        assert (try s.take_action(Request {op:"source",arg:done.items[0].clone()})).is_err()
+        assert http.ClientStubCtrl.request_count()==1
+    }
+}
+
+fn demo_movie(s: Studio, mut v: ui.View<Action>, p: Palette, w: f32, h: f32) {
+    let take = s.takes[s.at]
+    let progress = s.playhead()
+    let phase = (1.0 - (progress*6.283185).cos()) * 0.5
+    let camera = if take.fields.len()>9 { take.fields[9].clone() } else { "" }
+    let pan = camera == "smooth camera pan to the right"
+    let locked = camera == "locked camera, static framing"
+    let zoom = if locked { 1.0 } else if pan { 1.18 } else { 1.0 + 0.2*phase }
+    let inset = if pan { (1.0-phase)*0.36*w } else { 0.0 }
+    let frame = panel(mut v,p.paper,8.0)
+    v.col("playback",ui.Box {w:fixed(w),h:fixed(h),gap:10.0,align:.Center}) { v =>
+        v.row("viewport",ui.Box {style:frame,w:.Fill,h:.Fill,align:.Center,justify:.Center}) { v =>
+            if pan { v.spacer("lead",fixed(inset),fixed(1.0)) }
+            photo(mut v,take,"preview",w*zoom,(h-16.0)*zoom)
+        }
+        v.canvas("timeline",ui.Size {w,h:6.0}) { mut c,_ =>
+            c.line(point(3.0,3.0),point(w-3.0,3.0),stroke(4.0,p.lilac))
+            c.line(point(3.0,3.0),point(3.2+progress*(w-6.2),3.0),stroke(4.0,p.rose))
+        }
+    }
+}

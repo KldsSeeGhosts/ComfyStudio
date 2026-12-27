@@ -25,14 +25,23 @@ Settings and choose Connect. The HTTP client supports IPv4 and TLS 1.3.
 - Settings has separate motion and sound controls. The build synthesizes seven
   short effects in Blood. Continuous generation plays a start cue and finite
   batches chime once when the last take arrives.
-- Workflows lists starters based on the installed loaders, encoders and VAEs. Select
+- Filter Workflows by Create, Edit, Upscale or Video. Starters with missing nodes
+  or models appear last and show the first missing dependency. Select
   **Load server workflows and recipes** to request server files. Import accepts
   local ComfyUI JSON or a PNG with prompt metadata.
 - Select the dice beside the fields to reroll between takes. Use Ctrl or Command
   with the up and down arrows to change tag weights. Settings accepts JSON libraries
   such as `{"pose":{"Reading":"sitting, holding a book"}}`.
-- Tune exposes dimensions, sampling, optional upscaling and LoRA weights. Family
-  matches use filenames. All LoRAs shows the full selection.
+- Tune opens on Essentials. Choose All inputs to see the complete workflow.
+  Family matches use filenames. All LoRAs shows the full selection.
+- Choose **Animate** on a still for an image-to-video starter, or use **Workflows**
+  → **Video** for Wan 2.2 text to video. Image starters cover Wan 2.2, LTX 2.5
+  and MiniMax H3. Motion includes camera prompts and approximate 2, 3 and 5 second
+  presets aligned to each model's frame counts. Demo mode simulates camera motion.
+- Video requires workflow output settings. ComfyUI saves clips on the server.
+  Studio retrieves MP4, MOV, WebM and MKV clips up to 256 MiB. Save clip exports
+  the original file. Play in video player writes a temporary copy for the system
+  player. Studio requests its removal on exit.
 - History is scoped to the current connection. The client verifies its own job
   identifier and ticket before fetching results. Stop ends continuous generation
   and removes the current pending job. A running job can still finish.

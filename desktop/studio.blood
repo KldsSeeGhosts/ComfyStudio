@@ -1,6 +1,6 @@
 namespace studio
 
-@derive(Copy, Eq, Show) enum Panel { Compose, Tune, Workflows, Assets, Options, Upscale, Loras, Gallery, Server, Recipe, Files }
+@derive(Copy, Eq, Show) enum Panel { Compose, Fields, Tune, Workflows, Assets, Options, Upscale, Loras, Gallery, Server, Recipe, Files }
 
 enum Action {
     Panel { page: Panel }
@@ -9,6 +9,11 @@ enum Action {
     Set { i: u64, text: str }
     Pick { i: u64 }
     Shuffle { i: u64 }
+    Filter { group: str }
+    Animate
+    Attach
+    Duration { seconds: u64 }
+    Play
     Roll
     Choose { i: u64 }
     Search { query: str }
@@ -17,6 +22,7 @@ enum Action {
     Options { i: u64 }
     Task { op: str, arg: str = "" }
     Theme
+    Advanced
     Motion
     Sound
     Seed
@@ -44,7 +50,9 @@ struct Take {
     source: str = ""
     fields: Vec<str> = []
     pixels: image.Image
-    png: Vec<u8> = []
+    encoded: Vec<u8> = []
+    clip: str = ""
+    duration_ms: u64 = 0
 }
 
 struct Studio {
@@ -54,6 +62,13 @@ struct Studio {
     selected: u64 = 0
     catalog: Catalog = Catalog {}
     workflows: Vec<str> = []
+    guides: Map<str,Guide> = Map.new<str,Guide>()
+    group: str = "All"
+    from_take: bool = false
+    video: bool = false
+    advanced: bool = false
+    play_started: u64 = 0
+    preview_files: Vec<str> = []
     history: Vec<str> = []
     name: str = "Text to image"
     has_positive: bool = true
@@ -130,7 +145,7 @@ fn Studio.go(mut s: Studio, page: Panel) {
     s.tags.clear()
     s.tag_due = 0
     match page {
-        .Workflows => s.browse(page, s.workflows.clone())
+        .Workflows => { s.from_take = false; s.filter_workflows("All","") }
         .Gallery => {
             if s.server == "" { s.page = page }
             else { s.task("history","") }
@@ -164,7 +179,7 @@ fn Studio.choose(mut s: Studio, i: u64) {
             if s.selected < s.inputs.len() { s.inputs[s.selected].value = label }
             s.page = .Tune
         }
-        .Workflows => s.task("open", label)
+        .Workflows => s.task("open",label)
         .Loras => s.task("add", label)
         .Upscale => {
             s.upscale = if i == 0 { "" } else { label }
@@ -195,6 +210,18 @@ fn Studio.request(s: Studio, op: str, arg: str) -> Request {
 fn Studio.begin(mut s: Studio) {
     if s.busy() || !s.ready { return }
     if s.page == .Server { return }
+    if s.video && s.temporary {
+        s.status = "Switch to workflow output settings to save video."
+        s.page = .Tune
+        return
+    }
+    for input in s.inputs {
+        if input.image && input.value.trim() == "" && s.server != "" {
+            s.page = if s.video { .Compose } else { .Tune }
+            s.status = "Choose a source image first."
+            return
+        }
+    }
     s.left = s.count
     s.tag_due = 0
     s.tags.clear()
@@ -224,6 +251,8 @@ fn Studio.cancel(mut s: Studio) {
 fn Studio.select(mut s: Studio, i: u64) {
     if i >= s.takes.len() { return }
     s.at = i
+    s.play_started = 0
+    if !s.can_compare() { s.compare = false }
     if s.page == .Gallery { s.page = .Compose }
 }
 
@@ -244,6 +273,18 @@ fn act(mut s: Studio, move msg: Action, move cmds: ui.Cmds<Action>) -> ui.Cmds<A
     if cue != .Silent { s.cue = cue }
     match msg {
         .Panel { page } => s.go(page)
+        .Filter { group } => {
+            s.from_take = false
+            s.filter_workflows(group,s.catalog.query.clone())
+        }
+        .Animate => {
+            s.expanded = false
+            s.from_take = true
+            s.filter_workflows("Video","")
+        }
+        .Attach => s.attach()
+        .Duration { seconds } => s.duration(seconds)
+        .Play => { if s.at < s.takes.len() && s.takes[s.at].clip=="demo" { s.play_demo() } else { s.task("play","") } }
         .Back => {
             if s.page == .Files { s.page = s.picker.back }
             else if s.expanded { s.expanded = false }
@@ -286,7 +327,7 @@ fn act(mut s: Studio, move msg: Action, move cmds: ui.Cmds<Action>) -> ui.Cmds<A
             else { s.lines[i].shuffle = !s.lines[i].shuffle; s.dirty = true }
         }
         .Roll => s.reroll()
-        .Input { i, text } => { if i < s.inputs.len() { s.inputs[i].value = text } }
+        .Input { i, text } => s.set_input(i,text)
         .Options { i } => {
             if i < s.inputs.len() {
                 s.selected = i
@@ -300,6 +341,7 @@ fn act(mut s: Studio, move msg: Action, move cmds: ui.Cmds<Action>) -> ui.Cmds<A
             if !back && s.catalog.offset + PAGE < s.catalog.hits.len() { s.catalog.offset += PAGE }
         }
         .Task { op, arg } => s.task(op, arg)
+        .Advanced => s.advanced = !s.advanced
         .Theme => { s.dark = !s.dark; s.dirty = true }
         .Motion => { s.motion = !s.motion; s.dirty = true }
         .Sound => { s.sound = !s.sound; s.dirty = true }
@@ -321,7 +363,7 @@ fn act(mut s: Studio, move msg: Action, move cmds: ui.Cmds<Action>) -> ui.Cmds<A
         .FilePath { text } => { s.picker.path = text; s.picker.confirm = false }
         .Take { i } => s.select(i)
         .Restore => s.use_take()
-        .Compare => { if s.takes.len() > 1 { s.compare = !s.compare } }
+        .Compare => { if s.can_compare() { s.compare = !s.compare } }
         .Expand => s.expanded = !s.expanded
     }
     cmds

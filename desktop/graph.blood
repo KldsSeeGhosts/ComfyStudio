@@ -151,6 +151,13 @@ fn prompt_slot(g:Map<str,Node>,negative:bool) -> Slot {
         if !g.contains(id) || !seen.insert(id.clone()) { continue }
         let .Some(n)=g.get_view(id) else { continue }
         if negative && n.class_type=="ConditioningZeroOut" { continue }
+        // Conditioning nodes can carry both sides of a prompt through one node.
+        let branch = if negative { "negative" } else { "positive" }
+        let upstream = source(input(n,branch))
+        if upstream != "" {
+            pending.push(upstream)
+            continue
+        }
         if !negative && node_title(n)=="Style prompt" { continue }
         let dual=n.inputs.contains("negative_prompt")
         for key in ["negative_prompt","prompt","text","value","string","positive","negative","t5xxl","text_g","clip_l","text_l"] {
