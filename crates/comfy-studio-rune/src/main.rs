@@ -17,6 +17,8 @@ mod library_views;
 mod manager_views;
 mod media;
 mod menus;
+mod illustration;
+mod sheet_view;
 mod panel;
 #[cfg(test)]
 mod perf_tests;
@@ -529,8 +531,7 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
     }
     if matches!(&ev.key, Key::Text(t) if t == "?" && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt)
-        && !s.prompt_edit.focused
-        && !s.negative_edit.focused
+        && !typing
         && !s.palette_open
         && !s.save_dialog_open
         && !s.settings_open
@@ -628,8 +629,7 @@ fn on_key(s: &mut StudioApp, ev: &KeyEvent, tx: &mut Tx) -> bool {
         && s.open_chip.is_none()
         && !s.queue_popover_open
         && !s.tune_drawer_open
-        && !s.prompt_edit.focused
-        && !s.negative_edit.focused
+        && !typing
         && !s.controls_filter.focused
         && s.number_target.is_none()
     {
@@ -1293,6 +1293,28 @@ fn scene_studio_fullscreen(s: &mut StudioApp) {
     };
 }
 
+fn scene_illustration(s: &mut StudioApp) {
+    scene_studio_empty(s);
+    s.appearance = AppearanceMode::Light;
+    s.prompt_edit.replace_text("watercolor, fine pencil lines");
+    s.show_sheet(true);
+    for (i, tags) in [
+        (0, "botanist, round glasses"),
+        (1, "linen apron, rolled sleeves"),
+        (2, "leaning on a railing"),
+        (4, "gentle smile"),
+        (5, "waist up, three-quarter view"),
+        (6, "sketching a rare orchid"),
+        (7, "Victorian greenhouse"),
+        (8, "trailing vines and ferns"),
+        (9, "soft morning light"),
+    ] {
+        s.choose_asset(i, tags.into());
+    }
+    s.sheet.random[2] = true;
+    s.sheet.random[8] = true;
+}
+
 fn scene_studio_empty(s: &mut StudioApp) {
     s.appearance = AppearanceMode::Dark;
     s.page = Page::Studio;
@@ -1676,6 +1698,15 @@ const SCENES: &[(&str, fn(&mut StudioApp))] = &[
         s.single_view = true;
         s.open_chip = Some("model-only".into());
         s.chip_anchor = Some("chip-model".into())
+    }),
+    ("studio-illustration", scene_illustration),
+    ("studio-illustration-dark", |s| {
+        scene_illustration(s);
+        s.appearance = AppearanceMode::Dark;
+    }),
+    ("studio-assets", |s| {
+        scene_illustration(s);
+        s.sheet.browse(1);
     }),
     ("studio-empty", scene_studio_empty),
     ("studio-empty-light", |s| {
@@ -4765,6 +4796,83 @@ mod tests {
             .iter()
             .filter(|e| e.key.as_deref() == Some(key))
             .count()
+    }
+
+    #[test]
+    fn continuous_generation_rolls_the_scene_after_each_completion() {
+        let mut rt = test_runtime();
+        rt.update(|s, _| {
+            scene_illustration(s);
+            s.toggle_random(6);
+            s.toggle_random(7);
+            s.set_generate_forever(true, 0.);
+        });
+        let first = rt.state.queue[0].clone();
+        let action = rt.state.sheet.edits[6].text.clone();
+        let location = rt.state.sheet.edits[7].text.clone();
+        for n in 1..160 {
+            rt.frame(n as f64 * 0.05);
+            if rt.state.queue.first().is_some_and(|job| job.prompt_id != first.prompt_id) {
+                break;
+            }
+        }
+        let second = &rt.state.queue[0];
+        assert_ne!(first.prompt_id, second.prompt_id);
+        assert_ne!(state::take_seed(&first.prompt), state::take_seed(&second.prompt));
+        assert_ne!(rt.state.sheet.edits[6].text, action);
+        assert_ne!(rt.state.sheet.edits[7].text, location);
+        for job in [&first, second] {
+            assert!(job.summary.contains("botanist, round glasses, linen apron, rolled sleeves"));
+            assert!(job.summary.contains("waist up, three-quarter view"));
+        }
+        tap(&mut rt, "generate-forever");
+        assert!(!rt.state.auto_queue);
+    }
+
+    #[test]
+    fn illustration_fields_edit_the_submitted_prompt() {
+        let mut rt = test_runtime();
+        tap(&mut rt, "open-fields");
+        tap(&mut rt, "assets-outfit");
+        tap(&mut rt, "browse-assets");
+        tap(&mut rt, "library-search");
+        type_text(&mut rt, "apron");
+        tap(&mut rt, "asset-1-0");
+        assert!(rt.state.prompt_edit.text.contains("linen apron"));
+        tap(&mut rt, "random-pose");
+        assert!(rt.state.sheet.random[2]);
+        tap(&mut rt, "field-character");
+        type_text(&mut rt, "observ");
+        assert!(rt.find("tag-sug-0").is_some());
+        hit(&mut rt, Key::Tab);
+        assert!(rt.state.sheet.edits[0].text.contains("observatory"));
+        tap(&mut rt, "field-expression");
+        type_text(&mut rt, "smile");
+        rt.key(KeyEvent { key: Key::Up, mods: Mods { ctrl: true, ..Default::default() } });
+        settle(&mut rt);
+        assert!(rt.state.prompt_edit.text.contains("(smile:1.1)"));
+        tap(&mut rt, "segment-Full prompt");
+        assert!(rt.find("field-expression").is_none());
+        tap(&mut rt, "segment-Fields");
+        assert!(rt.state.sheet.random[2]);
+        tap(&mut rt, "generate-button");
+        assert!(rt.state.queue[0].summary.contains("linen apron"));
+        assert!(rt.state.queue[0].summary.contains("(smile:1.1)"));
+        rt.set_viewport((920., 640.), 1.);
+        settle(&mut rt);
+        rt.update(|_, tx| tx.scroll_into_view("sheet-cell-5"));
+        settle(&mut rt);
+        tap(&mut rt, "field-composition");
+        type_text(&mut rt, "wide");
+        assert!(rt.state.prompt_edit.text.ends_with("wide"));
+        tap(&mut rt, "assets-location");
+        tap(&mut rt, "asset-option-0");
+        assert!(rt.state.prompt_edit.text.ends_with("inside an old bookshop"));
+        tap(&mut rt, "field-action");
+        type_text(&mut rt, "reading");
+        assert!(rt.state.prompt_edit.text.ends_with("wide, reading, inside an old bookshop"));
+        tap(&mut rt, "sheet-compact");
+        assert!(rt.find("open-fields").is_some());
     }
 
     #[test]

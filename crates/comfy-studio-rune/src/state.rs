@@ -520,9 +520,10 @@ pub struct NumberTarget {
     pub integer: bool,
 }
 
-/// The two fields that take Danbooru tag suggestions.
+/// The fields that take Danbooru tag suggestions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TagField {
+    Field(usize),
     Prompt,
     Avoid,
 }
@@ -750,6 +751,7 @@ pub struct StudioApp {
     pub open_tabs: Vec<String>,
     pub active_workflow_id: String,
 
+    pub sheet: crate::illustration::Sheet,
     pub prompt_edit: TextEdit,
     pub negative_edit: TextEdit,
     /// The Style part of a two-part prompt ("Style prompt" node), per workflow.
@@ -1198,13 +1200,20 @@ impl StudioApp {
         if headless_scene {
             let mut app = Self::init_with_settings(AppSettings {
                 demo_mode: true,
+                illustration_fields: false,
                 ..AppSettings::default()
             });
             app.persist_settings = false;
             app.scene_theme_override = std::env::args_os().any(|a| a == "--theme");
             return app;
         }
-        Self::init_with_settings(AppSettings::load())
+        let settings = AppSettings::load();
+        let library = settings.illustration_library.clone();
+        let mut app = Self::init_with_settings(settings);
+        if library.is_some() && let Err(error) = app.sheet.load(library) {
+            app.push_toast(NoticeTone::Error, format!("Could not load the library. {error}"), None);
+        }
+        app
     }
 
     pub(crate) fn init_with_settings(settings: AppSettings) -> Self {
@@ -1371,6 +1380,9 @@ impl StudioApp {
             open_tabs,
             active_workflow_id: active_id.clone(),
 
+            sheet: crate::illustration::Sheet::new(
+                settings.illustration_fields, &initial_prompt, settings.illustration_layouts.clone(),
+            ),
             prompt_edit: TextEdit::new(initial_prompt),
             negative_baselines: HashMap::from([(active_id, initial_neg.clone())]),
             negative_edit: TextEdit::new(initial_neg),
@@ -1979,6 +1991,9 @@ impl StudioApp {
             prompt_history: self.prompt_history.clone(),
             your_prompt: self.your_prompt.clone(),
             update_last_checked: self.update_last_checked,
+            illustration_fields: self.sheet.enabled,
+            illustration_library: self.sheet.path.clone(),
+            illustration_layouts: self.sheet.layouts.clone(),
             panel_single: self.panel_single,
             panel_feed: self.panel_feed,
             panel_viewer: self.panel_viewer,
@@ -3158,9 +3173,13 @@ impl StudioApp {
         fields
     }
 
-    /// Which prompt field tag suggestions are for: the prompt or Avoid, whichever has the caret.
+    /// Follow the caret across illustration fields, the full prompt and Avoid.
     pub fn tag_field(&self) -> Option<TagField> {
-        if self.prompt_edit.focused {
+        if self.sheet_active() && !self.sheet.full && self.sheet.picker.is_none()
+            && let Some(i) = self.sheet.edits.iter().position(|e| e.focused)
+        {
+            Some(TagField::Field(i))
+        } else if self.prompt_edit.focused {
             Some(TagField::Prompt)
         } else if self.negative_edit.focused {
             Some(TagField::Avoid)
@@ -3171,6 +3190,7 @@ impl StudioApp {
 
     fn tag_edit(&self, field: TagField) -> &TextEdit {
         match field {
+            TagField::Field(i) => &self.sheet.edits[i],
             TagField::Prompt => &self.prompt_edit,
             TagField::Avoid => &self.negative_edit,
         }
@@ -3218,12 +3238,17 @@ impl StudioApp {
             self.tag_style,
         );
         let edit = match field {
+            TagField::Field(i) => &mut self.sheet.edits[i],
             TagField::Prompt => &mut self.prompt_edit,
             TagField::Avoid => &mut self.negative_edit,
         };
         edit.replace_text(&next_text);
         edit.focus = next_caret;
         edit.anchor = next_caret;
+        if let TagField::Field(i) = field {
+            self.edit_field(i);
+            return true;
+        }
         self.tag_index = 0;
         self.sync_prompt_edits_to_workflow();
         true
@@ -3346,6 +3371,7 @@ impl StudioApp {
             self.prepare_source(true);
             return;
         }
+        self.roll_fields();
         self.sync_prompt_edits_to_workflow();
         self.record_prompt_history(&self.prompt_edit.text.clone());
         let Some(wf) = self.active_workflow().cloned() else {
@@ -3582,7 +3608,7 @@ impl StudioApp {
     #[allow(clippy::too_many_arguments)]
     fn submit_job(
         &mut self,
-        wf: Workflow,
+        mut wf: Workflow,
         action: ActionKind,
         parent: Option<String>,
         seed_mode: SeedMode,
@@ -3611,7 +3637,18 @@ impl StudioApp {
         } else {
             seed_mode
         };
+        // Generate rolls the first draft before computing quality and finish.
+        // Only ordinary Generate submits multiple jobs. Replays use one exact snapshot.
         for i in 0..count {
+            if i > 0 && self.roll_fields() {
+                self.sync_prompt_edits_to_workflow();
+                self.record_prompt_history(&self.prompt_edit.text.clone());
+                if let Some((id, key, _)) = primary_prompt_target(&wf.prompt)
+                    && let Some(node) = wf.prompt.get_mut(&id)
+                {
+                    node.inputs.insert(key, self.prompt_edit.text.clone().into());
+                }
+            }
             let seeded = comfy_core::models::apply_quality(
                 &run_prompt(&wf.prompt, seed_mode, i as u64),
                 family,
@@ -4481,6 +4518,9 @@ impl StudioApp {
                 return true;
             }
         }
+        if self.sheet_active() && self.sheet.picker.take().is_some() {
+            return true;
+        }
         if self.compare_view.is_some() {
             crate::compare::close(self);
             return true;
@@ -4564,6 +4604,15 @@ impl StudioApp {
 
     /// A text field has focus, so single-letter shortcuts and arrows belong to it.
     pub fn typing(&self) -> bool {
+        if self.sheet_active() && !self.sheet.full && !self.panel_details {
+            let typing = match self.sheet.picker {
+                Some(_) => self.sheet.search.focused,
+                None => self.sheet.edits.iter().any(|edit| edit.focused),
+            };
+            if typing {
+                return true;
+            }
+        }
         [
             &self.prompt_edit,
             &self.negative_edit,
@@ -6186,6 +6235,9 @@ impl StudioApp {
             return;
         }
         self.prompt_history_draft = None;
+        if self.action == ActionKind::Create {
+            self.sheet.record_layout(text);
+        }
         if self.prompt_history.last().map(|s| s.as_str()) == Some(text) {
             self.prompt_history_index = None;
             return;
@@ -6193,7 +6245,10 @@ impl StudioApp {
         self.prompt_history.push(text.to_string());
         self.preferences_dirty = true;
         if self.prompt_history.len() > 50 {
-            self.prompt_history.remove(0);
+            let expired = self.prompt_history.remove(0);
+            if !self.prompt_history.contains(&expired) {
+                self.sheet.forget_layout(&expired);
+            }
         }
         self.prompt_history_index = None;
     }
@@ -6956,7 +7011,12 @@ impl StudioApp {
             tx.wake_after(Duration::from_secs_f64((due - now).max(0.05)));
         }
         if std::mem::take(&mut self.focus_composer) {
-            tx.scroll_into_view("prompt-composer");
+            self.sheet.picker = None;
+            if self.sheet_active() && !self.sheet.full {
+                tx.scroll_into_view("sheet-base");
+            } else {
+                tx.scroll_into_view("prompt-composer");
+            }
             tx.focus("positive-prompt-field", false);
             changed = true
         }
@@ -7840,6 +7900,9 @@ impl StudioApp {
             self.save_settings();
         }
 
+        if self.sheet_active() && !self.sheet.full {
+            changed |= self.sheet.reconcile(&self.prompt_edit.text);
+        }
         changed
     }
 }

@@ -417,7 +417,7 @@ pub fn mount_dialogs(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) {
             row()
                 .w_full()
                 .center_y()
-                .child(text("Outfit and Fugaz One").font(Type::SMALL).color(p.muted))
+                .child(text("Inter and Newsreader").font(Type::SMALL).color(p.muted))
                 .child(spacer())
                 .child(ui::button(
                     "Copy font licenses",
@@ -427,9 +427,9 @@ pub fn mount_dialogs(s: &StudioApp, t: &StudioTheme, layer: &mut Vec<El>) {
                     t,
                     |s: &mut StudioApp| {
                         s.copy_to_clipboard(concat!(
-                            include_str!("../assets/fonts/Outfit-OFL.txt"),
+                            include_str!("../assets/fonts/Inter-OFL.txt"),
                             "\n",
-                            include_str!("../assets/fonts/FugazOne-OFL.txt"),
+                            include_str!("../assets/fonts/OFL-Newsreader.txt"),
                         ).into());
                         s.push_toast(crate::state::NoticeTone::Success, "Font licenses copied", None);
                     },

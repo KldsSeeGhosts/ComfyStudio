@@ -25,7 +25,8 @@ pub fn build_studio_app_mode(
     } else {
         crate::viewer::Host::Feed
     };
-    let panel_here = (has_feed || s.inspecting_create())
+    let sheet = s.sheet_active();
+    let panel_here = (sheet || has_feed || s.inspecting_create())
         && !s.viewer_fullscreen
         && crate::panel::panel_open(s, panel_host);
     // The root rect is the content width itself (inside the rail or Mac
@@ -33,7 +34,11 @@ pub fn build_studio_app_mode(
     // key no element has would pin the fallback width forever.
     let content_w =
         rune::memo::window_layout_with("studio-app-mode", |[_, _, w, _]| w).unwrap_or(1440.0);
-    let panel_w = crate::panel::panel_width(content_w);
+    let panel_w = if sheet {
+        (content_w * 0.43).clamp(350., 550.).min((content_w - 352.).max(300.))
+    } else {
+        crate::panel::panel_width(content_w)
+    };
     // While the prompt bar floats over the full screen viewer, the page keeps an empty
     // slot, so the bar flies up into the viewer and back down when it closes.
     let composer_card = if crate::viewer::prompt_in_viewer(s) || panel_here || s.inspecting_create() {
@@ -70,7 +75,7 @@ pub fn build_studio_app_mode(
     };
     let root_pr = if panel_here { 0.0 } else { inset };
 
-    if !has_feed && !s.inspecting_create() {
+    if !has_feed && !s.inspecting_create() && !sheet {
         return with_image_drop(
             s,
             t,
@@ -138,8 +143,17 @@ pub fn build_studio_app_mode(
     // by default, or each workflow's newest take side by side when comparing), the take
     // bar under it, and the prompt bar at the foot of the page. Nothing scrolls
     // under the prompt bar, so nothing hides behind it.
-    let main_w = content_w - if panel_here { panel_w } else { inset };
-    let stage = if s.single_view || s.inspecting_create() {
+    let main_w = content_w - if sheet { panel_w + 16. } else { inset };
+    let stage = if sheet && !has_feed {
+        col().key("image-well").w_full().h_full().center().gap(12.)
+            .child(rune::icon(&crate::brand::MARK, 64.).color(t.p.satin).a11y_hidden())
+            .child(
+                text("Your first take will appear here")
+                    .font(if main_w < 360. { Type::HEADING } else { Type::TITLE })
+                    .color(t.p.muted),
+            )
+            .child(el().key("filmstrip").size(0.,0.))
+    } else if s.single_view || s.inspecting_create() {
         crate::viewer::build_single_stage(s, t)
     } else {
         crate::create_view::side_by_side(s, t)
@@ -151,18 +165,18 @@ pub fn build_studio_app_mode(
         .h_full()
         .min_h(0.0)
         .child(el().key("create-stage-host").w_full().grow(1.0).min_h(0.0).child(stage));
-    if !s.inspecting_create() {
+    if !s.inspecting_create() && has_feed {
         if let Some(notice) = crate::create_view::settled_notice(s, t) {
             main = main.child(notice);
         }
         main = main.child(crate::create_view::take_bar(s, t, main_w));
-        // One picture is the default Create page: no strip under it, so the picture
-        // and the prompt get the height. The chevrons and arrow keys step through the
-        // takes and the Gallery has them all. Compare (side by side) keeps the strip of
-        // this prompt's takes, and a short window gives its height to the pictures.
+        // The sheet keeps recent takes visible across random prompt changes.
+        // Compare groups by prompt. Short windows give the height to the stage.
         let content_h = rune::memo::window_layout_with("studio-app-mode", |[_, _, _, h]| h)
             .unwrap_or(900.0);
-        if !s.single_view && content_h >= crate::create_view::STRIP_MIN_PAGE_H {
+        if (sheet && content_h >= 540.)
+            || (!s.single_view && content_h >= crate::create_view::STRIP_MIN_PAGE_H)
+        {
             main = main.child(crate::create_view::strip(s, t, main_w));
         }
     }
@@ -198,7 +212,11 @@ pub fn build_studio_app_mode(
             } else {
                 crate::dither::canvas(t)
             })
-            .child(if panel_here {
+            .child(if sheet {
+                row().w_full().grow(1.).min_h(0.).pl(16.).py(12.)
+                    .child(crate::panel::build_create_panel(s, t, panel_w, layer))
+                    .child(main)
+            } else if panel_here {
                 row()
                     .w_full()
                     .grow(1.0)

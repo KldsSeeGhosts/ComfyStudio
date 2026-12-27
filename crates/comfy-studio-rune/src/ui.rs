@@ -324,7 +324,7 @@ pub fn switch<S: 'static>(
 
 // Labels, keycaps, cards ----------------------------------------------------
 
-/// A quiet section heading in `faint`, sentence case Outfit.
+/// A quiet section heading in `faint`, sentence case Inter.
 pub fn section_label(label: &str, t: &StudioTheme) -> El {
     text(label.to_string()).font(Type::SECTION).color(t.p.faint)
 }

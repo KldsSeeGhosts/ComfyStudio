@@ -217,12 +217,13 @@ pub fn focus_take(s: &StudioApp) -> Option<&GenerationResult> {
 /// and settings, vary, edit or animate it, run it again, keep it, compare it, find it in
 /// the Gallery or open it in the viewer. Labels drop to icons when the page is narrow.
 pub fn take_bar(s: &StudioApp, t: &StudioTheme, width: f32) -> El {
+    let tight = width < 414.;
     let bar = row()
         .key("create-take-bar")
         .w_full()
         .h(44.0)
-        .px(20.0)
-        .gap(4.0)
+        .px(if tight { 4. } else { 20. })
+        .gap(if tight { 0. } else { 4. })
         .center_y();
     let Some(r) = focus_take(s) else {
         let line = match (&s.run_phase, project_jobs(s).first()) {
@@ -470,7 +471,16 @@ pub fn settled_notice(s: &StudioApp, t: &StudioTheme) -> Option<El> {
 /// newest ones), small enough to pick between at a glance. A press puts a take on the
 /// stage, a double press opens the viewer, and "Gallery" leads to everything else.
 pub fn strip(s: &StudioApp, t: &StudioTheme, width: f32) -> El {
-    let set = strip_set(s);
+    let set = if s.sheet_active() && s.single_view {
+        let project = s.project_indices(&s.active_project, false);
+        StripSet {
+            scope: StripScope::Recent,
+            indices: project.iter().copied().take(STRIP_LIMIT).collect(),
+            total: project.len(),
+        }
+    } else {
+        strip_set(s)
+    };
     let shown_id = focus_take(s).map(|r| r.id.clone());
     let jobs = project_jobs(s);
     let live = live_id(s);

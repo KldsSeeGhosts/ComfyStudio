@@ -1,0 +1,61 @@
+{
+  "character": {
+    "Botanist": "botanist, dark curly hair, round glasses",
+    "Courier": "bicycle courier, short copper hair, freckles",
+    "Stargazer": "astronomer, silver braid, amber eyes",
+    "Violinist": "violinist, black bob, pearl earrings"
+  },
+  "outfit": {
+    "City rain": "yellow raincoat, navy sweater, rubber boots",
+    "Garden apron": "linen apron, rolled sleeves, canvas shoes",
+    "Velvet evening": "emerald velvet suit, silk scarf",
+    "Winter knit": "cream cable knit sweater, wool trousers"
+  },
+  "pose": {
+    "In motion": "walking, windswept hair",
+    "Over the shoulder": "looking back over shoulder",
+    "Reading": "seated, holding an open book",
+    "Waiting": "leaning on a railing, arms folded"
+  },
+  "position": {
+    "Face to face": "face to face",
+    "Side by side": "side by side",
+    "Back to back": "back to back"
+  },
+  "expression": {
+    "Curious": "raised eyebrow, curious gaze",
+    "Delighted": "laughing, closed eyes",
+    "Pensive": "thoughtful, looking into the distance",
+    "Soft smile": "gentle smile, relaxed eyes"
+  },
+  "action": {
+    "A sudden shower": "taking shelter from the rain, opening an umbrella",
+    "Letter from home": "opening a handwritten letter, holding the envelope",
+    "Meet a friend": "waving to a friend across the crowd",
+    "Sketching": "drawing in a pocket sketchbook, pencil in hand"
+  },
+  "location": {
+    "Bookshop": "inside an old bookshop",
+    "Glasshouse": "in a Victorian greenhouse",
+    "Night train": "on the last train home",
+    "Seafront": "on a seaside promenade"
+  },
+  "background": {
+    "City lights": "blurred city lights in the distance",
+    "Foliage": "trailing vines and ferns in the background",
+    "Passing crowd": "soft silhouettes of passersby",
+    "Quiet": "minimal background, soft pastel colors"
+  },
+  "lighting": {
+    "Blue hour": "blue hour, cool ambient light",
+    "Dappled": "dappled sunlight, leaf shadows",
+    "Late afternoon": "low golden sunlight, long shadows",
+    "Overcast": "diffuse daylight, soft shadows"
+  },
+  "composition": {
+    "Close portrait": "close-up portrait, shallow depth of field",
+    "Full length": "full body, low angle, centered composition",
+    "Landscape": "wide shot, subject off center, deep perspective",
+    "Waist up": "waist up, three-quarter view, soft rim light"
+  }
+}

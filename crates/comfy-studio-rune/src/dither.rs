@@ -8,7 +8,7 @@
 //! the edge of its element.
 //!
 //! Looks:
-//! - `Canvas`: a faint, static repeat of the heart and glint behind Create and Gallery.
+//! - `Canvas`: a faint, static paper grid behind Create and Gallery.
 //! - `Band`: a soft band that waves and drifts, behind the first screen and the server banner.
 //! - `Developing`: the generating tile with no preview yet. A wave sweeps across and the field
 //!   fills in as the steps go by.
@@ -121,17 +121,11 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let colour = vec4<f32>(rune_param(0u), rune_param(1u), rune_param(2u), rune_param(3u));
     let look = rune_param(5u);
     if (look > 3.5) {
-        // Repeat the mark in points, independent of the window size and DPI.
-        let tile = fract(pt / 120.0) * 120.0;
-        let p = tile - vec2<f32>(32.0, 40.0);
-        let lobes = length(vec2<f32>(abs(p.x) - 2.5, p.y)) - 3.1;
-        let tip = max(-p.y, abs(p.x) + p.y - 6.9);
-        let heart = min(lobes, tip);
-        let q = abs(tile - vec2<f32>(92.0, 94.0));
-        let glint = max(q.x, q.y) + 2.0 * min(q.x, q.y) - 4.8;
-        let cover = clamp(0.5 - min(heart, glint) * u_rune.scale, 0.0, 1.0);
-        let glow = 0.07 * max(0.0, 1.0 - length((pt - vec2<f32>(140.0, 0.0)) / vec2<f32>(740.0, 320.0)));
-        return rune_from_srgb(vec4<f32>(rune_linear_to_srgb(colour.rgb), glow + cover * colour.a));
+        // The illustration desk's 32 point graph paper.
+        let tile = fract(pt / 32.0) * 32.0;
+        let distance = min(tile.x, tile.y);
+        let cover = clamp((1.0 - distance) * u_rune.scale + 0.5, 0.0, 1.0);
+        return rune_from_srgb(vec4<f32>(rune_linear_to_srgb(colour.rgb), cover * colour.a));
     }
     let ci = floor(pt / cell);
     let centre_pt = (ci + vec2<f32>(0.5)) * cell;
@@ -175,7 +169,7 @@ static SPEC: LazyLock<ShaderSpec> = LazyLock::new(|| ShaderSpec::new(WGSL));
 /// The dot colour and peak opacity for a look, from the theme.
 fn ink(t: &StudioTheme, look: Look) -> Color {
     match (look, t.dark) {
-        (Look::Canvas, _) => t.p.accent.alpha(0.04),
+        (Look::Canvas, _) => t.p.grid,
         (Look::Still, true) => t.p.muted.alpha(0.30),
         (Look::Still, false) => t.p.muted.alpha(0.28),
         (_, true) => t.p.accent_text.alpha(0.38),

@@ -19,10 +19,10 @@ impl AppearanceMode {
     }
 }
 
-pub const FONT_FAMILY: &str = "Outfit";
+pub const FONT_FAMILY: &str = "Inter";
 pub const FONTS: &[&[u8]] = &[
-    include_bytes!("../assets/fonts/Outfit-Variable.ttf"),
-    include_bytes!("../assets/fonts/FugazOne-Regular.ttf"),
+    include_bytes!("../assets/fonts/InterVariable.ttf"),
+    include_bytes!("../assets/fonts/Newsreader-Variable.ttf"),
 ];
 
 /// The band the window's own controls sit in: 52 points on a Mac, where it is the toolbar
@@ -44,8 +44,8 @@ impl Type {
     pub const SECTION: TextStyle = TextStyle::new(12.0, 650.0).lh(16.0).tracking(0.10);
 
     const fn display(size: f32, height: f32) -> TextStyle {
-        TextStyle::new(size, 400.0)
-            .family(rune::Family::Named("Fugaz One"))
+        TextStyle::new(size, 620.0)
+            .family(rune::Family::Named("Newsreader"))
             .lh(height)
             .tracking(-0.4)
     }
@@ -66,6 +66,10 @@ impl Type {
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
     pub glass_hover_ink: Color,
+    pub paper: Color,
+    pub lilac: Color,
+    pub satin: Color,
+    pub grid: Color,
     pub canvas: Color,
     pub chrome: Color,
     pub raised: Color,
@@ -110,28 +114,32 @@ impl Palette {
     pub fn dark() -> Self {
         Self {
             glass_hover_ink: h("#211525"),
-            canvas: h("#100e17"),
-            chrome: h("#15121c"),
-            raised: h("#1d1927"),
-            floating: h("#292436"),
-            well: h("#0c0a11"),
+            paper: h("#302332"),
+            lilac: h("#403451"),
+            satin: h("#a25c82"),
+            grid: h("#c8bcdd10"),
+            canvas: h("#1b1726"),
+            chrome: h("#211d2e"),
+            raised: h("#2a2438"),
+            floating: h("#362d46"),
+            well: h("#171320"),
             ink: h("#faf7ff"),
             muted: h("#c9c2d6"),
             faint: h("#aaa3bb"),
-            line: h("#353041"),
-            line_strong: h("#51465e"),
+            line: h("#463950"),
+            line_strong: h("#655776"),
             hover: h("#ffe0f512"),
             press: h("#ffb3cf24"),
-            accent: h("#ff488e"),
-            accent_hover: h("#ff78b0"),
-            accent_press: h("#f13d80"),
-            accent_text: h("#ff78b0"),
-            accent_bg: h("#ff488e24"),
+            accent: h("#f593b7"),
+            accent_hover: h("#ffb4d0"),
+            accent_press: h("#dc709c"),
+            accent_text: h("#ffb4d0"),
+            accent_bg: h("#f593b724"),
             on_accent: h("#210c1b"),
             live: h("#69d4ff"),
             ok: h("#4de4ac"),
             warn: h("#ffbc46"),
-            favorite: h("#ff488e"),
+            favorite: h("#f593b7"),
             danger: h("#ff718b"),
             danger_bg: h("#411e2b"),
             tint_vary: h("#69d4ff"),
@@ -143,7 +151,7 @@ impl Palette {
             glass_ink: h("#ffffff"),
             glass_muted: h("#eee6f8"),
             glass_hover: h("#ffffff"),
-            media_favorite: h("#ff78b0"),
+            media_favorite: h("#ffb4d0"),
             media_progress: h("#ffffff"),
             scrim_bottom: h("#100b19c9"),
         }
@@ -151,28 +159,32 @@ impl Palette {
     pub fn light() -> Self {
         Self {
             glass_hover_ink: h("#211525"),
-            canvas: h("#fcf6fb"),
-            chrome: h("#fffaff"),
+            paper: h("#fff6f9"),
+            lilac: h("#f3ecff"),
+            satin: h("#f9bdd1"),
+            grid: h("#c8bcdd3b"),
+            canvas: h("#f7f4fb"),
+            chrome: h("#fffcff"),
             raised: h("#ffffff"),
             floating: h("#ffffff"),
-            well: h("#f2e9f2"),
-            ink: h("#27172c"),
-            muted: h("#5c4b66"),
-            faint: h("#73617b"),
-            line: h("#e9dbe7"),
-            line_strong: h("#ccb9cd"),
+            well: h("#f0ecf9"),
+            ink: h("#433b58"),
+            muted: h("#6d5680"),
+            faint: h("#736a89"),
+            line: h("#e9deef"),
+            line_strong: h("#d9cbe4"),
             hover: h("#6e23500d"),
             press: h("#6e23501c"),
-            accent: h("#c3125c"),
-            accent_hover: h("#ad0c50"),
-            accent_press: h("#920b43"),
-            accent_text: h("#b20f54"),
-            accent_bg: h("#ed277914"),
+            accent: h("#b5386a"),
+            accent_hover: h("#c74478"),
+            accent_press: h("#9e2659"),
+            accent_text: h("#b53266"),
+            accent_bg: h("#ffe5efff"),
             on_accent: h("#ffffff"),
             live: h("#12688b"),
             ok: h("#176b42"),
             warn: h("#7a4f00"),
-            favorite: h("#c3125c"),
+            favorite: h("#b5386a"),
             danger: h("#b42437"),
             danger_bg: h("#ffebee"),
             tint_vary: h("#175f9e"),
@@ -184,7 +196,7 @@ impl Palette {
             glass_ink: h("#ffffff"),
             glass_muted: h("#eee6f8"),
             glass_hover: h("#ffffff"),
-            media_favorite: h("#ff78b0"),
+            media_favorite: h("#ffb4d0"),
             media_progress: h("#ffffff"),
             scrim_bottom: h("#100b19c9"),
         }

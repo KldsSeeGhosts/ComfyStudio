@@ -643,6 +643,8 @@ dependencies = [
  "flate2",
  "image",
  "naga",
+ "png",
+ "rand 0.9.5",
  "ring",
  "rune",
  "rune-kit",

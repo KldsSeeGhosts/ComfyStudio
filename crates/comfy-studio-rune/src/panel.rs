@@ -30,6 +30,9 @@ pub fn panel_open(s: &StudioApp, host: Host) -> bool {
     if s.inspect && s.can_open_tune_drawer() {
         return s.inspect_panel && (host == Host::Viewer) == s.viewer_fullscreen;
     }
+    if host != Host::Viewer && s.sheet_active() {
+        return true;
+    }
     match host {
         Host::Single => s.panel_single,
         Host::Feed => s.panel_feed,
@@ -43,6 +46,10 @@ pub fn toggle_panel(s: &mut StudioApp, host: Host) {
         if s.inspect_panel {
             s.panel_details = false;
         }
+        return;
+    }
+    if host != Host::Viewer && s.sheet_active() {
+        s.show_sheet(false);
         return;
     }
     match host {
@@ -154,6 +161,19 @@ fn panel_version(s: &StudioApp, width: f32, t: &StudioTheme) -> u64 {
     }
     for edit in [&s.prompt_edit, &s.negative_edit, &s.style_edit] {
         hash_edit(edit, &mut h);
+    }
+    s.sheet_active().hash(&mut h);
+    s.viewer_fullscreen.hash(&mut h);
+    if s.sheet_active() {
+        s.sheet.full.hash(&mut h);
+        s.sheet.picker.hash(&mut h);
+        s.sheet.random.hash(&mut h);
+        s.sheet.library_revision.hash(&mut h);
+        s.sheet.library_limit.hash(&mut h);
+        for edit in &s.sheet.edits {
+            hash_edit(edit, &mut h);
+        }
+        hash_edit(&s.sheet.search, &mut h);
     }
     hash_edit(&s.controls_filter, &mut h);
     // The docked LoRA search reads the shared picker query while it is open.
@@ -384,20 +404,39 @@ fn build_run_row_shown(s: &StudioApp) -> Option<()> {
 }
 
 fn build_panel_body(s: &StudioApp, t: &StudioTheme, width: f32) -> El {
+    let sheet = s.sheet_active();
+    let paper = if sheet { t.p.paper } else { t.p.raised };
     let mut panel = col()
         .key("create-panel")
         .w(width)
         .h_full()
         .min_h(0.0)
-        .fill(t.p.raised);
-    let segmented = ui::segmented(
-        &["Make", "Details"],
-        if s.panel_details { 1 } else { 0 },
-        t,
-        |s: &mut StudioApp, idx: usize| s.panel_details = idx == 1,
-    )
-    .key("panel-segmented");
-    let mut header = row().w_full().padding(16.0).center_y().gap(6.0)
+        .fill(paper);
+    let segmented = if sheet {
+        panel = panel.radius(20.).clip_rounded(20.).border(1., t.p.raised)
+            .child(crate::sheet_view::heading(t, width));
+        ui::segmented(
+            &["Fields", "Full prompt", "Details"],
+            if s.panel_details { 2 } else { usize::from(s.sheet.full) },
+            t,
+            |s: &mut StudioApp, idx| {
+                s.sheet.picker = None;
+                s.panel_details = idx == 2;
+                if idx != 2 {
+                    s.sheet.full = idx == 1;
+                    s.sheet.reconcile(&s.prompt_edit.text);
+                }
+            },
+        )
+    } else {
+        ui::segmented(
+            &["Make", "Details"],
+            usize::from(s.panel_details),
+            t,
+            |s: &mut StudioApp, idx| s.panel_details = idx == 1,
+        )
+    }.key("panel-segmented");
+    let mut header = row().w_full().px(16.).py(if sheet { 10. } else { 16. }).center_y().gap(6.0)
         .child(el().grow(1.0).min_w(0.0).child(segmented));
     if s.inspect {
         header = header.child(
@@ -409,7 +448,13 @@ fn build_panel_body(s: &StudioApp, t: &StudioTheme, width: f32) -> El {
                 .key("exit-focus"),
         );
     }
+    if !sheet && !s.inspect && !s.viewer_fullscreen && s.action == ActionKind::Create {
+        header = header.child(crate::sheet_view::open_button(t));
+    }
     panel = panel.child(header);
+    if sheet && let Some(i) = s.sheet.picker {
+        return panel.child(crate::sheet_view::picker(s, t, i)).child(build_footer(s, t, width));
+    }
 
     if s.panel_details {
         // Not memoised: the info column's root key is looked up by callers,
@@ -428,19 +473,20 @@ fn build_panel_body(s: &StudioApp, t: &StudioTheme, width: f32) -> El {
     }
 
     let mut scroll = col()
+        .key("make-scroll")
         .grow(1.0)
         .min_h(0.0)
         .px(16.0)
-        .gap(18.0)
+        .gap(if sheet { 10. } else { 18. })
         .scroll(ScrollSpec {
             stick_bottom: false,
         });
     if let Some(head) = build_panel_head(s, t, width) {
-        scroll = scroll.child(head);
+        scroll = scroll.child(head.key("make-status"));
     }
     scroll = scroll.child(build_workflow_header(s, t));
-    scroll = scroll.child(build_prompt_section(s, t));
-    scroll = scroll.child(build_panel_tail(s, t, width));
+    scroll = scroll.child(build_prompt_section(s, t, width).key("make-prompt"));
+    scroll = scroll.child(build_panel_tail(s, t, width).key("make-settings"));
     scroll = scroll.child(el().w_full().h(4.0));
     panel = panel.child(scroll);
 
@@ -452,11 +498,11 @@ fn build_panel_body(s: &StudioApp, t: &StudioTheme, width: f32) -> El {
                 .h(16.0)
                 .linear_gradient(
                     std::f32::consts::FRAC_PI_2,
-                    [(0.0, rune::Color::TRANSPARENT), (1.0, t.p.raised)],
+                    [(0.0, rune::Color::TRANSPARENT), (1.0, paper)],
                 )
                 .a11y_hidden(),
         )
-        .child(build_footer(s, t));
+        .child(build_footer(s, t, width));
     panel
 }
 
@@ -959,7 +1005,7 @@ fn build_workflow_header(s: &StudioApp, t: &StudioTheme) -> El {
     if running_diff.contains(&DraftField::Model) {
         model_inner = model_inner.child(el().size(5.0, 5.0).radius(2.5).fill(t.p.accent_text));
     }
-    if !family.is_empty() {
+    if !family.is_empty() && !s.sheet_active() {
         model_inner = model_inner.child(text(family).font(Type::SMALL).color(t.p.faint));
     }
     model_inner = model_inner.child(icon(&icons::CHEVRON_DOWN, 12.0).color(t.p.muted));
@@ -987,6 +1033,18 @@ fn build_workflow_header(s: &StudioApp, t: &StudioTheme) -> El {
                 composer::toggle_chip_at(s, "model-only", Some("chip-model"))
             });
     }
+    if s.sheet_active() {
+        return row()
+            .key("panel-head")
+            .w_full()
+            .center_y()
+            .padding(3.)
+            .radius(12.)
+            .fill(t.p.lilac)
+            .child(el().w(0.).grow(1.).min_w(0.).child(workflow_row.h(34.)))
+            .child(el().w(1.).h(18.).fill(t.p.line_strong))
+            .child(el().w(0.).grow(1.2).min_w(0.).child(model_row));
+    }
     col()
         .key("panel-head")
         .w_full()
@@ -999,7 +1057,7 @@ fn build_workflow_header(s: &StudioApp, t: &StudioTheme) -> El {
         .child(model_row)
 }
 
-fn build_prompt_section(s: &StudioApp, t: &StudioTheme) -> El {
+fn build_prompt_section(s: &StudioApp, t: &StudioTheme, width: f32) -> El {
     let k = &t.kit;
     let suggestions = s.current_tag_suggestions();
     let avoid_focused = s.tag_field() == Some(crate::state::TagField::Avoid);
@@ -1010,7 +1068,10 @@ fn build_prompt_section(s: &StudioApp, t: &StudioTheme) -> El {
     // A two-part workflow: the person's own prompt is the big field, and the
     // workflow's Style folds away under it.
     let split = has_prompt && s.active_split().is_some();
-    if has_prompt {
+    let fields = s.sheet_active() && !s.sheet.full;
+    if has_prompt && fields {
+        section = section.child(crate::sheet_view::fields(s, t, width));
+    } else if has_prompt {
         let button = composer::new_prompt_button(s, t);
         if split || button.is_some() {
             let mut head = row()
@@ -1064,7 +1125,7 @@ fn build_prompt_section(s: &StudioApp, t: &StudioTheme) -> El {
                 .color(t.p.faint),
         );
     }
-    if !avoid_focused && !suggestions.is_empty() {
+    if !fields && !avoid_focused && !suggestions.is_empty() {
         section = section.child(composer::tag_row(s, t, &suggestions));
     }
     if split {
@@ -1900,7 +1961,7 @@ fn build_all_controls(s: &StudioApp, t: &StudioTheme) -> El {
     section.child(composer::interrupt_button(t))
 }
 
-fn build_footer(s: &StudioApp, t: &StudioTheme) -> El {
+fn build_footer(s: &StudioApp, t: &StudioTheme, width: f32) -> El {
     // The footer carries its own padding (was a wrapper element): same
     // insets, one fewer retained node for the paint walk.
     // Generate keeps its full label: when the leading buttons leave it too little
@@ -1916,7 +1977,9 @@ fn build_footer(s: &StudioApp, t: &StudioTheme) -> El {
         .pb(16.0);
     if s.action == ActionKind::Create || s.auto_queue {
         let enabled = s.run_disabled().is_none() && composer::go_ready(s);
-        row_inner = row_inner.child(composer::forever_button(s, t, enabled).size(36.0, 36.0));
+        let labelled = s.sheet_active() && width >= 410. && (s.queue.is_empty() || width >= 500.);
+        let forever = composer::forever_button(s, t, enabled, labelled);
+        row_inner = row_inner.child(if labelled { forever } else { forever.size(36., 36.) });
     }
     if !s.queue.is_empty() {
         let queued = s.queue.len();

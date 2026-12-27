@@ -315,6 +315,9 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
                 .pt(8.)
                 .child(rune::auto_grow(pos_input, 1, 6).px(2.0)),
         );
+        if s.action == ActionKind::Create && !s.viewer_fullscreen && !s.inspect {
+            prompt_row = prompt_row.child(el().pt(6.).child(crate::sheet_view::open_button(t)));
+        }
         if let Some(button) = new_prompt_button(s, t) {
             prompt_row = prompt_row.child(el().pt(6.0).child(button));
         }
@@ -331,7 +334,7 @@ pub fn build_composer(s: &StudioApp, t: &StudioTheme) -> (El, Option<El>) {
     // always be turned off.
     if s.action == ActionKind::Create || s.auto_queue {
         let enabled = s.run_disabled().is_none() && go_ready(s);
-        prompt_row = prompt_row.child(forever_button(s, t, enabled));
+        prompt_row = prompt_row.child(forever_button(s, t, enabled, false));
     }
     deck = deck.child(prompt_row.child(go_button(s, t)));
 
@@ -1064,6 +1067,7 @@ pub(crate) fn toggle_chip_at(s: &mut StudioApp, id: &str, anchor: Option<&str>) 
 /// Popovers that are not pickers have no target.
 pub(crate) fn chip_focus_key(s: &StudioApp) -> Option<String> {
     match s.open_chip.as_deref()? {
+        "asset" => Some("browse-assets".into()),
         "workflow" => {
             let choices = s.choices(s.action, s.source.as_deref());
             choices
@@ -1695,6 +1699,9 @@ pub(crate) fn mount_chip_popover(
     let mut body: Option<El> = None;
 
     match open_id {
+        "asset" if s.sheet_active() => {
+            body = crate::sheet_view::asset_menu(s, t, &anchor_key);
+        }
         "strength" | "length" | "scale" => {
             if let Some(w) = wf {
                 let slots =
@@ -2229,7 +2236,7 @@ pub(crate) fn mount_chip_popover(
         );
         // A picker hands focus back to the row that opened it when it
         // closes (Esc, a pick, or the scrim).
-        if matches!(open_id, "workflow" | "quick-more" | "model-only" | "model" | "changes") {
+        if matches!(open_id, "asset" | "workflow" | "quick-more" | "model-only" | "model" | "changes") {
             card = card.focus_return(anchor_key.clone());
         }
         // Advanced opened from a docked panel row (Seed, Preset, Advanced) sits beside the
@@ -2244,7 +2251,10 @@ pub(crate) fn mount_chip_popover(
                 Some("chip-preset" | "chip-seed" | "panel-advanced")
             );
         let (place_on, placement, gap) = if docked_row {
-            (format!("{anchor_key}-row"), Placement::LeftStart, 22.0)
+            let side = if s.sheet_active() { Placement::RightStart } else { Placement::LeftStart };
+            (format!("{anchor_key}-row"), side, 22.0)
+        } else if open_id == "asset" {
+            (anchor_key.clone(), Placement::BottomStart, 4.0)
         } else {
             (anchor_key.clone(), Placement::TopStart, 6.0)
         };
@@ -2737,7 +2747,7 @@ pub fn run_keys(s: &mut StudioApp, ev: &rune::KeyEvent) -> bool {
 }
 
 /// The infinity button beside Generate: on, a new picture starts as each one finishes.
-pub(crate) fn forever_button(s: &StudioApp, t: &StudioTheme, enabled: bool) -> El {
+pub(crate) fn forever_button(s: &StudioApp, t: &StudioTheme, enabled: bool, labelled: bool) -> El {
     let on = s.auto_queue;
     let keys = crate::shortcuts::format_chord("mod+shift+enter");
     let help = if on {
@@ -2764,6 +2774,13 @@ pub(crate) fn forever_button(s: &StudioApp, t: &StudioTheme, enabled: bool) -> E
         } else {
             t.p.faint
         }));
+    if labelled {
+        b = b.w(104.).h(36.).gap(5.).radius(12.).child(
+            text(if on { "End loop" } else { "Continuous" })
+                .font(Type::SMALL)
+                .color(if on { t.p.accent_text } else { t.p.muted }),
+        );
+    }
     if enabled || on {
         b = b
             .cursor(Cursor::Pointer)

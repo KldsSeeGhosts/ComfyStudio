@@ -139,6 +139,9 @@ pub struct AppSettings {
     // Create panel visibility per host (brief 3.3), appended so older files parse.
     #[serde(default = "default_true")]
     pub panel_single: bool,
+    pub illustration_fields: bool,
+    pub illustration_library: Option<PathBuf>,
+    pub illustration_layouts: crate::illustration::Layouts,
     #[serde(default)]
     pub panel_feed: bool,
     #[serde(default = "default_true")]
@@ -190,6 +193,9 @@ impl Default for AppSettings {
             finishes: Default::default(),
             update_last_checked: None,
             panel_single: false,
+            illustration_fields: true,
+            illustration_library: None,
+            illustration_layouts: Default::default(),
             panel_feed: false,
             panel_viewer: true,
             panel_controls_open: false,
