@@ -5,7 +5,8 @@ Status: publishing on since build 42. Automatic checks and in-place installs add
 
 ## Summary
 
-GitHub Actions builds Windows and Linux on pushes to `main` and on pull requests.
+GitHub Actions runs Windows tests and builds the installer in parallel on pushes
+to `main` and on pull requests. Both jobs must pass before publication.
 When publishing is on, CI creates a numbered `build-N` release and marks it latest
 with the Windows installer, its signed schema-1 manifest and `SHA256SUMS`. After each
 push to `main`, run `scripts/publish-apple-release.sh` on the Mac Studio to add the
@@ -157,7 +158,8 @@ resolve to the source commit.
 
 ## Running the builds
 
-CI uses GitHub-hosted Windows and Linux runners. The optional `WINDOWS_RUNNER`
+Ubuntu runners assign the build number and publish the release. Windows runners
+run the tests and package the app. The optional `WINDOWS_RUNNER`
 variable selects a self-hosted Windows runner for pushes and manual runs. Pull
 requests always use hosted runners. Apple builds run locally because hosted macOS
 jobs repeatedly stalled waiting for a runner.
