@@ -1,0 +1,196 @@
+namespace studio
+
+@derive(std.Json) struct Preferences {
+    address: str = ""
+    dark: bool = false
+    motion: bool = true
+    sound: bool = true
+    library: str = ""
+    fields: Vec<str> = []
+    shuffle: Vec<bool> = []
+}
+
+fn flag(args: Vec<str>, name: str) -> str {
+    for i in 0..args.len() {
+        if args[i]==name && i+1<args.len() { return args[i+1].clone() }
+    }
+    ""
+}
+
+fn resources() -> str needs { std.sys.Env } {
+    let exe = match std.os.argv0_bytes() { .Some(b) => std.text.from_utf8_slice(b.view_of()) ?? "", .None => "" }
+    let dir = std.path.parent(exe) ?? "."
+    if std.os.target() is .MacOs && dir.ends_with("/MacOS") { return "$dir/../Resources" }
+    dir
+}
+
+fn settings_dir() -> str needs { std.sys.Env } {
+    if std.os.target() is .MacOs { return "${std.sys.Env.var("HOME") ?? "."}/Library/Application Support/Comfy Studio" }
+    "${std.sys.Env.var("APPDATA") ?? "."}/Comfy Studio"
+}
+
+fn load_preferences(mut s: Studio, dir: str) needs { std.sys.Fs } {
+    let saved = std.sys.Fs.read_text("$dir/blood.json") ?? ""
+    let prefs = std.json.decode<Preferences>(saved) ?? Preferences {}
+    s.dark = prefs.dark
+    s.motion = prefs.motion
+    s.sound = prefs.sound
+    s.last_server = prefs.address.clone()
+    s.address = prefs.address
+    s.library_path = prefs.library
+    if s.library_path!="" {
+        if !library(mut s.lines,std.sys.Fs.read_text(s.library_path) ?? "") { s.library_path = "" }
+    }
+    if prefs.fields.len()==s.lines.len() {
+        restore(mut s.lines,prefs.fields)
+        for i in 0..std.num.min(BASE,prefs.shuffle.len()) { s.lines[i].shuffle = prefs.shuffle[i] }
+    }
+}
+
+fn save_preferences(s: Studio, dir: str) -> bool needs { std.sys.Fs } {
+    let prefs = Preferences { dark:s.dark, motion:s.motion, sound:s.sound, address:s.last_server.clone(),library:s.library_path.clone(),fields:values(s.lines) }
+    for line in s.lines { prefs.shuffle.push(line.shuffle) }
+    if (try std.sys.Fs.make_dir_all(dir)) is .Err(_) { return false }
+    if (try std.sys.write_text("$dir/blood.json.new",std.json.encode(prefs))) is .Err(_) { return false }
+    (try std.sys.Fs.rename("$dir/blood.json.new","$dir/blood.json")) is .Ok(_)
+}
+
+fn demo(mut s: Studio, mut win: ui.Window, scene: str) needs { ui.WindowHost } {
+    for i in 0..3 {
+        let pic = postcard(i)
+        s.add_take(mut win, move pic, "Study ${i+1}", "", values(s.lines), [])
+    }
+    s.serial = 3
+    if scene.contains("dark") { s.dark = true }
+    if scene.contains("compare") { s.compare = true }
+    if scene.contains("workflows") { s.go(.Workflows) }
+    if scene.contains("tune") { s.go(.Tune) }
+    if scene.contains("settings") { s.go(.Server) }
+    if scene.contains("assets") {
+        s.selected = 5
+        let names: Vec<str> = []
+        for item in s.lines[5].choices { names.push(item.name.clone()) }
+        s.browse(.Assets, names)
+    }
+}
+
+fn start(args:Vec<str>, commands:std.sync.Channel<Request>, results:std.sync.Channel<Answer>) -> u8 needs { ui.WindowHost, std.sys.Host, Speaker } {
+    let shot = flag(args,"--snap")
+    let scene_name = flag(args,"--scene")
+    let isolated = shot!="" || args.contains("--demo") || scene_name!=""
+    let dir = settings_dir()
+    let root = resources()
+    let s = Studio {lines:sheet(),seed:ui.WindowHost.now_ns()%2147483647}
+    s.picker.dir = std.sys.Env.var("HOME") ?? std.sys.Env.var("USERPROFILE") ?? "."
+    let data = std.sys.Fs.read_text("$root/illustration.json") ?? ""
+    if !library(mut s.lines,data) { std.sys.Stdio.eprintln("The illustration library is missing."); return 1u8 }
+    if !isolated { load_preferences(mut s,dir) }
+    let w = std.num.clamp((std.num.parse_f64(flag(args,"--width")) ?? 1320.0).to_f32(),920.0,3840.0)
+    let h = std.num.clamp((std.num.parse_f64(flag(args,"--height")) ?? 880.0).to_f32(),640.0,2160.0)
+    let mode = ui.SurfaceMode.Standard {start_hidden:shot!="",min_w_pt:920.0,min_h_pt:640.0}
+    let win = ui.Window.open(w,h,"Comfy Studio",if s.dark { .Dark } else { .Light },mode)
+    if !win.is_open() { return 2u8 }
+    defer win.close()
+    let face = if std.os.target() is .MacOs { "Newsreader" } else { "$root/Newsreader-Variable.ttf" }
+    if !win.font(ui.FACE_USER,face,0u8) { let _ = win.font(ui.FACE_USER,"Georgia",0u8) }
+    let scene = ui.Scene.open<Action>(512,w,h)
+    let sounds = Sounds {}
+    if shot == "" && s.sound { sounds.load(root) }
+    defer sounds.close()
+    scene.prefer(if s.motion && shot == "" { .Full } else { .Instant })
+    let ev = std.buf.filled<ui.engine.HostEvent>(32,ui.engine.HostEvent { kind:0u32,mods:0u32,a:0,b:0,t_ns:0u64 })
+    let text = ui.OutlineText {advance:8.0}
+    s.task("connect","")
+    let initial = true
+    let last_write = 0u64
+    let nap = 1u64
+    let motion_enabled = s.motion
+    let frames = 0u64
+    loop {
+        if shot=="" {
+            let into = std.buf.slice_mut<ui.engine.HostEvent>(mut ev,0u64,32u64)
+            if !win.poll_inputs_with(nap,mut into,mut scene,mut s,text,show,act) { break }
+        } else { std.sys.Clock.sleep(std.time.millis(8)) }
+        let now = ui.WindowHost.now_ns()/1000000
+        if s.tick(mut win,now,commands,results) { scene.invalidate() }
+        if initial && s.ready {
+            initial = false
+            if isolated || s.address=="" {
+                if isolated {
+                    s.lines[BASE].edit.set("woodblock print, soft grain")
+                    s.lines[6].edit.set("mountain lake")
+                    s.lines[7].edit.set("cherry blossoms")
+                    s.lines[8].edit.set("violet dusk")
+                    s.lines[8].shuffle = true
+                }
+                demo(mut s,mut win,scene_name)
+            } else { s.page = .Server }
+            scene.invalidate()
+        }
+        if !isolated && s.dirty && now>last_write+2000 {
+            if !save_preferences(s,dir) { s.status="Cannot save local preferences."; scene.invalidate() }
+            s.dirty = false
+            last_write = now
+        }
+        if s.cue != .Silent {
+            if s.sound && shot == "" {
+                if sounds.bank.is_empty() { sounds.load(root) }
+                sounds.play(s.cue, now)
+            }
+            s.cue = .Silent
+        }
+        if s.motion != motion_enabled {
+            motion_enabled = s.motion
+            scene.prefer(if s.motion { .Full } else { .Instant })
+            scene.invalidate()
+        }
+        let animating = s.animate(now)
+        if animating { scene.invalidate() }
+        let kind = scene.step_host_with(s,mut win,show)
+        if shot!="" {
+            let _ = win.present_offscreen(mut scene,kind,true)
+            if !initial {
+                frames += 1
+                if frames>=3 { return if win.screenshot(shot) { 0u8 } else { 3u8 } }
+            }
+            if s.waiting=="" && initial && s.work=="" { std.sys.Stdio.eprintln(s.status); return 4u8 }
+            scene.invalidate()
+        } else {
+            if !(kind is .Idle) { let _ = win.present(mut scene,kind,true) }
+            nap = if animating || scene.wants_frame_now() { 12 } else if s.waiting!="" || s.work!="" || s.tag_due!=0 { 25 }
+                else if s.running || s.left>0 || s.queued.len()>0 { 65 } else { 500 }
+        }
+    }
+    if !isolated && s.dirty { let _ = save_preferences(s,dir) }
+    s.clear_takes(mut win)
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { std.tasks.PoolTasks, ui.WindowHost, std.sys.Host, Speaker, http.DnsLookup,
+              http.ClientFetch(http.ClientFetchConfig { allow_http:true, allow_private_ips:true }) } {
+        let commands = std.sync.Channel.new<Request>(1)
+        let results = std.sync.Channel.new<Answer>(1)
+        let root = resources()
+        let code = scope {
+            let job = fork { worker(commands, results, root) }
+            let status = start(std.os.args(),commands,results)
+            std.sync.Channel.close(commands)
+            std.sync.Channel.close(results)
+            std.tasks.Task.join_ok(move job)
+            status
+        }
+        std.sync.Channel.release(move commands)
+        std.sync.Channel.release(move results)
+        code
+    }
+}
+
+test "upgrading a preferences file keeps the saved server and defaults feedback on" {
+    let old = std.json.decode<Preferences>(r#"{"address":"http://localhost:8188","dark":true,"fields":[],"shuffle":[],"library":""}"#)?
+    assert old.dark && old.address=="http://localhost:8188" && old.motion && old.sound
+    old.motion = false
+    old.sound = false
+    let saved = std.json.decode<Preferences>(std.json.encode(old))?
+    assert !saved.motion && !saved.sound
+}

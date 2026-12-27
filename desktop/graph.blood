@@ -1,0 +1,199 @@
+namespace studio
+
+@derive(std.Json) struct Node {
+    class_type: str
+    inputs: Map<str,std.json.Value>
+    _meta: Map<str,std.json.Value> = Map.new<str,std.json.Value>()
+}
+
+struct Workflow {
+    name: str = ""
+    graph: Map<str,Node> = Map.new<str,Node>()
+    path: str = ""
+    original: str = ""
+}
+
+fn parse(text:str) -> std.json.Value { std.json.Value.parse(text) ?? .Null }
+fn string(text:str) -> std.json.Value { .Str {value:text.clone()} }
+fn part(v:std.json.Value,k:str) -> std.json.Value { v.get(k) ?? .Null }
+fn at(v:std.json.Value,i:u64) -> std.json.Value { v.at(i) ?? .Null }
+fn field(v:std.json.Value,k:str) -> str {
+    if v.get_view(k) is .Some(x) { return x.as_str() ?? "" }
+    ""
+}
+fn scalar(v:std.json.Value) -> str { v.as_str() ?? v.encode() }
+fn array(v:std.json.Value) -> Vec<std.json.Value> {
+    let result:Vec<std.json.Value> = []
+    if v.is_array() { for i in 0..v.len() { result.push(at(v,i)) } }
+    result
+}
+fn strings(v:std.json.Value) -> Vec<str> {
+    let result:Vec<str> = []
+    if v.is_array() {
+        for i in 0..v.len() {
+            if v.at_view(i) is .Some(x) {
+                if x.as_str() is .Some(t) { result.push(t) }
+            }
+        }
+    }
+    result
+}
+fn keys(v:std.json.Value) -> Vec<str> {
+    let names:Vec<str> = []
+    if v is .Object { keys, .. } { for i in 0..keys.len() { names.push(keys.get(i).clone()) } }
+    names
+}
+fn object(v:std.json.Value) -> Map<str,std.json.Value> {
+    let result = Map.new<str,std.json.Value>()
+    for k in keys(v) { result.insert(k.clone(),part(v,k)) }
+    result
+}
+fn node(kind:str, body:str) -> Node {
+    Node { class_type:kind.clone(),inputs:object(parse(body)) }
+}
+fn link(id:str, output:u64 = 0) -> std.json.Value { parse("[${std.json.encode(id)},$output]") }
+fn source(v:std.json.Value) -> str {
+    if v.is_array() && v.len()==2 && at(v,1).as_u64().is_some() { return at(v,0).as_str() ?? "" }
+    ""
+}
+fn input(n:Node,key:str) -> std.json.Value { n.inputs.get(key) ?? .Null }
+fn value(g:Map<str,Node>,id:str,key:str) -> std.json.Value {
+    if g.get_view(id) is .Some(n) { return input(n,key) }
+    .Null
+}
+fn put(mut g:Map<str,Node>,id:str,key:str,move v:std.json.Value) {
+    let _ = g.modify(id) { mut n => n.inputs.insert(key.clone(),v.clone()) }
+}
+fn free_id(g:Map<str,Node>) -> str {
+    let id = 1u64
+    for key in g.keys_view() {
+        let n = std.num.parse_u64(key) ?? 0
+        if n>=id && n<999999999 { id=n+1 }
+    }
+    while g.contains("$id") { id+=1 }
+    "$id"
+}
+fn decode_graph(text:str) -> Map<str,Node> {
+    std.json.decode<Map<str,Node>>(text) ?? Map.new<str,Node>()
+}
+fn valid(g:Map<str,Node>) -> bool {
+    if g.len()==0 { return false }
+    for id in g.keys_view() {
+        let .Some(n) = g.get_view(id) else { return false }
+        if id=="" || n.class_type=="" { return false }
+        for key in n.inputs.keys_view() {
+            let from = source(input(n,key))
+            if from!="" && (!g.contains(from) || from==id) { return false }
+        }
+    }
+    true
+}
+
+fn options(defs:std.json.Value,kind:str,key:str) -> Vec<str> {
+    let .Some(def) = defs.get_view(kind) else { return [] }
+    let .Some(ins) = def.get_view("input") else { return [] }
+    for section in ["required","optional"] {
+        if ins.get_view(section) is .Some(group) {
+            if group.get_view(key) is .Some(spec) {
+                if spec.at_view(0) is .Some(first) {
+                    if first.is_array() { return strings(first) }
+                }
+                return strings(part(at(spec,1),"options"))
+            }
+        }
+    }
+    []
+}
+
+fn node_title(n:Node) -> str {
+    match n.class_type {
+        "EmptyLatentImage" | "EmptyFlux2LatentImage" => "Size"
+        "KSampler" | "KSamplerAdvanced" | "BasicScheduler" => "Sampling"
+        "LoraLoader" | "LoraLoaderModelOnly" => "LoRA"
+        "CheckpointLoaderSimple" | "UNETLoader" => "Model"
+        _ => (n._meta.get("title") ?? std.json.Value.Null).as_str() ?? n.class_type.clone()
+    }
+}
+
+fn named(key:str) -> str {
+    match key {
+        "ckpt_name" | "unet_name" | "model_name" => "Model"
+        "lora_name" => "LoRA"
+        "strength_model" => "Strength"
+        "strength_clip" => "CLIP strength"
+        "cfg" => "CFG scale"
+        "sampler_name" => "Sampler"
+        "vae_name" => "VAE"
+        "clip_name" => "Encoder"
+        "noise_seed" => "Seed"
+        _ => {
+            let name=key.replace("_"," ")
+            if name.len()>0 && name.is_char_boundary(1) { "${std.text.upper(name[0..1])}${name[1..name.len()]}" }
+            else { name }
+        }
+    }
+}
+
+struct Slot { id:str = "", key:str = "" }
+
+fn prompt_slot(g:Map<str,Node>,negative:bool) -> Slot {
+    let pending:Vec<str> = []
+    for id in g.keys_view() {
+        let .Some(n)=g.get_view(id) else { continue }
+        let kind=std.text.lower(n.class_type)
+        if !kind.contains("sampler") && !kind.contains("guider") { continue }
+        let key = if negative { "negative" } else if n.inputs.contains("positive") { "positive" } else { "conditioning" }
+        let src=source(input(n,key))
+        if src!="" { pending.push(src) }
+    }
+    let seen=Set.new<str>()
+    while pending.try_pop() is .Some(id) {
+        if !g.contains(id) || !seen.insert(id.clone()) { continue }
+        let .Some(n)=g.get_view(id) else { continue }
+        if negative && n.class_type=="ConditioningZeroOut" { continue }
+        if !negative && node_title(n)=="Style prompt" { continue }
+        let dual=n.inputs.contains("negative_prompt")
+        for key in ["negative_prompt","prompt","text","value","string","positive","negative","t5xxl","text_g","clip_l","text_l"] {
+            if (key=="negative_prompt" || key=="negative") && !negative { continue }
+            if dual && negative && key!="negative_prompt" { continue }
+            if input(n,key).is_str() { return Slot {id:id.clone(),key:key.clone()} }
+        }
+        for key in n.inputs.keys_view() {
+            if key=="model" || key=="clip" || key=="vae" || key=="image" { continue }
+            let src=source(input(n,key))
+            if src!="" { pending.push(src) }
+        }
+    }
+    for id in g.keys_view() {
+        let .Some(n)=g.get_view(id) else { continue }
+        let name=std.text.lower(node_title(n))
+        if (negative && name.contains("negative")) || (!negative && (name=="prompt" || name=="your prompt" || name.contains("positive"))) {
+            for key in ["prompt","text","value"] {
+                if input(n,key).is_str() { return Slot {id:id.clone(),key:key.clone()} }
+            }
+        }
+    }
+    Slot {}
+}
+
+fn image_slot(g:Map<str,Node>) -> Slot {
+    let result=Slot {}
+    for id in g.keys_view() {
+        let .Some(n)=g.get_view(id) else { continue }
+        if n.inputs.contains("image") && input(n,"image").is_str() {
+            if result.id!="" { return Slot {} }
+            result=Slot {id:id.clone(),key:"image"}
+        }
+    }
+    result
+}
+
+test "graph survives a JSON round trip with exact links" {
+    let g=decode_graph(r#"{"1":{"class_type":"CLIPTextEncode","inputs":{"text":"forest"}},"2":{"class_type":"KSampler","inputs":{"positive":["1",0],"seed":1234567891234567}}}"#)
+    assert valid(g)
+    assert prompt_slot(g,false).id=="1"
+    put(mut g,"1","text",string("dusk"))
+    let next=decode_graph(std.json.encode(g))
+    assert value(next,"1","text")==string("dusk")
+    assert value(next,"2","seed").as_u64()==.Some(1234567891234567)
+}

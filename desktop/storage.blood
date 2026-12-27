@@ -1,0 +1,78 @@
+namespace studio
+
+@derive(std.Json) struct Recipe {
+    format:str="comfy-studio-recipe"
+    version:u64=1
+    name:str
+    saved:str
+    prompt:Map<str,Node>
+    studio_fields:Vec<str>
+    pinned:Vec<str>=[]
+}
+
+fn Session.save(mut s:Session,r:Request) -> Reply needs {http.Client,std.sys.Clock,std.sys.Random} fails {Problem} {
+    let w=s.edited(r)?
+    let replace=r.op=="replace_graph"
+    let name=r.arg.trim()
+    if !replace && (!safe_path(name) || name.contains("/") || name.len()>180) {fail problem("Choose a short name without path separators.")}
+    let path="comfy-studio/recipes/$name.json"
+    let body=""
+    if r.op=="save" {
+        let recipe=Recipe {prompt:w.graph,name:name.clone(),saved:std.time.format_rfc3339(std.sys.Clock.wall()),studio_fields:r.fields.clone()}
+        body=std.json.encode(recipe)
+    } else {
+        body=verified_patch(w,s.defs)?
+        path="workflows/$name.json"
+        if replace {
+            path=w.path.clone()
+            if !path.starts_with("workflows/") {fail problem("Open an editor workflow on this server first.")}
+            let current=s.json(.Read {path:path.clone()})?
+            if current.encode()!=w.original {fail problem("The original has changed. Reopen it or save a copy.")}
+            let backup="comfy-studio/backups/${ticket()?}.json"
+            let _=s.fetch(.Save {path:backup,replace:false},w.original)?
+        }
+    }
+    let _=s.fetch(.Save {path:path.clone(),replace},body)?
+    if replace {s.workflow.original=body}
+    Reply {op:"saved",value:path}
+}
+
+fn Session.files(s:Session) -> Reply needs {http.Client} fails {Problem} {
+    let reply=Reply {op:"files"}
+    for recipes in [false,true] {
+        let data=s.json(.List {recipes})?
+        let prefix=if recipes {"comfy-studio/recipes/"} else {"workflows/"}
+        for item in array(data) {
+            let raw=item.as_str() ?? field(item,"path")
+            let file=raw.replace("\\","/")
+            let path=if file.starts_with(prefix) {file.clone()} else {"$prefix$file"}
+            if user_path(path) && !reply.items.contains(path) {reply.items.push(path)}
+        }
+    }
+    reply
+}
+
+fn basename(path:str) -> str {
+    let parts=path.replace("\\","/").split("/")
+    parts[parts.len()-1].replace(".json","").replace(".png","")
+}
+
+fn Session.open(mut s:Session,path:str) -> Reply needs {http.Client} fails {Problem} {
+    if (try s.starters.get(path)) is .Ok(g) {
+        let name=path.replace("Installed/","").replace("Built in/","")
+        return s.select(Workflow {name,graph:g})?
+    }
+    let raw=s.json(.Read {path:path.clone()})?
+    let data=imported(raw,s.defs)?
+    let name=if field(raw,"name")=="" {basename(path)} else {field(raw,"name")}
+    s.select(Workflow {name,graph:data.graph,path:path.clone(),original:data.original},data.fields)?
+}
+
+fn Session.import_file(mut s:Session,path:str) -> Reply needs {std.sys.Fs} fails {Problem} {
+    let png=std.text.lower(path).ends_with(".png")
+    let limit=if png {134217728u64} else {16777216u64}
+    let .Ok(bytes)=try std.sys.Fs.read_regular_bounded(path,limit) else {fail problem("Cannot read this file or it is too large.")}
+    let raw=if png {metadata(bytes.view_of())?} else {std.json.Value.parse_bytes(bytes.view_of()) ?? std.json.Value.Null}
+    let data=imported(raw,s.defs)?
+    s.select(Workflow {name:basename(path),graph:data.graph,original:data.original},data.fields)?
+}

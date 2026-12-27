@@ -1,0 +1,233 @@
+namespace studio
+
+@derive(std.Json) struct PngFields { studio_fields:Vec<str> }
+@derive(std.Json) struct Extra {
+    studio_workflow:str
+    studio_ticket:str
+    studio_fields:Vec<str>
+    extra_pnginfo:PngFields
+    create_time:i64
+    preview_method:str = "none"
+}
+@derive(std.Json) struct Submission {
+    prompt:Map<str,Node>
+    prompt_id:str
+    client_id:str
+    extra_data:Extra
+}
+
+fn Session.validate(s:Session,g:Map<str,Node>,temporary:bool) needs {std.sys.Fs} fails {Problem} {
+    let allowed:Vec<str>=[]
+    if temporary { allowed=(std.sys.Fs.read_text("${s.root}/temporary-nodes.txt") ?? "").lines() }
+    let preview=false
+    for n in g.values_view() {
+        let .Some(def)=s.defs.get_view(n.class_type) else {fail problem("Missing ComfyUI node: ${n.class_type}.")}
+        if temporary {
+            if n.class_type=="PreviewImage" {preview=true}
+            else if !allowed.contains(n.class_type) || part(def,"output_node").as_bool()==.Some(true) {
+                fail problem("Temporary images cannot use ${n.class_type}.")
+            }
+            if n.class_type.starts_with("LoadImage") {
+                let path=std.text.lower(input(n,"image").as_str() ?? "")
+                if path=="" || path.contains("mado") || path.contains("suki") {fail problem("Choose a separate source image.")}
+            }
+        }
+        for key in n.inputs.keys_view() {
+            if key=="ckpt_name" || key=="unet_name" || key=="lora_name" || key=="vae_name" || key=="model_name" || key.starts_with("clip_name") {
+                let .Some(name)=input(n,key).as_str() else {continue}
+                let choices=options(s.defs,n.class_type,key)
+                if !choices.is_empty() && !choices.contains(name) {fail problem("Choose an installed ${named(key)} in Tune.")}
+            }
+        }
+    }
+    if temporary && !preview {fail problem("There is no temporary image output.")}
+}
+
+fn Session.run(mut s:Session,r:Request) -> Reply needs {http.Client,std.sys.Fs,std.sys.Random,std.sys.Clock} fails { Problem } {
+    if s.job!="" {fail problem("Wait for this take to finish.")}
+    let w=s.edited(r)?
+    prepare_run(mut w.graph,r)?
+    s.validate(w.graph,r.temporary)?
+    let token=ticket()?
+    let extra=Extra {studio_workflow:w.name,studio_ticket:token.clone(),studio_fields:r.fields.clone(),
+        extra_pnginfo:PngFields {studio_fields:r.fields.clone()},create_time:std.sys.Clock.wall().ns/1000000}
+    let body=Submission {prompt:w.graph,prompt_id:token.clone(),client_id:ticket()?,extra_data:extra}
+    let response=s.json(.Submit,std.json.encode(body))?
+    let job=field(response,"prompt_id")
+    let _=Endpoint.Result {job:job.clone()}.route()?
+    s.job=job.clone()
+    s.token=token
+    s.misses=0
+    Reply {op:"queued",value:job}
+}
+
+fn Session.complete(mut s:Session,data:std.json.Value) -> Reply fails {Problem} {
+    let .Some(entry)=data.get_view(s.job) else {return Reply {op:"progress",value:"Waiting for this take…"}}
+    let job=std.mem.take(mut s.job)
+    let tuple=part(entry,"prompt")
+    let extra=at(tuple,3)
+    if s.token=="" || at(tuple,1).as_str()!=.Some(job.clone()) || field(extra,"studio_ticket")!=s.token {
+        fail problem("Could not verify this result belongs to your run.")
+    }
+    let run = std.mem.take(mut s.token)
+    if field(part(entry,"status"),"status_str")=="error" {fail problem("ComfyUI could not finish the run. Check the workflow inputs.")}
+    let out=Reply {op:"finished"}
+    let outputs=part(entry,"outputs")
+    let prompt=at(tuple,2).encode()
+    if !valid(decode_graph(prompt)) {fail problem("The result has no valid prompt.")}
+    let fields=strings(part(extra,"studio_fields"))
+    for id in keys(outputs) {
+        for asset in array(part(part(outputs,id),"images")) {
+            let filename=field(asset,"filename")
+            let kind=field(asset,"type")
+            let folder=field(asset,"subfolder")
+            let ref=Endpoint.Image {file:filename.clone(),dir:folder.clone(),kind:kind.clone()}
+            if (try ref.route()).is_err() || out.items.len()>=64 {continue}
+            let key="$run-${out.items.len()}"
+            let render=Render {id:key.clone(),run:run.clone(),filename,kind,folder}
+            out.items.push(key)
+            s.renders.push(render)
+        }
+    }
+    if out.items.is_empty() {fail problem("The workflow finished without a still image.")}
+    // All outputs of a take share its graph. Evict whole jobs so that each
+    // retained image can always restore the prompt and its individual fields.
+    s.runs.insert(run, RunMetadata { name:field(extra,"studio_workflow"),prompt,fields })
+    let metadata_bytes = 0u64
+    for item in s.runs.values_view() { metadata_bytes += item.size() }
+    while s.renders.len() > 160 || (metadata_bytes > 33554432 && s.runs.len() > 1) {
+        let oldest = s.renders[0].run.clone()
+        if s.runs.remove(oldest) is .Some(item) { metadata_bytes -= item.size() }
+        while !s.renders.is_empty() && s.renders[0].run == oldest {
+            let _ = s.renders.try_remove(0)
+        }
+    }
+    out
+}
+
+fn Session.poll(mut s:Session,stop:bool) -> Reply needs {http.Client} fails {Problem} {
+    if s.job=="" {return Reply {op:"stopped"}}
+    if stop {
+        let job=std.mem.take(mut s.job)
+        s.token=""
+        let _=s.fetch(.Pending,"{\"delete\":[${std.json.encode(job)}]}")?
+        return Reply {op:"stopped",value:"Batch stopped. An active take may finish on the server."}
+    }
+    let result=try s.json(.Result {job:s.job.clone()})
+    match result {
+        .Ok(data)=>{s.misses=0; s.complete(data)?}
+        .Err(e)=>{
+            if e.message.starts_with("Cannot reach") && s.misses<3 {
+                s.misses+=1
+                return Reply {op:"progress",value:"Reconnecting…"}
+            }
+            s.job=""
+            fail e
+        }
+    }
+}
+
+fn Session.take_action(mut s:Session,r:Request) -> Reply needs {http.Client,std.sys.Random} fails {Problem} {
+    let i=for j in 0..s.renders.len() {if s.renders[j].id==r.arg {break j}} else {s.renders.len()}
+    if i==s.renders.len() {fail problem("This take has left the current session.")}
+    let item=s.renders[i].clone()
+    let .Some(run) = s.runs.get_view(item.run) else { fail problem("Missing take settings.") }
+    let endpoint=Endpoint.Image {file:item.filename.clone(),dir:item.folder.clone(),kind:item.kind.clone()}
+    let ref="${item.path()} [${item.kind}]"
+    match r.op {
+        "image"=>{
+            s.frame=s.fetch(endpoint)?
+            Reply {op:"image",value:r.arg.clone(),name:item.filename,fields:run.fields.clone()}
+        }
+        "source"=>{
+            let slot=image_slot(s.workflow.graph)
+            let .Some(loader)=s.workflow.graph.get_view(slot.id) else {fail problem("Choose a workflow with one image input.")}
+            let index=for j in 0..s.controls.len() {
+                if s.controls[j].node==slot.id && s.controls[j].key==slot.key {break j}
+            } else {s.controls.len()}
+            if index==s.controls.len() {fail problem("Image input unavailable.")}
+            let path=ref
+            if loader.class_type!="LoadImage" {
+                if item.kind=="temp" {fail problem("Use LoadImage for a temporary image.")}
+                if item.uploaded=="" {
+                    let bytes=s.fetch(endpoint)?
+                    s.renders[i].uploaded=s.upload(item.filename,bytes.view_of())?
+                }
+                path=s.renders[i].uploaded.clone()
+            }
+            Reply {op:"source",name:"$index",value:path}
+        }
+        _=>{
+            let w=Workflow {name:run.name.clone(),graph:decode_graph(run.prompt)}
+            if r.op=="vary" {
+                variation(mut w.graph,ref)?
+                w.name="Variation · ${w.name}"
+            }
+            s.select(move w,run.fields.clone())?
+        }
+    }
+}
+
+test "only our job with our ticket can produce an image request" {
+    let s=Session {root:"",job:"our-job",token:"our-ticket",server:"http://localhost"}
+    let graph=std.json.encode(base_graph(true))
+    let entry="{\"prompt\":[0,\"our-job\",$graph,{\"studio_ticket\":\"our-ticket\"}],\"outputs\":{\"9\":{\"images\":[{\"filename\":\"our.png\",\"type\":\"output\"}]}}}"
+    let response="{\"our-job\":$entry,\"foreign\":${entry.replace("our.png","foreign.png")}}"
+    assert (try s.complete(parse(response.replace("our-ticket","wrong")))).is_err()
+    assert s.renders.is_empty()
+    s.job="our-job"
+    let reply=s.complete(parse(response))?
+    assert reply.items.len()==1
+    assert s.renders[0].filename=="our.png"
+    s.job="our-job"
+    s.token="another-ticket"
+    let twins = response.replace("our-ticket","another-ticket").replace(r#""type":"output"}"#,r#""type":"output"},{"filename":"another.png","type":"output"}"#)
+    let batch = s.complete(parse(twins))?
+    assert batch.items.len() == 2 && s.runs.len() == 2
+    assert s.renders[1].run == s.renders[2].run
+    assert s.renders[0].id != s.renders[1].id
+}
+
+test "connect submit cancel and download stay scoped to the current session" {
+    provide {http.Client.Stub(.empty()),std.sys.Host} {
+        let s=Session { root:"." }
+        let base="http://127.0.0.1:8188"
+        let defs=r#"{"CheckpointLoaderSimple":{"input":{"required":{"ckpt_name":[["sdxl.safetensors"]]}}},"KSampler":{},"CLIPTextEncode":{},"EmptyLatentImage":{},"VAEDecode":{},"SaveImage":{}}"#
+        http.ClientStubCtrl.on_get("/object_info",200,defs)
+        http.ClientStubCtrl.on_post("/prompt",200,r#"{"prompt_id":"our-id"}"#)
+        http.ClientStubCtrl.on_post("/queue",200,"{}")
+        http.ClientStubCtrl.on_get("/view",200,"sample")
+        let connected=s.connect(base)?
+        assert http.ClientStubCtrl.request_count()==1
+        assert connected.items[0].starts_with("Installed/")
+        let w=s.open(connected.items[0])?
+        let r=Request {op:"run",positive:"lake",fields:["lake"],random:false}
+        for ctrl in w.inputs {r.values.push(ctrl.value.clone())}
+        let _=s.run(r)?
+        let requests=http.ClientStubCtrl.requests()
+        let .Json {data}=requests[1].body else {assert false;return}
+        let payload=parse(data)
+        let prompt=part(payload,"prompt")
+        let extra=part(payload,"extra_data")
+        assert field(part(part(prompt,"5"),"inputs"),"text")=="lake"
+        assert field(extra,"studio_ticket")==s.token
+        let response="{\"our-id\":{\"prompt\":[0,\"our-id\",${prompt.encode()},${extra.encode()}],\"outputs\":{\"9\":{\"images\":[{\"filename\":\"test.png\",\"type\":\"output\"}]}}}}"
+        http.ClientStubCtrl.on_get("/history/our-id",200,response)
+        let done=s.poll(false)?
+        assert done.items.len()==1
+        let image=s.take_action(Request {op:"image",arg:done.items[0].clone()})?
+        assert image.name=="test.png"
+        assert s.frame.len()==6
+        assert s.handle(Request {op:"history"}).items.len()==1
+        assert http.ClientStubCtrl.request_count()==4
+        let _=s.run(r)?
+        let _=s.poll(true)?
+        let calls=http.ClientStubCtrl.requests()
+        assert calls.len()==6
+        assert calls[5].url=="$base/queue"
+        let .Json {data:cancel}=calls[5].body else {assert false;return}
+        assert cancel==r#"{"delete":["our-id"]}"#
+        let _=s.connect("")?
+        assert s.renders.is_empty() && s.runs.is_empty()
+    }
+}

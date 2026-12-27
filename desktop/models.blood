@@ -1,0 +1,191 @@
+namespace studio
+
+fn compact(name:str) -> str {
+    std.text.lower(name).replace("-","").replace("_","").replace(" ","").replace(".","")
+}
+
+fn family(name:str) -> str {
+    let key=compact(name)
+    if key.contains("minimaxh3") { return "h3" }
+    if key.contains("krea2") { return "krea2" }
+    if key.contains("moss") { return "moss" }
+    if key.contains("qwenimage21") || key.contains("qwen21") || key.starts_with("qi21") { return "qwen21" }
+    if key.contains("illustrious") || key.contains("sdxl") || key.contains("animagine") || key.contains("pony") || key.contains("noobai") { return "xl" }
+    if key.contains("anima") && !key.contains("animate") && !key.contains("animation") { return "anima" }
+    ""
+}
+
+fn model_family(g:Map<str,Node>) -> str {
+    for id in g.keys_view() {
+        for k in ["unet_name","ckpt_name"] {
+            if value(g,id,k).as_str() is .Some(name) { return family(name) }
+        }
+    }
+    ""
+}
+
+fn file_match(files:Vec<str>, prefix:str) -> str {
+    for item in files {
+        let parts=item.replace("\\","/").split("/")
+        if item.ends_with(".safetensors") && compact(parts[parts.len()-1]).starts_with(prefix) { return item.clone() }
+    }
+    ""
+}
+
+fn base_graph(checkpoint:bool) -> Map<str,Node> {
+    let g=Map.new<str,Node>()
+    if checkpoint {
+        g.insert("1",node("CheckpointLoaderSimple",r#"{"ckpt_name":"sd_xl_base_1.0.safetensors"}"#))
+    } else {
+        g.insert("1",node("UNETLoader",r#"{"unet_name":"","weight_dtype":"default"}"#))
+        g.insert("2",node("CLIPLoader",r#"{"clip_name":"","type":"stable_diffusion","device":"default"}"#))
+        g.insert("3",node("VAELoader",r#"{"vae_name":""}"#))
+    }
+    g.insert("4",node("EmptyLatentImage",r#"{"width":1024,"height":1024,"batch_size":1}"#))
+    g.insert("5",node("CLIPTextEncode",r#"{"text":"","clip":["2",0]}"#))
+    g.insert("6",node("CLIPTextEncode",r#"{"text":"","clip":["2",0]}"#))
+    g.insert("7",node("KSampler",r#"{"model":["1",0],"positive":["5",0],"negative":["6",0],"latent_image":["4",0],"seed":420819,"steps":30,"cfg":4.0,"sampler_name":"euler","scheduler":"simple","denoise":1.0}"#))
+    g.insert("8",node("VAEDecode",r#"{"samples":["7",0],"vae":["3",0]}"#))
+    g.insert("9",node("SaveImage",r#"{"images":["8",0],"filename_prefix":"ComfyStudio/Studio"}"#))
+    if checkpoint {
+        for id in ["5","6"] { put(mut g,id,"clip",link("1",1)) }
+        put(mut g,"8","vae",link("1",2))
+        put(mut g,"7","steps",std.json.Value.from_u64(28))
+        put(mut g,"7","cfg",std.json.Value.from_f64(5.0))
+        put(mut g,"7","sampler_name",string("dpmpp_2m"))
+        put(mut g,"7","scheduler",string("karras"))
+    }
+    g
+}
+
+fn h3(mut g:Map<str,Node>, name:str) {
+    g.insert("6",node("LoraLoaderModelOnly",r#"{"model":["1",0],"strength_model":1.0}"#))
+    put(mut g,"6","lora_name",string(name))
+    g.insert("10",node("BasicGuider",r#"{"model":["6",0],"conditioning":["5",0]}"#))
+    g.insert("11",node("BasicScheduler",r#"{"model":["6",0],"scheduler":"simple","steps":8,"denoise":1.0}"#))
+    g.insert("12",node("RandomNoise",r#"{"noise_seed":42}"#))
+    g.insert("13",node("KSamplerSelect",r#"{"sampler_name":"res_multistep"}"#))
+    g.insert("7",node("SamplerCustomAdvanced",r#"{"noise":["12",0],"guider":["10",0],"sampler":["13",0],"sigmas":["11",0],"latent_image":["4",0]}"#))
+    g.insert("14",node("LTXVSeparateAVLatent",r#"{"av_latent":["7",0]}"#))
+    put(mut g,"8","samples",link("14"))
+}
+
+struct Models {
+    encoders:Vec<str>
+    vaes:Vec<str>
+    adapters:Vec<str>
+}
+
+fn Models.starter(m:Models,name:str,fast:bool) -> Option<Map<str,Node>> {
+    let kind=family(name)
+    let key=compact(name)
+    let turbo=key.contains("turbo")
+    if fast && turbo { return .None }
+    let (clip,vae,mode)=match kind {
+        "anima"=>("qwen306b","qwenimagevae","stable_diffusion")
+        "krea2"=>("qwen3vl4b","qwenimagevae","krea2")
+        "moss"=>("qwen359b","flux2vaesmall","moss_image")
+        "qwen21"=>("qwen3vl8b","qwenimage21vae","qwen_image")
+        "h3"=>("qwen3vl32bminimaxh3","minimaxh3videovae","minimax")
+        _=>return .None
+    }
+    let encoder=file_match(m.encoders,clip)
+    let decoder=file_match(m.vaes,vae)
+    if encoder=="" || decoder=="" { return .None }
+    let g=base_graph(false)
+    put(mut g,"1","unet_name",string(name))
+    put(mut g,"2","clip_name",string(encoder))
+    put(mut g,"2","type",string(mode))
+    put(mut g,"3","vae_name",string(decoder))
+    let adapter=""
+    let steps=30u64
+    let cfg=4.0f64
+    match kind {
+        "anima" => {
+            if fast && !key.contains("animabase") { return .None }
+            if fast { adapter=file_match(m.adapters,"animaturbolora") }
+            if fast || turbo { steps=10; cfg=1.0 }
+        }
+        "krea2" => {
+            put(mut g,"4","width",std.json.Value.from_u64(1664))
+            put(mut g,"4","height",std.json.Value.from_u64(1120))
+            if fast { adapter=file_match(m.adapters,"krea2turbosda") }
+            if fast || turbo {
+                steps=8
+                cfg=1.0
+                g.insert("6",node("ConditioningZeroOut",r#"{"conditioning":["5",0]}"#))
+            }
+        }
+        "qwen21" => {
+            if fast {
+                for item in m.adapters {
+                    let id=compact(item)
+                    if id.contains("qwenimage21") && id.contains("turbo") && id.contains("6step") { adapter=item.clone(); break }
+                }
+            }
+            steps=if fast {6} else {25}
+            cfg=1.0
+            g.insert("5",node("TextEncodeQwenImage21",r#"{"clip":["2",0],"prompt":"","negative_prompt":"","resolution":1024}"#))
+            let _=g.remove("6")
+            put(mut g,"7","negative",link("5",1))
+        }
+        "moss" if !fast => {
+            g.insert("4",node("EmptyFlux2LatentImage",r#"{"width":1024,"height":1024,"batch_size":1}"#))
+            steps=if turbo {8} else {25}
+            cfg=if turbo {1.0} else {2.5}
+            put(mut g,"7","sampler_name",string("er_sde"))
+        }
+        "h3" if !fast && key.contains("fl2v") => {
+            let speed=file_match(m.adapters,"minimaxh3fl2vturbo8stepv10")
+            if speed=="" { return .None }
+            h3(mut g,speed)
+            return .Some(g)
+        }
+        _=>return .None
+    }
+    if fast {
+        if adapter=="" { return .None }
+        g.insert("10",node("LoraLoaderModelOnly",r#"{"model":["1",0],"strength_model":1.0}"#))
+        put(mut g,"10","lora_name",string(adapter))
+        put(mut g,"7","model",link("10"))
+    }
+    put(mut g,"7","steps",std.json.Value.from_u64(steps))
+    put(mut g,"7","cfg",std.json.Value.from_f64(cfg))
+    .Some(g)
+}
+
+fn Session.install(mut s:Session, name:str, move g:Map<str,Node>, fast:bool) {
+    for n in g.values_view() { if s.defs.get_view(n.class_type).is_none() { return } }
+    let steps=value(g,"7","steps").as_u64() ?? 8
+    let suffix=if fast {" + speed LoRA"} else {""}
+    s.starters.insert("Installed/${name.replace(".safetensors","")} · $steps steps$suffix",g)
+}
+
+fn Session.discover(mut s:Session) {
+    let models=Models {
+        encoders:options(s.defs,"CLIPLoader","clip_name")
+        vaes:options(s.defs,"VAELoader","vae_name")
+        adapters:options(s.defs,"LoraLoaderModelOnly","lora_name")
+    }
+    for name in options(s.defs,"UNETLoader","unet_name") {
+        if !name.ends_with(".safetensors") { continue }
+        for fast in [false,true] {
+            if models.starter(name,fast) is .Some(g) { s.install(name,move g,fast) }
+        }
+    }
+    for name in options(s.defs,"CheckpointLoaderSimple","ckpt_name") {
+        if family(name)!="xl" { continue }
+        let g=base_graph(true)
+        put(mut g,"1","ckpt_name",string(name))
+        s.install(name,move g,false)
+    }
+}
+
+test "model discovery distinguishes turbo and base sampling" {
+    let m=Models {encoders:["qwen_3_06b.safetensors"],vaes:["qwen_image_vae.safetensors"],adapters:["anima-turbo-lora.safetensors"]}
+    let .Some(g)=m.starter("anima-turbo.safetensors",false) else { assert false; return }
+    assert valid(g)
+    assert value(g,"7","steps").as_u64()==.Some(10)
+    assert m.starter("anima-turbo.safetensors",true).is_none()
+    assert m.starter("anima-base.safetensors",true).is_some()
+}

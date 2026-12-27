@@ -1,0 +1,142 @@
+namespace studio
+
+@derive(Copy) struct Palette {
+    desk: u32 = 0xf1eaf6
+    paper: u32 = 0xfffcfa
+    ink: u32 = 0x39263e
+    muted: u32 = 0x735f79
+    edge: u32 = 0xe8dce8
+    well: u32 = 0xf6f0f8
+    rose: u32 = 0xa3315a
+    ribbon: u32 = 0xfbdce5
+    iris: u32 = 0x6e508e
+    lilac: u32 = 0xeadff7
+    satin: u32 = 0xb33966
+    thread: u32 = 0xdca8bf
+}
+
+fn palette(dark: bool) -> Palette {
+    if !dark { return Palette {} }
+    Palette {
+        desk: 0x191522, paper: 0x282235, ink: 0xfff6f8, muted: 0xcababf, edge: 0x48394f
+        well: 0x201a2b, rose: 0xffafc9, ribbon: 0x562b45, iris: 0xdec2fe, lilac: 0x423454
+        satin: 0xaf3766, thread: 0x865675
+    }
+}
+
+fn color(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+fn fixed(n: f32) -> ui.Sizing { .Fixed { pt: n } }
+
+fn panel(mut v: ui.View<Action>, bg: u32, radius: f32) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(color(bg)), radius, clip_children: true })
+}
+
+fn words(mut v: ui.View<Action>, key: str, text: str, pt: f32, face: u8, ink: u32, w: ui.Sizing) {
+    let style = v.style(ui.Style {
+        color: .Some(color(ink)), font: ui.Font.sized(pt, face), text_trim: .Cap, clip_children: true
+    })
+    v.text_box(key, text, w, fixed(pt * 1.5), style)
+}
+
+fn label(mut v: ui.View<Action>, key: str, text: str, ink: u32) {
+    words(mut v,key,text,13.0,ui.FACE_SEMIBOLD,ink,.Hug)
+}
+
+fn title(mut v: ui.View<Action>, key: str, text: str, ink: u32) {
+    words(mut v,key,text,26.0,ui.FACE_USER,ink,.Fill)
+}
+
+@derive(Copy, Eq) enum Tone { Quiet, Selected, Neutral, Active, Highlight, Primary }
+
+fn button(mut v: ui.View<Action>, p: Palette, key: str, text: str, width: ui.Sizing, h: f32, tone: Tone, move msg: Action) {
+    let (bg, fg) = match tone {
+        .Selected => (ui.Color.clear(),p.rose)
+        .Quiet => (ui.Color.clear(),p.muted)
+        .Neutral => (color(p.well), p.ink)
+        .Active => (color(p.ribbon), p.rose)
+        .Highlight => (color(p.lilac), p.iris)
+        .Primary => (color(p.satin), 0xffffffu32)
+    }
+    let style = v.style(ui.Style {
+        transition: .Curve(ui.motion.SNAP.enter)
+        bg: .Some(bg), color: .Some(color(fg)), radius: if h > 40.0 { 14.0 } else { 9.0 }
+        hover_bg: .Some(color(if tone == .Primary { 0xc64774 } else { p.lilac }))
+        hover_color: .Some(color(if tone == .Primary { 0xffffff } else { p.ink }))
+        pressed_bg: .Some(color(if tone == .Primary { 0x982a58 } else { p.ribbon }))
+        pressed_border: .Some(color(p.rose)), border_w: 1.0, border: .Some(ui.Color.clear())
+        font: ui.Font.sized(if tone == .Primary { 16.0 } else { 13.0 }, ui.FACE_SEMIBOLD)
+        text_align: .Some(.Center), text_trim: .Cap, pad: ui.Insets.xy(4.0,0.0), clip_children: true
+    })
+    v.button_box(key,text,width,fixed(h),style,move msg)
+}
+
+fn entry(mut v: ui.View<Action>, p: Palette, empty: bool) -> ui.FieldSpec {
+    let style = v.style(ui.Style {
+        transition: .Curve(ui.motion.SNAP.enter)
+        bg: .Some(color(p.well)), hover_bg: .Some(color(p.lilac)), radius: 9.0
+        color: .Some(color(if empty { p.muted } else { p.ink })), caret_ink: .Some(color(p.rose))
+        border_w: 1.0, border: .Some(ui.Color.clear()), pressed_border: .Some(color(p.rose))
+        hover_border: .Some(color(p.thread)), font: ui.Font.sized(14.0, ui.FACE_REGULAR)
+        pad: ui.Insets.xy(10.0,4.0)
+    })
+    ui.FieldSpec { style, h: fixed(34.0) }
+}
+
+fn point(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt { x, y } }
+fn stroke(width: f32, ink: u32) -> ui.canvas.StrokeStyle {
+    ui.canvas.StrokeStyle { width, ink: color(ink), caps: 1u32 }
+}
+
+fn bloom(mut v: ui.View<Action>, p: Palette, spin: f32) {
+    v.canvas("blossom",ui.Size { w: 38.0, h: 38.0 }) { mut c, _ =>
+        for i in 0..5 {
+            let angle = i.to_f32() * 1.256637 - 1.57 + spin
+            let x = angle.cos()
+            let y = angle.sin()
+            c.line(point(19.0+x*6.0,19.0+y*6.0),point(19.0+x*12.0,19.0+y*12.0),stroke(12.0,p.satin))
+            c.line(point(19.0+x*4.0,19.0+y*4.0),point(19.0+x*10.0,19.0+y*10.0),stroke(1.5,0xffacc3))
+        }
+        c.line(point(18.8,19.0),point(19.2,19.0),stroke(8.0,0xffdfa5))
+    }
+}
+
+fn divider(mut v: ui.View<Action>, p: Palette, key: str, width: f32) {
+    v.canvas(key,ui.Size { w: width,h: 7.0 }) { mut c, _ =>
+        let pen = ui.canvas.StrokeStyle { width: 1.0, ink: color(p.thread), dash_period: 6.0, dash_duty: 0.6 }
+        c.line(point(0.0,3.5),point(width,3.5),pen)
+    }
+}
+
+fn rotated(x: f32, y: f32, cos: f32, sin: f32) -> ui.canvas.Pt {
+    point(10.0 + x*cos - y*sin, 10.0 + x*sin + y*cos)
+}
+
+fn dice(mut v: ui.View<Action>, p: Palette, i: u64, on: bool, rolls: u64) {
+    let st = v.style(ui.Style {
+        bg: .Some(if on { color(p.ribbon) } else { ui.Color.clear() })
+        hover_bg: .Some(color(p.lilac)), radius: 9.0, transition: .Curve(ui.motion.SNAP.enter)
+    })
+    v.row("random", ui.Box { style: st, w: fixed(32.0), h: fixed(32.0), justify: .Center, align: .Center }) { v =>
+        let turn = if on { 0.22 + (rolls%2).to_f32()*3.141593 } else { -0.24 }
+        let lift = if v.is_hovered(v.scope_id()) { 0.2f32 } else { 0.0f32 }
+        let angle = v.spring("roll", turn + lift, ui.motion.POP)
+        v.canvas("die",ui.Size { w: 20.0,h: 20.0 }) { mut c, _ =>
+            let ink = if on { p.rose } else { p.muted }
+            let pen = stroke(1.5,ink)
+            let cos = angle.cos()
+            let sin = angle.sin()
+            let corners = [rotated(-6.7,-6.7,cos,sin), rotated(6.7,-6.7,cos,sin),
+                           rotated(6.7,6.7,cos,sin), rotated(-6.7,6.7,cos,sin)]
+            for k in 0..4 { c.line(corners[k],corners[(k+1)%4],pen) }
+            let x = [0.0f32,-3.6,3.6,3.6,-3.6]
+            let y = [0.0f32,-3.6,3.6,-3.6,3.6]
+            for k in 0..(if on { 5u64 } else { 3u64 }) {
+                let pos = rotated(x[k],y[k],cos,sin)
+                c.line(pos,point(pos.x+0.15,pos.y),stroke(2.5,ink))
+            }
+        }
+    }
+    v.on_click(.Shuffle { i })
+    v.describe_switch(on)
+    v.describe(0u8, "Randomize this field on each take")
+}

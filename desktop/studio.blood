@@ -1,0 +1,393 @@
+namespace studio
+
+@derive(Copy, Eq, Show) enum Panel { Compose, Tune, Workflows, Assets, Options, Upscale, Loras, Gallery, Server, Recipe, Files }
+
+enum Action {
+    Panel { page: Panel }
+    Edit { i: u64, change: ui.FieldChange }
+    Adjust { i: u64, up: bool }
+    Set { i: u64, text: str }
+    Pick { i: u64 }
+    Shuffle { i: u64 }
+    Roll
+    Choose { i: u64 }
+    Search { query: str }
+    More { back: bool }
+    Input { i: u64, text: str }
+    Options { i: u64 }
+    Task { op: str, arg: str = "" }
+    Theme
+    Motion
+    Sound
+    Seed
+    Temporary
+    Canvas { node: str, w: str, h: str }
+    Count { step: i64 }
+    Loop
+    Run
+    Stop
+    Address { text: str }
+    RecipeName { text: str }
+    FilePath { text:str }
+    Take { i: u64 }
+    Restore
+    Compare
+    Expand
+    Back
+}
+
+struct Take {
+    id: ui.ImageId
+    w: f32
+    h: f32
+    title: str
+    source: str = ""
+    fields: Vec<str> = []
+    pixels: image.Image
+    png: Vec<u8> = []
+}
+
+struct Studio {
+    lines: Vec<Line> = []
+    inputs: Vec<Input> = []
+    page: Panel = .Compose
+    selected: u64 = 0
+    catalog: Catalog = Catalog {}
+    workflows: Vec<str> = []
+    history: Vec<str> = []
+    name: str = "Text to image"
+    has_positive: bool = true
+    has_negative: bool = true
+    tags: Vec<str> = []
+    replacements: Vec<str> = []
+    tag_line: u64 = 0
+    tag_due: u64 = 0
+    clock: u64 = 0
+    seed: u64 = 1
+    dark: bool = false
+    motion: bool = true
+    sound: bool = true
+    cue: Cue = .Silent
+    rolls: u64 = 0
+    revision: u64 = 0
+    spin: f32 = 0.0
+    last_frame: u64 = 0
+    temporary: bool = false
+    upscalers: Vec<str> = []
+    upscale: str = ""
+    source_slot: bool = false
+    random: bool = true
+    looping: bool = false
+    count: i64 = 1
+    left: i64 = 0
+    serial: u64 = 0
+    status: str = ""
+    address: str = ""
+    server: str = ""
+    recipe: str = ""
+    work: str = ""
+    arg: str = ""
+    waiting: str = ""
+    ready: bool = false
+    running: bool = false
+    stopping: bool = false
+    due: u64 = 0
+    queued: Vec<str> = []
+    pending: Vec<str> = []
+    takes: Vec<Take> = []
+    at: u64 = 0
+    compare: bool = false
+    expanded: bool = false
+    last_server: str = ""
+    all_loras: bool = false
+    editor: bool = false
+    replace: bool = false
+    library_path: str = ""
+    dirty: bool = false
+    picker: Picker = Picker {}
+}
+
+fn Studio.busy(s: Studio) -> bool {
+    s.work != "" || (s.waiting != "" && s.waiting != "tags") || s.running || s.left > 0 || s.stopping || !s.queued.is_empty()
+}
+
+fn Studio.task(mut s: Studio, op: str, arg: str) {
+    if s.busy() { s.status = "Finish the current operation first."; return }
+    if op == "connect" { s.ready = false; s.editor = false; s.replace = false }
+    s.work = op.clone()
+    s.arg = arg.clone()
+    s.status = ""
+    s.tags.clear()
+    s.tag_due = 0
+}
+
+fn Studio.browse(mut s: Studio, page: Panel, move names: Vec<str>) {
+    s.page = page
+    s.catalog = catalog(names)
+}
+
+fn Studio.go(mut s: Studio, page: Panel) {
+    s.tags.clear()
+    s.tag_due = 0
+    match page {
+        .Workflows => s.browse(page, s.workflows.clone())
+        .Gallery => {
+            if s.server == "" { s.page = page }
+            else { s.task("history","") }
+        }
+        .Loras => s.task("loras","")
+        .Upscale => {
+            let names: Vec<str> = ["Original size"]
+            for name in s.upscalers { names.push(name.clone()) }
+            s.browse(.Upscale, names)
+        }
+        .Recipe => { s.recipe = s.name.clone(); s.page = page }
+        _ => s.page = page
+    }
+}
+
+fn Studio.choose(mut s: Studio, i: u64) {
+    if i >= s.catalog.labels.len() { return }
+    let label = s.catalog.labels[i].clone()
+    match s.page {
+        .Assets => {
+            let line = s.selected
+            if i < s.lines[line].choices.len() {
+                let tags = s.lines[line].choices[i].tags.clone()
+                s.lines[line].edit.set(tags)
+                s.lines[line].shuffle = false
+                s.dirty = true
+            }
+            s.page = .Compose
+        }
+        .Options => {
+            if s.selected < s.inputs.len() { s.inputs[s.selected].value = label }
+            s.page = .Tune
+        }
+        .Workflows => s.task("open", label)
+        .Loras => s.task("add", label)
+        .Upscale => {
+            s.upscale = if i == 0 { "" } else { label }
+            s.page = .Tune
+        }
+        .Gallery => { if i < s.history.len() { s.task("image", s.history[i].clone()) } }
+        _ => {}
+    }
+}
+
+fn Studio.request(s: Studio, op: str, arg: str) -> Request {
+    let r = Request { op: op.clone(), arg: arg.clone(), random: s.random, temporary: s.temporary }
+    if op == "upload" { r.caret = s.selected }
+    if op == "run" { r.upscale = s.upscale.clone() }
+    if op == "copy_graph" || op == "replace_graph" || op == "loras" || op == "tags" || op == "run" || op == "save" || op == "add" || op == "remove" {
+        if s.has_positive {
+            r.fields = values(s.lines)
+            if !s.has_negative { r.fields[NEGATIVE] = "" }
+            r.positive = compose(r.fields)
+        }
+        if s.has_negative { r.negative = s.lines[NEGATIVE].edit.value.clone() }
+        if op == "tags" { r.caret = s.lines[s.tag_line].edit.selection.caret }
+        else { for input in s.inputs { r.values.push(input.value.clone()) } }
+    }
+    r
+}
+
+fn Studio.begin(mut s: Studio) {
+    if s.busy() || !s.ready { return }
+    if s.page == .Server { return }
+    s.left = s.count
+    s.tag_due = 0
+    s.tags.clear()
+    s.compare = false
+    s.status = "Preparing"
+    s.cue = .Start
+}
+
+fn Studio.reroll(mut s: Studio) {
+    roll(mut s.lines, mut s.seed)
+    s.rolls += 1
+    s.dirty = true
+}
+
+fn Studio.cancel(mut s: Studio) {
+    s.left = 0
+    s.looping = false
+    if s.server != "" && (s.running || s.waiting == "run") {
+        s.stopping = true
+        s.status = "Stopping"
+    } else {
+        s.running = false
+        s.status = "Stopped"
+    }
+}
+
+fn Studio.select(mut s: Studio, i: u64) {
+    if i >= s.takes.len() { return }
+    s.at = i
+    if s.page == .Gallery { s.page = .Compose }
+}
+
+fn Studio.use_take(mut s: Studio) {
+    if s.busy() || s.at >= s.takes.len() { return }
+    let take = s.takes[s.at]
+    if take.source != "" {
+        s.task("restore", take.source)
+    } else if take.fields.len() == s.lines.len() {
+        restore(mut s.lines, take.fields)
+        s.dirty = true
+        s.page = .Compose
+    }
+}
+
+fn act(mut s: Studio, move msg: Action, move cmds: ui.Cmds<Action>) -> ui.Cmds<Action> {
+    let cue = action_sound(msg)
+    if cue != .Silent { s.cue = cue }
+    match msg {
+        .Panel { page } => s.go(page)
+        .Back => {
+            if s.page == .Files { s.page = s.picker.back }
+            else if s.expanded { s.expanded = false }
+            else if s.tags.len() > 0 { s.tags.clear() }
+            else if s.page == .Loras || s.page == .Options || s.page == .Upscale { s.go(.Tune) }
+            else { s.go(.Compose) }
+        }
+        .Edit { i, change } => {
+            let _ = s.lines[i].edit.apply_change(change)
+            s.tags.clear()
+            s.tag_line = i
+            s.tag_due = 0
+            if !(change.operation is .Select) {
+                s.lines[i].shuffle = false
+                s.dirty = true
+                if s.lines[i].edit.value.len() > 1 { s.tag_due = s.clock + 135 }
+            }
+        }
+        .Adjust { i, up } => {
+            if !s.busy() {
+                s.task(if up { "up" } else { "down" }, "")
+                s.arg = "$i"
+            }
+        }
+        .Set { i, text } => {
+            s.lines[i].edit.set(text)
+            s.lines[i].shuffle = false
+            s.tags.clear()
+            s.tag_due = 0
+            s.dirty = true
+        }
+        .Pick { i } => {
+            s.selected = i
+            let names: Vec<str> = []
+            for item in s.lines[i].choices { names.push(item.name.clone()) }
+            s.browse(.Assets, names)
+        }
+        .Shuffle { i } => {
+            if s.lines[i].choices.is_empty() { s.status = "Load a library with choices for this field." }
+            else { s.lines[i].shuffle = !s.lines[i].shuffle; s.dirty = true }
+        }
+        .Roll => s.reroll()
+        .Input { i, text } => { if i < s.inputs.len() { s.inputs[i].value = text } }
+        .Options { i } => {
+            if i < s.inputs.len() {
+                s.selected = i
+                s.browse(.Options, s.inputs[i].options.clone())
+            }
+        }
+        .Choose { i } => s.choose(i)
+        .Search { query } => s.catalog.find(query)
+        .More { back } => {
+            if back && s.catalog.offset >= PAGE { s.catalog.offset -= PAGE }
+            if !back && s.catalog.offset + PAGE < s.catalog.hits.len() { s.catalog.offset += PAGE }
+        }
+        .Task { op, arg } => s.task(op, arg)
+        .Theme => { s.dark = !s.dark; s.dirty = true }
+        .Motion => { s.motion = !s.motion; s.dirty = true }
+        .Sound => { s.sound = !s.sound; s.dirty = true }
+        .Seed => s.random = !s.random
+        .Temporary => s.temporary = !s.temporary
+        .Canvas { node, w, h } => {
+            for i in 0..s.inputs.len() {
+                if s.inputs[i].node != node { continue }
+                if s.inputs[i].key == "width" { s.inputs[i].value = w.clone() }
+                if s.inputs[i].key == "height" { s.inputs[i].value = h.clone() }
+            }
+        }
+        .Count { step } => s.count = std.num.clamp(s.count + step, 1, 16)
+        .Loop => s.looping = !s.looping
+        .Run => s.begin()
+        .Stop => s.cancel()
+        .Address { text } => s.address = text
+        .RecipeName { text } => s.recipe = text
+        .FilePath { text } => { s.picker.path = text; s.picker.confirm = false }
+        .Take { i } => s.select(i)
+        .Restore => s.use_take()
+        .Compare => { if s.takes.len() > 1 { s.compare = !s.compare } }
+        .Expand => s.expanded = !s.expanded
+    }
+    cmds
+}
+
+test "a finite batch ends, and cancel disarms continuous generation" {
+    let s = Studio { lines: sheet(), ready: true, count: 3 }
+    s.begin()
+    assert s.left == 3
+    s.looping = true
+    s.cancel()
+    assert s.left == 0
+    assert !s.looping
+}
+
+test "the stage controls drive a batch at minimum size" {
+    let s = Studio { lines: sheet(), ready: true }
+    let scene = ui.Scene.open<Action>(512, 920.0, 640.0)
+    let shell = ui.FakeShell {}
+    let group = ui.key("studio").child("body").child("stage").child("generate")
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, show)
+    scene.input_with(mut s, .Activate { id: group.child("more") }, show, act)
+    assert s.count == 2
+    scene.input_with(mut s, .Activate { id: group.child("loop") }, show, act)
+    assert s.looping
+    scene.input_with(mut s, .Activate { id: group.child("go") }, show, act)
+    assert s.left == 2
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, show)
+    scene.input_with(mut s, .Activate { id: group.child("stop") }, show, act)
+    assert s.left == 0 && !s.looping
+}
+
+test "switching model keeps fields and restoring a take restores its seed mode" {
+    let s = Studio { lines: sheet(), server: "test" }
+    s.lines[4].edit.set("smile")
+    s.lines[6].shuffle = true
+    s.workflow(Reply { op: "workflow", name: "Study" }, "open")
+    assert s.lines[4].edit.value == "smile" && s.lines[6].shuffle
+    let fields = values(s.lines)
+    s.lines[4].edit.set("")
+    s.workflow(Reply { op: "workflow", positive: "smile", fields }, "restore")
+    assert s.lines[4].edit.value == "smile"
+    assert !s.random && !s.lines[6].shuffle
+}
+
+test "feedback is independent and a batch only chimes once" {
+    let s = Studio { lines:sheet(), ready:true, count:2 }
+    let scene = ui.Scene.open<Action>(512,920.0,640.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},show)
+    let header = ui.key("studio").child("header")
+    scene.input_with(mut s,.Activate { id:header.child("settings") },show,act)
+    assert s.page == .Server && s.cue == .Page
+    scene.prefer(.Instant)
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},show)
+    let feedback = ui.key("studio").child("body").child("editor").child("page${s.page}").child("feedback")
+    scene.input_with(mut s,.Activate { id:feedback.child("motion") },show,act)
+    assert !s.motion && s.sound
+    scene.input_with(mut s,.Activate { id:feedback.child("sound") },show,act)
+    assert !s.motion && !s.sound && s.dirty
+    s.go(.Compose)
+    s.begin()
+    assert s.cue == .Start
+    s.cue = .Silent
+    s.done()
+    assert s.cue == .Silent
+    s.done()
+    assert s.cue == .Ready
+}
