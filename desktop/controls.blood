@@ -1,0 +1,216 @@
+namespace studio
+
+fn is_lora(kind:str) -> bool { kind=="LoraLoader" || kind=="LoraLoaderModelOnly" }
+
+fn Session.select(mut s:Session, move w:Workflow, fields:Vec<str> = []) -> Reply fails { Problem } {
+    if !valid(w.graph) { fail problem("Choose a valid ComfyUI API graph.") }
+    let pos=prompt_slot(w.graph,false)
+    let neg=prompt_slot(w.graph,true)
+    let reply=Reply {
+        op:"workflow", name:w.name.clone(), fields:fields.clone()
+        has_positive:pos.id!="", has_negative:neg.id!=""
+        positive:value(w.graph,pos.id,pos.key).as_str() ?? ""
+        negative:value(w.graph,neg.id,neg.key).as_str() ?? ""
+        source_slot:image_slot(w.graph).id!=""
+        editor:w.original!="",replace:w.original!="" && w.path.starts_with("workflows/")
+    }
+    let can_upscale=false
+    let upscaled=false
+    for id in w.graph.keys_view() {
+        let .Some(n)=w.graph.get_view(id) else {continue}
+        if n.class_type=="SaveImage" {can_upscale=true}
+        if n.class_type=="ImageUpscaleWithModel" {upscaled=true}
+        for k in n.inputs.keys_view() {
+            if (id==pos.id && k==pos.key) || (id==neg.id && k==neg.key) { continue }
+            let v=input(n,k)
+            if source(v)!="" { continue }
+            let image=k=="image" && v.is_str()
+            let choices:Vec<str>=if image {[]} else if v.is_bool() {["true","false"]} else {options(s.defs,n.class_type,k)}
+            reply.inputs.push(Input {node:id.clone(),key:k.clone(),group:node_title(n),label:named(k),value:scalar(v),
+                image,lora:k=="lora_name" && is_lora(n.class_type),options:choices})
+        }
+    }
+    if can_upscale && !upscaled && s.defs.get_view("ImageUpscaleWithModel").is_some() {
+        reply.upscalers=options(s.defs,"UpscaleModelLoader","model_name")
+    }
+    s.workflow=w
+    s.controls=reply.inputs.clone()
+    reply
+}
+
+fn edited_value(old:std.json.Value,text:str,ctrl:Input,spec:std.json.Value) -> std.json.Value fails { Problem } {
+    if ctrl.value==text {return old.clone()}
+    if !ctrl.options.is_empty() && !ctrl.options.contains(text) {fail problem("Choose a listed value for ${ctrl.label}.")}
+    if old.is_str() {return string(text)}
+    let v=parse(text)
+    let reason=problem("Check ${ctrl.label} in ${ctrl.group}.")
+    if old.is_number() {
+        let .Some(n)=v.as_f64() else {fail reason}
+        if at(spec,0).as_str()==.Some("INT") && v.as_u64().is_none() && v.as_i64().is_none() {fail reason}
+        let range=at(spec,1)
+        if n<(part(range,"min").as_f64() ?? n) || n>(part(range,"max").as_f64() ?? n) {fail reason}
+    } else if old.kind()!=v.kind() {fail reason}
+    v
+}
+
+fn Session.edited(s:Session,r:Request) -> Workflow fails { Problem } {
+    let w=s.workflow.clone()
+    if w.graph.len()==0 || s.controls.len()!=r.values.len() {fail problem("Choose a workflow first.")}
+    for i in 0..s.controls.len() {
+        let c=s.controls[i]
+        if r.values[i]==c.value {continue}
+        let .Some(n)=w.graph.get_view(c.node) else {fail problem("Reopen this workflow.")}
+        let spec=if s.defs.get_view(n.class_type) is .Some(def) {part(part(part(def,"input"),"required"),c.key)} else {std.json.Value.Null}
+        let v=edited_value(input(n,c.key),r.values[i],c,spec)?
+        put(mut w.graph,c.node,c.key,v)
+    }
+    for negative in [false,true] {
+        let slot=prompt_slot(w.graph,negative)
+        if slot.id!="" {put(mut w.graph,slot.id,slot.key,if negative {string(r.negative)} else {string(r.positive)})}
+    }
+    w
+}
+
+fn lora_names(defs:std.json.Value,g:Map<str,Node>,all:bool) -> Vec<str> {
+    let group=model_family(g)
+    let kind=if group=="xl" || defs.get_view("LoraLoaderModelOnly").is_none() {"LoraLoader"} else {"LoraLoaderModelOnly"}
+    let names=options(defs,kind,"lora_name")
+    if all {return names}
+    let out:Vec<str>=[]
+    for name in names {
+        let key=compact(name)
+        if group=="" || family(name)!=group || key.contains("turbo") || key.contains("lightning") || key.contains("step") || key.contains("distill") {continue}
+        let used=for n in g.values_view() {if input(n,"lora_name")==string(name) {break true}} else {false}
+        if !used {out.push(name.clone())}
+    }
+    out
+}
+
+fn rewire(mut g:Map<str,Node>,from:std.json.Value,to:std.json.Value) {
+    let nodes = g.values_view_mut()
+    for n in mut nodes {
+        let inputs = n.inputs.values_view_mut()
+        for v in mut inputs {
+            if v==from {v=to.clone()}
+        }
+    }
+}
+
+fn add_lora(mut g:Map<str,Node>,name:str,defs:std.json.Value) fails { Problem } {
+    let model=std.json.Value.Null
+    let clip=std.json.Value.Null
+    for n in g.values_view() {
+        let kind=std.text.lower(n.class_type)
+        if (kind.contains("sampler") || kind.contains("guider")) && source(input(n,"model"))!="" {
+            model=input(n,"model")
+        }
+        if !is_lora(n.class_type) && source(input(n,"clip"))!="" {clip=input(n,"clip")}
+    }
+    if model.is_null() {fail problem("This workflow has no sampler model input.")}
+    let family_name=model_family(g)
+    let full=(family_name=="xl" || family_name=="") && !clip.is_null() && defs.get_view("LoraLoader").is_some()
+    let loader=if full {"LoraLoader"} else {"LoraLoaderModelOnly"}
+    if !defs.is_null() && defs.get_view(loader).is_none() {fail problem("This server needs $loader.")}
+    let id=free_id(g)
+    let n=node(loader,r#"{"strength_model":1.0}"#)
+    rewire(mut g,model,link(id))
+    n.inputs.insert("model",model)
+    n.inputs.insert("lora_name",string(name))
+    if full {
+        rewire(mut g,clip,link(id,1))
+        n.inputs.insert("clip",clip)
+        n.inputs.insert("strength_clip",std.json.Value.from_f64(1.0))
+    }
+    g.insert(id,n)
+}
+
+fn remove_lora(mut g:Map<str,Node>,id:str) fails { Problem } {
+    let .Some(n)=g.remove(id) else {fail problem("Missing LoRA.")}
+    if !is_lora(n.class_type) {fail problem("Choose a standard LoRA loader.")}
+    rewire(mut g,link(id),input(n,"model"))
+    if n.class_type=="LoraLoader" {rewire(mut g,link(id,1),input(n,"clip"))}
+}
+
+fn variation(mut g:Map<str,Node>,ref:str) fails { Problem } {
+    let vae=std.json.Value.Null
+    let empty=""
+    let sampler=""
+    for id in g.keys_view() {
+        let .Some(n)=g.get_view(id) else {continue}
+        if n.class_type=="VAEDecode" || n.class_type=="VAEDecodeTiled" {vae=input(n,"vae")}
+        let latent=source(input(n,"latent_image"))
+        if g.get_view(latent) is .Some(src) {
+            if src.class_type.starts_with("Empty") && src.class_type.contains("Latent") {empty=latent; sampler=id.clone()}
+        }
+    }
+    if empty=="" || source(vae)=="" {fail problem("Choose an image variation workflow.")}
+    let load=free_id(g)
+    let n=node("LoadImage","{}")
+    n.inputs.insert("image",string(ref))
+    g.insert(load.clone(),n)
+    let encoded=node("VAEEncode","{}")
+    encoded.inputs.insert("pixels",link(load))
+    encoded.inputs.insert("vae",vae)
+    g.insert(empty,encoded)
+    for id in g.keys_view().to_vec() {
+        let .Some(entry)=g.get_view(id) else {continue}
+        if (id==sampler || entry.class_type=="BasicScheduler") && entry.inputs.contains("denoise") {
+            put(mut g,id,"denoise",std.json.Value.from_f64(0.55))
+        }
+    }
+}
+
+fn prepare_run(mut g:Map<str,Node>,r:Request) needs {std.sys.Random} fails {Problem} {
+    let output=""
+    for id in g.keys_view() {
+        let .Some(n)=g.get_view(id) else {continue}
+        if n.class_type=="SaveImage" {output=id.clone()}
+        if n.class_type.contains("VideoCombine") || n.class_type.starts_with("SaveVideo") {
+            fail problem("Choose a still image workflow.")
+        }
+        if r.temporary && n.class_type.starts_with("Save") && n.class_type!="SaveImage" {
+            fail problem("This workflow has an unsupported output. Choose a standard SaveImage workflow.")
+        }
+    }
+    if r.upscale!="" {
+        if output=="" {fail problem("Choose a workflow with an image output.")}
+        let loader=free_id(g)
+        let model=node("UpscaleModelLoader","{}")
+        model.inputs.insert("model_name",string(r.upscale))
+        g.insert(loader.clone(),model)
+        let scale=free_id(g)
+        let resize=node("ImageUpscaleWithModel","{}")
+        resize.inputs.insert("upscale_model",link(loader))
+        resize.inputs.insert("image",value(g,output,"images"))
+        g.insert(scale.clone(),resize)
+        put(mut g,output,"images",link(scale))
+    }
+    let nodes = g.values_view_mut()
+    for n in mut nodes {
+        if r.random {
+            for key in ["seed","noise_seed"] {
+                if input(n,key).is_number() {
+                    let .Ok(seed)=try std.rand.below(4503599627370496) else {fail problem("Cannot create a seed.")}
+                    n.inputs.insert(key.clone(),std.json.Value.from_u64(seed))
+                }
+            }
+        }
+        if r.temporary && n.class_type=="SaveImage" {
+            n.class_type="PreviewImage"
+            let _=n.inputs.remove("filename_prefix")
+        }
+    }
+}
+
+test "LoRA round trip and variation keep links valid" {
+    let g=base_graph(true)
+    let defs=parse(r#"{"LoraLoader":{}}"#)
+    add_lora(mut g,"ink",defs)?
+    let id=source(value(g,"7","model"))
+    assert value(g,"5","clip")==link(id,1)
+    remove_lora(mut g,id)?
+    assert value(g,"7","model")==link("1")
+    variation(mut g,"own.png [output]")?
+    assert valid(g)
+    assert image_slot(g).id!=""
+}

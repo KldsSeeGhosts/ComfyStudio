@@ -1,0 +1,131 @@
+/// Synthetic, offline proof prints. Each seed changes the mountains and sky.
+namespace studio
+
+priv fn mix_rgb(a: u32, b: u32, t: f32) -> u32 {
+    let rgb = 0u32
+    for shift in [0u32, 8u32, 16u32] {
+        let lo = ((a >> shift) & 255u32).to_f32()
+        let hi = ((b >> shift) & 255u32).to_f32()
+        rgb |= (lo + (hi - lo) * t).to_u32() << shift
+    }
+    rgb
+}
+
+priv fn dot(mut img: image.Image, x: i64, y: i64, color: u32) {
+    if x < 0 || y < 0 || x >= img.w.to_i64() || y >= img.h.to_i64() { return }
+    let at = (y.to_u64() * img.w.to_u64() + x.to_u64()) * 4
+    img.pixels[at] = (color >> 16u32).to_u8()
+    img.pixels[at+1] = ((color >> 8u32) & 255u32).to_u8()
+    img.pixels[at+2] = (color & 255u32).to_u8()
+}
+
+priv fn disk(mut img: image.Image, x: i64, y: i64, r: i64, color: u32) {
+    for j in 0..=(2*r).to_u64() {
+        let dy = j.to_i64() - r
+        let span = ((r*r - dy*dy).to_f32()).sqrt().to_i64()
+        for k in 0..=(2*span).to_u64() { dot(mut img, x + k.to_i64() - span, y + dy, color) }
+    }
+}
+
+priv fn next(mut seed: u64, max: u64) -> i64 {
+    seed = (seed % 2147483647 * 16807 + 7) % 2147483647
+    (seed % max).to_i64()
+}
+
+priv fn branch(mut img: image.Image, mut seed: u64, x: f32, y: f32, length: f32, angle: f32, depth: u64) {
+    let u = x + length * angle.cos()
+    let v = y + length * angle.sin()
+    for k in 0..length.to_u64() {
+        let f = k.to_f32() / length
+        disk(mut img, (x + (u-x)*f).to_i64(), (y + (v-y)*f).to_i64(), (depth * depth / 5).to_i64(), 0x2f213c)
+    }
+    if depth > 0 {
+        let bend = next(mut seed, 45).to_f32() * 0.01
+        branch(mut img, mut seed, u, v, length*0.75, angle-0.21-bend, depth-1)
+        branch(mut img, mut seed, u, v, length*0.82, angle+0.22+bend, depth-1)
+        return
+    }
+    for _ in 0..18 {
+        let px = u.to_i64() + next(mut seed, 66) - 33
+        let py = v.to_i64() + next(mut seed, 44) - 22
+        let radius = next(mut seed, 8) + 2
+        let color = [0xb84873u32, 0xe9718c, 0xffb5b6, 0xffd5c6, 0xff95ac][next(mut seed, 5).to_u64()]
+        disk(mut img, px, py, radius, color)
+        disk(mut img, px-2, py-2, radius/3, 0xffe0bf)
+    }
+}
+
+fn postcard(variant: u64) -> image.Image {
+    let seed = variant % 2147483647 + 19
+    let img = image.Image { w: 1080, h: 810, pixels: Vec.filled(1080*810*4, 255u8) }
+    let sky = [0x433875u32, 0x214774, 0x552e65, 0x235366][variant%4]
+    let sunset = [0xffa6a6u32, 0xf89b84, 0xdc88aa, 0xfddb99][variant%4]
+    let sun = 390 + next(mut seed, 300)
+    for y in 0..810 {
+        let color = if y < 370 { mix_rgb(sky, sunset, y.to_f32()/370.0) }
+            else if y < 560 { mix_rgb(sunset, 0xffdfb2, (y-370).to_f32()/190.0) }
+            else { mix_rgb(0xe299a2, sky, (y-560).to_f32()/250.0) }
+        for x in 0..1080 { dot(mut img, x.to_i64(), y.to_i64(), color) }
+    }
+    for _ in 0..220 {
+        let x = next(mut seed, 1080)
+        let y = next(mut seed, 310)
+        let size = next(mut seed, 8)
+        disk(mut img, x, y, if size > 4 { 1 } else { 0 }, 0xfff0d0)
+        if size == 7 {
+            for i in 0..9 {
+                dot(mut img, x, y+i.to_i64()-4, 0xffd9c5)
+                dot(mut img, x+i.to_i64()-4, y, 0xffd9c5)
+            }
+        }
+    }
+    disk(mut img, sun, 337, 112, 0xfff1c8)
+    for _ in 0..55 {
+        let x = next(mut seed, 1350)-200
+        let y = next(mut seed, 270)+170
+        let n = next(mut seed, 200)+15
+        for i in 0..n.to_u64() {
+            dot(mut img, x+i.to_i64(), y, 0xffc2b8)
+        }
+    }
+    for layer in 0..5 {
+        let phase = next(mut seed, 700).to_f32()*0.01
+        let hue = [0xbd7692u32,0x99567f,0x724676,0x4c3664,0x312548][layer]
+        for x in 0..1080 {
+            let t = x.to_f32()
+            let r = (t - sun.to_f32()).abs()
+            let waves = 26.0*(t*0.014+phase).sin() + 11.0*(t*0.029+phase).sin() + 3.0*(t*0.12).cos()
+            let top = 430.0 + layer.to_f32()*43.0 - r*0.29 + waves
+            let bottom = 555.0 + layer.to_f32()*13.0
+            let start = top.to_u64() + next(mut seed, layer*2+2).to_u64()
+            if start < bottom.to_u64() {
+                for y in start..bottom.to_u64() { dot(mut img, x.to_i64(), y.to_i64(), hue) }
+            }
+        }
+    }
+    for i in 0..1300 {
+        let y = next(mut seed,250) + 560
+        let x = if i%4 == 0 { sun + next(mut seed,120)-60 } else { next(mut seed,1080) }
+        let n = next(mut seed,52)+2
+        let ink = if (x-sun).abs() < 52 { 0xffdbac } else { 0xe398a6 }
+        for j in 0..n.to_u64() { dot(mut img, x+j.to_i64(), y, ink) }
+    }
+    // Shoreline pines and sprays of flowering cherry.
+    for _ in 0..120 {
+        let x = next(mut seed,1080)
+        let high = next(mut seed,100) + (x-540).abs() * (x-540).abs() / 1000
+        for y in 0..high.to_u64() {
+            let w = (y/9).to_i64() + next(mut seed, 8)
+            for j in 0..(2*w).to_u64() { dot(mut img, x+j.to_i64()-w, 810-high+y.to_i64(), 0x201b36) }
+        }
+    }
+    branch(mut img, mut seed, -100.0, -10.0, 176.0, 0.40, 6)
+    branch(mut img, mut seed, 1140.0, 195.0, 128.0, 3.38, 6)
+    for _ in 0..78 {
+        let x = next(mut seed,1080)
+        let y = next(mut seed,810)
+        disk(mut img, x, y, 2, 0xffb0bb)
+        disk(mut img, x+2, y-1, 2, 0xffc7ca)
+    }
+    img
+}

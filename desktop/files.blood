@@ -1,0 +1,105 @@
+namespace studio
+
+struct Picker {
+    dir:str = "."
+    path:str = ""
+    op:str = ""
+    back:Panel = .Compose
+    confirm:bool = false
+    list:Vec<str> = []
+}
+
+fn Studio.pick_file(mut s:Studio, op:str,arg:str) needs { std.sys.Fs } {
+    if op=="export" && s.at>=s.takes.len() { return }
+    if op=="upload" { s.selected=std.num.parse_u64(arg) ?? s.inputs.len() }
+    s.picker.op=op.clone()
+    s.picker.back=s.page
+    s.page=.Files
+    s.folder(s.picker.dir.clone())
+}
+
+fn Studio.folder(mut s:Studio, dir:str) needs { std.sys.Fs } {
+    let .Ok(entries)=try std.sys.Fs.list(dir) else { s.status="Cannot open that folder."; return }
+    s.picker.dir=dir.clone()
+    s.picker.confirm=false
+    s.picker.path=if s.picker.op=="export" { std.path.join(dir,"Studio.png") } else { dir.clone() }
+    s.picker.list.clear()
+    for entry in entries {
+        if entry.name.starts_with(".") || entry.hidden { continue }
+        if entry.kind==.Dir { s.picker.list.push("${entry.name}/"); continue }
+        let n=std.text.lower(entry.name)
+        let ok=match s.picker.op {
+            "library" => n.ends_with(".json")
+            "upload" => n.ends_with(".png") || n.ends_with(".jpg") || n.ends_with(".jpeg") || n.ends_with(".webp")
+            "import" => n.ends_with(".png") || n.ends_with(".json")
+            _ => n.ends_with(".png")
+        }
+        if ok { s.picker.list.push(entry.name.clone()) }
+    }
+    s.catalog=catalog(s.picker.list.clone())
+}
+
+fn Studio.confirm_file(mut s:Studio, commands:std.sync.Channel<Request>) needs { std.sys.Fs } {
+    let path=s.picker.path.trim()
+    if path=="" { return }
+    if (try std.sys.Fs.list(path)) is .Ok(_) { s.folder(path); return }
+    match s.picker.op {
+        "library" => {
+            let raw=std.sys.Fs.read_text(path) ?? ""
+            if !library(mut s.lines,raw) { s.status="Choose an illustration library JSON file."; return }
+            s.library_path=path.clone()
+            s.dirty=true
+            s.status="Library loaded"
+        }
+        "export" => {
+            if s.at>=s.takes.len() { return }
+            if !std.text.lower(path).ends_with(".png") { s.status="Use a .png filename."; return }
+            if (std.sys.Fs.exists(path) ?? true) && !s.picker.confirm {
+                s.picker.confirm=true
+                return
+            }
+            let take=s.takes[s.at]
+            let ok=if take.png.len()>0 {
+                (try std.sys.Fs.write_atomic(path,take.png.view_of())).is_ok()
+            } else if (try image.png_encode(take.pixels)) is .Ok(bytes) {
+                (try std.sys.Fs.write_atomic(path,bytes.view_of())).is_ok()
+            } else { false }
+            if !ok { s.status="Could not save the PNG."; return }
+            s.cue = .Saved
+            s.status="PNG saved"
+        }
+        _ => s.submit(commands,s.picker.op.clone(),path)
+    }
+    s.page=s.picker.back
+}
+
+fn file_panel(s:Studio, mut v:ui.View<Action>, p:Palette) {
+    let name=match s.picker.op { "library"=>"Choose a library", "upload"=>"Upload image", "export"=>"Save PNG", _=>"Import settings" }
+    title(mut v,"title",name,p.ink)
+    let spec=entry(mut v,p,false)
+    v.field("path","File or folder path",s.picker.path,spec,|move text:str| -> Action {Action.FilePath {text}})
+    v.on_key(.Enter,ui.Mods {},.Task {op:"confirm"})
+    let parent=std.path.parent(s.picker.dir) ?? s.picker.dir.clone()
+    button(mut v,p,"up","↑  ${s.picker.dir}",.Fill,32.0,.Neutral,.Task {op:"folder",arg:parent})
+    let filter=entry(mut v,p,s.catalog.query=="")
+    v.field("filter","Search this folder",s.catalog.query,filter,|move query:str| -> Action {Action.Search {query}})
+    let list=s.catalog
+    v.scroll("folder${list.offset}",ui.Box {h:.Fill,gap:4.0}) { v =>
+        for i in list.offset..std.num.min(list.hits.len(),list.offset+PAGE) {
+            let item=list.labels[list.hits[i]]
+            let path=std.path.join(s.picker.dir,item)
+            if item.ends_with("/") {
+                button(mut v,p,"dir$i",item,.Fill,32.0,.Highlight,.Task {op:"folder",arg:path})
+            } else {
+                button(mut v,p,"file$i",item,.Fill,32.0,if path==s.picker.path {.Active} else {.Neutral},.FilePath {text:path})
+            }
+        }
+    }
+    if list.hits.len()>PAGE {
+        v.row("pages",ui.Box {h:fixed(32.0)}) { v =>
+            if list.offset>0 { button(mut v,p,"prev","Previous",.Fill,32.0,.Neutral,.More {back:true}) }
+            if list.offset+PAGE<list.hits.len() { button(mut v,p,"next","Next",.Fill,32.0,.Neutral,.More {back:false}) }
+        }
+    }
+    button(mut v,p,"ok",if s.picker.confirm { "Replace existing PNG" } else {name.clone()},.Fill,40.0,.Primary,.Task {op:"confirm"})
+}

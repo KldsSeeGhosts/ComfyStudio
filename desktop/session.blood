@@ -1,0 +1,186 @@
+namespace studio
+
+struct Request {
+    op: str
+    arg: str = ""
+    positive: str = ""
+    negative: str = ""
+    values: Vec<str> = []
+    fields: Vec<str> = []
+    random: bool = true
+    temporary: bool = false
+    caret: u64 = 0
+    upscale: str = ""
+}
+
+struct Input {
+    node: str
+    label: str
+    key: str
+    group: str
+    value: str
+    options: Vec<str>
+    lora: bool
+    image: bool
+}
+
+struct Reply {
+    op: str
+    value: str = ""
+    name: str = ""
+    positive: str = ""
+    negative: str = ""
+    has_positive: bool = true
+    has_negative: bool = true
+    editor: bool = false
+    replace: bool = false
+    upscalers: Vec<str> = []
+    source_slot: bool = false
+    items: Vec<str> = []
+    fields: Vec<str> = []
+    inputs: Vec<Input> = []
+}
+
+struct Answer {
+    reply: Reply
+    bytes: Vec<u8> = []
+}
+
+fn error(message: str) -> Reply { Reply { op:"error", value:message.clone() } }
+
+fn worker(commands: std.sync.Channel<Request>, results: std.sync.Channel<Answer>, root: str)
+    needs { http.Client, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let session = Session { root:root.clone() }
+    while (try commands.recv()) is .Ok(req) {
+        let reply = session.handle(req)
+        let out = Answer { reply, bytes:std.mem.take(mut session.frame) }
+        if results.send(move out) is .Err(_) { break }
+    }
+}
+
+struct Session {
+    root:str
+    server:str = ""
+    defs:std.json.Value = .Null
+    starters:Map<str,Map<str,Node>> = Map.new<str,Map<str,Node>>()
+    workflow:Workflow = Workflow {}
+    controls:Vec<Input> = []
+    frame:Vec<u8> = []
+    renders:Vec<Render> = []
+    runs:Map<str,RunMetadata> = Map.new<str,RunMetadata>()
+    job:str = ""
+    token:str = ""
+    misses:u64 = 0
+    tag_index:Vec<Tag> = []
+    tags_loaded:bool = false
+}
+fn Session.handle(mut s:Session,r:Request) -> Reply needs { http.Client,std.sys.Fs,std.sys.Random,std.sys.Clock } {
+    s.dispatch(r) catch { Problem {message} => error(message) }
+}
+
+fn Session.connect(mut s:Session,address_text:str) -> Reply needs {http.Client,std.sys.Fs} fails {Problem} {
+    let root=s.root.clone()
+    s=Session {root}
+    if address_text!="" {
+        let server=address(address_text)?
+        let next=Session {root:s.root.clone(),server}
+        let defs=next.json(.Definitions)?
+        if !defs.is_object() || defs.len()==0 {fail problem("ComfyUI returned no node definitions.")}
+        next.defs=defs
+        next.discover()
+        s=next
+    } else {
+        s.defs=parse(r#"{"CheckpointLoaderSimple":{"input":{"required":{"ckpt_name":[["sd_xl_base_1.0.safetensors"]]}}},"KSampler":{"input":{"required":{"sampler_name":[["euler","dpmpp_2m"]],"scheduler":[["karras","simple","normal"]]}}},"LoraLoader":{"input":{"required":{"lora_name":[["ink_sdxl.safetensors","watercolor_sdxl.safetensors"]]}}}}"#)
+        s.tag_index=tag_index("")
+        s.tags_loaded=true
+    }
+    let baseline=base_graph(true)
+    let installed=options(s.defs,"CheckpointLoaderSimple","ckpt_name")
+    for model in installed {
+        if family(model)=="xl" {put(mut baseline,"1","ckpt_name",string(model));break}
+    }
+    s.starters.insert("Built in/Text to image",baseline)
+    for (key,name) in [("vary","Image variation"),("edit","Image edit"),("upscale","Upscale"),
+        ("upscale_refine","Upscale and refine"),("anima","Anima"),("krea2","Krea 2"),
+        ("h3_create","MiniMax H3 Image"),("h3_edit","MiniMax H3 Image edit"),
+        ("h3_create_gguf","MiniMax H3 Image (GGUF)"),("h3_edit_gguf","MiniMax H3 Image edit (GGUF)"),
+        ("flux3_klein","Flux 3 Klein"),("flux3_klein_edit","Flux 3 Klein edit"),
+        ("qwen_edit_2511","Qwen Image edit"),("z_image_turbo","Z Image Turbo"),("seedvr2_upscale","SeedVR2 upscale")] {
+        let raw=std.sys.Fs.read_text("${s.root}/starters/$key.json") ?? ""
+        let graph=decode_graph(raw)
+        if !valid(graph) {continue}
+        let nodes=graph.values_view_mut()
+        for n in mut nodes {
+            for input_key in ["ckpt_name","unet_name","model_name","vae_name","clip_name"] {
+                let .Some(current)=input(n,input_key).as_str() else {continue}
+                let names=options(s.defs,n.class_type,input_key)
+                if names.contains(current) {continue}
+                for candidate in names {
+                    if (family(current)!="" && family(current)==family(candidate)) || n.class_type=="UpscaleModelLoader" {
+                        n.inputs.insert(input_key.clone(),string(candidate))
+                        break
+                    }
+                }
+            }
+        }
+        s.starters.insert("Built in/$name",graph)
+    }
+    Reply {op:"connected",value:s.server.clone(),items:s.starters.keys_view().to_vec()}
+}
+
+fn Session.dispatch(mut s:Session,r:Request) -> Reply needs {http.Client,std.sys.Fs,std.sys.Random,std.sys.Clock} fails {Problem} {
+    match r.op {
+        "connect"=>s.connect(r.arg)?
+        "open"=>s.open(r.arg)?
+        "import"=>s.import_file(r.arg)?
+        "files"=>s.files()?
+        "save" | "replace_graph" | "copy_graph"=>s.save(r)?
+        "run"=>s.run(r)?
+        "poll" | "stop"=>s.poll(r.op=="stop")?
+        "image" | "source" | "restore" | "vary"=>s.take_action(r)?
+        "history"=>{
+            let result=Reply {op:"history"}
+            for i in 0..s.renders.len() {
+                let item=s.renders[s.renders.len()-1-i]
+                result.items.push(item.id.clone())
+                result.fields.push(item.filename.clone())
+            }
+            result
+        }
+        "upload"=>{
+            let .Ok(bytes)=try std.sys.Fs.read_regular_bounded(r.arg,67108864) else {fail problem("Choose an image under 64 MB.")}
+            Reply {op:"source",value:s.upload(r.arg,bytes.view_of())?,name:"${r.caret}"}
+        }
+        "loras"=>{
+            let w=s.edited(r)?
+            Reply {op:"loras",value:r.arg.clone(),items:lora_names(s.defs,w.graph,r.arg=="all")}
+        }
+        "add" | "remove"=>{
+            let w=s.edited(r)?
+            if r.op=="add" {add_lora(mut w.graph,r.arg,s.defs)?}
+            else {remove_lora(mut w.graph,r.arg)?}
+            s.select(move w)?
+        }
+        "tags"=>{
+            if !s.tags_loaded {
+                s.tags_loaded=true
+                let csv=s.fetch(.Tags) ?? []
+                s.tag_index=tag_index(csv.into_str() ?? "")
+            }
+            suggestions(s.tag_index,r)
+        }
+        _=>fail problem("Unknown Studio action.")
+    }
+}
+
+test "offline session opens a native starter and exposes its inputs" {
+    provide {http.Client.Stub(.empty()),std.sys.Host} {
+        let s=Session {root:"."}
+        let reply=s.handle(Request {op:"connect"})
+        assert reply.op=="connected"
+        let editor=s.handle(Request {op:"open",arg:reply.items[0].clone()})
+        assert editor.op=="workflow"
+        assert editor.has_positive && editor.has_negative
+        assert !editor.inputs.is_empty()
+    }
+}

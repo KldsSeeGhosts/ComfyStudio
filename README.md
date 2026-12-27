@@ -1,7 +1,46 @@
 # ComfyStudio
 
-A native desktop client for a remote ComfyUI server. Rust and Rune, GPU rendered, with
-no webview. Models, Python, custom nodes and GPU execution stay on your existing server.
+Comfy Studio is a native desktop client for a remote ComfyUI server. Models, Python,
+custom nodes and GPU execution stay on your server.
+
+## Blood desktop preview
+
+Blood 0.0.22 powers the desktop interface, workflow engine, ComfyUI HTTP client,
+job queue, tag search and file handling. The native renderer uses Metal or Direct3D.
+Build on Apple silicon with macOS 15 or later, or Windows x64. The build script
+requires Python 3, Blood and Clang. Set `BLOOD` and `BLOOD_CC` to their executable
+paths if needed.
+
+```sh
+python3 desktop/build.py --test --demo
+```
+
+The Mac app is `desktop/out/Comfy Studio Blood.app`. On Windows keep
+`desktop/out/comfy-studio.exe` with its font, license, illustration library,
+`temporary-nodes.txt`, `Sounds` and `starters` directories.
+The demo uses procedural prints and skips saved preferences. For a normal session,
+open the app, enter a ComfyUI origin such as `http://your-host:8188` under
+Settings and choose Connect. The HTTP client supports IPv4 and TLS 1.3.
+
+- Settings has separate motion and sound controls. The build synthesizes seven
+  short effects in Blood. Continuous generation plays a start cue and finite
+  batches chime once when the last take arrives.
+- Workflows lists starters based on the installed loaders, encoders and VAEs. Select
+  **Load server workflows and recipes** to request server files. Import accepts
+  local ComfyUI JSON or a PNG with prompt metadata.
+- Select the dice beside the fields to reroll between takes. Use Ctrl or Command
+  with the up and down arrows to change tag weights. Settings accepts JSON libraries
+  such as `{"pose":{"Reading":"sitting, holding a book"}}`.
+- Tune exposes dimensions, sampling, optional upscaling and LoRA weights. Family
+  matches use filenames. All LoRAs shows the full selection.
+- History is scoped to the current connection. The client verifies its own job
+  identifier and ticket before fetching results. Stop ends continuous generation
+  and removes the current pending job. A running job can still finish.
+
+## Rune desktop release
+
+The released client uses Rust and Rune. The packaging and update commands below
+apply to that client.
 
 The app writes to the server only on an explicit Save, inside the `workflows/` and
 `comfy-studio/` folders of the server's user data. It can start, stop and restart an

@@ -1,0 +1,150 @@
+namespace studio
+
+const BASE: u64 = 10
+const NEGATIVE: u64 = 11
+
+struct Preset { name: str, tags: str }
+
+struct Line {
+    label: str
+    hint: str
+    edit: ui.TextField = ui.TextField {}
+    shuffle: bool = false
+    choices: Vec<Preset> = []
+}
+
+fn sheet() -> Vec<Line> {
+    [
+        Line { label: "Character", hint: "Who is here?" }
+        Line { label: "Outfit", hint: "Clothing, accessories" }
+        Line { label: "Pose", hint: "Gesture, posture" }
+        Line { label: "Position", hint: "How are they placed?" }
+        Line { label: "Expression", hint: "Mood, gaze" }
+        Line { label: "Action", hint: "What's happening?" }
+        Line { label: "Location", hint: "Where are they?" }
+        Line { label: "Background", hint: "What's behind them?" }
+        Line { label: "Lighting", hint: "Time of day, atmosphere" }
+        Line { label: "Composition", hint: "Framing, camera angle" }
+        Line { label: "Style", hint: "Style and extra tags" }
+        Line { label: "Negative", hint: "Things to avoid" }
+    ]
+}
+
+fn library(mut lines: Vec<Line>, data: str) -> bool {
+    let groups = std.json.decode<Map<str, Map<str, str>>>(data) ?? Map.new<str, Map<str, str>>()
+    let found = false
+    for i in 0..BASE {
+        if groups.get_view(std.text.lower(lines[i].label)) is .Some(group) {
+            let choices: Vec<Preset> = []
+            for key in group.keys_view() {
+                let tags = group.get(key) ?? ""
+                if tags.trim() != "" { choices.push(Preset { name: key.clone(), tags }) }
+            }
+            if choices.len() > 0 {
+                found = true
+                lines[i].choices = choices
+            }
+        }
+    }
+    found
+}
+
+fn values(lines: Vec<Line>) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in lines { out.push(line.edit.value.clone()) }
+    out
+}
+
+fn compose(fields: Vec<str>) -> str {
+    if fields.len() <= BASE { return "" }
+    let parts: Vec<str> = []
+    if fields[BASE].trim() != "" { parts.push(fields[BASE].trim()) }
+    for i in 0..BASE {
+        let part = fields[i].trim()
+        if part != "" { parts.push(part) }
+    }
+    std.text.join(parts, ", ")
+}
+
+fn restore(mut lines: Vec<Line>, fields: Vec<str>) {
+    if fields.len() != lines.len() { return }
+    for i in 0..lines.len() {
+        lines[i].edit.set(fields[i])
+        lines[i].shuffle = false
+    }
+}
+
+fn roll(mut lines: Vec<Line>, mut seed: u64) {
+    for i in 0..BASE {
+        let n = lines[i].choices.len()
+        if !lines[i].shuffle || n == 0 { continue }
+        seed = (seed % 2147483647 * 48271 + 1) % 2147483647
+        let at = seed % n
+        if n > 1 && lines[i].choices[at].tags == lines[i].edit.value { at = (at + 1) % n }
+        let next = lines[i].choices[at].tags.clone()
+        lines[i].edit.set(next)
+    }
+}
+
+struct Catalog {
+    labels: Vec<str> = []
+    index: Vec<str> = []
+    hits: Vec<u64> = []
+    query: str = ""
+    offset: u64 = 0
+}
+
+const PAGE: u64 = 40
+
+fn Catalog.find(mut c: Catalog, query: str) {
+    c.offset = 0
+    c.query = query.clone()
+    let words = std.text.lower(query.trim()).split(" ")
+    c.hits.clear()
+    for i in 0..c.index.len() {
+        let hit = for word in words {
+            if !word.is_empty() && !c.index[i].contains(word) { break false }
+        } else { true }
+        if hit { c.hits.push(i) }
+    }
+}
+
+fn catalog(move labels: Vec<str>) -> Catalog {
+    let result = Catalog { labels }
+    for name in result.labels { result.index.push(std.text.lower(name)) }
+    result.find("")
+    result
+}
+
+test "random fields roll independently and a locked subject survives" {
+    let lines = sheet()
+    assert library(mut lines, "{\"pose\":{\"A\":\"running\",\"B\":\"reading\"}}")
+    lines[0].edit.set("the courier")
+    lines[2].shuffle = true
+    let seed = 27u64
+    roll(mut lines, mut seed)
+    let a = compose(values(lines))
+    roll(mut lines, mut seed)
+    assert a != compose(values(lines))
+    assert lines[0].edit.value == "the courier"
+    assert lines[2].choices.len() == 2
+}
+
+test "restore keeps the negative prompt separate" {
+    let lines = sheet()
+    lines[BASE].edit.set("linocut")
+    lines[5].edit.set("waves")
+    lines[6].edit.set("at the station")
+    lines[NEGATIVE].edit.set("watermark")
+    let restored = sheet()
+    restore(mut restored, values(lines))
+    assert compose(values(restored)) == "linocut, waves, at the station"
+    assert restored[NEGATIVE].edit.value == "watermark"
+}
+
+test "search looks up multiple words in any order" {
+    let c = catalog(["Studio/Ink night", "Poster/ink"])
+    c.find("night ink")
+    assert c.hits.len() == 1
+    assert c.hits[0] == 0
+}

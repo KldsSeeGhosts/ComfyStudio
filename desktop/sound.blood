@@ -1,0 +1,80 @@
+namespace studio
+
+@derive(Copy, Eq) pub enum Cue { Silent, Tap, Page, Roll, Start, Ready, Saved, Error }
+
+pub fn cues() -> Vec<Cue> { [.Tap, .Page, .Roll, .Start, .Ready, .Saved, .Error] }
+
+pub fn Cue.name(cue: Cue) -> str {
+    match cue {
+        .Silent => ""
+        .Tap => "tap"
+        .Page => "page"
+        .Roll => "roll"
+        .Start => "start"
+        .Ready => "ready"
+        .Saved => "saved"
+        .Error => "error"
+    }
+}
+
+extern service Speaker {
+    fn url(allocator: u64, path: [u8], directory: u8) -> u64 = "CFURLCreateFromFileSystemRepresentation"
+    fn release(url: u64) = "CFRelease"
+    fn load(url: u64, @ptr mut id: [u32]) -> i32 = "AudioServicesCreateSystemSoundID"
+    fn play(id: u32) = "AudioServicesPlaySystemSound"
+    fn dispose(id: u32) -> i32 = "AudioServicesDisposeSystemSoundID"
+    fn file(@ptr path: [u16], module: u64, flags: u32) -> i32 = "PlaySoundW"
+}
+
+struct Voice { cue: Cue, id: u32 = 0u32, path: Vec<u16> = [] }
+struct Sounds { bank: Vec<Voice> = [], last: u64 = 0 }
+
+fn Sounds.load(mut sounds: Sounds, root: str) needs { Speaker } {
+    for cue in cues() {
+        let path = "$root/Sounds/${cue.name()}.wav"
+        let voice = Voice { cue }
+        if std.os.target() is .MacOs {
+            let url = Speaker.url(0, std.bytes.of_str(path), 0u8)
+            if url == 0 { continue }
+            let id: [u32; 1] = [0u32]
+            let result = Speaker.load(url, mut id)
+            Speaker.release(url)
+            if result != 0i32 { continue }
+            voice.id = id[0]
+        } else {
+            voice.path = std.utf16.utf8_to_utf16(path)
+            voice.path.push(0u16)
+        }
+        sounds.bank.push(voice)
+    }
+}
+
+fn Sounds.close(sounds: Sounds) needs { Speaker } {
+    if std.os.target() is .MacOs {
+        for voice in sounds.bank { let _ = Speaker.dispose(voice.id) }
+    }
+}
+
+fn Sounds.play(mut sounds: Sounds, cue: Cue, now: u64) needs { Speaker } {
+    if cue == .Silent || (cue == .Tap && now < sounds.last + 65) { return }
+    for voice in sounds.bank {
+        if voice.cue != cue { continue }
+        sounds.last = now
+        if std.os.target() is .MacOs { Speaker.play(voice.id) }
+        else {
+            // SND_FILENAME | SND_NODEFAULT | SND_ASYNC
+            let _ = Speaker.file(voice.path.view_of(), 0, 0x20003u32)
+        }
+        return
+    }
+}
+
+fn action_sound(msg: Action) -> Cue {
+    match msg {
+        .Edit { .. } | .Search { .. } | .Input { .. } | .Address { .. } | .RecipeName { .. }
+        | .FilePath { .. } | .Run | .Adjust { .. } => .Silent
+        .Panel { .. } | .Pick { .. } | .Options { .. } | .Back | .Expand | .Compare => .Page
+        .Roll => .Roll
+        _ => .Tap
+    }
+}

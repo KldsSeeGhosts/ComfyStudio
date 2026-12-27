@@ -1,0 +1,90 @@
+namespace studio.effects
+
+// Render once at build time. Each gesture layers damped, pitch-bending
+// transients with a short attack and a silent tail.
+@derive(Copy) struct Pulse {
+    delay: f32
+    duration: f32
+    hz: f32
+    sweep: f32
+    level: f32
+}
+
+fn pulse(delay: f32, duration: f32, hz: f32, sweep: f32, level: f32) -> Pulse {
+    Pulse { delay, duration, hz, sweep, level }
+}
+
+fn texture(cue: studio.Cue) -> Vec<Pulse> {
+    match cue {
+        .Tap => [pulse(0.0, 40.0, 1050.0, -580.0, 0.065), pulse(1.0, 52.0, 540.0, -250.0, 0.045)]
+        .Page => [pulse(0.0, 93.0, 420.0, 380.0, 0.063), pulse(24.0, 70.0, 910.0, 310.0, 0.026)]
+        .Roll => [pulse(0.0, 36.0, 930.0, -600.0, 0.082), pulse(41.0, 35.0, 1250.0, -580.0, 0.065),
+                  pulse(74.0, 58.0, 1520.0, -870.0, 0.058)]
+        .Start => [pulse(0.0, 163.0, 345.0, 540.0, 0.092), pulse(22.0, 144.0, 690.0, 1140.0, 0.033)]
+        .Ready => [pulse(0.0, 270.0, 1010.0, -45.0, 0.085), pulse(5.0, 180.0, 2090.0, -68.0, 0.029),
+                   pulse(68.0, 246.0, 1540.0, 72.0, 0.051)]
+        .Saved => [pulse(0.0, 68.0, 640.0, -330.0, 0.061), pulse(46.0, 122.0, 1120.0, 96.0, 0.072)]
+        .Error => [pulse(0.0, 171.0, 350.0, -155.0, 0.09), pulse(24.0, 130.0, 510.0, -290.0, 0.038)]
+        .Silent => []
+    }
+}
+
+fn effect_wave(cue: studio.Cue) -> Vec<u8> {
+    let pulses = texture(cue)
+    let length = 0.0f32
+    for hit in pulses { length = std.num.max(length, hit.delay + hit.duration) }
+    let samples = length.to_u64() * 24 + 1
+    let size = samples.to_u32() * 2u32
+    let wave: Vec<u8> = []
+    wave.push_str("RIFF")
+    wave.push_u32_le(36u32 + size)
+    wave.push_str("WAVEfmt ")
+    wave.push_u32_le(16u32)
+    wave.push_u16_le(1u16)
+    wave.push_u16_le(1u16)
+    wave.push_u32_le(24000u32)
+    wave.push_u32_le(48000u32)
+    wave.push_u16_le(2u16)
+    wave.push_u16_le(16u16)
+    wave.push_str("data")
+    wave.push_u32_le(size)
+    for i in 0..samples {
+        let value = 0.0f32
+        for hit in pulses {
+            let ms = i.to_f32() / 24.0 - hit.delay
+            if ms <= 0.0 || ms >= hit.duration { continue }
+            let fraction = ms / hit.duration
+            let decay = 1.0 - fraction
+            let gain = std.num.min(ms / 3.0, 1.0) * decay * decay * decay
+            let phase = 0.0062831853 * ms * (hit.hz + hit.sweep * 0.5 * fraction)
+            value += hit.level * gain * phase.sin()
+        }
+        wave.push_u16_le((((value * 32767.0).to_i64() + 65536).to_u64() % 65536).to_u16())
+    }
+    wave
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let dir = args.pop() ?? ""
+        if dir == "" { return 1u8 }
+        for cue in studio.cues() {
+            let wave = effect_wave(cue)
+            if (try std.sys.Fs.write_atomic("$dir/${cue.name()}.wav", wave.view_of())) is .Err(_) { return 1u8 }
+        }
+        0u8
+    }
+}
+
+test "effects have silent boundaries, distinct timbres and short durations" {
+    let previous: Vec<u8> = []
+    for cue in studio.cues() {
+        let wave = effect_wave(cue)
+        let end = wave.len()
+        assert end > 2000 && end < 16000 && wave != previous
+        assert wave[44] == 0u8 && wave[45] == 0u8
+        assert wave[end-2] == 0u8 && wave[end-1] == 0u8
+        previous = wave
+    }
+}

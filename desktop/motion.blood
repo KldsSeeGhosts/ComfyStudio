@@ -1,0 +1,72 @@
+namespace studio
+
+// Only the spinning blossom needs a continuous clock. The scene sleeps
+// automatically once the framework's spring and fade tracks settle.
+fn Studio.animate(mut s: Studio, now: u64) -> bool {
+    let dt = std.num.min(now - s.last_frame, 40u64).to_f32() * 0.001
+    s.last_frame = now
+    if !s.motion { s.spin = 0.0; return false }
+    let petal = 1.256637f32
+    if s.running || s.left > 0 {
+        s.spin += dt * 1.9
+        if s.spin >= petal { s.spin -= petal }
+    } else if s.spin > 0.0 {
+        s.spin += (petal - s.spin) * dt * 16.0
+        if s.spin > petal - 0.002 { s.spin = 0.0 }
+    } else { return false }
+    true
+}
+
+fn reveal(mut v: ui.View<Action>, rise: f32) -> ui.StyleId {
+    v.style(ui.Style { fade_enter:true, enter_dy:rise, transition:.Curve(ui.motion.SETTLE.enter) })
+}
+
+test "the blossom settles after generation and respects motion settings" {
+    let s = Studio { running: true }
+    assert s.animate(123)
+    assert s.spin > 0.0
+    s.running = false
+    for i in 1..80 { let _ = s.animate(123 + 16*i) }
+    assert !s.animate(1500)
+    s.running = true
+    s.motion = false
+    assert !s.animate(1600) && s.spin == 0.0
+}
+
+fn activity(mut v: ui.View<Action>, p: Palette, spin: f32) {
+    v.canvas("activity",ui.Size { w:35.0,h:20.0 }) { mut c,_ =>
+        for i in 0..3 {
+            let x = 4.0 + 9.0*i.to_f32()
+            let y = 10.0 - 3.0*(spin*5.0 - i.to_f32()*1.2).sin()
+            c.line(point(x,y),point(x+0.1,y),stroke(4.5,if i==1 { p.iris } else { p.rose }))
+        }
+    }
+}
+
+test "navigation moves through intermediate frames, settles and can snap" {
+    let s = Studio { lines:sheet(),ready:true }
+    let scene = ui.Scene.open<Action>(512,920.0,640.0)
+    let shell = ui.FakeShell {}
+    let nav = ui.key("studio").child("header").child("nav")
+    let plate = nav.child("selection").child("tab")
+    let tabs = nav.child("tabs")
+    scene.input_with(mut s,.Tick { now_ns:1000000 },show,act)
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},show)
+    let missing = ui.Rect {x:0.0,y:0.0,w:0.0,h:0.0}
+    let start = (scene.rect_of(plate) ?? missing).x
+    scene.input_with(mut s,.Activate { id:tabs.child("history") },show,act)
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},show)
+    assert scene.wants_frame_now()
+    scene.input_with(mut s,.Tick { now_ns:81000000 },show,act)
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},show)
+    let mid = (scene.rect_of(plate) ?? missing).x
+    assert mid > start && mid < start+194.0
+    scene.input_with(mut s,.Tick { now_ns:1500000000 },show,act)
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},show)
+    assert (scene.rect_of(plate) ?? missing).x == start+194.0
+    assert !scene.wants_frame_now()
+    scene.prefer(.Instant)
+    scene.input_with(mut s,.Activate { id:tabs.child("create") },show,act)
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},show)
+    assert (scene.rect_of(plate) ?? missing).x == start
+}

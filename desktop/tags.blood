@@ -1,0 +1,106 @@
+namespace studio
+
+fn token_range(text:str, point:u64) -> (u64,u64) {
+    let start=0u64
+    let stop=text.len()
+    for i in 0..text.len() {
+        if text.byte(i)==44 || text.byte(i)==10 {
+            if i>=point { stop=i; break }
+            start=i+1
+        }
+    }
+    while start<stop && text.byte(start)==32 { start+=1 }
+    while stop>start && text.byte(stop-1)==32 { stop-=1 }
+    (start,stop)
+}
+
+fn weight(mut edit:ui.TextField,up:bool) {
+    let text=edit.value.clone()
+    let (start,end)=token_range(text,edit.selection.caret)
+    if start==end { return }
+    let tag=text[start..end].clone()
+    let units=10i64
+    if tag.starts_with("(") && tag.ends_with(")") {
+        let parts=tag[1..tag.len()-1].clone().split(":")
+        if parts.len()==2 {
+            if (try std.num.parse_f64(parts[1])) is .Ok(n) {
+                if n>=0.0 && n<=10.0 { units=(n*10.0+0.5).to_i64(); tag=parts[0].clone() }
+            }
+        }
+    }
+    units=std.num.clamp(units+if up {1} else {-1},1,100)
+    let result=if units==10 { tag.clone() } else { "($tag:${units/10}.${units%10})" }
+    let caret=start+result.len()
+    edit.set("${text[0..start]}$result${text[end..text.len()]}")
+    edit.selection=ui.FieldSelection {caret,anchor:caret}
+}
+
+test "weight changes just the tag at the caret" {
+    let f=ui.TextField {}
+    f.set("dusk, garden")
+    f.selection=ui.FieldSelection {caret:2,anchor:2}
+    weight(mut f,true)
+    assert f.value=="(dusk:1.1), garden"
+    weight(mut f,false)
+    assert f.value=="dusk, garden"
+}
+
+struct Tag { name:str, lookup:str, count:u64 }
+
+fn tag_index(csv:str) -> Vec<Tag> {
+    let tags:Vec<Tag>=[]
+    for row in csv.lines() {
+        let parts=row.split(",")
+        if parts.len()<3 {continue}
+        let name=parts[0].replace("_"," ").replace("\"","")
+        let count=std.num.parse_u64(parts[2]) ?? 0
+        if count==0 || name=="" {continue}
+        tags.push(Tag {name:name.clone(),lookup:std.text.lower(name),count})
+    }
+    if tags.is_empty() {
+        for name in ["blue sky","backlighting","cherry blossoms","cinematic lighting","cloudy sky","close up","dappled sunlight","looking at viewer","mountain lake","soft light","smile","sunset","watercolor","wide shot"] {
+            tags.push(Tag {name:name.clone(),lookup:name.clone(),count:1})
+        }
+    }
+    tags
+}
+
+fn suggestions(tags:Vec<Tag>,r:Request) -> Reply {
+    let result=Reply {op:"tags",value:r.arg.clone()}
+    let (start,end)=token_range(r.arg,r.caret)
+    let query=std.text.lower(r.arg[start..end].clone()).replace("_"," ")
+    if query.len()<2 {return result}
+    let ranked:Vec<u64>=[]
+    let used=std.text.lower(r.positive).split(", ")
+    for i in 0..tags.len() {
+        let tag=tags[i]
+        if !tag.lookup.contains(query) || used.contains(tag.lookup) {continue}
+        let prefix=tag.lookup.starts_with(query)
+        let pos=for j in 0..ranked.len() {
+            let other=tags[ranked[j]]
+            let ahead=other.lookup.starts_with(query)
+            if (prefix && !ahead) || (prefix==ahead && tag.count>other.count) {break j}
+        } else {ranked.len()}
+        if pos<6 {
+            ranked.push(i)
+            let j=ranked.len()-1
+            while j>pos {ranked[j]=ranked[j-1]; j-=1}
+            ranked[pos]=i
+            if ranked.len()>6 {ranked.truncate(6)}
+        }
+    }
+    for i in ranked {
+        let name=tags[i].name
+        result.items.push(name.clone())
+        let suffix=if end==r.arg.len() {", "} else {r.arg[end..r.arg.len()].clone()}
+        result.fields.push("${r.arg[0..start]}$name$suffix")
+    }
+    result
+}
+
+test "autocomplete ranks prefixes and replaces one token" {
+    let tags=tag_index("orange_sky,0,120\nskyline,0,90\nsky_blue,0,200")
+    let r=suggestions(tags,Request {op:"tags",arg:"rain, sky, mist",caret:8})
+    assert r.fields[0]=="rain, sky blue, mist"
+    assert r.items[2]=="orange sky"
+}

@@ -1,0 +1,282 @@
+namespace studio
+
+fn Studio.clear_takes(mut s: Studio, mut win: ui.Window) needs { ui.WindowHost } {
+    for take in s.takes { win.release_image(take.id) }
+    s.takes.clear()
+    s.at = 0
+    s.compare = false
+    s.history.clear()
+}
+
+fn Studio.add_take(mut s: Studio, mut win: ui.Window, move picture: image.Image, title: str, source: str, fields: Vec<str>, move png: Vec<u8>) needs { ui.WindowHost } {
+    let id = win.upload_image(picture.pixels.view_of(), picture.w.to_u64(), picture.h.to_u64())
+    if id.is_none() { s.fail_job("Could not display the image."); return }
+    if !png.is_empty() { picture.pixels = [] }
+    let take = Take { id, png, w: picture.w.to_f32(), h: picture.h.to_f32(), title: title.clone(), source: source.clone(), fields: fields.clone(), pixels: picture }
+    // Keep an upper bound on decoded memory even for large canvas sizes.
+    let bytes = (take.w*take.h).to_u64()*4 + take.png.len()
+    let keep = 0u64
+    for i in 0..s.takes.len() {
+        let prev = s.takes[s.takes.len()-1-i]
+        bytes += (prev.w*prev.h).to_u64()*4 + prev.png.len()
+        if bytes > 50331648 || keep >= 7 { break }
+        keep += 1
+    }
+    if keep < s.takes.len() {
+        let saved: Vec<Take> = []
+        let drop = s.takes.len() - keep
+        for i in 0..s.takes.len() {
+            if i < drop { win.release_image(s.takes[i].id) }
+        }
+        for _ in 0..keep {
+            if (try s.takes.pop()) is .Ok(t) { saved.push(t) }
+        }
+        s.takes.clear()
+        for _ in 0..keep {
+            if (try saved.pop()) is .Ok(t) { s.takes.push(t) }
+        }
+    }
+    s.revision += 1
+    s.takes.push(take)
+    s.at = s.takes.len()-1
+    if s.takes.len() < 2 { s.compare = false }
+}
+
+fn Studio.done(mut s: Studio) {
+    s.running = false
+    s.stopping = false
+    s.serial += 1
+    s.status = "Take ${s.serial} ready"
+    if s.left > 0 { s.left -= 1 }
+    if s.looping && s.left == 0 { s.left = 1 }
+    if s.left == 0 { s.cue = .Ready }
+    s.due = s.clock + 160
+}
+
+fn Studio.fail_job(mut s: Studio, why: str) {
+    s.running = false
+    s.left = 0
+    s.stopping = false
+    s.looping = false
+    s.queued.clear()
+    s.cue = .Error
+    s.status = why.clone()
+}
+
+fn Studio.workflow(mut s: Studio, move r: Reply, op: str) {
+    s.ready = true
+    s.name = r.name
+    s.inputs = r.inputs
+    s.has_positive = r.has_positive
+    s.has_negative = r.has_negative
+    s.upscalers = r.upscalers
+    s.source_slot = r.source_slot
+    s.editor = r.editor
+    s.replace = r.replace
+    if op == "add" || op == "remove" { s.page = .Tune; return }
+    s.upscale = ""
+    if s.server == "" && op == "open" && s.name == "Text to image" {
+        s.page = .Compose
+        return
+    }
+    if s.server != "" && op == "open" && r.positive == "" && r.fields.is_empty() {
+        if r.negative != "" { s.lines[NEGATIVE].edit.set(r.negative) }
+        s.page = if s.has_positive { Panel.Compose } else { Panel.Tune }
+        return
+    }
+    let restoring = op == "import" || op == "restore" || op == "vary" || !r.fields.is_empty()
+    if restoring {
+        for i in 0..BASE { s.lines[i].edit.set(""); s.lines[i].shuffle = false }
+        s.random = op == "vary"
+        s.looping = false
+        s.count = 1
+    }
+    s.lines[BASE].edit.set(r.positive)
+    s.lines[NEGATIVE].edit.set(r.negative)
+    if r.fields.len() == s.lines.len() && compose(r.fields) == r.positive {
+        restore(mut s.lines, r.fields)
+    }
+    s.dirty = true
+    s.page = if s.has_positive { Panel.Compose } else { Panel.Tune }
+    s.status = ""
+}
+
+fn Studio.accept(mut s: Studio, mut win: ui.Window, move r: Reply, move data: Vec<u8>) needs { ui.WindowHost } {
+    let op = s.waiting.clone()
+    s.waiting = ""
+    match r.op {
+        "error" => {
+            if op == "connect" {
+                s.clear_takes(mut win)
+                s.server = ""
+                s.inputs.clear()
+                s.workflows.clear()
+                s.name = "Choose a server"
+                s.page = .Server
+            }
+            if op != "tags" { s.fail_job(r.value) }
+        }
+        "connected" => {
+            s.clear_takes(mut win)
+            s.server = r.value
+            if s.server != "" {
+                s.address = s.server.clone()
+                s.last_server = s.server.clone()
+            }
+            s.workflows = r.items
+            s.ready = false
+            s.name = "Choose a workflow"
+            s.inputs.clear()
+            s.looping = false
+            s.dirty = true
+            if s.server == "" {
+                s.task("open","Built in/Text to image")
+            } else {
+                s.go(.Workflows)
+                s.status = r.name
+            }
+        }
+        "workflow" => s.workflow(move r, op)
+        "tags" => {
+            if s.lines[s.tag_line].edit.value == r.value && s.page == .Compose && s.tag_due == 0 && s.work == "" {
+                s.tags = r.items
+                s.replacements = r.fields
+            }
+        }
+        "files" => {
+            let refreshed: Vec<str> = []
+            for name in s.workflows {
+                if name.starts_with("Installed/") || name.starts_with("Built in/") { refreshed.push(name.clone()) }
+            }
+            for path in r.items { refreshed.push(path.clone()) }
+            s.workflows = refreshed
+            s.go(.Workflows)
+            s.status = "Server files loaded"
+        }
+        "loras" => {
+            s.all_loras = r.value == "all"
+            s.browse(.Loras, r.items)
+        }
+        "source" => {
+            let i = std.num.parse_u64(r.name) ?? s.inputs.len()
+            if i < s.inputs.len() { s.inputs[i].value = r.value; s.page = .Tune; s.status = "Reference attached" }
+        }
+        "queued" => {
+            s.running = true
+            s.status = "Queued"
+            s.due = s.clock + 250
+        }
+        "stopped" => {
+            s.fail_job(if r.value == "" { "Stopped" } else { r.value.clone() })
+            s.cue = .Silent
+        }
+        "progress" => {
+            s.status = r.value
+            s.due = s.clock + 650
+        }
+        "finished" => {
+            s.queued = r.items
+            if s.stopping { s.left = 0; s.looping = false }
+            s.running = false
+            s.stopping = false
+            s.status = "Loading result"
+        }
+        "image" => {
+            let current = s.queued.len() > 0
+            let fields: Vec<str> = if current { s.pending.clone() } else { r.fields }
+            if (try image.decode(data.view_of(), image.Caps { max_pixels: 25165824 })) is .Ok(p) {
+                if data.len() < 8 || data[0] != 137u8 || data[1] != 80u8 { data.clear() }
+                let before = s.revision
+                s.add_take(mut win, move p, r.name, r.value, fields, move data)
+                if before == s.revision { return }
+                if current {
+                    if (try s.queued.pop()) is .Err(_) { s.fail_job("Missing queued result."); return }
+                    if s.queued.is_empty() { s.done() }
+                } else { s.page = .Compose; s.status = "" }
+            } else {
+                s.fail_job("Cannot decode this image. Try a PNG or JPEG under 25 megapixels.")
+            }
+        }
+        "history" => { s.history = r.items; s.browse(.Gallery, r.fields) }
+        "saved" => {
+            s.cue = .Saved
+            if !s.workflows.contains(r.value) { s.workflows.push(r.value) }
+            s.page = .Compose
+            s.status = if op=="save" { "Recipe saved" } else { "Workflow saved" }
+        }
+        _ => s.fail_job("Unknown reply from the workflow engine.")
+    }
+}
+
+fn Studio.submit(mut s: Studio, commands:std.sync.Channel<Request>, op: str, arg: str) {
+    if commands.try_send(s.request(op,arg)) is .Ok(_) { s.waiting = op.clone() }
+    else { s.fail_job("The workflow engine is unavailable.") }
+}
+
+fn Studio.local(mut s: Studio, mut win: ui.Window, commands:std.sync.Channel<Request>, op: str, arg: str) needs { ui.WindowHost, std.sys.Fs } {
+    match op {
+        "up" | "down" => {
+            let i = std.num.parse_u64(arg) ?? s.lines.len()
+            if i >= s.lines.len() { return }
+            weight(mut s.lines[i].edit, op == "up")
+            s.tags.clear()
+            s.dirty = true
+        }
+        "copy" => {
+            let ok = win.clipboard_write(compose(values(s.lines)))
+            s.status = if ok { "Prompt copied" } else { "Clipboard unavailable" }
+        }
+        "library" | "import" | "export" | "upload" => s.pick_file(op,arg)
+        "folder" => s.folder(arg)
+        "confirm" => s.confirm_file(commands)
+        _ => s.submit(commands,op, arg)
+    }
+}
+
+fn Studio.tick(mut s: Studio, mut win: ui.Window, now: u64, commands: std.sync.Channel<Request>, results: std.sync.Channel<Answer>) -> bool needs { ui.WindowHost, std.sys.Fs } {
+    s.clock = now
+    if s.waiting != "" {
+        let .Ok(out) = results.try_recv() else { return false }
+        s.accept(mut win, move out.reply, move out.bytes)
+        return true
+    }
+    if s.work != "" {
+        let op = std.mem.take(mut s.work)
+        let arg = std.mem.take(mut s.arg)
+        s.local(mut win, commands, op, arg)
+        return true
+    }
+    if s.queued.len() > 0 {
+        s.submit(commands,"image", s.queued[s.queued.len()-1].clone())
+        return true
+    }
+    if s.stopping { s.submit(commands,"stop",""); return true }
+    if s.running && s.clock >= s.due {
+        if s.server == "" {
+            let variant = if s.random { s.seed + s.serial } else { s.seed }
+            let proof = postcard(variant)
+            s.add_take(mut win, move proof, "Study ${s.serial+1}", "", s.pending.clone(), [])
+            if s.running { s.done() }
+        } else { s.submit(commands,"poll","") }
+        return true
+    }
+    if s.left > 0 && !s.running && s.clock >= s.due {
+        s.reroll()
+        s.pending = values(s.lines)
+        if s.server == "" {
+            s.running = true
+            s.due = now + 740
+            s.status = "Drawing study"
+        } else {
+            s.status = "Submitting"
+            s.submit(commands,"run","")
+        }
+        return true
+    }
+    if s.tag_due > 0 && s.clock >= s.tag_due && !s.running {
+        s.tag_due = 0
+        s.submit(commands,"tags", s.lines[s.tag_line].edit.value.clone())
+        return true
+    }
+    false
+}

@@ -1,0 +1,261 @@
+namespace studio
+
+fn editor_line(s: Studio, mut v: ui.View<Action>, p: Palette, i: u64) {
+    let line = s.lines[i]
+    v.row("row$i",ui.Box { h: fixed(36.0), gap: 4.0, align: .Center }) { v =>
+        words(mut v,"name",line.label,13.0,ui.FACE_SEMIBOLD,if line.shuffle {p.rose} else {p.ink},fixed(94.0))
+        let spec = entry(mut v,p,line.edit.value == "")
+        v.text_field("tags",line.hint,line.edit,spec,|move change: ui.FieldChange| -> Action { Action.Edit { i, change } })
+        for mods in [ui.Mods { ctrl: true },ui.Mods { cmd: true }] {
+            v.on_key(.Up,mods,.Adjust { i,up:true })
+            v.on_key(.Down,mods,.Adjust { i,up:false })
+        }
+        if s.tags.len() > 0 && s.tag_line == i {
+            v.on_key(.Enter,ui.Mods {},.Set { i, text: s.replacements[0].clone() })
+        }
+        if i < BASE {
+            button(mut v,p,"assets","⌄",fixed(26.0),32.0,.Quiet,.Pick { i })
+            v.describe(0u8,"Choose ${line.label} from library")
+            dice(mut v,p,i,line.shuffle,s.rolls)
+        }
+    }
+    if s.tag_line == i && s.tags.len() > 0 {
+        v.col("suggestions",ui.Box { gap: 3.0,pad: ui.Insets { left: 98.0 } }) { v =>
+            for k in 0..s.tags.len() {
+                button(mut v,p,"tag$k",s.tags[k],.Fill,26.0,if k==0 { .Active } else { .Neutral },.Set { i,text:s.replacements[k].clone() })
+            }
+        }
+    }
+}
+
+fn composer(s: Studio, mut v: ui.View<Action>, p: Palette, w: f32) {
+    if !s.has_positive {
+        words(mut v,"none","This workflow has no prompt input.",14.0,ui.FACE_REGULAR,p.muted,.Fill)
+        button(mut v,p,"tune","Edit workflow inputs",.Fill,38.0,.Active,.Panel {page:.Tune})
+        return
+    }
+    v.scroll("lines",ui.Box { h:.Fill,gap:5.0 }) { v =>
+        for i in 0..s.lines.len() {
+            if i == NEGATIVE && !s.has_negative { continue }
+            if i == 0 || i == 5 || i == BASE {
+                let name = if i==0 { "Subject" } else if i==5 { "Scene" } else { "Finishing touches" }
+                v.row("group$i",ui.Box { h:fixed(30.0),align:.Center,gap:10.0 }) { v =>
+                    words(mut v,"section",name,19.0,ui.FACE_USER,p.rose,.Hug)
+                    divider(mut v,p,"thread",w-if i==BASE { 176.0 } else { 100.0 })
+                }
+            }
+            editor_line(s,mut v,p,i)
+        }
+    }
+    v.row("tools",ui.Box { h:fixed(32.0),gap:5.0 }) { v =>
+        let armed = 0u64
+        for line in s.lines { if line.shuffle { armed += 1 } }
+        button(mut v,p,"roll",if armed == 1 { "Roll 1 field" } else if armed > 1 { "Roll $armed fields" } else { "Roll selected" },.Fill,32.0,.Highlight,.Roll)
+        button(mut v,p,"copy","Copy prompt",.Fill,32.0,.Neutral,.Task { op:"copy" })
+        button(mut v,p,"save","Save recipe",.Fill,32.0,.Neutral,.Panel { page:.Recipe })
+    }
+}
+
+fn tune(s: Studio, mut v: ui.View<Action>, p: Palette) {
+    v.row("tune",ui.Box { h:fixed(34.0),align:.Center }) { v =>
+        title(mut v,"title","Workflow inputs",p.ink)
+        button(mut v,p,"add","+ LoRA",fixed(90.0),32.0,.Active,.Panel {page:.Loras})
+    }
+    v.scroll("controls",ui.Box { h:.Fill,gap:6.0 }) { v =>
+        let krea = false
+        for input in s.inputs {
+            if input.key == "type" && input.value == "krea2" { krea = true }
+        }
+        for i in 0..s.inputs.len() {
+            let input = s.inputs[i]
+            if i==0 || input.node != s.inputs[i-1].node {
+                words(mut v,"group$i",input.group,17.0,ui.FACE_USER,p.rose,.Fill)
+            }
+            if input.key=="width" {
+                for other in s.inputs {
+                    if other.node != input.node || other.key != "height" { continue }
+                    let side = if krea { "1376" } else { "1024" }
+                    let short = if krea { "1120" } else { "896" }
+                    let long = if krea { "1664" } else { "1152" }
+                    v.row("ratios$i",ui.Box { h:fixed(32.0),gap:5.0 }) { v =>
+                        button(mut v,p,"portrait","Portrait",.Fill,32.0,.Highlight,.Canvas { node:input.node.clone(),w:short.clone(),h:long.clone() })
+                        button(mut v,p,"square","Square",.Fill,32.0,.Highlight,.Canvas { node:input.node.clone(),w:side.clone(),h:side.clone() })
+                        button(mut v,p,"wide","Landscape",.Fill,32.0,.Highlight,.Canvas { node:input.node.clone(),w:long.clone(),h:short.clone() })
+                    }
+                    break
+                }
+            }
+            v.row("control$i",ui.Box { h:fixed(36.0),align:.Center,gap:6.0 }) { v =>
+                words(mut v,"label",input.label,13.0,ui.FACE_SEMIBOLD,p.ink,fixed(116.0))
+                if input.image && s.server!="" {
+                    button(mut v,p,"upload",if input.value=="" { "Upload image…" } else { input.value.clone() },.Fill,34.0,.Neutral,.Task {op:"upload",arg:"$i"})
+                } else if input.options.len()>0 && input.key!="image" {
+                    button(mut v,p,"options","${input.value}  ⌄",.Fill,34.0,.Neutral,.Options {i})
+                } else {
+                    let spec = entry(mut v,p,input.value=="")
+                    v.field("value",input.label,input.value,spec,|move text: str| -> Action { Action.Input {i,text} })
+                }
+                if input.lora {
+                    button(mut v,p,"remove","×",fixed(30.0),30.0,.Quiet,.Task { op:"remove",arg:input.node.clone() })
+                }
+            }
+        }
+    }
+    if s.server!="" {
+        if !s.upscalers.is_empty() {
+            let choice = if s.upscale == "" { "Original size" } else { s.upscale.clone() }
+            button(mut v,p,"finish","Upscale  ·  $choice  ⌄",.Fill,34.0,.Highlight,.Panel {page:.Upscale})
+        }
+        button(mut v,p,"temporary",if s.temporary { "Temporary images only" } else { "Use workflow output settings" },.Fill,34.0,if s.temporary { .Active } else { .Neutral },.Temporary)
+    }
+}
+
+fn browser(s: Studio, mut v: ui.View<Action>, p: Palette) {
+    let name = match s.page {
+        .Workflows => "Workflows"
+        .Assets => s.lines[s.selected].label.clone()
+        .Options => if s.selected<s.inputs.len() { s.inputs[s.selected].label.clone() } else { "Options" }
+        .Loras => "Add a LoRA"
+        .Upscale => "Upscale this run"
+        _ => "Session history"
+    }
+    v.row("head",ui.Box {h:fixed(36.0),align:.Center}) { v =>
+        title(mut v,"title",name,p.ink)
+        if s.page==.Workflows {
+            button(mut v,p,"import","Import JSON / PNG",fixed(144.0),32.0,.Active,.Task {op:"import"})
+        }
+    }
+    if s.page == .Workflows && s.server != "" {
+        button(mut v,p,"files","Load server workflows and recipes",.Fill,34.0,.Neutral,.Task {op:"files"})
+    }
+    if s.page == .Loras {
+        v.row("filter",ui.Box {h:fixed(32.0),gap:6.0}) { v =>
+            button(mut v,p,"matched","Family matches",.Fill,32.0,if !s.all_loras {.Active} else {.Neutral},.Task {op:"loras"})
+            button(mut v,p,"all","All LoRAs",.Fill,32.0,if s.all_loras {.Active} else {.Neutral},.Task {op:"loras",arg:"all"})
+        }
+    }
+    let list = s.catalog
+    let spec = entry(mut v,p,list.query=="")
+    v.field("search","Search ${std.text.lower(name)}",list.query,spec,|move query: str| -> Action { Action.Search {query} })
+    if list.hits.is_empty() {
+        let hint = if list.query!="" { "No matches. Try a shorter search." }
+            else if s.page==.Loras { "No matches. Check All LoRAs." }
+            else if s.page==.Assets { "Load a JSON library in Settings." }
+            else { "No images yet." }
+        words(mut v,"hint",hint,14.0,ui.FACE_REGULAR,p.muted,.Fill)
+    }
+    v.scroll("results${list.offset}",ui.Box {h:.Fill,gap:5.0}) { v =>
+        let end = std.num.min(list.hits.len(),list.offset+PAGE)
+        for n in list.offset..end {
+            let i = list.hits[n]
+            let text = list.labels[i]
+            let detail = if s.page==.Assets { s.lines[s.selected].choices[i].tags.clone() }
+                else if s.page==.Workflows { if text.starts_with("Installed/") { "Installed model" } else if text.starts_with("Built in/") { "Built in" } else if text.starts_with("comfy-studio/") { "Recipe" } else { "ComfyUI" } }
+                else { "" }
+            let title = if s.page==.Workflows {
+                text.replace("Installed/","").replace("Built in/","").replace("workflows/","").replace("comfy-studio/recipes/","").replace(".json","")
+            } else { text.clone() }
+            let st = v.style(ui.Style { bg:.Some(color(p.well)),hover_bg:.Some(color(p.ribbon)),radius:10.0,clip_children:true,transition:.Curve(ui.motion.SNAP.enter) })
+            v.row("hit$i",ui.Box {style:st,h:fixed(if detail=="" { 42.0 } else { 60.0 }),align:.Center,pad:ui.Insets.xy(14.0,2.0),gap:6.0}) { v =>
+                v.col("item",ui.Box {h:.Fill,justify:.Center,gap:3.0}) { v =>
+                    words(mut v,"name",title,14.0,ui.FACE_SEMIBOLD,p.ink,.Fill)
+                    if detail!="" { words(mut v,"detail",detail,12.0,ui.FACE_REGULAR,p.muted,.Fill) }
+                }
+                label(mut v,"chevron","›",p.rose)
+            }
+            v.on_click(.Choose { i })
+        }
+    }
+    if list.hits.len()>PAGE {
+        v.row("pages",ui.Box { h:fixed(32.0),align:.Center,gap:7.0 }) { v =>
+            if list.offset>0 { button(mut v,p,"prev","Previous",fixed(88.0),32.0,.Neutral,.More {back:true}) }
+            label(mut v,"n","${list.offset+1}–${std.num.min(list.offset+PAGE,list.hits.len())} of ${list.hits.len()}",p.muted)
+            v.space()
+            if list.offset+PAGE<list.hits.len() { button(mut v,p,"next","Next",fixed(70.0),32.0,.Neutral,.More {back:false}) }
+        }
+    }
+}
+
+fn settings(s: Studio, mut v: ui.View<Action>, p: Palette) {
+    title(mut v,"title","Studio settings",p.ink)
+    label(mut v,"address","ComfyUI server",p.muted)
+    let spec = entry(mut v,p,s.address=="")
+    v.field("url","http://your-comfyui-host:8188",s.address,spec,|move text:str| -> Action {Action.Address {text}})
+    if s.address.trim()!="" {
+        v.on_key(.Enter,ui.Mods {},.Task {op:"connect",arg:s.address.trim()})
+    }
+    v.row("join",ui.Box {h:fixed(40.0),gap:6.0}) { v =>
+        if s.address.trim()!="" { button(mut v,p,"connect","Connect",.Fill,40.0,.Primary,.Task {op:"connect",arg:s.address.trim()}) }
+        button(mut v,p,"offline","Demo workspace",.Fill,40.0,.Highlight,.Task {op:"connect"})
+    }
+    label(mut v,"library","Illustration assets",p.muted)
+    button(mut v,p,"load","Load JSON library…",.Fill,38.0,.Neutral,.Task {op:"library"})
+    words(mut v,"path",if s.library_path=="" { "Using the built-in library" } else { s.library_path.clone() },12.0,ui.FACE_REGULAR,p.muted,.Fill)
+    label(mut v,"theme","Appearance and feedback",p.muted)
+    button(mut v,p,"mode",if s.dark { "Switch to light" } else { "Switch to dark" },.Fill,38.0,.Neutral,.Theme)
+    v.row("feedback",ui.Box { h:fixed(38.0),gap:6.0 }) { v =>
+        button(mut v,p,"motion",if s.motion { "Full motion" } else { "Reduced motion" },.Fill,38.0,if s.motion { .Highlight } else { .Neutral },.Motion)
+        v.describe_switch(s.motion)
+        button(mut v,p,"sound",if s.sound { "Sound effects on" } else { "Sound effects off" },.Fill,38.0,if s.sound { .Active } else { .Neutral },.Sound)
+        v.describe_switch(s.sound)
+    }
+    v.space()
+    words(mut v,"weight","Control + ↑ / ↓ adjusts tag strength.",13.0,ui.FACE_REGULAR,p.muted,.Fill)
+    words(mut v,"keys","Command or Control + Enter generates.",13.0,ui.FACE_REGULAR,p.muted,.Fill)
+}
+
+fn edit_panel(s: Studio, mut v: ui.View<Action>, p: Palette, w: f32) {
+    let paper = panel(mut v,p.paper,20.0)
+    v.col("editor",ui.Box { w:fixed(w),h:.Fill,pad:ui.Insets.all(17.0),gap:10.0,style:paper }) { v =>
+        if s.page==.Compose || s.page==.Tune {
+            v.row("workflow",ui.Box {h:fixed(38.0),align:.Center,gap:4.0}) { v =>
+                button(mut v,p,"switch","${s.name}   ⌄",.Fill,38.0,.Highlight,.Panel {page:.Workflows})
+                button(mut v,p,"fields","Fields",fixed(64.0),38.0,if s.page==.Compose { .Active } else { .Quiet },.Panel {page:.Compose})
+                button(mut v,p,"tune","Tune",fixed(56.0),38.0,if s.page==.Tune { .Active } else { .Quiet },.Panel {page:.Tune})
+            }
+        } else {
+            button(mut v,p,"back","‹  Back",fixed(78.0),30.0,.Neutral,.Back)
+        }
+        let transition = reveal(mut v, 7.0)
+        v.col("page${s.page}", ui.Box { h:.Fill, gap:10.0, style:transition }) { v =>
+            content(s,mut v,p,w)
+        }
+    }
+}
+
+fn content(s: Studio, mut v: ui.View<Action>, p: Palette, w: f32) {
+    match s.page {
+        .Compose => composer(s,mut v,p,w-34.0)
+        .Tune => tune(s,mut v,p)
+        .Server => settings(s,mut v,p)
+        .Files => file_panel(s,mut v,p)
+        .Gallery if s.server=="" => {
+            title(mut v,"heading","Session history",p.ink)
+            v.scroll("takes",ui.Box {h:.Fill,gap:8.0}) { v =>
+                for n in 0..s.takes.len() {
+                    let i = s.takes.len()-1-n
+                    button(mut v,p,"take$i",s.takes[i].title,.Fill,42.0,if s.at==i { .Active } else { .Neutral },.Take {i})
+                }
+            }
+        }
+        .Recipe => {
+            title(mut v,"title","Save to server",p.ink)
+            if s.server=="" {
+                button(mut v,p,"connect","Connect to ComfyUI to save",.Fill,38.0,.Active,.Panel {page:.Server})
+            } else {
+                let spec = entry(mut v,p,s.recipe=="")
+                v.field("name","Recipe name",s.recipe,spec,|move text:str| -> Action {Action.RecipeName {text}})
+                words(mut v,"hint","Creates a new recipe on this server.",14.0,ui.FACE_REGULAR,p.muted,.Fill)
+                button(mut v,p,"save","Save recipe",.Fill,42.0,.Primary,.Task {op:"save",arg:s.recipe.clone()})
+                if s.editor {
+                    button(mut v,p,"copy","Save new workflow",.Fill,38.0,.Neutral,.Task {op:"copy_graph",arg:s.recipe.clone()})
+                }
+                if s.replace {
+                    words(mut v,"target","Original: ${s.name}",13.0,ui.FACE_REGULAR,p.muted,.Fill)
+                    button(mut v,p,"update","Back up and replace original",.Fill,38.0,.Active,.Task {op:"replace_graph"})
+                }
+            }
+        }
+        _ => browser(s,mut v,p)
+    }
+}

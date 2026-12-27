@@ -1,0 +1,207 @@
+namespace studio
+
+const TAGS_ROUTE:str = "/autocomplete-plus/csv/danbooru/tags/base"
+
+struct Problem { message:str }
+fn problem(message:str) -> Problem { Problem {message:message.clone()} }
+
+fn address(raw:str) -> str fails { Problem } {
+    let url=raw.trim()
+    let start=if url.starts_with("https://") {8u64} else if url.starts_with("http://") {7u64} else {0u64}
+    if start==0 { fail problem("Enter a complete HTTP or HTTPS server address.") }
+    let end=if url.ends_with("/") {url.len()-1} else {url.len()}
+    if start>=end { fail problem("Enter the server hostname.") }
+    let host=url[start..end].clone()
+    for c in host.chars() {
+        if !(c>=48 && c<=57 || c>=65 && c<=90 || c>=97 && c<=122 || c==46 || c==45 || c==58 || c==95) {
+            fail problem("Use a hostname and optional port without a path or credentials.")
+        }
+    }
+    let parts=host.split(":")
+    if parts.len()>2 || parts[0]=="" { fail problem("Check the hostname.") }
+    if parts.len()==2 {
+        let port=std.num.parse_u64(parts[1]) ?? 0
+        if port==0 || port>65535 { fail problem("Check the server port.") }
+    }
+    url[0..end].clone()
+}
+
+fn escape(text:str) -> str {
+    let encoded:Vec<u8>=[]
+    for b in std.bytes.of_str(text) {
+        if b>=48 && b<=57 || b>=65 && b<=90 || b>=97 && b<=122 || b==45 || b==46 || b==95 || b==126 { encoded.push(b) }
+        else { encoded.push(37); encoded.push_hex(b.to_u64(),2,.Upper) }
+    }
+    encoded.into_str() ?? ""
+}
+
+fn safe_path(path:str) -> bool {
+    if path=="" || path.contains("\\") || path.contains(":") || path.contains("%") { return false }
+    for segment in path.split("/") { if segment=="" || segment.starts_with(".") { return false } }
+    for c in path.chars() { if c<32 || c==127 { return false } }
+    true
+}
+
+fn user_path(path:str) -> bool {
+    path.len()<=240 && path.ends_with(".json") && safe_path(path) &&
+        (path.starts_with("workflows/") || path.starts_with("comfy-studio/recipes/") || path.starts_with("comfy-studio/backups/"))
+}
+
+fn ticket() -> str needs { std.sys.Random } fails { Problem } {
+    let .Ok(bytes)=try std.sys.Random.bytes(16) else { fail problem("Could not create a job ID.") }
+    let hex:Vec<u8>=[]
+    for b in bytes { hex.push_hex(b.to_u64(),2,.Lower) }
+    hex.into_str() ?? ""
+}
+
+struct RunMetadata {
+    name: str
+    prompt: str
+    fields: Vec<str>
+}
+
+fn RunMetadata.size(run: RunMetadata) -> u64 {
+    let bytes = run.prompt.len() + run.name.len()
+    for field in run.fields { bytes += field.len() }
+    bytes
+}
+
+struct Render {
+    id:str
+    run:str
+    filename:str
+    folder:str
+    kind:str
+    uploaded:str = ""
+}
+
+fn Render.path(item:Render) -> str {
+    if item.folder=="" {item.filename.clone()} else {"${item.folder}/${item.filename}"}
+}
+
+// Use typed operations so workflow text, model names and filenames cannot select endpoints.
+enum Endpoint {
+    Definitions
+    Tags
+    Submit
+    Pending
+    Result { job:str }
+    Image { file:str, dir:str, kind:str }
+    Upload
+    List { recipes:bool }
+    Read { path:str }
+    Save { path:str, replace:bool }
+}
+
+fn Endpoint.route(target:Endpoint) -> str fails { Problem } {
+    match target {
+        .Definitions => "/object_info"
+        .Tags => TAGS_ROUTE
+        .Submit => "/prompt"
+        .Pending => "/queue"
+        .Upload => "/upload/image"
+        .Result { job } => {
+            if job=="" || escape(job)!=job || job.contains(".") { fail problem("Invalid job ID.") }
+            "/history/$job"
+        }
+        .Image {file,dir,kind} => {
+            if !safe_path(file) || file.contains("/") || (dir!="" && !safe_path(dir)) || (kind!="output" && kind!="temp") {
+                fail problem("Invalid image reference.")
+            }
+            "/view?filename=${escape(file)}&subfolder=${escape(dir)}&type=$kind"
+        }
+        .List { recipes } => {
+            let folder=if recipes { "comfy-studio%2Frecipes" } else { "workflows" }
+            "/userdata?dir=$folder&recurse=true"
+        }
+        .Read {path} => {
+            if !user_path(path) || path.starts_with("comfy-studio/backups/") { fail problem("Invalid workflow path.") }
+            "/userdata/${escape(path)}"
+        }
+        .Save {path,replace} => {
+            if !user_path(path) || (replace && !path.starts_with("workflows/")) { fail problem("Invalid save path.") }
+            "/userdata/${escape(path)}?overwrite=$replace"
+        }
+    }
+}
+
+fn Session.fetch(s:Session, target:Endpoint, body:str="", move upload:Vec<u8> = [], boundary:str="") -> Vec<u8>
+    needs { http.Client } fails { Problem } {
+    if s.server=="" { fail problem("Connect to ComfyUI first.") }
+    let url="${s.server}${target.route()?}"
+    let req=http.ClientRequest.get(url)
+    match target {
+        .Submit | .Pending | .Save {..} => {
+            if body.len()>8388608 { fail problem("Workflow exceeds 8 MB.") }
+            req=http.ClientRequest.post(url).with_json_body(body)
+        }
+        .Upload => {
+            let .Ok(form)=try http.ClientRequest.post(url).with_bytes_body(move upload).with_header("Content-Type","multipart/form-data; boundary=$boundary")
+                else { fail problem("Could not prepare the upload.") }
+            req=form
+        }
+        _=>{}
+    }
+    req.max_response_bytes=match target { .Definitions=>134217728, .Image {..}=>67108864, _=>33554432 }
+    req.timeout=if target is .Tags {
+        http.ClientTimeout {connect_ms:2000,headers_ms:3000,total_ms:5000}
+    } else if target is .Definitions {
+        http.ClientTimeout {connect_ms:5000,headers_ms:180000,total_ms:180000}
+    } else {
+        http.ClientTimeout {connect_ms:5000,headers_ms:30000,total_ms:60000}
+    }
+    let .Ok(response)=try http.Client.execute(req) else { fail problem("Cannot reach ComfyUI. Check the server address.") }
+    if response.status==401 || response.status==403 { fail problem("Access denied. Check the server access policy.") }
+    if !response.is_ok() {
+        if response.status==404 && target is .List {..} { return [91u8,93u8] }
+        if response.status==409 { fail problem("That name already exists. Choose another name.") }
+        let reason=field(part(std.json.Value.parse_bytes(response.body.view_of()) ?? .Null,"error"),"message")
+        fail problem("ComfyUI returned ${response.status}. $reason")
+    }
+    response.body
+}
+
+fn Session.json(s:Session,target:Endpoint,body:str="") -> std.json.Value needs { http.Client } fails { Problem } {
+    let bytes=s.fetch(target,body)?
+    let .Ok(data)=try std.json.Value.parse_bytes(bytes.view_of()) else { fail problem("Invalid ComfyUI response.") }
+    data
+}
+
+fn Session.upload(s:Session, filename:str, bytes:[u8]) -> str needs {http.Client,std.sys.Random} fails { Problem } {
+    if bytes.len()==0 || bytes.len()>67108864 { fail problem("Choose an image under 64 MB.") }
+    let parts=std.text.lower(filename).split(".")
+    let ext=parts[parts.len()-1]
+    let mime=match ext {
+        "jpg" | "jpeg"=>"jpeg"
+        "png"=>"png"
+        "webp"=>"webp"
+        _=>fail problem("Choose a PNG, JPEG or WebP image.")
+    }
+    let digest=std.crypto.sha256(bytes)
+    let hex:Vec<u8>=[]
+    for i in 0..6 { hex.push_hex(digest[i].to_u64(),2,.Lower) }
+    let stem=hex.into_str() ?? ""
+    let boundary=ticket()?
+    let data:Vec<u8>=[]
+    data.push_str("--$boundary\r\nContent-Disposition: form-data; name=\"type\"\r\n\r\ninput\r\n")
+    data.push_str("--$boundary\r\nContent-Disposition: form-data; name=\"subfolder\"\r\n\r\ncomfy-studio\r\n")
+    data.push_str("--$boundary\r\nContent-Disposition: form-data; name=\"image\"; filename=\"cs-$stem.$ext\"\r\nContent-Type: image/$mime\r\n\r\n")
+    data.reserve(bytes.len())
+    for b in bytes { data.push(b) }
+    data.push_str("\r\n--$boundary--\r\n")
+    let response=s.fetch(.Upload,"",move data,boundary)?
+    let result=std.json.Value.parse_bytes(response.view_of()) ?? .Null
+    let name=field(result,"name")
+    if field(result,"subfolder")!="comfy-studio" || !safe_path(name) || name.contains("/") { fail problem("Unexpected upload path.") }
+    "comfy-studio/$name"
+}
+
+test "routes exclude shared history and escaping paths" {
+    assert (try address("https://user:private@host")).is_err()
+    assert (try address("http://host:8188/api")).is_err()
+    assert (try Endpoint.Result {job:""}.route()).is_err()
+    assert !user_path("workflows/../secret.json")
+    assert !user_path("workflows/x%2f..%2fsecret.json")
+    assert user_path("comfy-studio/recipes/study.json")
+    assert escape("a/b c")=="a%2Fb%20c"
+}

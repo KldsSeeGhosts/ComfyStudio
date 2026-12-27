@@ -1,0 +1,191 @@
+namespace studio
+
+struct Imported { graph:Map<str,Node>, original:str = "", fields:Vec<str> = [] }
+
+fn png_text(kind:str,data:[u8]) -> (str,str) {
+    let end=0u64
+    while end<data.len() && data[end]!=0 { end+=1 }
+    if end>=data.len() || end>79 { return ("","") }
+    let key=std.text.from_utf8_slice(data[0..end]) ?? ""
+    if key!="prompt" && key!="workflow" && key!="studio_fields" { return ("","") }
+    let pos=end+1
+    let packed=kind=="zTXt"
+    if kind=="iTXt" {
+        if pos+2>data.len() { return ("","") }
+        packed=data[pos]==1
+        pos+=2
+        for _ in 0..2 {
+            while pos<data.len() && data[pos]!=0 {pos+=1}
+            pos+=1
+        }
+    } else if packed {pos+=1}
+    if pos>=data.len() { return ("","") }
+    if packed {
+        let .Ok(bytes)=try std.compress.deflate.inflate_zlib(data[pos..data.len()],std.compress.deflate.Options {max_out:16777216}) else {return ("","")}
+        return (key,bytes.into_str() ?? "")
+    }
+    (key,std.text.from_utf8_slice(data[pos..data.len()]) ?? "")
+}
+
+fn metadata(bytes:[u8]) -> std.json.Value fails {Problem} {
+    if bytes.len()<8 || bytes[0]!=137 || bytes[1]!=80 || bytes[2]!=78 || bytes[3]!=71 {fail problem("Invalid PNG.")}
+    let pos=8u64
+    let fields:std.json.Value=.Null
+    let prompt:std.json.Value=.Null
+    let workflow:std.json.Value=.Null
+    while pos+12<=bytes.len() {
+        let size=0u64
+        for i in 0..4 {size=size*256+bytes[pos+i].to_u64()}
+        let kind=std.text.from_utf8_slice(bytes[pos+4..pos+8]) ?? ""
+        pos+=8
+        if pos+size+4>bytes.len() {fail problem("Truncated PNG.")}
+        if size<=16777216 && (kind=="tEXt" || kind=="iTXt" || kind=="zTXt") {
+            let (key,text)=png_text(kind,bytes[pos..pos+size])
+            match key {
+                "prompt"=>prompt=parse(text)
+                "workflow"=>workflow=parse(text)
+                "studio_fields"=>fields=parse(text)
+                _=>{}
+            }
+        }
+        pos+=size+4
+        if kind=="IEND" {break}
+    }
+    if prompt.is_null() && workflow.is_null() {fail problem("No ComfyUI settings in this PNG.")}
+    let raw=if prompt.is_null() {workflow} else {prompt}
+    let result=Map.new<str,std.json.Value>()
+    result.insert("prompt",raw)
+    result.insert("studio_fields",fields)
+    parse(std.json.encode(result))
+}
+
+fn widget_names(n:std.json.Value,defs:std.json.Value) -> Vec<str> {
+    let names:Vec<str>=[]
+    for socket in array(part(n,"inputs")) {
+        let widget=part(socket,"widget")
+        if widget.is_object() {
+            let key=field(widget,"name")
+            names.push(if key=="" {field(socket,"name")} else {key})
+        }
+    }
+    if names.len()>0 {return names}
+    let .Some(def)=defs.get_view(field(n,"type")) else {return []}
+    for group in ["required","optional"] {
+        let spec=part(part(def,"input"),group)
+        let order=strings(part(part(def,"input_order"),group))
+        if order.is_empty() {order=keys(spec)}
+        for k in order {
+            let declaration=part(spec,k)
+            let t=at(declaration,0)
+            if part(at(declaration,1),"forceInput").as_bool()==.Some(true) {continue}
+            let basic:Vec<str>=["INT","FLOAT","BOOLEAN","STRING","COMBO"]
+            if t.is_array() || basic.contains(t.as_str() ?? "") { names.push(k.clone()) }
+        }
+    }
+    names
+}
+
+fn editor_graph(raw:std.json.Value,defs:std.json.Value) -> Map<str,Node> fails { Problem } {
+    let links=Map.new<str,std.json.Value>()
+    let unsupported=problem("Export this workflow in ComfyUI API format to preserve its connections.")
+    if part(part(raw,"definitions"),"subgraphs").len()>0 {fail unsupported}
+    for edge in array(part(raw,"links")) {
+        if !edge.is_array() || edge.len()<5 {fail unsupported}
+        links.insert(scalar(at(edge,0)),link(scalar(at(edge,1)),at(edge,2).as_u64() ?? 0))
+    }
+    let g=Map.new<str,Node>()
+    for entry in array(part(raw,"nodes")) {
+        let kind=field(entry,"type")
+        if kind=="Note" || kind=="MarkdownNote" {continue}
+        if kind=="" || kind=="Reroute" || kind=="PrimitiveNode" || (part(entry,"mode").as_u64() ?? 0)!=0 {fail unsupported}
+        let id=scalar(part(entry,"id"))
+        if id=="null" || g.contains(id) {fail unsupported}
+        let n=node(kind,"{}")
+        if field(entry,"title")!="" {n._meta.insert("title",string(field(entry,"title")))}
+        for socket in array(part(entry,"inputs")) {
+            let key=field(socket,"name")
+            let edge=part(socket,"link")
+            if !edge.is_null() {
+                let .Ok(src)=try links.get(scalar(edge)) else {fail unsupported}
+                n.inputs.insert(key,src)
+            }
+        }
+        let widgets=part(entry,"widgets_values")
+        let index=0u64
+        for key in widget_names(entry,defs) {
+            if index>=widgets.len() {break}
+            if !n.inputs.contains(key) {n.inputs.insert(key.clone(),at(widgets,index))}
+            index+=1
+            if key=="seed" || key=="noise_seed" {
+                let action=at(widgets,index).as_str() ?? ""
+                if action=="randomize" || action=="fixed" || action=="increment" || action=="decrement" {index+=1}
+            }
+        }
+        if index!=widgets.len() {fail unsupported}
+        g.insert(id,n)
+    }
+    if !valid(g) {fail unsupported}
+    g
+}
+
+fn imported(raw:std.json.Value,defs:std.json.Value) -> Imported fails {Problem} {
+    let target=if raw.get_view("prompt").is_some() {part(raw,"prompt")} else {raw.clone()}
+    let fields=strings(part(raw,"studio_fields"))
+    if target.get_view("nodes").is_some() {
+        return Imported {graph:editor_graph(target,defs)?,original:target.encode(),fields}
+    }
+    let graph=decode_graph(target.encode())
+    if !valid(graph) {fail problem("Choose a ComfyUI workflow, recipe or API graph.")}
+    Imported {graph,fields}
+}
+
+// Preserve layout and extra editor properties. Only write when conversion of
+// the patched graph reproduces every class, input and link exactly.
+fn verified_patch(w:Workflow,defs:std.json.Value) -> str fails {Problem} {
+    let reason=problem("Could not verify every node. Save this edit as a recipe.")
+    if w.original=="" {fail reason}
+    let raw=parse(w.original)
+    let root=object(raw)
+    let nodes:Vec<std.json.Value>=[]
+    for n in array(part(raw,"nodes")) {
+        let id=scalar(part(n,"id"))
+        let .Some(changed)=w.graph.get_view(id) else {nodes.push(n.clone());continue}
+        let item=object(n)
+        let widgets=array(part(n,"widgets_values"))
+        let i=0u64
+        for key in widget_names(n,defs) {
+            if i>=widgets.len() {break}
+            let v=input(changed,key)
+            if !v.is_null() && source(v)=="" { widgets[i]=v }
+            i+=1
+            if key=="seed" || key=="noise_seed" {
+                if i<widgets.len() && widgets[i].is_str() {i+=1}
+            }
+        }
+        item.insert("widgets_values",parse(std.json.encode(widgets)))
+        nodes.push(parse(std.json.encode(item)))
+    }
+    root.insert("nodes",parse(std.json.encode(nodes)))
+    let text=std.json.encode(root)
+    let check=editor_graph(parse(text),defs)?
+    if check.len()!=w.graph.len() {fail reason}
+    for id in w.graph.keys_view() {
+        let .Some(n)=w.graph.get_view(id) else {fail reason}
+        let .Some(other)=check.get_view(id) else {fail reason}
+        if n.class_type!=other.class_type || n.inputs.len()!=other.inputs.len() {fail reason}
+        for k in n.inputs.keys_view() {
+            if !other.inputs.contains(k) || input(n,k)!=input(other,k) {fail reason}
+        }
+    }
+    text
+}
+
+test "editor saves verify widget changes and refuse structural guesses" {
+    let raw=parse(r#"{"nodes":[{"id":1,"type":"CLIPTextEncode","inputs":[{"name":"text","widget":{"name":"text"}}],"widgets_values":["old"]}],"links":[]}"#)
+    let w=Workflow {graph:editor_graph(raw,.Null)?,original:raw.encode()}
+    put(mut w.graph,"1","text",string("new"))
+    let updated=verified_patch(w,.Null)?
+    assert value(editor_graph(parse(updated),.Null)?,"1","text")==string("new")
+    w.graph.insert("2",node("NewNode","{}"))
+    assert (try verified_patch(w,.Null)).is_err()
+}

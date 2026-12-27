@@ -1,0 +1,171 @@
+namespace studio
+
+fn header(s: Studio, mut v: ui.View<Action>, p: Palette) {
+    v.row("header",ui.Box { h:fixed(52.0),gap:6.0,align:.Center }) { v =>
+        bloom(mut v,p,s.spin)
+        words(mut v,"brand","Comfy Studio",27.0,ui.FACE_USER,p.ink,fixed(178.0))
+        let active = s.page != .Server && s.page != .Workflows && s.page != .Gallery
+        v.stack("nav",ui.Box {w:fixed(276.0),h:fixed(34.0)}) { v =>
+            v.row("selection",ui.Box.fill()) { v =>
+                v.decorative()
+                let target = if s.page == .Gallery { 194.0f32 } else if s.page == .Workflows { 88.0f32 } else { 0.0f32 }
+                let x = v.spring("x",target,ui.motion.SNAP)
+                let width = v.spring("width",if s.page == .Workflows { 100.0 } else { 82.0 },ui.motion.SNAP)
+                let opacity = v.spring("opacity",if s.page == .Server { 0.0 } else { 1.0 },ui.motion.SNAP)
+                let plate = v.style(ui.Style { bg:.Some(color(p.ribbon)),radius:9.0,opacity })
+                v.spacer("before",fixed(x),.Fill)
+                v.rect("tab",ui.Box { style:plate,w:fixed(width),h:.Fill })
+            }
+            v.row("tabs",ui.Box { h:.Fill,gap:6.0 }) { v =>
+                button(mut v,p,"create","Create",fixed(82.0),34.0,if active { .Selected } else { .Quiet },.Panel {page:.Compose})
+                button(mut v,p,"workflows","Workflows",fixed(100.0),34.0,if s.page==.Workflows { .Selected } else { .Quiet },.Panel {page:.Workflows})
+                button(mut v,p,"history","History",fixed(82.0),34.0,if s.page==.Gallery { .Selected } else { .Quiet },.Panel {page:.Gallery})
+            }
+        }
+        v.space()
+        button(mut v,p,"server",if s.server=="" { "Demo workspace" } else { "●  Connected" },fixed(142.0),32.0,.Neutral,.Panel {page:.Server})
+        button(mut v,p,"settings","Settings",fixed(82.0),32.0,if s.page==.Server { .Active } else { .Quiet },.Panel {page:.Server})
+    }
+}
+
+fn picture(mut v: ui.View<Action>, key: str, id: ui.ImageId, w: f32, h: f32, max_w: f32, max_h: f32) {
+    if id.is_none() || w<=0.0 || h<=0.0 { return }
+    let scale = std.num.min(max_w/w,max_h/h)
+    v.image(key,ui.Size {w:w*scale,h:h*scale},id)
+}
+
+fn photo(mut v: ui.View<Action>, take: Take, key: str, w: f32, h: f32) {
+    picture(mut v,key,take.id,take.w,take.h,w,h)
+}
+
+fn proof(s: Studio, mut v: ui.View<Action>, p: Palette, w: f32, h: f32) {
+    let mat = panel(mut v,p.paper,18.0)
+    v.row("mat",ui.Box { style:mat,w:.Fill,h:.Fill,align:.Center,justify:.Center,gap:10.0 }) { v =>
+        if s.takes.len()>0 {
+            let selecting = s.compare && s.takes.len()>1
+            let reveal_style = reveal(mut v, 9.0)
+            let split = v.spring("split", if selecting { 1.0 } else { 0.0 }, ui.motion.SETTLE)
+            let width = w - 24.0 - (w - 14.0)*0.5*split
+            let height = h - 24.0
+            let mode = if s.expanded { "large" } else { "studio" }
+            v.row("take${s.revision}-${s.at}",ui.Box { style:reveal_style,h:.Fill,align:.Center,justify:.Center,gap:10.0 }) { v =>
+                if split > 0.0 && s.takes.len() > 1 {
+                    let other = if s.at==0 { 1u64 } else { s.at-1 }
+                    photo(mut v,s.takes[other],"previous-$mode",(w-34.0)*0.5*split,height*split)
+                    v.shared("previous-${s.revision}-$other")
+                }
+                photo(mut v,s.takes[s.at],"current-$mode",width,height)
+                v.shared("current-${s.revision}-${s.at}")
+            }
+        } else {
+            v.col("empty",ui.Box {h:.Fill,align:.Center,justify:.Center,gap:12.0}) { v =>
+                bloom(mut v,p,s.spin)
+                words(mut v,"prompt",if s.ready { "Ready for a new take" } else { "Choose a workflow" },26.0,ui.FACE_USER,p.ink,.Hug)
+                if !s.ready { button(mut v,p,"open","Browse workflows",fixed(174.0),38.0,.Active,.Panel {page:.Workflows}) }
+            }
+        }
+    }
+}
+
+fn film(s: Studio, mut v: ui.View<Action>, p: Palette, w: f32) {
+    let count = s.takes.len()
+    let side = std.num.min(70.0,(w-56.0)/8.0)
+    v.row("film",ui.Box { h:fixed(64.0),gap:8.0,align:.Center,justify:.Center }) { v =>
+        for i in 0..count {
+            let frame = v.style(ui.Style {
+                bg:.Some(color(p.paper)),border_w:2.0,border:.Some(color(if i==s.at { p.rose } else { p.paper }))
+                hover_border:.Some(color(p.iris)),radius:9.0,clip_children:true
+                transition:.Curve(ui.motion.POP.enter),fade_enter:true,enter_dy:7.0
+            })
+            let print = s.revision - count + i
+            let lift = v.spring("lift$print", if i==s.at { 5.0 } else { 0.0 },ui.motion.POP)
+            v.row("print$print",ui.Box {style:frame,w:fixed(side),h:fixed(52.0+lift),align:.Center,justify:.Center}) { v =>
+                photo(mut v,s.takes[i],"small",side-8.0,44.0+lift)
+            }
+            v.on_click(.Take { i })
+            v.describe(0u8,s.takes[i].title)
+        }
+    }
+}
+
+fn tools(s: Studio, mut v: ui.View<Action>, p: Palette, w: f32) {
+    v.row("tools",ui.Box { h:fixed(36.0),align:.Center,gap:4.0 }) { v =>
+        if s.takes.len()>0 {
+            let take = s.takes[s.at]
+            if w>580.0 { words(mut v,"file",take.title,14.0,ui.FACE_SEMIBOLD,p.muted,.Fill) }
+            else { v.space() }
+            if take.source!="" {
+                if s.source_slot {
+                    button(mut v,p,"reference","Use as input",fixed(98.0),32.0,.Quiet,.Task {op:"source",arg:take.source.clone()})
+                } else {
+                    button(mut v,p,"vary","Vary",fixed(58.0),32.0,.Quiet,.Task {op:"vary",arg:take.source.clone()})
+                }
+            }
+            button(mut v,p,"reuse","Restore",fixed(74.0),32.0,.Quiet,.Restore)
+            if s.takes.len()>1 { button(mut v,p,"compare","Compare",fixed(80.0),32.0,if s.compare { .Active } else { .Quiet },.Compare) }
+            button(mut v,p,"save","Save PNG",fixed(86.0),32.0,.Neutral,.Task {op:"export"})
+            button(mut v,p,"expand",if s.expanded { "Done" } else { "Expand" },fixed(74.0),32.0,.Neutral,.Expand)
+        }
+    }
+}
+
+fn generation(s: Studio, mut v: ui.View<Action>, p: Palette, w: f32) {
+    let style = panel(mut v,p.paper,18.0)
+    v.row("generate",ui.Box { style,h:fixed(68.0),align:.Center,pad:ui.Insets.xy(11.0,10.0),gap:4.0 }) { v =>
+        button(mut v,p,"seed",if s.random { "New seed" } else { "Fixed seed" },fixed(90.0),36.0,if s.random { .Highlight } else { .Neutral },.Seed)
+        button(mut v,p,"less","−",fixed(28.0),34.0,.Quiet,.Count {step:-1})
+        label(mut v,"count","${s.count}",p.ink)
+        button(mut v,p,"more","+",fixed(28.0),34.0,.Quiet,.Count {step:1})
+        button(mut v,p,"loop",if w>540.0 { "∞  Continuous" } else { "∞ Loop" },fixed(if w>540.0 {114.0} else {72.0}),36.0,if s.looping { .Active } else { .Neutral },.Loop)
+        v.space()
+        let target = fixed(std.num.min(222.0,w*0.34))
+        if s.running || s.left>0 || s.stopping {
+            let stop = if s.stopping { "Stopping…" } else if s.left > 1 { "Stop  ·  ${s.left} left" } else { "Stop" }
+            button(mut v,p,"stop",stop,target,46.0,.Active,.Stop)
+        } else if !s.ready {
+            button(mut v,p,"choose","Workflows",target,46.0,.Primary,.Panel {page:.Workflows})
+        } else {
+            let text = if s.looping { "Generate  ∞" } else if s.count>1 { "Generate  × ${s.count}" } else { "✦   Generate" }
+            button(mut v,p,"go",text,target,46.0,.Primary,.Run)
+        }
+    }
+}
+
+fn show(s: Studio, mut v: ui.View<Action>) {
+    let p = palette(s.dark)
+    let width = v.width()
+    let height = v.height()
+    let left = std.num.clamp(width*0.39,400.0,534.0)
+    let right = width - 36.0 - if s.expanded { 0.0 } else { left+18.0 }
+    let strip = !s.expanded && s.takes.len()>0
+    let proof_h = height - (if s.expanded { 74.0 } else if strip { 324.0 } else { 252.0 })
+    v.key(.Escape,ui.Mods {},.Back)
+    v.key(.Enter,ui.Mods {cmd:true},.Run)
+    v.key(.Enter,ui.Mods {ctrl:true},.Run)
+    let desktop = panel(mut v,p.desk,0.0)
+    v.col("studio",ui.Box { style:desktop,h:.Fill,gap:10.0,pad:ui.Insets { left:18.0,right:18.0,top:10.0,bottom:18.0 } }) { v =>
+        if !s.expanded { header(s,mut v,p) }
+        v.row("body",ui.Box {h:.Fill,gap:18.0}) { v =>
+            if !s.expanded { edit_panel(s,mut v,p,left) }
+            v.col("stage",ui.Box {h:.Fill,gap:8.0}) { v =>
+                tools(s,mut v,p,right)
+                proof(s,mut v,p,right,proof_h)
+                if strip { film(s,mut v,p,right) }
+                if !s.expanded {
+                    v.row("status",ui.Box { h:fixed(22.0),align:.Center }) { v =>
+                        let message = if s.status!="" { s.status.clone() } else if s.waiting=="connect" { "Connecting to ComfyUI…" }
+                            else if s.waiting!="" && s.waiting!="tags" { "Loading…" }
+                            else if s.server=="" { "Demo · Simulated takes" } else { "Ready" }
+                        if s.running || s.left > 0 { activity(mut v,p,s.spin) }
+                        words(mut v,"message",message,13.0,ui.FACE_SEMIBOLD,p.muted,.Fill)
+                        if s.takes.len()>0 {
+                            let take = s.takes[s.at]
+                            label(mut v,"size","${take.w.to_u64()} × ${take.h.to_u64()}",p.muted)
+                        }
+                    }
+                    generation(s,mut v,p,right)
+                }
+            }
+        }
+    }
+}
