@@ -22,6 +22,7 @@ struct Input {
     value: str
     options: Vec<str>
     lora: bool
+    fixed_adapter: bool = false
     image: bool
 }
 
@@ -134,6 +135,9 @@ fn Session.connect(mut s:Session,address_text:str) -> Reply needs {http.Client,s
                 }
             }
         }
+        if key == "h3_animate" {
+            s.h3_video(graph.clone())?
+        }
         if key == "animate" {
             let text = graph.clone()
             let _ = text.remove("10")
@@ -174,8 +178,15 @@ fn Session.dispatch(mut s:Session,r:Request) -> Reply needs {http.Client,std.sys
         }
         "add" | "remove"=>{
             let w=s.edited(r)?
-            if r.op=="add" {add_lora(mut w.graph,r.arg,s.defs)?}
-            else {remove_lora(mut w.graph,r.arg)?}
+            if r.op=="add" {
+                if w.fixed_adapter!="" && value(w.graph,w.fixed_adapter,"lora_name")==string(r.arg) {
+                    fail problem("H3 Turbo already includes this LoRA.")
+                }
+                add_lora(mut w.graph,r.arg,s.defs)?
+            } else {
+                if w.fixed_adapter!="" && r.arg==w.fixed_adapter {fail problem("H3 Turbo requires its speed LoRA.")}
+                remove_lora(mut w.graph,r.arg)?
+            }
             s.select(move w)?
         }
         "tags"=>{

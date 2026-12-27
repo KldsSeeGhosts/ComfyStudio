@@ -108,7 +108,9 @@ fn tune(s: Studio, mut v: ui.View<Action>, p: Palette) {
             }
             v.row("control$i",ui.Box { h:fixed(36.0),align:.Center,gap:6.0 }) { v =>
                 words(mut v,"label",input.label,13.0,ui.FACE_SEMIBOLD,p.ink,fixed(116.0))
-                if input.image && s.server!="" {
+                if input.fixed_adapter {
+                    words(mut v,"fixed",if input.lora { "H3 Turbo · 8 steps" } else { input.value.clone() },14.0,ui.FACE_SEMIBOLD,p.muted,.Fill)
+                } else if input.image && s.server!="" {
                     button(mut v,p,"upload",if input.value=="" { "Upload image…" } else { input.value.clone() },.Fill,34.0,.Neutral,.Task {op:"upload",arg:"$i"})
                 } else if input.options.len()>0 && input.key!="image" {
                     button(mut v,p,"options","${input.value}  ⌄",.Fill,34.0,.Neutral,.Options {i})
@@ -116,7 +118,7 @@ fn tune(s: Studio, mut v: ui.View<Action>, p: Palette) {
                     let spec = entry(mut v,p,input.value=="")
                     v.field("value",input.label,input.value,spec,|move text: str| -> Action { Action.Input {i,text} })
                 }
-                if input.lora {
+                if input.lora && !input.fixed_adapter {
                     button(mut v,p,"remove","×",fixed(30.0),30.0,.Quiet,.Task { op:"remove",arg:input.node.clone() })
                 }
             }

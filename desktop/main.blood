@@ -68,8 +68,9 @@ fn demo(mut s: Studio, mut win: ui.Window, scene: str) needs { ui.WindowHost } {
     if scene.contains("video") {
         s.from_take = true
         s.lines[5].edit.set("petals drift across the lake")
-        s.lines[9].edit.set("slow camera push in")
-        s.task("open","Built in/Wan 2.2 · 5B")
+        let h3 = scene.contains("h3")
+        s.lines[9].edit.set(if h3 { "locked camera, static framing" } else { "slow camera push in" })
+        s.task("open",if h3 { H3_LOOP } else { "Built in/Wan 2.2 · 5B" })
     }
     if scene.contains("tune") { s.go(.Tune) }
     if scene.contains("settings") { s.go(.Server) }

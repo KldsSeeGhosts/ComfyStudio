@@ -8,6 +8,7 @@ namespace studio
 
 struct Workflow {
     name: str = ""
+    fixed_adapter: str = ""
     graph: Map<str,Node> = Map.new<str,Node>()
     path: str = ""
     original: str = ""

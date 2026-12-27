@@ -36,8 +36,13 @@ Settings and choose Connect. The HTTP client supports IPv4 and TLS 1.3.
   Family matches use filenames. All LoRAs shows the full selection.
 - Choose **Animate** on a still for an image-to-video starter, or use **Workflows**
   → **Video** for Wan 2.2 text to video. Image starters cover Wan 2.2, LTX 2.5
-  and MiniMax H3. Motion includes camera prompts and approximate 2, 3 and 5 second
-  presets aligned to each model's frame counts. Demo mode simulates camera motion.
+  and MiniMax H3. Motion includes camera prompts and duration presets aligned
+  to each model's frame counts. Demo mode simulates camera motion.
+- **MiniMax H3 Turbo loop** uses the same still at both ends. **MiniMax H3 Turbo
+  video** leaves the last frame open. Both use the H3 FL2V 8-step Turbo LoRA at
+  full strength, with audio and 24 fps. Choose 1024×576 or 768×1120 in Motion
+  and 124, 148 or 196 frames (about 5, 6 or 8 seconds). For a fixed view, choose
+  **Locked**. The original **MiniMax H3 Video** uses 20 steps and fits the source.
 - Video requires workflow output settings. ComfyUI saves clips on the server.
   Studio retrieves MP4, MOV, WebM and MKV clips up to 256 MiB. Save clip exports
   the original file. Play in video player writes a temporary copy for the system

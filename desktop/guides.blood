@@ -31,7 +31,10 @@ fn Session.missing(s: Session, graph: Map<str,Node>) -> str {
             if !weight_key(key) { continue }
             let .Some(name) = input(n,key).as_str() else { continue }
             let choices = options(s.defs,n.class_type,key)
-            if !choices.contains(name) { return "Needs $name" }
+            if !choices.contains(name) {
+                if name.ends_with(H3_ADAPTER) { return "Needs the MiniMax H3 8-step Turbo LoRA" }
+                return "Needs $name"
+            }
         }
     }
     ""
@@ -63,6 +66,8 @@ fn Session.workflow_list(s: Session) -> Reply {
     for key in s.starters.keys_view() {
         let .Some(graph) = s.starters.get_view(key) else { continue }
         let item = guide(graph)
+        if key == H3_LOOP { item.detail = "Return to the first frame  ·  8 steps  ·  24 fps" }
+        if key == H3_VIDEO { item.detail = "Animate an image  ·  8 steps  ·  24 fps" }
         item.issue = s.missing(graph)
         if key.starts_with("Installed/") { item.detail = "Installed model  ·  ${item.detail}" }
         if item.issue == "" { reply.items.push(key.clone()) }

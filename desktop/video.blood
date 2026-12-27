@@ -1,5 +1,31 @@
 namespace studio
 
+const H3_LOOP: str = "Built in/MiniMax H3 Turbo loop"
+const H3_VIDEO: str = "Built in/MiniMax H3 Turbo video"
+const H3_ADAPTER: str = "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors"
+
+// Derive both profiles from the bundled h3_animate graph after resolving its weights.
+fn Session.h3_video(mut s: Session, move graph: Map<str,Node>) fails { Problem } {
+    let names = options(s.defs,"LoraLoaderModelOnly","lora_name")
+    let adapter = H3_ADAPTER
+    if !names.contains(adapter) {
+        for name in names {
+            if name.replace("\\","/").ends_with("/$H3_ADAPTER") { adapter = name.clone(); break }
+        }
+    }
+    // Build even when offline. The workflow picker reports missing nodes and weights.
+    add_lora(mut graph,adapter,.Null)?
+    put(mut graph,"9","steps",std.json.Value.from_u64(8))
+    let _ = graph.remove("31")
+    let _ = graph.remove("32")
+    put(mut graph,"104","width",std.json.Value.from_u64(1024))
+    put(mut graph,"104","height",std.json.Value.from_u64(576))
+    let returning = graph.clone()
+    put(mut returning,"104","last_frame",value(graph,"104","first_frame"))
+    s.starters.insert(H3_LOOP.clone(),returning)
+    s.starters.insert(H3_VIDEO.clone(),graph)
+}
+
 fn clip_type(name: str) -> str {
     let lower = std.text.lower(name)
     for ext in ["mp4","mov","webm","mkv"] {
@@ -33,6 +59,7 @@ fn Studio.attach(mut s: Studio) {
     fps: u64 = 0
     stride: u64 = 0
     tail: u64 = 1
+    minimum: u64 = 0
 }
 
 fn timing(inputs: Vec<Input>) -> Timing {
@@ -46,7 +73,7 @@ fn timing(inputs: Vec<Input>) -> Timing {
             t.stride = match c.kind {
                 "WanImageToVideo" | "Wan22ImageToVideoLatent" => 4
                 "EmptyLTXVLatentVideo" => 8
-                "MiniMaxH3ImageToVideo" => { t.tail = 4; 8 }
+                "MiniMaxH3ImageToVideo" => { t.tail = 4; t.minimum = 124; 8 }
                 _ => 0
             }
         }
@@ -56,7 +83,7 @@ fn timing(inputs: Vec<Input>) -> Timing {
 
 fn Timing.count(t: Timing, seconds: u64) -> u64 {
     if t.fps == 0 || t.fps > 240 || t.stride == 0 { return 0 }
-    seconds * t.fps / t.stride * t.stride + t.tail
+    std.num.max(t.minimum,seconds * t.fps / t.stride * t.stride + t.tail)
 }
 
 fn Studio.set_input(mut s: Studio, i: u64, text: str) {
@@ -105,11 +132,29 @@ fn source_controls(s: Studio, mut v: ui.View<Action>, p: Palette) {
     }
 }
 
+fn h3_sizes(inputs: Vec<Input>, mut v: ui.View<Action>, p: Palette) {
+    for width in inputs {
+        if width.kind != "MiniMaxH3ImageToVideo" || width.key != "width" { continue }
+        for height in inputs {
+            if height.node != width.node || height.key != "height" { continue }
+            v.row("sizes",ui.Box {h:fixed(36.0),gap:5.0}) { v =>
+                for (label,w,h) in [("Landscape","1024","576"),("Portrait","768","1120")] {
+                    let active = width.value == w && height.value == h
+                    button(mut v,p,label,"$label  $w×$h",.Fill,36.0,if active { .Active } else { .Neutral },
+                        .Canvas {node:width.node.clone(),w:w.clone(),h:h.clone()})
+                }
+            }
+            return
+        }
+    }
+}
+
 fn video_controls(s: Studio, mut v: ui.View<Action>, p: Palette) {
     v.scroll("shot",ui.Box {h:.Fill,gap:if v.height()<700.0 { 5.0 } else { 9.0 }}) { v =>
         if s.source_slot {
             source_controls(s,mut v,p)
         }
+        h3_sizes(s.inputs,mut v,p)
         if s.has_positive {
             words(mut v,"motion","Direct the shot",20.0,ui.FACE_USER,p.rose,.Fill)
             editor_line(s,mut v,p,5)
@@ -133,7 +178,8 @@ fn video_controls(s: Studio, mut v: ui.View<Action>, p: Palette) {
             }
             if t.count(3)>0 {
                 v.row("duration",ui.Box {h:fixed(36.0),gap:5.0}) { v =>
-                    for seconds in [2u64,3u64,5u64] {
+                    let first = if t.minimum>0 { (t.minimum-t.tail+t.fps-1)/t.fps } else { 2u64 }
+                    for seconds in [first,first+1,first+3] {
                         button(mut v,p,"t$seconds","$seconds sec",.Fill,36.0,if t.frames==t.count(seconds) { .Active } else { .Neutral },.Duration {seconds})
                     }
                 }
@@ -236,9 +282,13 @@ test "starter video prompts, first frames and linked timing follow the chosen mo
             s.workflow(move opened,"open")
             s.lines[5].edit.set("wind in the pines")
             s.lines[NEGATIVE].edit.set("blur")
-            s.duration(3)
+            let seconds = if path.contains("H3") { 6u64 } else { 3u64 }
+            s.duration(seconds)
             let t = timing(s.inputs)
-            assert t.frames == t.count(3) && t.frames>=49
+            assert t.frames == t.count(seconds) && t.frames>=49
+            if path.contains("H3") {
+                assert t.frames==148 && t.count(2)==124 && t.count(8)==196
+            }
             for i in 0..s.inputs.len() {
                 if s.inputs[i].image { s.set_input(i,"study.png [output]") }
                 if s.inputs[i].key=="frames_number" { assert s.inputs[i].value == "${t.frames}" }
@@ -259,7 +309,87 @@ test "starter video prompts, first frames and linked timing follow the chosen mo
             request.temporary = true
             assert (try prepare_run(mut w.graph,request)).is_err()
         }
-        assert count==5
+        assert count==7
+    }
+}
+
+test "H3 Turbo loop submits a shared source, full audio and the selected portrait timing" {
+    provide { http.Client.Stub(.empty()),std.sys.Host } {
+        let session = Session {root:"../crates/comfy-core"}
+        let defs = r#"{
+            "UNETLoader":{"input":{"required":{"unet_name":[["video/minimax_h3_fl2va_pruned_int8_convrot.safetensors"]]}}},
+            "CLIPLoader":{"input":{"required":{"clip_name":[["qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"]]}}},
+            "VAELoader":{"input":{"required":{"vae_name":[["minimax_h3_video_vae_int8_convrot.safetensors","minimax_h3_audio_vae_fp32.safetensors"]]}}},
+            "LoraLoaderModelOnly":{"input":{"required":{"lora_name":[["other.safetensors","speed\\ADAPTER"]]}}},
+            "LoadImage":{},"MiniMaxH3ImageToVideo":{},"RandomNoise":{},"BasicGuider":{},
+            "KSamplerSelect":{},"BasicScheduler":{},"SamplerCustomAdvanced":{},"VAEDecode":{},
+            "VAEDecodeAudio":{},"CreateVideo":{},"SaveVideo":{},"ImageScaleToTotalPixels":{},"GetImageSize":{}
+        }"#.replace("ADAPTER",H3_ADAPTER)
+        http.ClientStubCtrl.on_get("/object_info",200,defs)
+        http.ClientStubCtrl.on_post("/prompt",200,r#"{"prompt_id":"h3-test"}"#)
+        let list = session.connect("http://127.0.0.1:8188")?
+        assert list.items.contains(H3_LOOP)
+        let s = Studio {lines:sheet(),random:false}
+        s.workflow(session.open(H3_LOOP)?,"open")
+        let default_graph = session.workflow.graph
+        assert value(default_graph,"104","width").as_u64()==.Some(1024)
+        assert value(default_graph,"104","height").as_u64()==.Some(576)
+        assert timing(s.inputs).frames==124
+        s.lines[5].edit.set("leaves flutter")
+        for i in 0..s.inputs.len() {
+            if s.inputs[i].image { s.set_input(i,"study.png [output]") }
+        }
+        let scene = ui.Scene.open<Action>(512,920.0,640.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(s,mut shell,ui.OutlineText {},show)
+        let shot = ui.key("studio").child("body").child("editor").child("page${s.page}").child("shot")
+        scene.input_with(mut s,.Activate {id:shot.child("sizes").child("Portrait")},show,act)
+        scene.input_with(mut s,.Activate {id:shot.child("duration").child("t6")},show,act)
+        let adapter = session.workflow.fixed_adapter.clone()
+        assert session.handle(s.request("remove",adapter)).op=="error"
+        assert session.handle(s.request("add","speed\\$H3_ADAPTER")).op=="error"
+        for i in 0..s.inputs.len() {
+            if !s.inputs[i].fixed_adapter && s.inputs[i].key!="length" { continue }
+            let bad = s.request("run","")
+            bad.values[i] = if s.inputs[i].lora { "other.safetensors" } else { "0" }
+            assert (try session.edited(bad)).is_err()
+        }
+        let request = s.request("run","")
+        let _ = session.run(request)?
+        let calls = http.ClientStubCtrl.requests()
+        assert calls.len()==2
+        let .Json {data} = calls[1].body else {assert false;return}
+        let graph = decode_graph(part(parse(data),"prompt").encode())
+        assert valid(graph) && graph.len()==16
+        assert value(graph,"6","unet_name")==string("video/minimax_h3_fl2va_pruned_int8_convrot.safetensors")
+        assert value(graph,adapter,"lora_name")==string("speed\\$H3_ADAPTER")
+        assert value(graph,adapter,"strength_model").as_f64()==.Some(1.0)
+        assert value(graph,adapter,"model")==link("6")
+        assert value(graph,"9","model")==link(adapter) && value(graph,"16","model")==link(adapter)
+        assert value(graph,"9","steps").as_u64()==.Some(8)
+        assert value(graph,"9","scheduler")==string("simple") && value(graph,"17","sampler_name")==string("res_multistep")
+        assert value(graph,"104","width").as_u64()==.Some(768) && value(graph,"104","height").as_u64()==.Some(1120)
+        assert value(graph,"104","length").as_u64()==.Some(148)
+        assert value(graph,"104","prompt")==string("leaves flutter")
+        assert value(graph,"30","image")==string("study.png [output]")
+        assert value(graph,"104","first_frame")==link("30") && value(graph,"104","last_frame")==link("30")
+        assert value(graph,"91","audio")==link("23") && value(graph,"91","images")==link("10")
+        assert value(graph,"91","fps").as_u64()==.Some(24)
+        http.ClientStubCtrl.on_post("/userdata/comfy-studio%2Frecipes%2FTest.json",200,"{}")
+        let _ = session.save(s.request("save","Test"))?
+        let saved = http.ClientStubCtrl.requests()
+        let .Json {data:recipe} = saved[2].body else {assert false;return}
+        let restored = imported(parse(recipe),session.defs)?
+        assert std.json.encode(restored.graph)==std.json.encode(graph)
+        let _ = session.open(H3_VIDEO)?
+        assert value(session.workflow.graph,"104","last_frame").is_null()
+        assert value(session.workflow.graph,"9","steps").as_u64()==.Some(8)
+        session.defs = parse(defs.replace(H3_ADAPTER,"wrong.safetensors"))
+        assert (try session.open(H3_LOOP)).is_err()
+        let _ = session.open("Built in/MiniMax H3 Video")?
+        assert value(session.workflow.graph,"9","steps").as_u64()==.Some(20)
+        assert value(session.workflow.graph,"104","width")==link("32")
+        assert value(session.workflow.graph,"104","last_frame").is_null()
     }
 }
 

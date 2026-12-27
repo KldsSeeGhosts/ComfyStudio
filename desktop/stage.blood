@@ -131,7 +131,8 @@ fn generation(s: Studio, mut v: ui.View<Action>, p: Palette, w: f32) {
         button(mut v,p,"less","−",fixed(28.0),34.0,.Quiet,.Count {step:-1})
         label(mut v,"count","${s.count}",p.ink)
         button(mut v,p,"more","+",fixed(28.0),34.0,.Quiet,.Count {step:1})
-        button(mut v,p,"loop",if w>540.0 { "∞  Continuous" } else { "∞ Loop" },fixed(if w>540.0 {114.0} else {72.0}),36.0,if s.looping { .Active } else { .Neutral },.Loop)
+        let repeat = if w>540.0 { "∞  Continuous" } else if s.video { "∞ Runs" } else { "∞ Loop" }
+        button(mut v,p,"loop",repeat,fixed(if w>540.0 {114.0} else {72.0}),36.0,if s.looping { .Active } else { .Neutral },.Loop)
         v.space()
         let target = fixed(std.num.min(222.0,w*0.34))
         if s.running || s.left>0 || s.stopping {
@@ -140,7 +141,8 @@ fn generation(s: Studio, mut v: ui.View<Action>, p: Palette, w: f32) {
         } else if !s.ready {
             button(mut v,p,"choose","Workflows",target,46.0,.Primary,.Panel {page:.Workflows})
         } else {
-            let text = if s.video { if s.server=="" { "Demo clip" } else { "Create video" } } else if s.looping { "Generate  ∞" } else if s.count>1 { "Generate  × ${s.count}" } else { "✦   Generate" }
+            let action = if !s.video { "Generate" } else if s.server=="" { "Demo clip" } else { "Create video" }
+            let text = if s.looping { "$action  ∞" } else if s.count>1 { "$action  × ${s.count}" } else if s.video { action.clone() } else { "✦   Generate" }
             button(mut v,p,"go",text,target,46.0,.Primary,.Run)
         }
     }

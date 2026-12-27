@@ -27,7 +27,7 @@ fn Session.select(mut s:Session, move w:Workflow, fields:Vec<str> = []) -> Reply
             let image=k=="image" && v.is_str()
             let choices:Vec<str>=if image {[]} else if v.is_bool() {["true","false"]} else {options(s.defs,n.class_type,k)}
             reply.inputs.push(Input {kind:n.class_type.clone(),node:id.clone(),key:k.clone(),group:node_title(n),label:named(k),value:scalar(v),
-                image,lora:k=="lora_name" && is_lora(n.class_type),options:choices})
+                image,lora:k=="lora_name" && is_lora(n.class_type),fixed_adapter:id==w.fixed_adapter,options:choices})
         }
     }
     if can_upscale && !upscaled && s.defs.get_view("ImageUpscaleWithModel").is_some() {
@@ -59,6 +59,11 @@ fn Session.edited(s:Session,r:Request) -> Workflow fails { Problem } {
     for i in 0..s.controls.len() {
         let c=s.controls[i]
         if r.values[i]==c.value {continue}
+        if c.fixed_adapter {fail problem("H3 Turbo requires its speed LoRA at full strength.")}
+        if w.fixed_adapter!="" && c.kind=="MiniMaxH3ImageToVideo" && c.key=="length" {
+            let frames=std.num.parse_u64(r.values[i]) ?? 0
+            if frames<124 || frames%8!=4 {fail problem("Choose 124 frames or more, in increments of 8.")}
+        }
         let .Some(n)=w.graph.get_view(c.node) else {fail problem("Reopen this workflow.")}
         let spec=if s.defs.get_view(n.class_type) is .Some(def) {part(part(part(def,"input"),"required"),c.key)} else {std.json.Value.Null}
         let v=edited_value(input(n,c.key),r.values[i],c,spec)?
