@@ -41,8 +41,10 @@ fn photo(mut v: ui.View<Action>, take: Take, key: str, w: f32, h: f32) {
 fn proof(s: Studio, mut v: ui.View<Action>, p: Palette, w: f32, h: f32) {
     let mat = panel(mut v,p.paper,18.0)
     v.row("mat",ui.Box { style:mat,w:.Fill,h:.Fill,align:.Center,justify:.Center,gap:10.0 }) { v =>
-        if s.takes.len()>0 {
-            let selecting = s.compare && s.takes.len()>1
+        if s.at<s.takes.len() && s.takes[s.at].clip!="" && s.takes[s.at].clip!="demo" {
+            clip_stage(s,mut v,p)
+        } else if s.takes.len()>0 {
+            let selecting = s.compare && s.can_compare()
             let reveal_style = reveal(mut v, 9.0)
             let split = v.spring("split", if selecting { 1.0 } else { 0.0 }, ui.motion.SETTLE)
             let width = w - 24.0 - (w - 14.0)*0.5*split
@@ -54,8 +56,12 @@ fn proof(s: Studio, mut v: ui.View<Action>, p: Palette, w: f32, h: f32) {
                     photo(mut v,s.takes[other],"previous-$mode",(w-34.0)*0.5*split,height*split)
                     v.shared("previous-${s.revision}-$other")
                 }
-                photo(mut v,s.takes[s.at],"current-$mode",width,height)
-                v.shared("current-${s.revision}-${s.at}")
+                if s.takes[s.at].clip=="demo" {
+                    demo_movie(s,mut v,p,width,height)
+                } else {
+                    photo(mut v,s.takes[s.at],"current-$mode",width,height)
+                    v.shared("current-${s.revision}-${s.at}")
+                }
             }
         } else {
             v.col("empty",ui.Box {h:.Fill,align:.Center,justify:.Center,gap:12.0}) { v =>
@@ -80,7 +86,9 @@ fn film(s: Studio, mut v: ui.View<Action>, p: Palette, w: f32) {
             let print = s.revision - count + i
             let lift = v.spring("lift$print", if i==s.at { 5.0 } else { 0.0 },ui.motion.POP)
             v.row("print$print",ui.Box {style:frame,w:fixed(side),h:fixed(52.0+lift),align:.Center,justify:.Center}) { v =>
-                photo(mut v,s.takes[i],"small",side-8.0,44.0+lift)
+                if s.takes[i].clip!="" {
+                    label(mut v,"movie","▶",p.rose)
+                } else { photo(mut v,s.takes[i],"small",side-8.0,44.0+lift) }
             }
             v.on_click(.Take { i })
             v.describe(0u8,s.takes[i].title)
@@ -94,7 +102,12 @@ fn tools(s: Studio, mut v: ui.View<Action>, p: Palette, w: f32) {
             let take = s.takes[s.at]
             if w>580.0 { words(mut v,"file",take.title,14.0,ui.FACE_SEMIBOLD,p.muted,.Fill) }
             else { v.space() }
-            if take.source!="" {
+            if take.clip=="demo" {
+                button(mut v,p,"play",if s.play_started==0 { "Play demo" } else { "Stop demo" },fixed(96.0),32.0,.Highlight,.Play)
+            } else if take.clip=="" && !s.video {
+                button(mut v,p,"animate","Animate",fixed(80.0),32.0,.Highlight,.Animate)
+            }
+            if take.source!="" && take.clip=="" && (w>560.0 || s.video) {
                 if s.source_slot {
                     button(mut v,p,"reference","Use as input",fixed(98.0),32.0,.Quiet,.Task {op:"source",arg:take.source.clone()})
                 } else {
@@ -102,9 +115,11 @@ fn tools(s: Studio, mut v: ui.View<Action>, p: Palette, w: f32) {
                 }
             }
             button(mut v,p,"reuse","Restore",fixed(74.0),32.0,.Quiet,.Restore)
-            if s.takes.len()>1 { button(mut v,p,"compare","Compare",fixed(80.0),32.0,if s.compare { .Active } else { .Quiet },.Compare) }
-            button(mut v,p,"save","Save PNG",fixed(86.0),32.0,.Neutral,.Task {op:"export"})
-            button(mut v,p,"expand",if s.expanded { "Done" } else { "Expand" },fixed(74.0),32.0,.Neutral,.Expand)
+            if s.can_compare() { button(mut v,p,"compare","Compare",fixed(80.0),32.0,if s.compare { .Active } else { .Quiet },.Compare) }
+            if take.clip!="demo" {
+                button(mut v,p,"save",if take.clip=="" { "Save PNG" } else { "Save clip" },fixed(86.0),32.0,.Neutral,.Task {op:"export"})
+            }
+            if take.clip=="" || take.clip=="demo" || s.expanded { button(mut v,p,"expand",if s.expanded { "Done" } else { "Expand" },fixed(74.0),32.0,.Neutral,.Expand) }
         }
     }
 }
@@ -116,7 +131,8 @@ fn generation(s: Studio, mut v: ui.View<Action>, p: Palette, w: f32) {
         button(mut v,p,"less","−",fixed(28.0),34.0,.Quiet,.Count {step:-1})
         label(mut v,"count","${s.count}",p.ink)
         button(mut v,p,"more","+",fixed(28.0),34.0,.Quiet,.Count {step:1})
-        button(mut v,p,"loop",if w>540.0 { "∞  Continuous" } else { "∞ Loop" },fixed(if w>540.0 {114.0} else {72.0}),36.0,if s.looping { .Active } else { .Neutral },.Loop)
+        let repeat = if w>540.0 { "∞  Continuous" } else if s.video { "∞ Runs" } else { "∞ Loop" }
+        button(mut v,p,"loop",repeat,fixed(if w>540.0 {114.0} else {72.0}),36.0,if s.looping { .Active } else { .Neutral },.Loop)
         v.space()
         let target = fixed(std.num.min(222.0,w*0.34))
         if s.running || s.left>0 || s.stopping {
@@ -125,7 +141,8 @@ fn generation(s: Studio, mut v: ui.View<Action>, p: Palette, w: f32) {
         } else if !s.ready {
             button(mut v,p,"choose","Workflows",target,46.0,.Primary,.Panel {page:.Workflows})
         } else {
-            let text = if s.looping { "Generate  ∞" } else if s.count>1 { "Generate  × ${s.count}" } else { "✦   Generate" }
+            let action = if !s.video { "Generate" } else if s.server=="" { "Demo clip" } else { "Create video" }
+            let text = if s.looping { "$action  ∞" } else if s.count>1 { "$action  × ${s.count}" } else if s.video { action.clone() } else { "✦   Generate" }
             button(mut v,p,"go",text,target,46.0,.Primary,.Run)
         }
     }
@@ -160,7 +177,8 @@ fn show(s: Studio, mut v: ui.View<Action>) {
                         words(mut v,"message",message,13.0,ui.FACE_SEMIBOLD,p.muted,.Fill)
                         if s.takes.len()>0 {
                             let take = s.takes[s.at]
-                            label(mut v,"size","${take.w.to_u64()} × ${take.h.to_u64()}",p.muted)
+                            if take.clip!="" { label(mut v,"kind",if take.clip=="demo" { "Motion preview" } else { std.text.upper(take.clip) },p.muted) }
+                            else { label(mut v,"size","${take.w.to_u64()} × ${take.h.to_u64()}",p.muted) }
                         }
                     }
                     generation(s,mut v,p,right)

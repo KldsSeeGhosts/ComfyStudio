@@ -1,11 +1,12 @@
 namespace studio
 
-// Only the spinning blossom needs a continuous clock. The scene sleeps
-// automatically once the framework's spring and fade tracks settle.
+// Redraw the blossom and demo playback while active. Springs schedule their own frames.
 fn Studio.animate(mut s: Studio, now: u64) -> bool {
     let dt = std.num.min(now - s.last_frame, 40u64).to_f32() * 0.001
     s.last_frame = now
-    if !s.motion { s.spin = 0.0; return false }
+    let playing = s.play_started != 0
+    if playing && s.playhead() >= 1.0 { s.play_started = 0 }
+    if !s.motion { s.spin = 0.0; return playing }
     let petal = 1.256637f32
     if s.running || s.left > 0 {
         s.spin += dt * 1.9
@@ -13,7 +14,7 @@ fn Studio.animate(mut s: Studio, now: u64) -> bool {
     } else if s.spin > 0.0 {
         s.spin += (petal - s.spin) * dt * 16.0
         if s.spin > petal - 0.002 { s.spin = 0.0 }
-    } else { return false }
+    } else { return playing }
     true
 }
 

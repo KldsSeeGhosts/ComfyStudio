@@ -60,7 +60,13 @@ fn basename(path:str) -> str {
 fn Session.open(mut s:Session,path:str) -> Reply needs {http.Client} fails {Problem} {
     if (try s.starters.get(path)) is .Ok(g) {
         let name=path.replace("Installed/","").replace("Built in/","")
-        return s.select(Workflow {name,graph:g})?
+        let w=Workflow {name,graph:g}
+        if path==H3_LOOP || path==H3_VIDEO {
+            let issue=s.missing(w.graph)
+            if issue!="" {fail problem("$issue. Try MiniMax H3 Video.")}
+            w.fixed_adapter=source(value(w.graph,"9","model"))
+        }
+        return s.select(move w)?
     }
     let raw=s.json(.Read {path:path.clone()})?
     let data=imported(raw,s.defs)?

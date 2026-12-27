@@ -6,11 +6,19 @@ struct Picker {
     op:str = ""
     back:Panel = .Compose
     confirm:bool = false
+    ext:str = "png"
+    revision:u64 = 0
+    take:u64 = 0
     list:Vec<str> = []
 }
 
 fn Studio.pick_file(mut s:Studio, op:str,arg:str) needs { std.sys.Fs } {
-    if op=="export" && s.at>=s.takes.len() { return }
+    if op=="export" {
+        if s.at>=s.takes.len() || s.takes[s.at].clip=="demo" { return }
+        s.picker.ext = if s.takes[s.at].clip=="" { "png" } else { s.takes[s.at].clip.clone() }
+        s.picker.take = s.at
+        s.picker.revision = s.revision
+    }
     if op=="upload" { s.selected=std.num.parse_u64(arg) ?? s.inputs.len() }
     s.picker.op=op.clone()
     s.picker.back=s.page
@@ -22,7 +30,7 @@ fn Studio.folder(mut s:Studio, dir:str) needs { std.sys.Fs } {
     let .Ok(entries)=try std.sys.Fs.list(dir) else { s.status="Cannot open that folder."; return }
     s.picker.dir=dir.clone()
     s.picker.confirm=false
-    s.picker.path=if s.picker.op=="export" { std.path.join(dir,"Studio.png") } else { dir.clone() }
+    s.picker.path=if s.picker.op=="export" { std.path.join(dir,"Studio.${s.picker.ext}") } else { dir.clone() }
     s.picker.list.clear()
     for entry in entries {
         if entry.name.starts_with(".") || entry.hidden { continue }
@@ -32,7 +40,7 @@ fn Studio.folder(mut s:Studio, dir:str) needs { std.sys.Fs } {
             "library" => n.ends_with(".json")
             "upload" => n.ends_with(".png") || n.ends_with(".jpg") || n.ends_with(".jpeg") || n.ends_with(".webp")
             "import" => n.ends_with(".png") || n.ends_with(".json")
-            _ => n.ends_with(".png")
+            _ => n.ends_with(".${s.picker.ext}")
         }
         if ok { s.picker.list.push(entry.name.clone()) }
     }
@@ -52,21 +60,22 @@ fn Studio.confirm_file(mut s:Studio, commands:std.sync.Channel<Request>) needs {
             s.status="Library loaded"
         }
         "export" => {
-            if s.at>=s.takes.len() { return }
-            if !std.text.lower(path).ends_with(".png") { s.status="Use a .png filename."; return }
+            if s.picker.revision!=s.revision || s.picker.take>=s.takes.len() { s.status="Select the take again."; return }
+            let ext = s.picker.ext
+            if !std.text.lower(path).ends_with(".$ext") { s.status="Use a .$ext filename."; return }
             if (std.sys.Fs.exists(path) ?? true) && !s.picker.confirm {
                 s.picker.confirm=true
                 return
             }
-            let take=s.takes[s.at]
-            let ok=if take.png.len()>0 {
-                (try std.sys.Fs.write_atomic(path,take.png.view_of())).is_ok()
+            let take=s.takes[s.picker.take]
+            let ok=if take.encoded.len()>0 {
+                (try std.sys.Fs.write_atomic(path,take.encoded.view_of())).is_ok()
             } else if (try image.png_encode(take.pixels)) is .Ok(bytes) {
                 (try std.sys.Fs.write_atomic(path,bytes.view_of())).is_ok()
             } else { false }
-            if !ok { s.status="Could not save the PNG."; return }
+            if !ok { s.status="Could not save the file."; return }
             s.cue = .Saved
-            s.status="PNG saved"
+            s.status="${std.text.upper(ext)} saved"
         }
         _ => s.submit(commands,s.picker.op.clone(),path)
     }
@@ -74,7 +83,7 @@ fn Studio.confirm_file(mut s:Studio, commands:std.sync.Channel<Request>) needs {
 }
 
 fn file_panel(s:Studio, mut v:ui.View<Action>, p:Palette) {
-    let name=match s.picker.op { "library"=>"Choose a library", "upload"=>"Upload image", "export"=>"Save PNG", _=>"Import settings" }
+    let name=match s.picker.op { "library"=>"Choose a library", "upload"=>"Upload image", "export"=>"Save ${std.text.upper(s.picker.ext)}", _=>"Import settings" }
     title(mut v,"title",name,p.ink)
     let spec=entry(mut v,p,false)
     v.field("path","File or folder path",s.picker.path,spec,|move text:str| -> Action {Action.FilePath {text}})
@@ -101,5 +110,5 @@ fn file_panel(s:Studio, mut v:ui.View<Action>, p:Palette) {
             if list.offset+PAGE<list.hits.len() { button(mut v,p,"next","Next",.Fill,32.0,.Neutral,.More {back:false}) }
         }
     }
-    button(mut v,p,"ok",if s.picker.confirm { "Replace existing PNG" } else {name.clone()},.Fill,40.0,.Primary,.Task {op:"confirm"})
+    button(mut v,p,"ok",if s.picker.confirm { "Replace existing file" } else {name.clone()},.Fill,40.0,.Primary,.Task {op:"confirm"})
 }

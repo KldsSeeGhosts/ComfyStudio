@@ -64,6 +64,14 @@ fn demo(mut s: Studio, mut win: ui.Window, scene: str) needs { ui.WindowHost } {
     if scene.contains("dark") { s.dark = true }
     if scene.contains("compare") { s.compare = true }
     if scene.contains("workflows") { s.go(.Workflows) }
+    if scene.contains("movies") { s.filter_workflows("Video","") }
+    if scene.contains("video") {
+        s.from_take = true
+        s.lines[5].edit.set("petals drift across the lake")
+        let h3 = scene.contains("h3")
+        s.lines[9].edit.set(if h3 { "locked camera, static framing" } else { "slow camera push in" })
+        s.task("open",if h3 { H3_LOOP } else { "Built in/Wan 2.2 · 5B" })
+    }
     if scene.contains("tune") { s.go(.Tune) }
     if scene.contains("settings") { s.go(.Server) }
     if scene.contains("assets") {
@@ -74,7 +82,7 @@ fn demo(mut s: Studio, mut win: ui.Window, scene: str) needs { ui.WindowHost } {
     }
 }
 
-fn start(args:Vec<str>, commands:std.sync.Channel<Request>, results:std.sync.Channel<Answer>) -> u8 needs { ui.WindowHost, std.sys.Host, Speaker } {
+fn start(args:Vec<str>, commands:std.sync.Channel<Request>, results:std.sync.Channel<Answer>) -> u8 needs { ui.WindowHost, std.sys.Host, Player, Speaker } {
     let shot = flag(args,"--snap")
     let scene_name = flag(args,"--scene")
     let isolated = shot!="" || args.contains("--demo") || scene_name!=""
@@ -149,7 +157,12 @@ fn start(args:Vec<str>, commands:std.sync.Channel<Request>, results:std.sync.Cha
         let kind = scene.step_host_with(s,mut win,show)
         if shot!="" {
             let _ = win.present_offscreen(mut scene,kind,true)
-            if !initial {
+            if !initial && s.waiting=="" && s.work=="" {
+                if frames==0 && scene_name.contains("video-play") && s.video && s.serial==3 && !s.busy() {
+                    s.begin()
+                    s.due = 0
+                }
+                if scene_name.contains("video-play") && s.left>0 { scene.invalidate(); continue }
                 frames += 1
                 if frames>=3 { return if win.screenshot(shot) { 0u8 } else { 3u8 } }
             }
@@ -163,11 +176,12 @@ fn start(args:Vec<str>, commands:std.sync.Channel<Request>, results:std.sync.Cha
     }
     if !isolated && s.dirty { let _ = save_preferences(s,dir) }
     s.clear_takes(mut win)
+    for path in s.preview_files { std.sys.Fs.remove(path) ?? () }
     0u8
 }
 
 pub fn main() -> u8 {
-    provide { std.tasks.PoolTasks, ui.WindowHost, std.sys.Host, Speaker, http.DnsLookup,
+    provide { std.tasks.PoolTasks, ui.WindowHost, std.sys.Host, Player, Speaker, http.DnsLookup,
               http.ClientFetch(http.ClientFetchConfig { allow_http:true, allow_private_ips:true }) } {
         let commands = std.sync.Channel.new<Request>(1)
         let results = std.sync.Channel.new<Answer>(1)

@@ -11,7 +11,7 @@ fn Session.select(mut s:Session, move w:Workflow, fields:Vec<str> = []) -> Reply
         has_positive:pos.id!="", has_negative:neg.id!=""
         positive:value(w.graph,pos.id,pos.key).as_str() ?? ""
         negative:value(w.graph,neg.id,neg.key).as_str() ?? ""
-        source_slot:image_slot(w.graph).id!=""
+        video:video_graph(w.graph), source_slot:image_slot(w.graph).id!=""
         editor:w.original!="",replace:w.original!="" && w.path.starts_with("workflows/")
     }
     let can_upscale=false
@@ -26,8 +26,8 @@ fn Session.select(mut s:Session, move w:Workflow, fields:Vec<str> = []) -> Reply
             if source(v)!="" { continue }
             let image=k=="image" && v.is_str()
             let choices:Vec<str>=if image {[]} else if v.is_bool() {["true","false"]} else {options(s.defs,n.class_type,k)}
-            reply.inputs.push(Input {node:id.clone(),key:k.clone(),group:node_title(n),label:named(k),value:scalar(v),
-                image,lora:k=="lora_name" && is_lora(n.class_type),options:choices})
+            reply.inputs.push(Input {kind:n.class_type.clone(),node:id.clone(),key:k.clone(),group:node_title(n),label:named(k),value:scalar(v),
+                image,lora:k=="lora_name" && is_lora(n.class_type),fixed_adapter:id==w.fixed_adapter,options:choices})
         }
     }
     if can_upscale && !upscaled && s.defs.get_view("ImageUpscaleWithModel").is_some() {
@@ -59,6 +59,11 @@ fn Session.edited(s:Session,r:Request) -> Workflow fails { Problem } {
     for i in 0..s.controls.len() {
         let c=s.controls[i]
         if r.values[i]==c.value {continue}
+        if c.fixed_adapter {fail problem("H3 Turbo requires its speed LoRA at full strength.")}
+        if w.fixed_adapter!="" && c.kind=="MiniMaxH3ImageToVideo" && c.key=="length" {
+            let frames=std.num.parse_u64(r.values[i]) ?? 0
+            if frames<124 || frames%8!=4 {fail problem("Choose 124 frames or more, in increments of 8.")}
+        }
         let .Some(n)=w.graph.get_view(c.node) else {fail problem("Reopen this workflow.")}
         let spec=if s.defs.get_view(n.class_type) is .Some(def) {part(part(part(def,"input"),"required"),c.key)} else {std.json.Value.Null}
         let v=edited_value(input(n,c.key),r.values[i],c,spec)?
@@ -165,8 +170,8 @@ fn prepare_run(mut g:Map<str,Node>,r:Request) needs {std.sys.Random} fails {Prob
     for id in g.keys_view() {
         let .Some(n)=g.get_view(id) else {continue}
         if n.class_type=="SaveImage" {output=id.clone()}
-        if n.class_type.contains("VideoCombine") || n.class_type.starts_with("SaveVideo") {
-            fail problem("Choose a still image workflow.")
+        if r.temporary && clip_output(n.class_type) {
+            fail problem("Video requires workflow output settings. Change this in Tune.")
         }
         if r.temporary && n.class_type.starts_with("Save") && n.class_type!="SaveImage" {
             fail problem("This workflow has an unsupported output. Choose a standard SaveImage workflow.")
@@ -187,7 +192,7 @@ fn prepare_run(mut g:Map<str,Node>,r:Request) needs {std.sys.Random} fails {Prob
     }
     let nodes = g.values_view_mut()
     for n in mut nodes {
-        if r.random {
+        if r.random && input(n,"add_noise").as_str()!=.Some("disable") {
             for key in ["seed","noise_seed"] {
                 if input(n,key).is_number() {
                     let .Ok(seed)=try std.rand.below(4503599627370496) else {fail problem("Cannot create a seed.")}

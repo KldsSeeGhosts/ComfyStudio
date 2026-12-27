@@ -73,7 +73,7 @@ fn action_sound(msg: Action) -> Cue {
     match msg {
         .Edit { .. } | .Search { .. } | .Input { .. } | .Address { .. } | .RecipeName { .. }
         | .FilePath { .. } | .Run | .Adjust { .. } => .Silent
-        .Panel { .. } | .Pick { .. } | .Options { .. } | .Back | .Expand | .Compare => .Page
+        .Panel { .. } | .Filter { .. } | .Animate | .Pick { .. } | .Options { .. } | .Back | .Expand | .Compare => .Page
         .Roll => .Roll
         _ => .Tap
     }

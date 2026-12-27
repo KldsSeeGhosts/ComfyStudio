@@ -22,6 +22,7 @@ fn Session.validate(s:Session,g:Map<str,Node>,temporary:bool) needs {std.sys.Fs}
     let preview=false
     for n in g.values_view() {
         let .Some(def)=s.defs.get_view(n.class_type) else {fail problem("Missing ComfyUI node: ${n.class_type}.")}
+        if n.class_type == "LoadImage" && (input(n,"image").as_str() ?? "").trim() == "" { fail problem("Choose a source image first.") }
         if temporary {
             if n.class_type=="PreviewImage" {preview=true}
             else if !allowed.contains(n.class_type) || part(def,"output_node").as_bool()==.Some(true) {
@@ -33,7 +34,7 @@ fn Session.validate(s:Session,g:Map<str,Node>,temporary:bool) needs {std.sys.Fs}
             }
         }
         for key in n.inputs.keys_view() {
-            if key=="ckpt_name" || key=="unet_name" || key=="lora_name" || key=="vae_name" || key=="model_name" || key.starts_with("clip_name") {
+            if weight_key(key) {
                 let .Some(name)=input(n,key).as_str() else {continue}
                 let choices=options(s.defs,n.class_type,key)
                 if !choices.is_empty() && !choices.contains(name) {fail problem("Choose an installed ${named(key)} in Tune.")}
@@ -76,20 +77,28 @@ fn Session.complete(mut s:Session,data:std.json.Value) -> Reply fails {Problem} 
     let prompt=at(tuple,2).encode()
     if !valid(decode_graph(prompt)) {fail problem("The result has no valid prompt.")}
     let fields=strings(part(extra,"studio_fields"))
+    let seen = Set.new<str>()
     for id in keys(outputs) {
-        for asset in array(part(part(outputs,id),"images")) {
-            let filename=field(asset,"filename")
-            let kind=field(asset,"type")
-            let folder=field(asset,"subfolder")
-            let ref=Endpoint.Image {file:filename.clone(),dir:folder.clone(),kind:kind.clone()}
-            if (try ref.route()).is_err() || out.items.len()>=64 {continue}
-            let key="$run-${out.items.len()}"
-            let render=Render {id:key.clone(),run:run.clone(),filename,kind,folder}
-            out.items.push(key)
-            s.renders.push(render)
+        let node_output = part(outputs,id)
+        for group in ["videos","gifs","images"] {
+            for asset in array(part(node_output,group)) {
+                let filename = field(asset,"filename")
+                let kind = field(asset,"type")
+                let folder = field(asset,"subfolder")
+                let ref = Endpoint.Image {file:filename.clone(),dir:folder.clone(),kind:kind.clone()}
+                let .Ok(route) = try ref.route() else { continue }
+                if !seen.insert(route) || out.items.len() >= 64 { continue }
+                let suffix = std.text.lower(filename)
+                if clip_type(filename)=="" && !suffix.ends_with(".png") && !suffix.ends_with(".jpg")
+                    && !suffix.ends_with(".jpeg") && !suffix.ends_with(".webp") && !suffix.ends_with(".gif") { continue }
+                let key="$run-${out.items.len()}"
+                let render=Render {id:key.clone(),run:run.clone(),filename,kind,folder}
+                out.items.push(key)
+                s.renders.push(render)
+            }
         }
     }
-    if out.items.is_empty() {fail problem("The workflow finished without a still image.")}
+    if out.items.is_empty() { fail problem("The workflow finished without a supported image or video.") }
     // All outputs of a take share its graph. Evict whole jobs so that each
     // retained image can always restore the prompt and its individual fields.
     s.runs.insert(run, RunMetadata { name:field(extra,"studio_workflow"),prompt,fields })
@@ -132,12 +141,18 @@ fn Session.take_action(mut s:Session,r:Request) -> Reply needs {http.Client,std.
     if i==s.renders.len() {fail problem("This take has left the current session.")}
     let item=s.renders[i].clone()
     let .Some(run) = s.runs.get_view(item.run) else { fail problem("Missing take settings.") }
+    if (r.op=="source" || r.op=="vary") && clip_type(item.filename)!="" {
+        fail problem("Choose a still image as the first frame.")
+    }
     let endpoint=Endpoint.Image {file:item.filename.clone(),dir:item.folder.clone(),kind:item.kind.clone()}
     let ref="${item.path()} [${item.kind}]"
     match r.op {
         "image"=>{
-            s.frame=s.fetch(endpoint)?
-            Reply {op:"image",value:r.arg.clone(),name:item.filename,fields:run.fields.clone()}
+            let ext = clip_type(item.filename)
+            let bytes = s.fetch(endpoint)?
+            if ext != "" && !clip_header(ext,bytes.view_of()) { fail problem("The server returned an invalid video file.") }
+            s.frame = bytes
+            Reply {op:if ext=="" { "image" } else { "clip" },value:r.arg.clone(),name:item.filename,fields:run.fields.clone()}
         }
         "source"=>{
             let slot=image_slot(s.workflow.graph)

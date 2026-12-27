@@ -1,0 +1,126 @@
+namespace studio
+
+struct Guide {
+    group: str
+    detail: str
+    issue: str = ""
+    needs_image: bool = false
+}
+
+fn clip_output(kind: str) -> bool {
+    kind == "SaveVideo" || kind == "SaveWEBM" || kind == "VHS_VideoCombine"
+}
+
+fn video_graph(graph: Map<str,Node>) -> bool {
+    for n in graph.values_view() {
+        if clip_output(n.class_type) { return true }
+    }
+    false
+}
+
+fn weight_key(key: str) -> bool {
+    key == "model" || key == "ckpt_name" || key == "unet_name" || key == "lora_name" || key == "vae_name"
+        || key == "model_name" || key.starts_with("clip_name")
+}
+
+fn Session.missing(s: Session, graph: Map<str,Node>) -> str {
+    if s.server == "" { return "" }
+    for n in graph.values_view() {
+        if s.defs.get_view(n.class_type).is_none() { return "Needs ${n.class_type}" }
+        for key in n.inputs.keys_view() {
+            if !weight_key(key) { continue }
+            let .Some(name) = input(n,key).as_str() else { continue }
+            let choices = options(s.defs,n.class_type,key)
+            if !choices.contains(name) {
+                if name.ends_with(H3_ADAPTER) { return "Needs the MiniMax H3 8-step Turbo LoRA" }
+                return "Needs $name"
+            }
+        }
+    }
+    ""
+}
+
+fn guide(graph: Map<str,Node>) -> Guide {
+    let source = image_slot(graph).id != ""
+    if video_graph(graph) {
+        let fps = 0u64
+        for n in graph.values_view() {
+            if n.class_type == "CreateVideo" { fps = input(n,"fps").as_u64() ?? 0 }
+        }
+        let mode = if source { "Animate an image" } else { "Text to video" }
+        let detail = if fps > 0 { "$mode  ·  $fps fps" } else { mode.clone() }
+        return Guide {group:"Video",detail,needs_image:source}
+    }
+    for n in graph.values_view() {
+        if n.class_type == "ImageUpscaleWithModel" || n.class_type.contains("SeedVR2") {
+            return Guide {group:"Upscale",detail:"Enlarge a take or upload an image",needs_image:source}
+        }
+    }
+    if source { return Guide {group:"Edit",detail:"Start from a take or upload an image",needs_image:true} }
+    Guide {group:"Create",detail:"Start from a prompt"}
+}
+
+fn Session.workflow_list(s: Session) -> Reply {
+    let reply = Reply {op:"connected",value:s.server.clone()}
+    let unavailable: Vec<str> = []
+    for key in s.starters.keys_view() {
+        let .Some(graph) = s.starters.get_view(key) else { continue }
+        let item = guide(graph)
+        if key == H3_LOOP { item.detail = "Return to the first frame  ·  8 steps  ·  24 fps" }
+        if key == H3_VIDEO { item.detail = "Animate an image  ·  8 steps  ·  24 fps" }
+        item.issue = s.missing(graph)
+        if key.starts_with("Installed/") { item.detail = "Installed model  ·  ${item.detail}" }
+        if item.issue == "" { reply.items.push(key.clone()) }
+        else { unavailable.push(key.clone()) }
+        reply.guides.insert(key.clone(),item)
+    }
+    for key in unavailable { reply.items.push(key.clone()) }
+    reply
+}
+
+fn Studio.filter_workflows(mut s: Studio, group: str, query: str) {
+    s.group = group.clone()
+    let paths: Vec<str> = []
+    for key in s.workflows {
+        if s.guides.get_view(key) is .Some(item) {
+            if group != "All" && item.group != group { continue }
+            if s.from_take && !item.needs_image { continue }
+        } else if group != "All" && group != "Saved" { continue }
+        paths.push(key.clone())
+    }
+    s.browse(.Workflows,paths)
+    for i in 0..s.catalog.labels.len() {
+        if s.guides.get_view(s.catalog.labels[i]) is .Some(item) {
+            s.catalog.index[i] = std.text.lower("${s.catalog.labels[i]} ${item.group} ${item.detail} ${item.issue}")
+        }
+    }
+    s.catalog.find(query)
+}
+
+fn workflow_tabs(s: Studio, mut v: ui.View<Action>, p: Palette) {
+    v.row("kinds",ui.Box { h:fixed(34.0),gap:2.0 }) { v =>
+        for group in ["All","Create","Edit","Upscale","Video","Saved"] {
+            if group == "Saved" && s.server == "" { continue }
+            let width = if group == "All" { fixed(39.0) } else if group == "Upscale" { fixed(72.0) } else { ui.Sizing.Fill }
+            button(mut v,p,group,group,width,34.0,if group==s.group { .Active } else { .Quiet },.Filter { group:group.clone() })
+        }
+    }
+}
+
+fn Studio.description(s: Studio, key: str) -> str {
+    if s.guides.get_view(key) is .Some(item) {
+        if item.issue != "" { return item.issue.clone() }
+        return item.detail.clone()
+    }
+    if key.starts_with("comfy-studio/") { "Saved recipe" } else { "ComfyUI workflow" }
+}
+
+test "guided search filters video by intent and keeps server paths separate" {
+    let s = Studio { workflows:["Built in/Movie","Built in/Photo","workflows/one.json"] }
+    s.guides.insert("Built in/Movie", Guide {group:"Video",detail:"Animate an image"})
+    s.guides.insert("Built in/Photo", Guide {group:"Create",detail:"Start from a prompt"})
+    s.filter_workflows("Video","animate")
+    assert s.catalog.labels.len()==1 && s.catalog.hits.len()==1
+    s.filter_workflows("Saved","")
+    assert s.catalog.labels==["workflows/one.json"]
+}
