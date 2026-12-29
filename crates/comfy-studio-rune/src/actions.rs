@@ -508,6 +508,9 @@ impl StudioApp {
         {
             return w.name.clone();
         }
+        if matches!(w.id.as_str(), "starter-qwen21-create" | "starter-qwen21-edit" | "starter-qwen-edit") {
+            return w.name.clone();
+        }
         if w.id == "starter-wan22-animate" {
             return "Wan 2.2".into();
         }
@@ -534,8 +537,38 @@ impl StudioApp {
         name
     }
 
-    /// Picks a model file in the active workflow. Model only: dimensions and
-    /// sampler passes stay exactly as the workflow and the person left them.
+    /// The 2.1 model needs its own text encoder, conditioning and VAE. Switching
+    /// just the UNet in an Anima graph fails inside the sampler.
+    pub(crate) fn route_qwen_model(&mut self, file: &str) -> bool {
+        let qwen = file.rsplit(['/', '\\']).next().is_some_and(|name| {
+            name.eq_ignore_ascii_case("qwen_image_2.1_int8_convrot.safetensors")
+        });
+        let uses_qwen = self.active_workflow().is_some_and(|w| {
+            w.prompt.values().any(|node| node.class_type == "TextEncodeQwenImage21")
+        });
+        if qwen == uses_qwen {
+            return false;
+        }
+        let id = match (qwen, self.action) {
+            (true, ActionKind::Create) => "starter-qwen21-create",
+            (true, ActionKind::Edit) => "starter-qwen21-edit",
+            _ => {
+                self.push_toast(NoticeTone::Info, "Choose a matching workflow first.", None);
+                return true;
+            }
+        };
+        let Some(target) = self.workflows.iter().find(|w| w.id == id) else {
+            return false;
+        };
+        if let Some(reason) = self.workflow_blocker(target) {
+            self.push_toast(NoticeTone::Error, reason, None);
+        } else {
+            self.pick_workflow_inner(id, Some(true));
+        }
+        true
+    }
+
+    /// Picks a model file in the active workflow.
     /// A distilled file's recommended sampling is available separately through
     /// `model_sampling_recommendation` and applied only on request with
     /// `apply_sampling_recommendation`.
@@ -694,6 +727,11 @@ impl StudioApp {
             .iter_mut()
             .filter(|w| w.source == WorkflowSource::Starter)
         {
+            if matches!(w.id.as_str(), "starter-qwen21-create" | "starter-qwen21-edit")
+                && pristine_ids.contains(&w.id)
+            {
+                comfy_core::workflows::configure_qwen21_speed(&mut w.prompt, &defs);
+            }
             comfy_core::workflows::adopt_server_models(&mut w.prompt, &defs, &prefer);
         }
         self.definitions = defs;

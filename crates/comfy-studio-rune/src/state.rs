@@ -747,6 +747,7 @@ pub struct StudioApp {
 
     pub workflows: Vec<Workflow>,
     pub workflow_sync_active: bool,
+    pub show_all_workflows: bool,
     workflow_sync_baseline: Option<(String, u64)>,
     pub open_tabs: Vec<String>,
     pub active_workflow_id: String,
@@ -1327,6 +1328,7 @@ impl StudioApp {
             },
 
             workflow_sync_active: false,
+            show_all_workflows: false,
             workflow_sync_baseline: None,
             workflows: comfy_core::workflows::starter_workflows()
                 .into_iter()
@@ -2103,6 +2105,7 @@ impl StudioApp {
     /// Drop server-scoped results, queue, workflows and metadata so switching servers
     /// cannot leak stale data or route mutations to the wrong host.
     fn clear_server_state(&mut self) {
+        self.show_all_workflows = false;
         self.client_id = Uuid::new_v4().to_string();
         self.queue_watch = QueueWatch::default();
         self.comparison_covers = ComparisonCovers::default();
@@ -3255,6 +3258,12 @@ impl StudioApp {
     }
 
     pub fn update_control_value(&mut self, node_id: &str, key: &str, value: Value) {
+        if key == "unet_name" && self.workspace_mode == WorkspaceMode::App
+            && let Some(file) = value.as_str()
+            && self.route_qwen_model(file)
+        {
+            return;
+        }
         // The prompt fields hold a token-free draft: typed text lives only in
         // the edits until a submit, save, graph open or switch syncs it. A
         // control change therefore must not copy the graph's older prompt
@@ -3976,6 +3985,7 @@ impl StudioApp {
         self.workflow_sync_active = true;
         let server = self.profile.url.clone();
         let covers = self.comparison_covers.clone();
+        let filter = self.workflow_filter();
         let client_id = self.client_id.clone();
 
         // Spawn WebSocket listener
@@ -4105,7 +4115,7 @@ impl StudioApp {
             let workflows_fut = async {
                 // Load server workflows & recipes using the live node definitions so editor
                 // graphs map their widget values instead of landing with empty inputs.
-                let sync = fetch_server_workflows(&client, &server, &defs, covers).await;
+                let sync = fetch_server_workflows(&client, &server, &defs, covers, filter).await;
                 let _ = tx.send(WorkerMessage::Scoped(
                     epoch,
                     Box::new(WorkerMessage::WorkflowsLoaded {
@@ -4338,6 +4348,7 @@ impl StudioApp {
         };
         let ssh = self.profile_ssh_edit.text.trim().to_string();
         let unit = self.profile_service_edit.text.trim().to_string();
+        let server = self.profile_url_edit.text.trim().to_string();
         let windows = is_managed_windows_service(&unit);
         if windows {
             if !self.service_profile_edits_match() {
@@ -4378,7 +4389,7 @@ impl StudioApp {
             _ => {}
         }
         rt.spawn(async move {
-            let message = match server_service(&ssh, &unit, action).await {
+            let message = match server_service(&server, &ssh, &unit, action).await {
                 Ok(ServiceOutcome::Launched(launcher)) => {
                     let Some(error) = launcher.startup_error(STARTUP_WINDOW).await else {
                         return;
@@ -4822,6 +4833,13 @@ impl StudioApp {
         self.push_toast(NoticeTone::Success, done, None);
     }
 
+    fn workflow_filter(&self) -> WorkflowFilter {
+        WorkflowFilter {
+            show_all: self.show_all_workflows,
+            keep: self.quick_pins.iter().chain([&self.active_workflow_id]).cloned().collect(),
+        }
+    }
+
     pub fn refresh_server_workflows(&mut self) {
         if self.demo_mode
             || self.connection != ConnectionState::Connected
@@ -4839,11 +4857,12 @@ impl StudioApp {
         };
         self.workflow_sync_active = true;
         let server = self.profile.url.clone();
+        let filter = self.workflow_filter();
         let covers = self.comparison_covers.clone();
         let defs = self.definitions.clone();
         let epoch = self.connection_gen;
         rt.spawn(async move {
-            let sync = fetch_server_workflows(&client, &server, &defs, covers).await;
+            let sync = fetch_server_workflows(&client, &server, &defs, covers, filter).await;
             let _ = tx.send(WorkerMessage::Scoped(
                 epoch,
                 Box::new(WorkerMessage::WorkflowsLoaded {
@@ -7931,11 +7950,56 @@ pub(crate) fn import_server_workflow(
     Ok(wf)
 }
 
+#[derive(Default)]
+struct WorkflowFilter {
+    show_all: bool,
+    keep: HashSet<String>,
+}
+
+// Match the old pack entries by relative path. New files and copies in other
+// folders stay discoverable, including the optimized versions of these graphs.
+fn archived_workflow(relative: &str) -> bool {
+    let path = relative.to_ascii_lowercase();
+    path.split('/').any(|part| part == "archive")
+        || matches!(
+            path.as_str(),
+            "characterbase/40-base-sheet.json"
+                | "characterbase/41-base-dress.json"
+                | "characterbase/42-base-ink.json"
+                | "characterbase/43-base-sheet-ink.json"
+                | "characterbase/44-draw-ink.json"
+                | "characterbase/45-draw.json"
+                | "studioart/02-role-identity.json"
+                | "studioart/04-role-pose.json"
+                | "studioart/05-animaedit.json"
+                | "studioart/07-anima-artists.json"
+                | "studioart/08-preview.json"
+                | "studioart/09a-day.json"
+                | "studioart/09b-dusk.json"
+                | "studioart/09c-night.json"
+                | "studioart/09d-cutout.json"
+                | "studioart/09e-expression.json"
+                | "studioart/10-base-merge.json"
+                | "studioart/11-base-mel.json"
+                | "studioart/12-animaedit-colour.json"
+                | "studioart/13-animaedit-tamed.json"
+                | "studioart/14-animaedit-moss.json"
+                | "studioart/15-animaedit-krea.json"
+                | "studioart/17-moss-diives.json"
+                | "studioart/18-diving-diives-ixy.json"
+                | "studioart/19-krea-route.json"
+                | "studioart/20-diives-mel-body.json"
+                | "studioart/23-animaedit-moss-fast.json"
+                | "studioart/36-krea-mado-test-2.json"
+        )
+}
+
 async fn fetch_server_workflows(
     client: &Arc<ComfyClient>,
     server: &str,
     defs: &NodeDefinitions,
     previous: ComparisonCovers,
+    filter: WorkflowFilter,
 ) -> ServerWorkflowSync {
     // The optional file shares the workflow sync's connection generation. A slow
     // or missing file must not turn an otherwise successful sync into an error.
@@ -7950,7 +8014,7 @@ async fn fetch_server_workflows(
             .await
             .unwrap_or_default()
     };
-    let (mut sync, covers) = tokio::join!(fetch_workflow_files(client, server, defs), covers);
+    let (mut sync, covers) = tokio::join!(fetch_workflow_files(client, server, defs, filter), covers);
     sync.covers = covers;
     sync
 }
@@ -7959,6 +8023,7 @@ async fn fetch_workflow_files(
     client: &Arc<ComfyClient>,
     server: &str,
     defs: &NodeDefinitions,
+    filter: WorkflowFilter,
 ) -> ServerWorkflowSync {
     let list_dir = |dir: &'static str| {
         let route = format!(
@@ -8006,6 +8071,11 @@ async fn fetch_workflow_files(
                 continue;
             }
             let path = format!("{dir}/{relative}");
+            if dir == WORKFLOW_DIR && !filter.show_all && archived_workflow(relative)
+                && !filter.keep.contains(&format!("workflow:{server}:{path}"))
+            {
+                continue;
+            }
             if !sync.listed.insert(path.clone()) {
                 continue;
             }
@@ -8054,6 +8124,13 @@ async fn fetch_workflow_files(
                 sync.workflows.push(wf);
             }
         } else if let Ok(wf) = import_server_workflow(&raw, &relative, defs, server) {
+            if !filter.show_all && !filter.keep.contains(&wf.id) && !defs.is_empty()
+                && (!missing_nodes(&wf.prompt, defs).is_empty()
+                    || !comfy_core::workflows::missing_models(&wf.prompt, defs).is_empty())
+            {
+                sync.listed.remove(&path);
+                continue;
+            }
             sync.workflows.push(wf);
         } else {
             sync.incomplete = true;
@@ -10994,6 +11071,33 @@ mod tests {
     }
 
     #[test]
+    fn qwen_model_pick_switches_the_whole_graph_and_preserves_the_anima_draft() {
+        let mut app = StudioApp::init();
+        let model = "qwen_image_2.1_int8_convrot.safetensors";
+        let speed = r"speed\Qwen-Image-2.1-viggle-turbo-v0.2.1-6step-lora-r128.safetensors";
+        app.definitions.get_mut("UNETLoader").unwrap().input.required
+            .insert("unet_name".into(), json!([[model, "anima-base-v1.0.safetensors"]]));
+        app.definitions.get_mut("LoraLoaderModelOnly").unwrap().input.required
+            .insert("lora_name".into(), json!(["COMBO", {"options": [speed]}]));
+        app.adopt_starter_models();
+        app.select_workflow("starter-anima-dit");
+        app.prompt_edit.replace_text("a teapot on a blue table");
+        app.choose_model("1", "unet_name", model);
+        assert_eq!(app.active_workflow_id, "starter-qwen21-create");
+        assert_eq!(app.prompt_edit.text, "a teapot on a blue table");
+        let graph = &app.active_workflow().unwrap().prompt;
+        assert_eq!(graph["2"].inputs["clip_name"], "qwen3vl_8b_int8_convrot.safetensors");
+        assert_eq!(graph["3"].inputs["vae_name"], "qwen_image_2.1_vae_bf16.safetensors");
+        assert_eq!(graph["7"].inputs["steps"], 6);
+        assert_eq!(graph["11"].inputs["lora_name"], speed);
+        assert_eq!(primary_prompt_target(graph).unwrap().1, "prompt");
+        assert_eq!(negative_prompt_text(graph).unwrap().1, "negative_prompt");
+        app.select_workflow("starter-anima-dit");
+        assert_eq!(app.prompt_edit.text, "a teapot on a blue table");
+        assert_ne!(app.active_workflow().unwrap().prompt["1"].inputs["unet_name"], model);
+    }
+
+    #[test]
     fn choosing_a_model_from_another_size_class_leaves_the_size_alone() {
         let mut app = StudioApp::init();
         app.select_workflow("starter-sdxl");
@@ -11609,6 +11713,21 @@ mod tests {
         assert_eq!(format_error_message("Plain error."), "Plain error.");
     }
 
+    #[test]
+    fn workflow_cleanup_preserves_optimized_and_unrelated_files() {
+        for name in [
+            "StudioArt/16-turbo-krea.json",
+            "StudioArt/22-moss-diives-fast.json",
+            "StudioArt/25-moss-diives-20.json",
+            "StudioArt/26-moss-diives-turbo.json",
+            "My art/05-animaedit.json",
+            "CharacterBase/New.json",
+            "Archive study.json",
+        ] {
+            assert!(!archived_workflow(name), "{name}");
+        }
+    }
+
     fn workflow_sync_fixture(manifest: Option<String>) -> ServerWorkflowSync {
         use std::io::{BufRead, BufReader, Write};
         use std::net::TcpListener;
@@ -11629,9 +11748,20 @@ mod tests {
                     Some(json!([
                         {"path": "/workflows/nested/Picture.json"},
                         "nested\\Picture.json",
+                        "StudioArt\\Archive\\old.json",
+                        "CharacterBase/40-base-sheet.json",
+                        "/workflows/StudioArt/05-animaedit.json",
+                        "Unavailable.json",
+                        "MissingModel.json",
                     ]).to_string()),
                 ),
                 ("/userdata/workflows%2Fnested%2FPicture.json", Some(graph.to_string())),
+                ("/userdata/workflows%2FUnavailable.json", Some(json!({
+                    "1": {"class_type": "UnavailableNode", "inputs": {}}
+                }).to_string())),
+                ("/userdata/workflows%2FMissingModel.json", Some(json!({
+                    "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "missing.safetensors"}}
+                }).to_string())),
                 (
                     "/userdata?dir=comfy-studio%2Frecipes&recurse=true",
                     Some("[]".to_string()),
@@ -11665,7 +11795,7 @@ mod tests {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let client = Arc::new(ComfyClient::new().unwrap());
         let sync = runtime.block_on(fetch_server_workflows(
-            &client, &server, &sdxl_defs(), ComparisonCovers::default(),
+            &client, &server, &sdxl_defs(), ComparisonCovers::default(), WorkflowFilter::default(),
         ));
         fixture.join().unwrap();
         assert!(!sync.incomplete);

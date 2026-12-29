@@ -408,6 +408,7 @@ impl LocalLaunch {
 }
 
 pub async fn server_service(
+    server: &str,
     ssh: &str,
     service: &str,
     action: &str,
@@ -415,7 +416,10 @@ pub async fn server_service(
     let local = ssh.trim().eq_ignore_ascii_case("local");
     let windows = is_managed_windows_service(service);
     if local && !windows {
-        return local_service(service, action).await;
+        let port = server_url(server)?
+            .port_or_known_default()
+            .ok_or("Missing server port.")?;
+        return local_service(service, port, action).await;
     }
     let target = ssh_target(ssh).ok_or("Enter an SSH host such as myserver or user@myserver.")?;
     let (mut child, program) = if windows {
@@ -500,17 +504,17 @@ fn local_launcher(value: &str) -> Option<std::path::PathBuf> {
 }
 
 #[cfg(windows)]
-async fn local_comfy_pids(dir: &std::path::Path, kill: bool) -> Result<usize, String> {
-    const SCRIPT: &str = "$d = $env:COMFY_STUDIO_DIR.TrimEnd('\\') + '\\'; \
-        $p = @(Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | Where-Object { \
-        $_.CommandLine -like '*main.py*' -and $_.ExecutablePath -and \
-        $_.ExecutablePath.StartsWith($d, [StringComparison]::OrdinalIgnoreCase) }); \
-        if ($env:COMFY_STUDIO_KILL -eq '1') { $p | ForEach-Object { taskkill /PID $_.ProcessId /T /F | Out-Null } }; \
-        $p.Count";
+async fn check_or_stop_local_comfy(
+    dir: &std::path::Path,
+    port: u16,
+    stop: bool,
+) -> Result<String, String> {
+    const SCRIPT: &str = include_str!("local_comfy.ps1");
     let mut cmd = tokio::process::Command::new("powershell");
     cmd.args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
         .env("COMFY_STUDIO_DIR", dir)
-        .env("COMFY_STUDIO_KILL", if kill { "1" } else { "0" })
+        .env("COMFY_STUDIO_PORT", port.to_string())
+        .env("COMFY_STUDIO_KILL", if stop { "1" } else { "0" })
         .stdin(std::process::Stdio::null())
         .creation_flags(0x0800_0000)
         .kill_on_drop(true);
@@ -518,12 +522,16 @@ async fn local_comfy_pids(dir: &std::path::Path, kill: bool) -> Result<usize, St
         .await
         .map_err(|_| "Windows did not answer in time.".to_string())?
         .map_err(|_| "Could not run PowerShell.".to_string())?;
-    String::from_utf8_lossy(&output.stdout)
-        .trim()
-        .lines()
-        .last()
-        .and_then(|line| line.trim().parse().ok())
-        .ok_or_else(|| "Could not read the ComfyUI process list.".to_string())
+    if !output.status.success() {
+        return Err(format!(
+            "Could not check ComfyUI on port {port}. {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    match String::from_utf8_lossy(&output.stdout).trim() {
+        state @ ("active" | "activating" | "inactive") => Ok(state.into()),
+        _ => Err("Could not read the ComfyUI process list.".into()),
+    }
 }
 
 #[cfg(windows)]
@@ -533,19 +541,24 @@ fn spawn_local_launcher(
 ) -> Result<LocalLaunch, String> {
     use std::os::windows::process::CommandExt;
     let log = dir.join("comfyui-studio.log");
+    // cmd's >> redirection locks out other launchers in the same folder.
+    let stdout = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log)
+        .map_err(|e| format!("Could not open {}: {e}", log.display()))?;
+    let stderr = stdout
+        .try_clone()
+        .map_err(|e| format!("Could not share {}: {e}", log.display()))?;
     let mut cmd = std::process::Command::new("cmd");
-    cmd.raw_arg(format!(
-        "/d /c \"\"{}\" >> \"{}\" 2>&1\"",
-        launcher.display(),
-        log.display()
-    ))
-    .current_dir(dir)
-    // Redirected Python output otherwise uses the Windows ANSI code page.
-    .env("PYTHONIOENCODING", "utf-8")
-    .stdin(std::process::Stdio::null())
-    .stdout(std::process::Stdio::null())
-    .stderr(std::process::Stdio::null())
-    .creation_flags(0x0800_0000 | 0x0000_0200);
+    cmd.raw_arg(format!("/d /c \"\"{}\"\"", launcher.display()))
+        .current_dir(dir)
+        // Redirected Python output otherwise uses the Windows ANSI code page.
+        .env("PYTHONIOENCODING", "utf-8")
+        .stdin(std::process::Stdio::null())
+        .stdout(stdout)
+        .stderr(stderr)
+        .creation_flags(0x0800_0000 | 0x0000_0200);
     // Dropping the wait handle must not stop the server.
     let child = tokio::process::Command::from(cmd)
         .spawn()
@@ -554,36 +567,33 @@ fn spawn_local_launcher(
 }
 
 #[cfg(windows)]
-async fn local_service(service: &str, action: &str) -> Result<ServiceOutcome, String> {
+async fn local_service(service: &str, port: u16, action: &str) -> Result<ServiceOutcome, String> {
     let launcher = local_launcher(service).ok_or(
         "Enter the full path of your ComfyUI launcher, such as D:\\AiStack\\ComfyUI\\run_comfyui.bat.",
     )?;
     let dir = launcher.parent().ok_or("The launcher has no folder.")?;
-    let running = local_comfy_pids(dir, false).await? > 0;
+    let stop = matches!(action, "stop" | "restart");
+    let state = check_or_stop_local_comfy(dir, port, stop).await?;
     match action {
-        "status" => Ok(ServiceOutcome::State(
-            if running { "active" } else { "inactive" }.to_string(),
-        )),
+        "status" => Ok(ServiceOutcome::State(state)),
+        "start" if state != "inactive" => Ok(ServiceOutcome::State(state)),
         "start" | "restart" => {
-            if running && action == "start" {
-                return Ok(ServiceOutcome::State(action.to_string()));
-            }
-            if running {
-                local_comfy_pids(dir, true).await?;
+            if state == "active" {
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
             spawn_local_launcher(&launcher, dir).map(ServiceOutcome::Launched)
         }
-        "stop" => {
-            local_comfy_pids(dir, true).await?;
-            Ok(ServiceOutcome::State(action.to_string()))
-        }
+        "stop" => Ok(ServiceOutcome::State(action.to_string())),
         _ => Err("This service action is not supported.".into()),
     }
 }
 
 #[cfg(not(windows))]
-async fn local_service(_service: &str, _action: &str) -> Result<ServiceOutcome, String> {
+async fn local_service(
+    _service: &str,
+    _port: u16,
+    _action: &str,
+) -> Result<ServiceOutcome, String> {
     Err("A local service is only supported on Windows. Use an SSH host instead.".into())
 }
 
@@ -1326,12 +1336,74 @@ mod tests {
 
     #[cfg(windows)]
     #[tokio::test]
+    async fn windows_launcher_isolates_servers_sharing_a_venv() {
+        let fixture = r#"
+            function Get-CimInstance {
+                foreach ($id in 10, 20) {
+                    $port = if ($id -eq 10) { 8189 } else { 8188 }
+                    $line = "python main.py --port $port"
+                    [pscustomobject]@{ProcessId=$id; ExecutablePath='C:\UI\venv\python.exe'; CommandLine=$line}
+                    [pscustomobject]@{ProcessId=($id+1); ParentProcessId=$id; ExecutablePath='C:\Python\python.exe'; CommandLine=$line}
+                    if (!$both) { break }
+                }
+            }
+            function Get-NetTCPConnection {
+                [pscustomobject]@{LocalPort=8189; OwningProcess=11}
+                if ($ready) { [pscustomobject]@{LocalPort=8188; OwningProcess=21} }
+            }
+            function taskkill {
+                if ($args[1] -ne 21) { throw "Wrong process: $args" }
+                $global:LASTEXITCODE = 0
+                $global:stopped = $true
+            }
+        "#;
+        let script = include_str!("local_comfy.ps1");
+        let checks = r#"
+            & $check
+            $both = $true
+            & $check
+            $ready = $true
+            $env:COMFY_STUDIO_KILL = '1'
+            & $check
+            if (!$stopped) { throw 'Expected to stop the listener on 8188' }
+        "#;
+        let output = tokio::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command"])
+            .arg(format!("{fixture}\n$check = {{\n{script}\n}}\n{checks}"))
+            .env("COMFY_STUDIO_DIR", r"C:\UI")
+            .env("COMFY_STUDIO_PORT", "8188")
+            .env("COMFY_STUDIO_KILL", "0")
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .collect::<Vec<_>>(),
+            ["inactive", "activating", "active"]
+        );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
     async fn windows_launcher_sets_utf8_and_reports_unsuccessful_exit() {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path().join("Comfy UI");
         std::fs::create_dir(&dir).unwrap();
         let launcher = dir.join("run comfy.cmd");
         let window = Duration::from_secs(10);
+        let log = dir.join("comfyui-studio.log");
+        // Another local server may still have this log open.
+        let _other_writer = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log)
+            .unwrap();
 
         std::fs::write(
             &launcher,
@@ -1343,7 +1415,6 @@ mod tests {
             .startup_error(window)
             .await
             .unwrap();
-        let log = dir.join("comfyui-studio.log");
         assert!(error.contains("exit code: 7"), "{error}");
         assert!(error.contains(&*log.to_string_lossy()), "{error}");
         assert_eq!(

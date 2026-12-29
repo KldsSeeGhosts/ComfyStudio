@@ -748,7 +748,7 @@ pub fn build_workflows_page(s: &StudioApp, t: &StudioTheme) -> El {
         return page(t, header, nothing);
     }
 
-    let own_head = row()
+    let mut own_head = row()
         .w_full()
         .center_y()
         .gap(8.0)
@@ -762,6 +762,17 @@ pub fn build_workflows_page(s: &StudioApp, t: &StudioTheme) -> El {
             .font(Type::NUM_SM)
             .color(t.p.faint),
         );
+    if !s.demo_mode && s.connection == comfy_core::types::ConnectionState::Connected {
+        own_head = own_head.child(spacer()).child(
+            row().center_y().gap(8.0)
+                .child(ui::switch(s.show_all_workflows, s.workflow_sync_active, t, |s: &mut StudioApp| {
+                    s.show_all_workflows = !s.show_all_workflows;
+                    s.refresh_server_workflows();
+                }).key("wf-show-all").label("Show all server workflows"))
+                .child(text("Show all").font(Type::LABEL).color(t.p.muted))
+                .help("Include archived workflows and those needing setup. Pin a workflow to keep it in the default list."),
+        );
+    }
     let own = if mine.is_empty() {
         col().w_full().gap(8.0).child(own_head).child(
             text(if query.is_empty() {

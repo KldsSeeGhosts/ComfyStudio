@@ -263,8 +263,8 @@ pub fn classify(prompt: &Prompt) -> WorkflowCapabilities {
                 "omnigen",
                 "fluxfill",
             ],
-        ) || (lc == "minimaxh3imageconditioning"
-            // H3 Image edits when a picture is wired into its image list.
+        ) || (matches!(lc.as_str(), "minimaxh3imageconditioning" | "textencodeqwenimage21")
+            // These encoders edit when a picture is wired into their image list.
             && node
                 .inputs
                 .iter()
@@ -940,6 +940,8 @@ mod tests {
             ("starter-flux3-edit", ActionKind::Edit),
             ("starter-zimage-create", ActionKind::Create),
             ("starter-qwen-edit", ActionKind::Edit),
+            ("starter-qwen21-create", ActionKind::Create),
+            ("starter-qwen21-edit", ActionKind::Edit),
             ("starter-ltx-animate", ActionKind::Animate),
             ("starter-wan22-animate", ActionKind::Animate),
         ] {

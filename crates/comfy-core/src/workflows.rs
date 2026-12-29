@@ -1371,7 +1371,7 @@ pub fn has_unsaved_edits(workflow: &Workflow) -> bool {
 fn is_prompt_text_key(key: &str) -> bool {
     matches!(
         key,
-        "text" | "prompt" | "positive" | "negative" | "text_g" | "text_l" | "clip_l" | "t5xxl"
+        "text" | "prompt" | "positive" | "negative" | "negative_prompt" | "text_g" | "text_l" | "clip_l" | "t5xxl"
     )
 }
 
@@ -1549,6 +1549,8 @@ pub fn controls_for(prompt: &Prompt, definitions: &NodeDefinitions) -> Vec<Contr
                 group = ControlGroup::Prompt;
                 label = if style_node.as_ref() == Some(id) {
                     "Style".into()
+                } else if key == "negative_prompt" {
+                    "Negative prompt".into()
                 } else if positives.contains(id) {
                     "Prompt".into()
                 } else if negatives.contains(id) {
@@ -2584,7 +2586,63 @@ pub fn starter_workflows() -> Vec<Workflow> {
             ..workflows[0].clone()
         });
     }
+    for (id, name) in [
+        ("starter-qwen21-create", "Qwen Image 2.1"),
+        ("starter-qwen21-edit", "Qwen Image 2.1 edit"),
+    ] {
+        let mut prompt: Prompt = serde_json::from_str(include_str!("../starters/qwen_image_21.json"))
+            .expect("valid Qwen Image 2.1 starter");
+        if id == "starter-qwen21-edit" {
+            prompt.insert("10".into(), PromptNode {
+                class_type: "LoadImage".into(),
+                inputs: BTreeMap::from([("image".into(), json!(""))]),
+                _meta: Some(PromptMeta { title: Some("Source image".into()) }),
+            });
+            let encoder = prompt.get_mut("5").unwrap();
+            encoder.inputs.insert("images.image_1".into(), json!(["10", 0]));
+            encoder.inputs.insert("vae".into(), json!(["3", 0]));
+        }
+        workflows.push(Workflow {
+            id: id.into(),
+            name: name.into(),
+            prompt,
+            pinned: vec!["4:width".into(), "4:height".into(), "7:steps".into()],
+            ..workflows[0].clone()
+        });
+    }
     workflows
+}
+
+/// Use the six-step adapter only when the server lists the matching model.
+/// Reconnecting to a server without it restores the standard 25-step sampler.
+pub fn configure_qwen21_speed(prompt: &mut Prompt, defs: &NodeDefinitions) {
+    let speed = declared_inputs(defs.get("LoraLoaderModelOnly"))
+        .into_iter()
+        .find(|(key, _)| key == "lora_name")
+        .and_then(|(_, decl)| combo_options(&decl))
+        .and_then(|options| options.into_iter().find(|file| {
+            file.rsplit(['/', '\\']).next().is_some_and(|name| {
+                name.eq_ignore_ascii_case("Qwen-Image-2.1-viggle-turbo-v0.2.1-6step-lora-r128.safetensors")
+            })
+        }));
+    let sampler = prompt.get_mut("7").expect("Qwen starter sampler");
+    if let Some(file) = speed {
+        sampler.inputs.insert("steps".into(), json!(6));
+        sampler.inputs.insert("model".into(), json!(["11", 0]));
+        prompt.insert("11".into(), PromptNode {
+            class_type: "LoraLoaderModelOnly".into(),
+            inputs: BTreeMap::from([
+                ("model".into(), json!(["6", 0])),
+                ("lora_name".into(), json!(file)),
+                ("strength_model".into(), json!(1.0)),
+            ]),
+            _meta: Some(PromptMeta { title: Some("Qwen Image 2.1 Turbo".into()) }),
+        });
+    } else {
+        sampler.inputs.insert("steps".into(), json!(25));
+        sampler.inputs.insert("model".into(), json!(["6", 0]));
+        prompt.remove("11");
+    }
 }
 
 /// Built-in workflows in the order they're offered for a mode: MiniMax H3 first, its
@@ -2599,6 +2657,7 @@ pub fn starter_preference(id: &str) -> u8 {
         | "starter-flux3-create"
         | "starter-flux3-edit"
         | "starter-ltx-animate" => 3,
+        "starter-qwen21-create" | "starter-qwen21-edit" => 3,
         "starter-zimage-create" | "starter-qwen-edit" | "starter-wan22-animate" => 4,
         _ => 5,
     }
@@ -2769,7 +2828,23 @@ pub fn adopt_server_models(
     prefer: &[String],
 ) -> Vec<MissingModel> {
     let mut left = Vec::new();
+    // The 2.1 and 2511 graphs require different encoders, VAEs and adapters.
+    // A matching filename in a subfolder is safe, a family match alone is not.
+    let versioned_qwen = prompt.values().any(|n| {
+        matches!(n.class_type.as_str(), "TextEncodeQwenImage21" | "TextEncodeQwenImageEditPlus")
+    });
     for m in missing_models(prompt, defs) {
+        if versioned_qwen {
+            let file = m.value.rsplit(['/', '\\']).next();
+            if let Some(found) = m.options.iter().find(|s| s.rsplit(['/', '\\']).next() == file) {
+                if let Some(node) = prompt.get_mut(&m.node_id) {
+                    node.inputs.insert(m.key, json!(found));
+                }
+            } else {
+                left.push(m);
+            }
+            continue;
+        }
         let family = crate::capabilities::model_family(&m.value);
         if m.class_type == "UpscaleModelLoader" && !m.options.is_empty() {
             // Every file in upscale_models is an upscaler, whatever it's called, so
